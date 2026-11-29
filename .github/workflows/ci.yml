@@ -56,6 +56,7 @@ jobs:
           node packages/compiler/tests/checks/runtime-ops.ts
           node packages/compiler/tests/checks/both-backends.ts
           node --test packages/compiler/tests/semantics/*.test.ts
+          node --test packages/effect-ui/tests/*.test.ts
           node packages/compiler/tests/checks/docs.ts
           node packages/compiler/tests/checks/api-consumer.ts
           node packages/compiler/tests/diff/wtfjs.ts --check
@@ -64,7 +65,7 @@ jobs:
       - name: Build compiler dist & adapters
         run: |
           npm run build:compiler
-          for pkg in angular vue svelte react solid octane; do
+          for pkg in angular vue svelte react solid octane effect-ui; do
             node packages/compiler/bin/ns-compiled-adapter.js build "packages/${pkg}"
           done
 

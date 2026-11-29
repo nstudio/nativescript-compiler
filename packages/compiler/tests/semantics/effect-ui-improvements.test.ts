@@ -7,6 +7,8 @@ import { ProgramFacts } from '../../src/semantics/facts.ts';
 import { FIRST_PARTY_ADAPTERS } from '../../src/adapters/first-party.ts';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
 import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
+import { tables } from '../../src/swift/native/sdk-tables.ts';
+import type { NativeClass } from '../../src/swift/native/sdk-types.ts';
 
 function typeCheck(code: string) {
 	const fileName = '/test.ts';
@@ -141,4 +143,68 @@ test('Issue #31 & Swift useSpan: JSArray asserted or narrowed to tuple extracts 
 	assert.ok(!kotlin.includes('jsAs<Pair<'), 'Kotlin must not emit jsAs<Pair<...>> for JSArray asserted to 2-tuple');
 	assert.ok(kotlin.includes('.element(0.0)') && kotlin.includes('.element(1.0)'), 'Kotlin should extract tuple elements via .element()');
 	assert.ok(!swift.includes('args as! ('), 'Swift must not force-cast narrowed JSArray to a Swift tuple');
+});
+
+test('Swift eitherCall and eitherRead separate single-line if-let statements with semicolons', () => {
+	const mod = '__TestNativeUnion';
+	const makeClass = (name: string): NativeClass => ({
+		swift: name,
+		kind: 'class',
+		module: mod,
+		instance: {
+			title: { kind: 'property', swift: 'title', type: 'String', readonly: true },
+			reload: { kind: 'method', swift: 'reload', labels: [], params: [], returns: 'Void', selector: 'reload' },
+		},
+		static: {},
+		constructors: {},
+		inits: {},
+	});
+	tables.set(mod, {
+		module: mod,
+		sdk: 'test',
+		classes: {
+			NativeFieldA: makeClass('NativeFieldA'),
+			NativeFieldB: makeClass('NativeFieldB'),
+			NativeFieldC: makeClass('NativeFieldC'),
+		},
+		enums: {},
+		functions: {},
+		constants: {},
+		structs: {},
+	});
+	try {
+		const dtsFile = `/objc!${mod}.d.ts`;
+		const dtsCode = `
+			declare class NativeFieldA { readonly title: string; reload(): void; }
+			declare class NativeFieldB { readonly title: string; reload(): void; }
+			declare class NativeFieldC { readonly title: string; reload(): void; }
+		`;
+		const fileName = '/test-either.ts';
+		const code = `
+			export function inspect(v: NativeFieldA | NativeFieldB | NativeFieldC): string {
+				v.reload();
+				return v.title;
+			}
+		`;
+		const host = ts.createCompilerHost({ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true });
+		const origGet = host.getSourceFile.bind(host);
+		const origExists = host.fileExists.bind(host);
+		const origRead = host.readFile.bind(host);
+		host.getSourceFile = (name, lang) => {
+			if (name === dtsFile) return ts.createSourceFile(name, dtsCode, lang, true);
+			if (name === fileName) return ts.createSourceFile(name, code, lang, true);
+			return origGet(name, lang);
+		};
+		host.fileExists = (name) => name === dtsFile || name === fileName || origExists(name);
+		host.readFile = (name) => (name === dtsFile ? dtsCode : name === fileName ? code : origRead(name));
+		const prog = ts.createProgram([dtsFile, fileName], { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true }, host);
+		const sf = prog.getSourceFile(fileName)!;
+		const st = new SwiftTranslator(prog.getTypeChecker(), new Map(), [sf]);
+		const swift = st.module(sf).code;
+		assert.ok(swift.includes('if let __o = __either as? NativeFieldA { __o.reload(); return }; if let __o = __either as? NativeFieldB { __o.reload(); return }; if let __o = __either as? NativeFieldC { __o.reload(); return };'), `eitherCall must separate if-let branches with '; ', got:\n${swift}`);
+		assert.ok(swift.includes('if let __o = __either as? NativeFieldA { return __o.title }; if let __o = __either as? NativeFieldB { return __o.title }; if let __o = __either as? NativeFieldC { return __o.title };'), `eitherRead must separate if-let branches with '; ', got:\n${swift}`);
+		assert.ok(!swift.includes('} if let __o = __either'), 'Swift must never emit consecutive single-line if-let statements without a semicolon');
+	} finally {
+		tables.delete(mod);
+	}
 });

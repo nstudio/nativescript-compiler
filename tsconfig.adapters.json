@@ -20,6 +20,7 @@
     "packages/solid/*.ts",
     "packages/octane/*.ts",
     "packages/effect-ui/*.ts",
+    "packages/effect-ui/tests/*.ts",
     "packages/stubs-nativescript-ui/*.ts",
     "packages/nativescript-canvas/*.ts"
   ]

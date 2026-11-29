@@ -18,13 +18,14 @@ const cachedModules = buildCache(new Map<'', string[]>());
 function allTables(first: string): NativeTable[] {
 	let cached = cachedModules.get('');
 	if (!cached) {
-		const dir = tableCache();
-		cached = existsSync(dir)
-			? readdirSync(dir)
-					.sort()
-					.filter((f) => f.endsWith('.json'))
-					.map((f) => f.slice(0, -5))
-			: [];
+		const dir = process.platform === 'darwin' ? tableCache() : '';
+		cached =
+			dir && existsSync(dir)
+				? readdirSync(dir)
+						.sort()
+						.filter((f) => f.endsWith('.json'))
+						.map((f) => f.slice(0, -5))
+				: [];
 		cachedModules.set('', cached);
 	}
 	const names = new Set([first, ...tables.keys(), ...cached]);
