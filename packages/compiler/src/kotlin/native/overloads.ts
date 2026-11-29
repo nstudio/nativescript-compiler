@@ -31,6 +31,8 @@ export const nativeOverloadsMethods = {
 		const literal = numericLiteral(e);
 		if (literal !== null) return { kind: 'number', literal };
 		if (ts.isStringLiteralLike(e)) return { kind: 'string', literal: e.text };
+		const heldArr = ts.isIdentifier(e) ? this.t.createdArrays.get(this.t.resolve(e)!) : undefined;
+		if (heldArr) return this.kindOfDescriptor(heldArr.desc);
 		const type = this.t.checker.getTypeAtLocation(e);
 		// A Java member read through an untyped package root: the type Java gives it.
 		if (type.flags & ts.TypeFlags.Any) {

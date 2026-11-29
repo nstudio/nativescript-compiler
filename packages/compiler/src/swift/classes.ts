@@ -497,7 +497,8 @@ export const classesMethods = {
 				const target = this.typeOf(p.name);
 				if (!parsed[k]) return this.zero(target) ?? 'nil';
 				if (p.initializer && parsed[k].type === optionalType(target) && this.constantDefault(p)) {
-					return `(__k${k} ?? ${this.storedInit(p.initializer, target, false, p)})`;
+					const def = this.storedInit(p.initializer, target, false, p);
+					return target === 'Double' ? `((__k${k}?.isNaN == false ? __k${k}! : ${def}))` : `(__k${k} ?? ${def})`;
 				}
 				const conv = this.convert(`__k${k}`, parsed[k].type, target);
 				return conv === `__k${k}` && target === 'Any?' && parsed[k].type !== 'Any?' ? `(__k${k} as Any?)` : conv;
@@ -509,7 +510,14 @@ export const classesMethods = {
 		const binds = m.parameters
 			.map((p, k) => {
 				const tsType = this.typeOf(p.name);
-				let value = parsed[k] ? this.convert(`__k${k}`, parsed[k].type, tsType) : (this.zero(tsType) ?? 'nil');
+				let value =
+					parsed[k] && p.initializer && parsed[k].type === optionalType(tsType) && this.constantDefault(p)
+						? tsType === 'Double'
+							? `((__k${k}?.isNaN == false ? __k${k}! : ${this.storedInit(p.initializer, tsType, false, p)}))`
+							: `(__k${k} ?? ${this.storedInit(p.initializer, tsType, false, p)})`
+						: parsed[k]
+							? this.convert(`__k${k}`, parsed[k].type, tsType)
+							: (this.zero(tsType) ?? 'nil');
 				// A parameter the override declares as a subclass of the kit's (`child: View` over `ViewBase`): the argument as that class.
 				const own = tsType.replace(/[?!]$/, '');
 				if (parsed[k] && value === `__k${k}` && own !== parsed[k].type.replace(/[?!]$/, '') && /^[A-Z]\w*$/.test(own) && (this.isSubclassOf(own, parsed[k].type.replace(/[?!]$/, '')) || this.core.extendsKit(own, parsed[k].type.replace(/[?!]$/, '')))) value = `${RT.jsImplicit}(__k${k} as? ${own})`;

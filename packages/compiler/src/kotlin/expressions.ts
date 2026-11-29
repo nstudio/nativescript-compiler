@@ -240,6 +240,10 @@ export const expressionsMethods = {
 			if (!this.library && fromName !== toName && toName !== 'Any' && !this.core?.has(toName) && fieldClass(fromName) && this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), toName) && !this.protocols.has(toName)) {
 				return from.endsWith('?') ? `${this.expr(e.expression)}?.let { ${this.viewOf(toName, 'it')} }` : this.viewOf(toName, this.expr(e.expression));
 			}
+			// An array asserted to a fixed-length tuple (`args as [A, B]`): extract elements instead of `jsAs<Pair<...>>`.
+			if (/^JSArray<.+>\??$/.test(from) && /^(Pair|Triple)<.+>\??$/.test(to)) {
+				return this.convert(this.expr(innerAsNever), from, to);
+			}
 			if (from !== to && from.replace(/\?$/, '') !== to.replace(/\?$/, '') && this.isObjectRef(e) && this.isObjectRef(e.expression)) {
 				// A nullable type assertion (`x as View | undefined`, `x as View | null`): safe cast (`as?`), returning null for null or another class.
 				if (isNullable(to)) return safeCast(this.expr(e.expression), to.replace(/\?$/, ''));

@@ -7,6 +7,8 @@ import { ProgramFacts } from '../../src/semantics/facts.ts';
 import { FIRST_PARTY_ADAPTERS } from '../../src/adapters/first-party.ts';
 import { useCore } from '../../../effect-ui/core-api.ts';
 import { transformEffectSource } from '../../../effect-ui/transform.ts';
+import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
+import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
 
 useCore({ ts } as never);
 
@@ -101,4 +103,95 @@ test('transformEffectSource rewrites dynamic @nativescript/core imports in nativ
 	const out = transformEffectSource(src, '/node_modules/@nstudio/nativescript-effect-ui/src/host.ts');
 	assert.ok(out.startsWith("import { Application, Utils } from '@nativescript/core';"));
 	assert.ok(!out.includes("import('@nativescript/core')"));
+});
+
+test('transformEffectSource types NSObject.mason_addEventListener in masonkit common.js/common.ts', () => {
+	const src = `
+		export class ViewBase {
+			_view: any;
+			reg(arg: string, cb: any) {
+				const id = this._view.mason_addEventListener(arg, (event: any) => cb(event));
+				this._view.mason_removeEventListenerId(arg, id);
+			}
+		}
+	`;
+	const out = transformEffectSource(src, '/node_modules/@triniwiz/nativescript-masonkit/common.js');
+	assert.ok(out.includes('interface NSObject { mason_addEventListener('));
+	assert.ok(out.includes('(this._view as NSObject).mason_addEventListener('));
+	assert.ok(out.includes('(this._view as NSObject).mason_removeEventListenerId('));
+});
+
+function translateWithLib(code: string, extraLib = '') {
+	const fileName = '/test.ts';
+	const prog = ts.createProgram(
+		[fileName],
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true },
+		(() => {
+			const host = ts.createCompilerHost({ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true });
+			const origGet = host.getSourceFile.bind(host);
+			const origExists = host.fileExists.bind(host);
+			const origRead = host.readFile.bind(host);
+			const full = extraLib ? `${extraLib}\n${code}` : code;
+			host.getSourceFile = (name, lang) => (name === fileName ? ts.createSourceFile(name, full, lang, true) : origGet(name, lang));
+			host.fileExists = (name) => name === fileName || origExists(name);
+			host.readFile = (name) => (name === fileName ? full : origRead(name));
+			return host;
+		})(),
+	);
+	const sf = prog.getSourceFile(fileName)!;
+	const checker = prog.getTypeChecker();
+	const st = new SwiftTranslator(checker, new Map(), [sf]);
+	const swiftCode = st.module(sf).code;
+	const swift = [swiftCode, ...[...st.interfaces.values()].map((i) => i.code()), st.shapesCode()].join('\n');
+	const kt = new KotlinTranslator(checker, new Map(), [sf]);
+	const kotlinCode = kt.module(sf).code;
+	const kotlin = [kotlinCode, ...[...kt.interfaces.values()].map((i) => i.code()), kt.shapesCode()].join('\n');
+	return { swift, kotlin };
+}
+
+test('Issue #29: Kotlin JSViewing setter adapts function-typed fields via jsAdapt', () => {
+	const { kotlin } = translateWithLib(`
+		export interface MsgEvent { data: string }
+		export interface PortLike { onmessage?: (ev: MsgEvent) => void }
+		export function wire(port: unknown) {
+			const p = port as PortLike;
+			p.onmessage = (ev) => { console.log(ev.data); };
+		}
+	`);
+	assert.ok(kotlin.includes('jsAdapt1<'), 'JSViewing setter should adapt function-typed field via jsAdapt1');
+	assert.ok(!kotlin.includes('__r.jsSet("onmessage", jsBox(value))'), 'JSViewing setter must not bypass jsAdapt for function-typed fields');
+});
+
+test('Issue #30: Kotlin fromJS does not fabricate empty JSArray for non-array objects', () => {
+	const { kotlin } = translateWithLib(`
+		export interface Shape { arrField: number[] }
+		export function makeShape(): Shape { return { arrField: [1, 2] }; }
+		export function readArr(x: unknown): number[] { return (x as Shape).arrField; }
+	`);
+	assert.ok(kotlin.includes('if (__v is JSArray<*> || (__v != null && __v.javaClass.isArray))'), 'fromJS must guard array field reads against non-array values');
+	assert.ok(!kotlin.includes('arrField = jsArrayFrom(jsField(o, "arrField"))'), 'fromJS must not unconditionally fabricate empty JSArray');
+});
+
+test('Issue #31 & Swift useSpan: JSArray asserted or narrowed to tuple extracts elements instead of force-casting', () => {
+	const { swift, kotlin } = translateWithLib(`
+		export interface Span { spanId: string }
+		export function unpack(args: unknown[]): [number, Uint8Array | undefined] {
+			const [command, payload] = args as [number, Uint8Array | undefined];
+			return [command, payload];
+		}
+		export const useSpan: {
+			<A>(name: string, evaluate: (span: Span) => A): A;
+			<A>(name: string, options: any, evaluate: (span: Span) => A): A;
+		} = <A>(
+			name: string,
+			...args: [evaluate: (span: Span) => A] | [options: any, evaluate: (span: Span) => A]
+		): A => {
+			const options = args.length === 1 ? undefined : args[0];
+			const evaluate: (span: Span) => A = args[args.length - 1];
+			return evaluate({ spanId: String(options ?? name) });
+		};
+	`);
+	assert.ok(!kotlin.includes('jsAs<Pair<'), 'Kotlin must not emit jsAs<Pair<...>> for JSArray asserted to 2-tuple');
+	assert.ok(kotlin.includes('.element(0.0)') && kotlin.includes('.element(1.0)'), 'Kotlin should extract tuple elements via .element()');
+	assert.ok(!swift.includes('args as! ('), 'Swift must not force-cast narrowed JSArray to a Swift tuple');
 });

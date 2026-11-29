@@ -310,8 +310,8 @@ export const nativeSubclassesMethods = {
 			})
 			.filter(Boolean);
 		const ret = target.returns;
-		// A result Objective-C declares nullable: the body may give undefined.
-		const tsRet = optional(ret) && ownRet !== 'Void' && !ownRet.endsWith('?') && !isUntyped(spelledType(ownRet)) ? optionalType(ownRet) : ownRet;
+		// A result Objective-C declares nullable, or lenient code returning an optional object reference: the body may give undefined.
+		const tsRet = (optional(ret) || (t.lenient && t.lenientRef(ownRet) !== ownRet)) && ownRet !== 'Void' && !ownRet.endsWith('?') && !isUntyped(spelledType(ownRet)) ? optionalType(ownRet) : ownRet;
 		const introduced = target.introduced && parseFloat(target.introduced) > DEPLOYMENT ? parseFloat(target.introduced) : 0;
 		const body = t.availableFrom(introduced, () => t.functionBody(m, tsRet, '        '));
 		const throws = t.throwsInfo.fn(m);
@@ -444,6 +444,7 @@ export const nativeSubclassesMethods = {
 		const elements = /^\[([\w.]+)\]$/.exec(b)?.[1];
 		if (/^\[Any\][?!]?$/.test(tsType) && elements && elements !== 'Any') return optional(swiftType) ? `(${code} as? [${elements}])` : typedCollection(code, `[${elements}]`)!;
 		if (tsType === 'Double' && this.isEnumType(b)) return this.enumFromNumber(code, b);
+		if (tsType.endsWith('?') && !optional(swiftType)) return `(${code} ?? ${RT.jsNativeZero}(${b.startsWith('any ') ? `(${b})` : b}.self))`;
 		return code;
 	},
 

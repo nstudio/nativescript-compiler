@@ -39,7 +39,7 @@ export const conversionMethods = {
 		const modifiers = (f: ShapeField) => `${setterJvm(f)}${overrides?.has(f.name) ? 'override ' : jvmField(f) ? '@JvmField ' : ''}`;
 		// A literal stores what it is given, undefined included (`{ …, view } as ItemEventData` before the view exists). Kotlin
 		// checks a non-null constructor parameter at the call, so such a field is set from a nullable one inside the class.
-		const loose = (f: ShapeField) => !this.library && !tracked.has(f.name) && !holdsNil(heldOf(spelledType(f.type))) && this.zero(f.type) === null && f.type !== 'Unit' && !this.isTypeParameterName(f.type);
+		const loose = (f: ShapeField) => !this.library && !tracked.has(f.name) && !holdsNil(heldOf(spelledType(f.type))) && (this.zero(f.type) === null || /^JSArray</.test(f.type)) && f.type !== 'Unit' && !this.isTypeParameterName(f.type);
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
 		const through = new Set(this.library || symbolic ? [] : fields.filter((f) => !jvmField(f) && this.membersSetLater().has(f.name)).map((f) => f.name));
 		const own = (f: ShapeField) => tracked.has(f.name) || through.has(f.name);
@@ -52,6 +52,11 @@ export const conversionMethods = {
 		const field = (f: ShapeField, o = 'o', opt = false) => {
 			const k = f.key ?? WELL_KNOWN_SYMBOL_KEYS[f.name] ?? kotlinString(f.name);
 			const ft = opt && !zero[f.type] ? optionalType(f.type) : f.type;
+			// Do not fabricate an empty JSArray for a missing or non-array property (`Array.isArray((v as T).arr)`).
+			const arrayField = !this.library ? /^JSArray<(.+)>(\??)$/.exec(ft) : null;
+			if (arrayField) {
+				return `${RT.jsField}(${o}, ${k}).let { __v -> if (__v is JSArray<*> || (__v != null && __v.javaClass.isArray)) ${RT.jsArrayFrom}(__v) { ${this.fromAny('it', arrayField[1])} } else ${arrayField[2] ? 'null' : `${RT.jsUnchecked}<${ft}>(null)`} }`;
+			}
 			const reader = isFunctionType(f.type.replace(/^\((.*)\)\?$/, '$1')) ? RT.jsMethodField : RT.jsField;
 			return this.library && /^[A-Z]\w*\?$/.test(ft) && !ft.startsWith('JS') && this.isObjectType(ft) ? `(${RT.jsField}(${o}, ${k}) as? ${ft.slice(0, -1)})` : !this.library && zero[ft] ? (heldLoss('shapeFieldRead', zero[ft]), this.fromAny(`(${RT.jsField}(${o}, ${k}) ?: ${zero[ft]})`, ft, f.name)) : this.fromAny(`${reader}(${o}, ${k})`, ft, f.name);
 		};
@@ -61,12 +66,8 @@ export const conversionMethods = {
 				const set = tracked.has(f.name) ? `jsKeySet(field, value, ${kotlinString(f.name)})` : 'value';
 				// A view is made with no fields given: a number or boolean field's backing value unboxes.
 				const unboxed: Record<string, string> = { Double: '0.0', Boolean: 'false', Int: '0', Long: '0L', Float: '0f' };
-				// A view over an untyped object must not fabricate an empty JSArray for a missing or non-array property (`Array.isArray((v as T).arr)`).
-				const arrayField = !this.library ? /^JSArray<(.+)>(\??)$/.exec(f.type) : null;
-				const viewRead = arrayField
-					? `${RT.jsField}(__r, ${f.key ?? kotlinString(f.name)}).let { __v -> if (__v is JSArray<*> || (__v != null && __v.javaClass.isArray)) ${RT.jsArrayFrom}(__v) { ${this.fromAny('it', arrayField[1])} } else ${arrayField[2] ? 'null' : `${RT.jsUnchecked}<${f.type}>(null)`} }`
-					: field(f, '__r');
-				lines.push(`    ${overrides?.has(f.name) ? 'override ' : ''}var ${ident(memberOf(f))}: ${f.type} = ${unboxed[f.type] ? `${ident(memberOf(f))} ?: ${unboxed[f.type]}` : `${RT.jsUnchecked}(${ident(memberOf(f))})`}`, `        get() { val __r = jsRoot ?: return field; return ${viewRead} }`, `        set(value) { val __r = jsRoot; if (__r != null) { __r.jsSet(${kotlinString(f.name)}, ${RT.jsBox}(value)); return }; field = ${set}${writes(f)} }`);
+				const viewRead = field(f, '__r');
+				lines.push(`    ${overrides?.has(f.name) ? 'override ' : ''}var ${ident(memberOf(f))}: ${f.type} = ${unboxed[f.type] ? `${ident(memberOf(f))} ?: ${unboxed[f.type]}` : `${RT.jsUnchecked}(${ident(memberOf(f))})`}`, `        get() { val __r = jsRoot ?: return field; return ${viewRead} }`, `        set(value) { val __r = jsRoot; if (__r != null) { __r.jsSet(${kotlinString(f.name)}, ${RT.jsBox}(${this.scriptFunctionRead('value', f.type)})); return }; field = ${set}${writes(f)} }`);
 			}
 		} else for (const f of [...fields, ...allFields.filter((f) => f.symbol)]) if (loose(f)) lines.push(`    ${modifiers(f)}var ${ident(memberOf(f))}: ${f.type} = ${RT.jsUnchecked}(${ident(memberOf(f))})`, ...(through.has(f.name) ? [`        set(value) { field = value${writes(f)} }`] : []));
 		for (const x of protocols) lines.push(...x.lines);

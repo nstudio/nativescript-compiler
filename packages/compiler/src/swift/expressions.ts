@@ -297,7 +297,10 @@ export const expressionsMethods = {
 			if (this.lenientApp && from === optionalType(to) && !isUntyped(spelledType(to)) && !isFunctionType(to)) return this.marks.unwrappedCode(this.expr(e.expression));
 			const fnOf = (t: string) => t.replace(/^\((.*)\)[?!]$/, '$1');
 			if (from !== to && isFunctionType(fnOf(from)) && isFunctionType(fnOf(to))) return this.convert(this.expr(e.expression), from, to);
-			if (from !== to && /^JSArray</.test(from) && /^\(/.test(to) && !functionParts(to.replace(/[?!]$/, ''))) return this.convert(this.expr(e.expression), from, to);
+			if (from !== to && /^JSArray</.test(from) && /^\(/.test(to) && !functionParts(to.replace(/[?!]$/, ''))) {
+				const fromHeld = this.loose(e.expression) && this.looseTolerated(e.expression) ? optionalType(from) : from;
+				return this.convert(this.expr(e.expression), fromHeld, to);
+			}
 			return this.expr(e.expression);
 		}
 		// `f<T>`: the function, its type arguments only TypeScript's.

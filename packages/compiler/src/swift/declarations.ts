@@ -1,6 +1,6 @@
 // Declarations as Swift: declaration lists, variables and how they are held, and bindings of destructured values.
 import ts from 'typescript';
-import { functionsReferTo, ident, identPath, isNullish, isOptional, optionalType, refersTo, swiftString, throwingGetter, RT } from './syntax.ts';
+import { functionParts, functionsReferTo, ident, identPath, isNullish, isOptional, optionalType, refersTo, swiftString, throwingGetter, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { prototypeAlias } from '../semantics/lang.ts';
 import { onlyNullOrPresent } from '../semantics/nullish.ts';
@@ -83,8 +83,10 @@ export const declarationsMethods = {
 				const value = this.isAny(d.initializer) && !isUntyped(spelledType(held)) ? (this.checkedPlacement(d.initializer, held, maybe, this.storeSlot(d.initializer, held, d)) ?? this.fromAny(maybe, held)) : this.optionalArrayAs(maybe, this.typeOf(d.initializer), held);
 				return `${i}${(lowered ? !constant : this.needsVar(d.name, held)) ? 'var' : 'let'} ${name}: ${held} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), value)}`;
 			}
-			// A native struct is a value in Swift: a constant one's fields can still be assigned in JavaScript.
-			const binding = lowered ? (constant && !this.native.isStructType(t) ? 'let' : 'var') : this.needsVar(d.name, t) ? 'var' : 'let';
+			// A native struct or tuple is a value in Swift: a constant one's fields/elements can still be assigned in JavaScript.
+			const plainT = t.replace(/[?!]$/, '');
+			const isValue = this.native.isStructType(plainT) || (plainT.startsWith('(') && plainT.endsWith(')') && !functionParts(plainT));
+			const binding = lowered ? (constant && !isValue ? 'let' : 'var') : this.needsVar(d.name, t) ? 'var' : 'let';
 			const savedPresent = this.presentSlot;
 			this.presentSlot = this.madePresent(d);
 			let value: string;
@@ -187,7 +189,9 @@ export const declarationsMethods = {
 		// `var x` declared twice is assigned by the second.
 		if (!sym || (sym.declarations?.length ?? 0) > 1) return true;
 		const w = this.writtenIn(name.getSourceFile());
-		return w.vars.has(sym) || (w.members.has(sym) && this.native.isStructType(t.replace(/[?!]$/, '')));
+		const plain = t.replace(/[?!]$/, '');
+		const isValue = this.native.isStructType(plain) || (plain.startsWith('(') && plain.endsWith(')') && !functionParts(plain));
+		return w.vars.has(sym) || (w.members.has(sym) && isValue);
 	},
 	/**
 	 * The optional type Swift holds a variable in whose initializer may give undefined though TypeScript types it present

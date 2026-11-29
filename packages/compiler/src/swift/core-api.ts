@@ -697,7 +697,8 @@ export class CoreAPI extends KitTypes {
 			return this.fromKit(this.t.marks.leading(`${fn}(${args.join(', ')})`, recv), held.result, t.typeOf(e));
 		}
 		const read = t.typeOf(e),
-			kept = /[?!]$/.test(m.type.trim()) && !isUntyped(spelledType(read)) && !read.endsWith('?') && !t.lenient && t.states.nilKept(e);
+			returnedOptional = ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && t.returnType === optionalType(read),
+			kept = /[?!]$/.test(m.type.trim()) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (returnedOptional || (!t.lenient && t.states.nilKept(e)));
 		return this.fromKit(this.t.marks.leading(`${recv}.${name}(${args.join(', ')})`, recv), chained && m.type !== 'Void' ? m.type.replace(/\??$/, '?') : m.type, kept ? optionalType(read) : read);
 	}
 

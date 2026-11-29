@@ -45,17 +45,29 @@ export function transformEffectSource(code: string, fileName: string): string {
       // Windows-only dead code inside shared masonkit common.ts (`_windowsCreateAnonymousText`, `windowsBreakRun`)
       out = out.replace(/\bnew NativeScript\.Mason\.\w+\([^)]*\)/g, '(undefined as any)').replace(/\bNativeScript\.Mason\.\w+/g, 'any');
     }
-    if (norm.endsWith('/nativescript-masonkit/common.ts') && out.includes('setMeasureForViewBlock')) {
-      // `objc!Mason.d.ts` omits `setMeasureForViewBlock` even though `Mason.swiftinterface` exports `@objc(setMeasureForView:block:)`;
-      // typing `mason` as `NSCMason` lets Swift emit a direct typed ObjC-block call instead of dynamic `objc_msgSend`.
-      out =
-        `declare global { interface NSCMason { setMeasureForViewBlock(view: any, block: (knownW: number, knownH: number, availW: number, availH: number) => any): void; } }\n` +
-        out.replace(
+    if (/\/nativescript-masonkit\/common\.(?:ts|js)$/.test(norm)) {
+      // `objc!Mason.d.ts` omits `setMeasureForViewBlock`, `mason_addEventListener`, and `mason_removeEventListenerId`
+      // even though `Mason-Swift.h` exports them with ObjC block parameters; typing the receivers lets Swift emit
+      // direct typed ObjC-block calls instead of dynamic `objc_msgSend` (which skips `@?` block arguments).
+      const decls: string[] = [];
+      if (out.includes('setMeasureForViewBlock')) {
+        decls.push('interface NSCMason { setMeasureForViewBlock(view: any, block: (knownW: number, knownH: number, availW: number, availH: number) => any): void; }');
+        out = out.replace(
           /const mason = native\?\.mason \?\? native\?\.node\?\.mason;\s*if \(typeof mason\?\.setMeasureForViewBlock !== 'function'\) return;/,
           'const mason = (native?.mason ?? native?.node?.mason) as NSCMason | undefined;\n    if (!mason) return;',
         );
+      }
+      if (out.includes('mason_addEventListener')) {
+        decls.push('interface NSObject { mason_addEventListener(event: string, listener: (event: any) => void): any; mason_removeEventListenerId(event: string, id: any): boolean; }');
+        out = out
+          .replace(/this\._view\.mason_addEventListener\(/g, '(this._view as NSObject).mason_addEventListener(')
+          .replace(/this\._view\.mason_removeEventListenerId\(/g, '(this._view as NSObject).mason_removeEventListenerId(');
+      }
+      if (decls.length) {
+        out = `declare global { ${decls.join(' ')} }\n` + out;
+      }
     }
-    if (norm.endsWith('/nativescript-masonkit/style.ts')) {
+    if (/\/nativescript-masonkit\/style\.(?:ts|js)$/.test(norm)) {
       out = out
         .replace(/private view_: View;/, 'private view_: any;')
         .replace(/static fromView\(view: View, nativeView\)/, 'static fromView(view: any, nativeView)')
@@ -77,6 +89,47 @@ export function transformEffectSource(code: string, fileName: string): string {
     }
     if (norm.endsWith('/native/Native.ts')) {
       out = out.replace(/Record<string,\s*NativeElement<any,\s*any,\s*any,\s*any,\s*any>>/g, 'Record<string, any>');
+    }
+    if (norm.endsWith('/platform/intl.ts')) {
+      // V8-without-ICU polyfill (`Date.prototype` / `Number.prototype` monkey-patching) is unnecessary under native Swift/Kotlin compilation.
+      return `export interface IntlBackend {}\nexport interface IntlPolyfillTarget {}\nexport interface IntlPolyfillReport { readonly dateTimeFormat: boolean; readonly numberFormat: boolean; readonly dateToLocale: boolean; readonly numberToLocale: boolean; }\nexport function createIntlPolyfill(_backend: IntlBackend): any { return {}; }\nexport function installIntlPolyfillWith(_backend: IntlBackend, _options?: any): IntlPolyfillReport { return { dateTimeFormat: false, numberFormat: false, dateToLocale: false, numberToLocale: false }; }\nexport function installIntlPolyfill(): void {}\n`;
+    }
+    if (norm.endsWith('/platform/intl-mapping.ts')) {
+      out = out.replace(/\bObject\(options\)/g, '(typeof options === "object" && options !== null ? options : {})');
+    }
+    if (norm.endsWith('/mason/svg.ts')) {
+      const cut = out.indexOf('\nconst isApple = (): boolean =>');
+      if (cut >= 0) {
+        out =
+          out.slice(0, cut) +
+          `\n@CSSType('svg')\nclass MasonSvgElement extends Div {\n  _svgTree: SvgNode | undefined;\n  setSvgTree(root: SvgNode): void {\n    this._svgTree = root;\n  }\n}\nexport function createSvgElementClass(): ElementConstructor {\n  return MasonSvgElement as unknown as ElementConstructor;\n}\n`;
+      }
+    }
+    if (norm.endsWith('/mason/video.ts')) {
+      const cut = out.indexOf('\nconst isApple = (): boolean =>');
+      if (cut >= 0) {
+        out =
+          out.slice(0, cut) +
+          `\n@CSSType('video')\nclass MasonVideoElement extends Div {\n  setSources(_sources: ReadonlyArray<VideoSource>): void {}\n  play(): void {}\n  pause(): void {}\n}\nexport function createVideoElementClass(): ElementConstructor {\n  return MasonVideoElement as unknown as ElementConstructor;\n}\n`;
+      }
+    }
+    if (norm.endsWith('/mason/elements.ts')) {
+      out = out
+        .replace(
+          /class MasonAnchor extends \(A as unknown as new \(\) => NSView & \{ followHref: \(\) => void \}\) \{/,
+          'class MasonAnchor extends A {',
+        )
+        .replace(
+          /CSSType\('a'\)\(MasonAnchor\);/,
+          '',
+        )
+        .replace(
+          /function makeBlockElement\(tag: string\): ElementConstructor \{\s*class MasonBlockElement extends Div \{\}\s*CSSType\(tag\)\(MasonBlockElement\);\s*return MasonBlockElement as unknown as ElementConstructor;\s*\}/,
+          `function makeBlockElement(_tag: string): ElementConstructor {\n  return Div as unknown as ElementConstructor;\n}`,
+        );
+    }
+    if (norm.endsWith('/mason/input-native.ts')) {
+      return `import type { View as NSView } from '@nativescript/core';\nexport interface NativeInputHooks { readonly onEdit: () => void; readonly onReturn: () => void; }\nexport function syncNativeInput(_view: NSView, _tag: string): void {}\nexport function setNativeInputHooks(_view: NSView, _tag: string, _hooks: NativeInputHooks): void {}\nexport function dismissKeyboard(): void {}\nexport function installTapToDismissKeyboard(_view: NSView): () => void { return () => {}; }\n`;
     }
   }
   if (/\bclass\b/.test(out)) {

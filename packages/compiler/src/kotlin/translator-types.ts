@@ -54,6 +54,10 @@ export interface KotlinNative {
 	toNumber(e: ts.Expression, t: string): string | null;
 	/** A value where a Java parameter of descriptor `desc` takes it. */
 	toJava(e: ts.Expression, desc: string, nullableParam?: boolean, nonNullParam?: boolean, signature?: string, typeVar?: (name: string) => string): string;
+	/** A Java value of descriptor `desc` read into script's representation. */
+	fromJava(code: string, desc: string, nullable?: boolean): string;
+	/** A variable initialized from `Array.create(…) as androidNative.Array<T>`, kept as the mutable Java array. */
+	createdArrayVar?(d: ts.VariableDeclaration): { code: string; desc: string; kt: string } | null;
 }
 
 /** What the kit generated from core leaves out of core's modules, or implements itself. */

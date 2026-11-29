@@ -118,13 +118,24 @@ export const overridesMethods = {
 			parsed.map((p) => p.name),
 			(k) => `__k${k}`,
 		);
-		const tsRet = this.returnTypeOf(m);
+		const declaredRet = this.returnTypeOf(m);
 		const ret = kit.type.trim();
+		const tsRet = this.lenient && ret === optionalType(declaredRet) ? ret : declaredRet;
 		const binds = m.parameters
 			.map((p, k) => {
 				const tsType = this.typeOf(p.name);
-				const value = parsed[k] ? this.convert(sig[k], parsed[k].type, tsType) : (this.zero(tsType) ?? 'null');
-				return ts.isIdentifier(p.name) && !(value === ident(p.name.text) && tsType === parsed[k]?.type) ? `        val ${ident(p.name.text)}: ${tsType} = ${value}` : '';
+				const pk = parsed[k];
+				const value =
+					pk && p.initializer && pk.type === optionalType(tsType) && this.constantDefault(p)
+						? tsType === 'Double'
+							? `(if (${sig[k]} == null || ${sig[k]}.isNaN()) ${this.stored(p.initializer, p, tsType)} else ${sig[k]})`
+							: `(${sig[k]} ?: ${this.stored(p.initializer, p, tsType)})`
+						: pk && isUntyped(spelledType(tsType)) && isFunctionType(pk.type.replace(/^\((.*)\)\?$/, '$1'))
+							? this.scriptFunctionRead(sig[k], pk.type)
+							: pk
+								? this.convert(sig[k], pk.type, tsType)
+								: (this.zero(tsType) ?? 'null');
+				return ts.isIdentifier(p.name) && !(value === ident(p.name.text) && tsType === pk?.type) ? `        val ${ident(p.name.text)}: ${tsType} = ${value}` : '';
 			})
 			.filter(Boolean);
 		const body = this.inFunction(tsRet, () => this.functionBody(m, tsRet, '        '));
@@ -163,6 +174,17 @@ export const overridesMethods = {
 		const tuple = /^(Pair|Triple)<.*>$/.exec(from),
 			array = /^JSArray<(.*)>\??$/.exec(to);
 		if (tuple && array) return `${code}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${(tuple[1] === 'Triple' ? ['first', 'second', 'third'] : ['first', 'second']).map((m) => `__t.${m}`).join(', ')}) }`;
+		// An array asserted or narrowed to a fixed-length tuple (`args as [A, B]`): extract its elements.
+		const arrayMatch = /^JSArray<(.+)>\??$/.exec(from);
+		const tupleMatch = /^(Pair|Triple)<(.+)>(\??)$/.exec(to);
+		if (arrayMatch && tupleMatch) {
+			const elem = arrayMatch[1];
+			const parts = splitTopLevel(tupleMatch[2]);
+			const readEl = (it: string, k: number) => (isUntyped(spelledType(elem)) ? this.fromAny(`__a.element(${k}.0)`, it) : this.convert(`__a.element(${k}.0)`, optionalType(elem), it));
+			const built = `${tupleMatch[1]}(${parts.map(readEl).join(', ')})`;
+			const out = isNullable(from) ? `${code}?.let { __a -> ${built} }` : `${code}.let { __a -> ${built} }`;
+			return isNullable(from) && !tupleMatch[3] ? this.asserted(out) : out;
+		}
 		if (from === optionalType(to)) return this.asserted(code);
 		const numeric = /^(Int|Long|Float|Short|Byte)\??$/.exec(from);
 		if (numeric && to.startsWith('Double')) return from.endsWith('?') ? `${code}?.toDouble()` : `${code}.toDouble()`;

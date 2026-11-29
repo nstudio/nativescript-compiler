@@ -89,7 +89,7 @@ export function mergedInterfaceMemberOf(e: ts.PropertyAccessExpression, checker:
 			}),
 		);
 	// An interface the library or a base outside the program declares (`Error`'s `stack`) is no merge with a program class.
-	for (let c = t as ts.Type | undefined; c && compiled(c); c = checker.getBaseTypes(((c as ts.TypeReference).target ?? c) as ts.InterfaceType).find((b) => !!(b.getSymbol()!.flags & ts.SymbolFlags.Class))) {
+	for (let c = t as ts.Type | undefined; c && compiled(c); c = checker.getBaseTypes(((c as ts.TypeReference).target ?? c) as ts.InterfaceType).find((b) => !!((b.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class))) {
 		if (c.getSymbol()!.declarations!.some((d) => (ts.isInterfaceDeclaration(d) || ts.isClassLike(d)) && declares(d))) return compiled(t)!;
 	}
 	return null;

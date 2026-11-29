@@ -261,7 +261,9 @@ export const nativeExtendMethods = {
 	/** A `const` holding an `Array.create(…)`: the Java array's type, for choosing an overload. */
 	createdArray(this: AndroidNativeAPI, e: ts.Expression): Raw | null {
 		const d = ts.isIdentifier(e) ? this.t.resolve(e)?.valueDeclaration : undefined;
-		if (!d || !ts.isVariableDeclaration(d) || !d.initializer || !ts.isCallExpression(d.initializer)) return null;
+		if (!d || !ts.isVariableDeclaration(d) || !d.initializer) return null;
+		const init = ts.skipOuterExpressions(d.initializer);
+		if (!ts.isCallExpression(init)) return null;
 		// A `var` or `let` holds the array while nothing assigns it again (`objectAnimators[0] = …` sets an element).
 		if (!(d.parent.flags & ts.NodeFlags.Const)) {
 			const sym = this.t.checker.getSymbolAtLocation(d.name);
@@ -269,6 +271,23 @@ export const nativeExtendMethods = {
 			const scope = ts.findAncestor(d, (x) => ts.isFunctionLike(x) || ts.isSourceFile(x));
 			if (!sym || !scope || reassigned(scope)) return null;
 		}
-		return this.arrayCreate(d.initializer);
+		return this.arrayCreate(init);
+	},
+
+	/** A variable initialized from `Array.create(…) as androidNative.Array<T>`: kept as the mutable Java array so in-out native writes persist. */
+	createdArrayVar(this: AndroidNativeAPI, d: ts.VariableDeclaration): { code: string; desc: string; kt: string } | null {
+		if (!ts.isIdentifier(d.name) || !d.initializer) return null;
+		if (!this.isJavaArray(this.t.checker.getNonNullableType(this.t.checker.getTypeAtLocation(d.name)))) return null;
+		const init = ts.skipOuterExpressions(d.initializer);
+		if (!ts.isCallExpression(init)) return null;
+		if (!(d.parent.flags & ts.NodeFlags.Const)) {
+			const sym = this.t.checker.getSymbolAtLocation(d.name);
+			const reassigned = (n: ts.Node): boolean => (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && this.t.checker.getSymbolAtLocation(n.left) === sym) || !!ts.forEachChild(n, reassigned);
+			const scope = ts.findAncestor(d, (x) => ts.isFunctionLike(x) || ts.isSourceFile(x));
+			if (!sym || !scope || reassigned(scope)) return null;
+		}
+		const made = this.arrayCreate(init);
+		if (!made) return null;
+		return { code: made.code, desc: made.desc, kt: this.kotlinType(made.desc, 'Any?') };
 	},
 };

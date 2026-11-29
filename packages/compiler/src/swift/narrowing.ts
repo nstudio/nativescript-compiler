@@ -2,7 +2,7 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { storedOperand } from '../semantics/placement.ts';
-import { ident, isOptional, optionalType, swiftString } from './syntax.ts';
+import { functionParts, ident, isOptional, optionalType, swiftString } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { isSelf } from '../semantics/lang.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
@@ -104,6 +104,8 @@ export const narrowingMethods = {
 		// A collection Swift holds as one type whatever TypeScript narrows it to (`frames[time]` of a `new Array()` is held as
 		// the record its reads make it): a cast between two of these generic classes could only fail.
 		if (/^JS(Array|Record)</.test(declared) && /^JS(Array|Record)</.test(actual)) return null;
+		// An array narrowed to a fixed-length tuple (`...args: [A] | [B, C]` after `args.length === 1`): extract elements instead of force-casting JSArray to a Swift tuple.
+		if (/^JSArray<.+>[?!]?$/.test(declared) && /^\(.*\)[?!]?$/.test(actual) && !functionParts(actual.replace(/[?!]$/, ''))) return (code) => this.convert(code, declared, actual);
 		if (declared.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectRef(e)) return (code) => (this.marks.alreadyAs(code, actual) ? code : this.narrowCast(e, code, actual));
 		if (sym && this.checker.getTypeOfSymbol(sym).flags & ts.TypeFlags.TypeParameter) return (code) => this.forcedCast(code, actual);
 		return null;

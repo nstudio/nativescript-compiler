@@ -273,6 +273,12 @@ export const declarationsMethods = {
 				while (ts.isParenthesizedExpression(literal)) literal = literal.expression;
 				return `${i}val ${name}: ${t} = ${this.closure(literal as ts.ArrowFunction | ts.FunctionExpression)}`;
 			}
+			const javaArr = !lowered ? this.native?.createdArrayVar?.(d) : null;
+			if (javaArr) {
+				const arrSym = this.resolve(d.name);
+				if (arrSym) this.createdArrays.set(arrSym, { kt: javaArr.kt, desc: javaArr.desc });
+				return `${i}${constant ? 'val' : 'var'} ${name}: ${javaArr.kt} = ${javaArr.code}`;
+			}
 			return `${i}${constant && (!lowered || ts.isForStatement(d.parent.parent)) ? 'val' : 'var'} ${name}: ${t} = ${this.stored(d.initializer, d, t)}`;
 		}
 		const statics = this.staticBindings(d, !constant);

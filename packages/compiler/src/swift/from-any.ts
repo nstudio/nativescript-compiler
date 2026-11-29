@@ -266,9 +266,11 @@ export const fromAnyMethods = {
 			return `JSSet<${setM[1]}>.${setM[2] ? 'fromJSOrNil' : 'fromJS'}(${code}, { ${ef} })`;
 		}
 		const parts = /^\((.*)\)$/.exec(type) && splitTopLevel(type.slice(1, -1));
-		if (parts && parts.length > 1 && !type.includes('->')) {
-			// A tuple type reads an untyped array's elements.
-			return `{ (__a: Any?) -> ${type} in (${parts.map((t, k) => (['String', 'Double', 'Bool'].includes(t) ? `${lenientReader(t)}(${RT.jsField}(__a, "${k}"))` : this.fromAny(`${RT.jsField}(__a, "${k}")`, t))).join(', ')}) }(${code})`;
+		if (parts && parts.length > 1 && !hasTopLevelArrow(type)) {
+			// A tuple type reads an untyped array's elements (including tuples whose elements are functions).
+			const els = parts.map((t, k) => (['String', 'Double', 'Bool'].includes(t) ? `${lenientReader(t)}(${RT.jsField}(__a, "${k}"))` : this.fromAny(`${RT.jsField}(__a, "${k}")`, t)));
+			const throws = els.some((c) => /\btry\s/.test(c));
+			return `${throws ? 'try ' : ''}{ (__a: Any?) ${throws ? 'throws ' : ''}-> ${type} in (${els.join(', ')}) }(${code})`;
 		}
 		const whole = unbox.composite === 'function' && hasTopLevelArrow(type) ? functionParts(type) : null;
 		// Lenient code: undefined where a function is declared stays undefined (`if (valueConverter) …`).

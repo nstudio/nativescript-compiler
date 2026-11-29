@@ -151,7 +151,8 @@ export const namesMethods = {
 		// A Java package read on through `?.` (`org.nativescript?.streamdown?.SyntaxHighlighter`, testing a class is there): the runtime's view of it.
 		if (!this.library && this.isJavaPackage(sym) && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !!e.parent.questionDotToken) return `JSJavaPackage(${kotlinString(name)})`;
 		// An iOS API an Android build reaches: undefined at run time, as in NativeScript on Android.
-		if (sym?.declarations?.length && sym.declarations.every((d) => IOS_TYPINGS.test(d.getSourceFile().fileName))) return `${RT.jsUndefinedGlobal}(${kotlinString(name)})`;
+		const valDecls = sym?.declarations?.filter((d) => !ts.isInterfaceDeclaration(d) && !ts.isTypeAliasDeclaration(d)) ?? [];
+		if (valDecls.length && valDecls.every((d) => IOS_TYPINGS.test(d.getSourceFile().fileName))) return `${RT.jsUndefinedGlobal}(${kotlinString(name)})`;
 		const required = this.patterns.requiredCore(sym?.valueDeclaration);
 		if (required) return `${this.core?.kitClass(required) ?? KIT_NAMES_ANDROID[required] ?? required}::class.java`;
 		// A core enum or class imported under another name (`AndroidDirectory as __fs_AndroidDirectory`): the kit's of its own name.

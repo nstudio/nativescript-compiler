@@ -204,7 +204,9 @@ export const builtinMethods = {
 		const x = (recv.code = receiver ?? this.expr(target));
 		const t = receiver ?? (!q && this.lenient && ['map', 'flatMap'].includes(name) && /^JSArray<.*>$/.test(held) ? `(${x} as ${held})` : `${x}${q}`);
 		const a = () => this.args(e);
-		const el = isNamed(spelledType(held), 'JSMatch') ? this.matchElement(target, name) : held.replace(/\?$/, '').replace(/^JSArray<(.*)>$/, '$1');
+		const heldPlain = held.replace(/[?!]$/, '');
+		const tupleItems = heldPlain.startsWith('(') && !functionParts(heldPlain) && this.checker.isTupleType(this.checker.getTypeAtLocation(target)) ? splitTopLevel(heldPlain.slice(1, -1)) : null;
+		const el = isNamed(spelledType(held), 'JSMatch') ? this.matchElement(target, name) : tupleItems && tupleItems.length > 1 ? (tupleItems.every((it) => it === tupleItems[0]) ? tupleItems[0] : 'Any?') : heldPlain.replace(/^JSArray<(.*)>$/, '$1');
 		switch (arrayMember(name)?.op) {
 			case 'push':
 			case 'unshift':

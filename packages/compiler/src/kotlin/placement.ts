@@ -202,6 +202,8 @@ export const placementMethods = {
 			return `(if (${this.cond(bare.condition)}) ${branch(part(bare.whenTrue))} else ${branch(part(bare.whenFalse))})`;
 		}
 		const source = this.typeOf(e);
+		const heldArr = ts.isIdentifier(bare) ? this.createdArrays.get(this.resolve(bare)!) : undefined;
+		if (heldArr && /^JSArray</.test(target.replace(/\?$/, ''))) return this.native!.fromJava(this.expr(bare), heldArr.desc);
 		const structural = this.structuralCopy(e, source, target);
 		if (structural) return structural;
 		// A tuple (a Kotlin Pair) where an array goes: an array of its elements; a conditional's branches each so.

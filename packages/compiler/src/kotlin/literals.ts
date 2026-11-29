@@ -164,11 +164,11 @@ export const literalsMethods = {
 		// A spread of an open type (`{ ...state, x }` with `state: T`) or a computed accessor (`get [k]()`) carries keys no shape declares; keep them dynamically.
 		if (e.properties.some((p) => (ts.isSpreadAssignment(p) && openSpreadType(this.checker.getTypeAtLocation(p.expression))) || ((ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) && ts.isComputedPropertyName(p.name)))) return this.fromAnyCode(this.dynamicObject(e), name);
 		// So does an untyped spread, with keys holding undefined or null besides, in its order.
-		if (!this.lenient && !this.library && !this.pluginFiles.has(e.getSourceFile().fileName) && e.properties.some((p) => ts.isSpreadAssignment(p) && this.isAny(p.expression))) {
+		if (e.properties.some((p) => ts.isSpreadAssignment(p) && this.isAny(p.expression))) {
 			// Members reading `this` would read the untyped object, not the one made of it.
 			const own = e.properties.find((p) => ts.isMethodDeclaration(p) || ts.isAccessor(p) || (ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0));
-			if (own) throw this.error(own, 'a method beside an untyped spread in a typed object literal');
-			return this.fromAnyCode(this.dynamicObject(e), name);
+			if (!own) return this.fromAnyCode(this.dynamicObject(e), name);
+			if (!this.lenient && !this.library && !this.pluginFiles.has(e.getSourceFile().fileName)) throw this.error(own, 'a method beside an untyped spread in a typed object literal');
 		}
 		let decl = this.checker.getNonNullableType(type).getSymbol()?.declarations?.[0];
 		// A literal that conforms to an app interface it is not declared as.

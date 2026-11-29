@@ -120,6 +120,7 @@ export const accessMethods = {
 		const fnMeta = functionProperty(e, this.checker);
 		if (fnMeta) return fnMeta.kind === 'length' ? `${fnMeta.value}.0` : kotlinString(fnMeta.value);
 		if (name === 'length' && !isWriteTarget(e)) {
+			if (ts.isIdentifier(target) && this.createdArrays.has(this.resolve(target)!)) return `${this.expr(target)}.size.toDouble()`;
 			const ft = this.typeOf(target);
 			const inner = /^\(.*\)\?$/.test(ft) && isFunctionType(ft.slice(1, -2)) ? ft.slice(1, -2) : ft;
 			const fnParts = isFunctionType(inner) ? functionTypeParts(inner) : null;
@@ -483,6 +484,13 @@ export const accessMethods = {
 			return this.undefinedAs(`${RT.jsCharAtOrUndefined}(${present ? this.present(target, key, e.expression) : (checked ?? target)}, ${this.toNumber(key)})`, this.typeOf(e));
 		}
 		if (t === 'String') return `${RT.jsCharAt}(${target}, ${this.toNumber(key)})`;
+		// A Java array created via `Array.create(…) as androidNative.Array<T>` is held as a mutable Kotlin/Java array.
+		const heldArr = ts.isIdentifier(e.expression) ? this.createdArrays.get(this.resolve(e.expression)!) : undefined;
+		if (heldArr && !ts.isStringLiteral(key)) {
+			const idx = `(${this.toNumber(key)}).toInt()`;
+			if (isWriteTarget(e)) return `${target}[${idx}]`;
+			return this.native!.fromJava(`${target}[${idx}]`, heldArr.desc.slice(1));
+		}
 		// A typed array's element by index: a number, read and written in place.
 		if (/^JS(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64)Array$/.test(t) && !ts.isStringLiteral(key)) return `${this.elementReceiver(e, read, target)}${q}[${this.toNumber(key)}]`;
 		if (isKit(spelledType(t), 'JSArray')) {

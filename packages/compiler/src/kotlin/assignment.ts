@@ -214,6 +214,10 @@ export const assignmentMethods = {
 		if (ts.isElementAccessExpression(left) && !typedElement && !staticSymbol && (this.isAny(left.expression) || undeclared || (!ts.isStringLiteral(left.argumentExpression) && this.isObjectRef(left.expression) && !/^(JSArray|JSRecord|JSMatch|Pair|Triple)\b/.test(this.typeOf(left.expression).replace(/\?$/, ''))))) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
+		if (ts.isElementAccessExpression(left) && ts.isIdentifier(left.expression) && !ts.isStringLiteral(left.argumentExpression)) {
+			const heldArr = this.createdArrays.get(this.resolve(left.expression)!);
+			if (heldArr) return `${this.expr(left.expression)}[(${this.toNumber(left.argumentExpression)}).toInt()] = ${this.native!.toJava(right, heldArr.desc.slice(1))}`;
+		}
 		const element = ts.isElementAccessExpression(left) && this.states.nullishElements(left.expression) ? this.elementTypeOf(left.expression) : null;
 		if (ts.isElementAccessExpression(left) && !element && !left.questionDotToken && !(left.flags & ts.NodeFlags.OptionalChain) && this.typeOf(left.expression) === 'JSArray<Double>' && !this.states.heldOptional(left.expression) && !unsafeReceiver(left.expression, this.checker)) {
 			return `${this.expr(left.expression)}.setDouble(${this.toNumber(left.argumentExpression)}, ${this.stored(right, left, 'Double', checks)})`;

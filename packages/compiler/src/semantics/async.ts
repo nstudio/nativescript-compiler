@@ -404,6 +404,11 @@ export class AsyncLowering {
 			if (ts.isAwaitExpression(n) || ts.isYieldExpression(n)) points.push(n);
 		};
 		for (const e of exprs) visit(e);
+		const savedSubst = new Map<ts.Node, string | undefined>();
+		const setSubst = (node: ts.Node, value: string) => {
+			if (!savedSubst.has(node)) savedSubst.set(node, t.subst.get(node));
+			t.subst.set(node, value);
+		};
 		const step = (k: number): string[] => {
 			if (k === points.length) return finish();
 			const a = points[k];
@@ -412,10 +417,10 @@ export class AsyncLowering {
 			for (const h of this.evaluatedBefore(a, exprs)) {
 				const name = t.fresh('__v');
 				lines.push(`${i}${this.s.constant(name, t.typeOf(h), `${t.tryPrefix(h)}${t.expr(h)}`)}`);
-				t.subst.set(h, name);
+				setSubst(h, name);
 			}
-			if (ts.isYieldExpression(a)) return [...lines, ...this.yieldPoint(a, ctx, () => t.nested(() => step(k + 1)))];
-			if (!ts.isAwaitExpression(a)) return [...lines, ...this.conditional(a, ctx, () => step(k + 1))];
+			if (ts.isYieldExpression(a)) return [...lines, ...this.yieldPoint(a, ctx, () => t.nested(() => step(k + 1)), setSubst)];
+			if (!ts.isAwaitExpression(a)) return [...lines, ...this.conditional(a, ctx, () => step(k + 1), setSubst)];
 			const operand = a.expression;
 			let type = t.typeOf(a);
 			// `await x?.m()` of an untyped `x`: undefined or whatever the call gives, awaited as a value is.
@@ -426,12 +431,19 @@ export class AsyncLowering {
 			const v = t.fresh('__t');
 			const held = untyped ? undefined : t.heldAwait?.(a, v);
 			if (held) type = held[0];
-			t.subst.set(a, held ? held[1] : v);
+			setSubst(a, held ? held[1] : v);
 			const body = t.nested(() => step(k + 1));
 			lines.push(`${i}${this.s.awaitCall(code, isPromise, this.closure([[v, type]], body, ctx.onError), ctx.onError)}`);
 			return lines;
 		};
-		return step(0);
+		try {
+			return step(0);
+		} finally {
+			for (const [node, prev] of savedSubst) {
+				if (prev === undefined) t.subst.delete(node);
+				else t.subst.set(node, prev);
+			}
+		}
 	}
 
 	/**
@@ -439,7 +451,7 @@ export class AsyncLowering {
 	 * continues with v as the expression's value, `throw(e)` throws e there,
 	 * and `return(v)` returns v there, through the enclosing finally blocks.
 	 */
-	private yieldPoint(a: ts.YieldExpression, ctx: AsyncCtx, rest: () => string[]): string[] {
+	private yieldPoint(a: ts.YieldExpression, ctx: AsyncCtx, rest: () => string[], setSubst: (n: ts.Node, v: string) => void): string[] {
 		const t = this.t;
 		const x = this.s;
 		const i = t.indent;
@@ -447,7 +459,7 @@ export class AsyncLowering {
 		const operand = a.asteriskToken ? t.delegateIteration(a.expression!, ctx.generator === 'async') : a.expression ? `${t.tryPrefix(a.expression)}${t.coerce(a.expression, this.s.untypedType)}` : x.undefinedValue;
 		const v = t.fresh('__t');
 		const type = t.typeOf(a);
-		t.subst.set(a, type === t.syntax.voidType ? v : t.resumedValue(v, type));
+		setSubst(a, type === t.syntax.voidType ? v : t.resumedValue(v, type));
 		const body = rest();
 		const r = t.fresh('__r');
 		const onReturn = this.closure(
@@ -459,7 +471,7 @@ export class AsyncLowering {
 	}
 
 	/** `c ? await a : b`, `x && await y`: the operator as an if, both ways joining the rest of the work with the value. */
-	private conditional(e: ts.Expression, ctx: AsyncCtx, rest: () => string[]): string[] {
+	private conditional(e: ts.Expression, ctx: AsyncCtx, rest: () => string[], setSubst: (n: ts.Node, v: string) => void): string[] {
 		const t = this.t;
 		const x = this.s;
 		const i = t.indent;
@@ -467,7 +479,7 @@ export class AsyncLowering {
 		const value = t.fresh('__c');
 		const join = t.fresh('__join');
 		const lines = [`${i}${t.deferredDeclaration(value, type)}`];
-		t.subst.set(e, value);
+		setSubst(e, value);
 		lines.push(`${i}${x.constant(join, this.thunk(), this.closure([], t.nested(rest), ctx.onError))}`);
 		const branch = (y: ts.Expression) => t.nested(() => this.linearize([y], ctx, () => [`${t.indent}${value} = ${t.tryPrefix(y)}${t.coerce(y, type)}`, `${t.indent}${join}()`]));
 		if (ts.isConditionalExpression(e)) {

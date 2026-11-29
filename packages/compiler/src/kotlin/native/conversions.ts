@@ -25,6 +25,13 @@ export const nativeConversionsMethods = {
 			const made = this.arrayCreate(e);
 			if (made) return made;
 		}
+		if ((ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) && this.isJavaArray(this.t.checker.getNonNullableType(this.t.checker.getTypeAtLocation(e)))) {
+			const inner = ts.skipOuterExpressions(e);
+			if (ts.isCallExpression(inner)) {
+				const made = this.arrayCreate(inner);
+				if (made) return made;
+			}
+		}
 		if (ts.isPropertyAccessExpression(e) && !appMember(e.name, this.t.checker) && !e.questionDotToken && this.receiver(e.expression)) {
 			const r = this.read(e);
 			return r?.script ? null : r;
@@ -83,7 +90,9 @@ export const nativeConversionsMethods = {
 				return raw.code;
 			}
 		}
-		// A Java array the code made and holds as one (its declaration names no JavaScript array): itself.
+		// A Java array the code made and holds as one: pass it directly without copying so in-out writes persist.
+		const heldArr = ts.isIdentifier(inner) ? t.createdArrays.get(t.resolve(inner)!) : undefined;
+		if (heldArr && (heldArr.desc === desc || desc === 'Ljava/lang/Object;')) return t.expr(inner);
 		const created = /^JSArray</.test(t.typeOf(inner)) ? null : this.createdArray(inner);
 		if (created && (created.desc === desc || desc === 'Ljava/lang/Object;')) return cast(t.expr(inner), this.kotlinType(created.desc, 'Any?'));
 		if (NUMERIC.has(desc)) {

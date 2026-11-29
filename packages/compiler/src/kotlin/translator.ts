@@ -47,6 +47,8 @@ export class Translator implements AsyncTranslator {
 	undefinedVars = new Map<ts.Symbol, string>();
 	/** Function-local `let s: string` variables only mutated via `+=` in a loop: lowered to `StringBuilder`. */
 	stringBuilders = new Set<ts.Symbol>();
+	/** Variables holding a Java array created via `Array.create(…) as androidNative.Array<T>`: kept as the mutable Kotlin/Java array. */
+	createdArrays = new Map<ts.Symbol, { kt: string; desc: string }>();
 	/** A binding Kotlin holds as nullable though TypeScript types it present: reads take it as the undefined it may be. */
 	bindsOptional(name: ts.Identifier, type: string): string {
 		const sym = this.checker.getSymbolAtLocation(name);

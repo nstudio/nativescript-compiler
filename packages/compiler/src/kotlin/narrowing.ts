@@ -54,6 +54,7 @@ export const narrowingMethods = {
 		// `property` converts this read itself, from the member as declared, once it is present.
 		if (ts.isPropertyAccessExpression(e) && this.convertingMember(e, false)) return null;
 		if (isUntyped(spelledType(declared))) return (code) => this.fromAny(code, actual);
+		if (/^JSArray<.+>\??$/.test(declared) && /^(Pair|Triple)<.+>\??$/.test(actual)) return (code) => this.convert(code, declared, actual);
 		if (declared.replace(/\?$/, '') !== actual.replace(/\?$/, '') && (this.isObjectRef(e) || ['Double', 'String', 'Boolean'].includes(actual))) return (code) => `(${code} as ${actual})`;
 		return null;
 	},

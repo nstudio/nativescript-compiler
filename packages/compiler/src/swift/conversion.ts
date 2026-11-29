@@ -268,11 +268,12 @@ export const conversionMethods = {
 		if (arrEl && toTuple && !functionParts(to.replace(/[?!]$/, ''))) {
 			const items = splitTopLevel(toTuple[1]);
 			if (items.length > 1) {
-				const el = (it: string, k: number) => this.convert(`__a[${k}]`, arrEl, it);
-				const tup = `(${items.map(el).join(', ')})`;
+				const converted = items.map((it, k) => this.convert(`__a[${k}]`, arrEl, it));
+				const throws = converted.some((c) => /\btry\s/.test(c));
+				const tup = `(${converted.join(', ')})`;
 				const opt = isOptional(from) || from.endsWith('!');
-				const fn = `{ (__a: JSArray<${arrEl}>) -> (${toTuple[1]}) in ${tup} }`;
-				return opt ? this.marks.unwrappedIf(`(${code}).map(${fn})`, !toTuple[2]) : `${fn}(${code})`;
+				const fn = `{ (__a: JSArray<${arrEl}>) ${throws ? 'throws ' : ''}-> (${toTuple[1]}) in ${tup} }`;
+				return opt ? this.marks.unwrappedIf(`${throws ? 'try ' : ''}(${code} as JSArray<${arrEl}>?).map(${fn})`, !toTuple[2]) : `${throws ? 'try ' : ''}${fn}(${code})`;
 			}
 		}
 		if (from.replace(/[?!]$/, '') === 'EventData' && to.replace(/[?!]$/, '') === 'JSRecord<Any?>') {
