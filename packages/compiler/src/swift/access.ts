@@ -5,7 +5,7 @@ import { LIB_CONSTANTS, MATH, isTypedArrayType } from './library.ts';
 import { mathFunctionValue } from '../semantics/apis/math.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { libFunctionValueKind } from '../semantics/apis/statics.ts';
-import { ERRORS, isLibGlobal } from '../semantics/globals.ts';
+import { errorClassName, isLibGlobal } from '../semantics/globals.ts';
 import { escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
@@ -113,6 +113,10 @@ export const accessMethods = {
 		if (declaredName !== null) return swiftString(declaredName);
 		const fnProp = functionProperty(e, this.checker);
 		if (fnProp) return fnProp.kind === 'length' ? `Double(${fnProp.value})` : swiftString(fnProp.value);
+		if (name === 'length' && !isWriteTarget(e)) {
+			const fnType = functionParts(this.typeOf(target).replace(/^\((.*)\)[?!]$/, '$1')) ?? functionParts(this.typeOf(target));
+			if (fnType) return `Double(${fnType.params.length})`;
+		}
 		if (!this.library && !e.questionDotToken && heldClassName(e, this.checker)) return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${this.expr(target)}, "name")`);
 		// `this.name` in a static member and `this.constructor.name` (library mode): the class's name, of the class the code runs for.
 		if (name === 'name' && this.library) {
@@ -137,7 +141,7 @@ export const accessMethods = {
 		// `value.constructor`: its class, which script tests for static members.
 		if (name === 'constructor' && (this.library || this.checker.getSymbolAtLocation(e.name)?.declarations?.every((d) => isLibDeclaration(d))) && !isWriteTarget(e) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && e.parent.name.text === 'name')) return `${RT.jsConstructor}(${this.coerce(target, 'Any?')})`;
 		// `TypeError.name`, `Number.name`: the built-in's own name.
-		if (name === 'name' && ts.isIdentifier(target) && (ERRORS[target.text] || ['Number', 'String', 'Boolean'].includes(target.text)) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return swiftString(target.text);
+		if (name === 'name' && ts.isIdentifier(target) && (errorClassName(target.text) || ['Number', 'String', 'Boolean'].includes(target.text)) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return swiftString(target.text);
 		// `value.constructor.name`: its class's name.
 		if (name === 'name' && ts.isPropertyAccessExpression(target) && target.name.text === 'constructor' && !isWriteTarget(e)) return `${RT.jsConstructorName}(${this.coerce(target.expression, 'Any?')})`;
 		if (ts.isIdentifier(target) && isLibGlobal(this, target)) {
@@ -162,6 +166,12 @@ export const accessMethods = {
 				const test = name === 'isInteger' ? `${RT.jsIsInteger}($0)` : name === 'isSafeInteger' ? `${RT.jsIsSafeInteger}($0)` : `$0.${name}`;
 				return this.convert(`{ (__v: Any?) -> Bool in ((__v as? Double).map { ${test} } ?? false) }`, '(Any?) throws -> Bool', this.typeOf(e));
 			}
+			if (libFn === 'objectFromEntries') return this.convert(`{ (__v: Any?) throws -> Any? in try ${RT.jsObjectFromEntries}(try ${RT.jsIteratorOf}(__v).jsCollect()) }`, '(Any?) throws -> Any?', this.typeOf(e));
+			if (libFn === 'objectFreeze') {
+				const ctxRet = this.checker.getContextualType(e)?.getCallSignatures()[0]?.getReturnType();
+				if (ctxRet && ctxRet.flags & ts.TypeFlags.Void) return `{ (__v: Any?) -> Void in if let __x = __v { _ = ${RT.jsFreeze}(__x) } }`;
+				return this.convert(`{ (__v: Any?) -> Any? in if let __x = __v { return ${RT.jsFreeze}(__x) }; return nil }`, '(Any?) throws -> Any?', this.typeOf(e));
+			}
 			if (this.isAugmentedLibMember(e)) return '(nil as Any?)';
 			throw this.error(e, `${target.text}.${name}`, name === 'prototype' ? 'builtin-prototype' : this.checker.getSymbolAtLocation(e.name)?.flags! & ts.SymbolFlags.Method ? 'function-value' : 'library-member');
 		}
@@ -183,13 +193,13 @@ export const accessMethods = {
 			if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === e && ts.isOptionalChain(p)) return maybeChain;
 			return this.undefinedAs(`(${maybeChain})`, this.typeOf(e));
 		}
-		const kit = isWriteTarget(e) ? null : this.core.augmentedRead(e);
+		const kit = isWriteTarget(e) || this.untypedThis.has(target) ? null : this.core.augmentedRead(e);
 		if (kit !== null) {
 			const t = this.typeOf(e);
 			if (['String', 'Double', 'Bool'].includes(t) && convertedRead(e)) return this.undefinedAs(this.fromAny(kit, optionalType(t)), t, optionalType(t));
 			return this.fromAnyCode(kit, t, true);
 		}
-		const core = this.core.property(e);
+		const core = this.untypedThis.has(target) ? null : this.core.property(e);
 		if (core) return core;
 		if (this.isAddedMember(e)) {
 			const t = this.typeOf(e);
@@ -229,7 +239,7 @@ export const accessMethods = {
 			const p = e.parent;
 			const chained = ts.isPropertyAccessExpression(p) && p.expression === e && !!p.questionDotToken && !hasTopLevelArrow(t);
 			// A declared string read so (`token.content?.length`) is empty where the object has none: what the chain reads of it is as falsy.
-			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : chained && t === 'String' ? `(${this.readConverts(e, (c) => this.fromAny(c, 'String?'), code)} ?? "")` : chained ? `(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), code)})` : this.readConverts(e, (c) => this.fromAny(c, t), code);
+			return isUntyped(spelledType(t)) || t === 'Never' || t === 'Never?' || isWriteTarget(e) ? code : chained && t === 'String' ? `(${this.readConverts(e, (c) => this.fromAny(c, 'String?'), code)} ?? "")` : chained ? `(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), code)})` : this.readConverts(e, (c) => this.fromAny(c, t), code);
 		}
 		const base = this.typeOf(target);
 		if (byKey(this, e)) {
@@ -238,6 +248,7 @@ export const accessMethods = {
 			const read = e.questionDotToken && !base.endsWith('?') ? `(${this.expr(target)} as ${base}?)?[${swiftString(name)}]` : `${this.expr(target)}${base.endsWith('?') ? '?' : ''}[${swiftString(name)}]`;
 			const t = this.typeOf(e);
 			if (isWriteTarget(e)) return read;
+			if (base.replace(/[?!]$/, '') === 'JSRecord<Any?>' && !isUntyped(spelledType(t))) return this.fromAny(`(${read} ?? nil)`, t);
 			if (isOptional(t)) return this.marks.orNil(read);
 			// Lenient code: a missing object is undefined, which the code tests for (`if (!list) …`).
 			if (this.lenient && this.lenientRef(t) !== t) return this.marks.implicitOf(read);
@@ -277,7 +288,8 @@ export const accessMethods = {
 		const tt = this.typeOf(target);
 		if (e.questionDotToken && !isUntyped(spelledType(tt)) && !tt.endsWith('?') && !tt.endsWith('!') && !hasTopLevelArrow(tt) && !ts.isOptionalChain(target) && !isWriteTarget(e) && !(ts.isCallExpression(target) && this.maybeUndefined(target))) {
 			const asserted = this.assertedUntyped(target);
-			const read = this.marks.memberOf(asserted ? this.assertedOptional(asserted) : `(${this.expr(target)} as ${optionalType(tt)})`, '?.', this.readMember(e, ident(name)));
+			const untypedTarget = isUntyped(spelledType(this.declaredTypeOf(target))) || (ts.isElementAccessExpression(target) && !!symbolField(this, target));
+			const read = this.marks.memberOf(asserted ? this.assertedOptional(asserted) : untypedTarget ? `(${this.expr(target)} as? ${tt})` : `(${this.expr(target)} as ${optionalType(tt)})`, '?.', this.readMember(e, ident(name)));
 			// A field redeclared over its base's untyped one (`viewController: UIViewController`): read as the redeclaration types it.
 			const own = this.typeOf(e);
 			const code = isUntyped(spelledType(this.declaredTypeOf(e))) && !isUntyped(spelledType(own)) && !isWriteTarget(e) ? `(${this.readConverts(e, (c) => this.fromAny(c, optionalType(own)), read)})` : read;
@@ -301,11 +313,12 @@ export const accessMethods = {
 			return chained || isWriteTarget(e) || isOptional(rt) || isUntyped(spelledType(rt)) || this.optionalReads.has(e) ? read : this.undefinedAs(`(${read})`, rt);
 		}
 		const unwrap = (this.continuesOptional(target) || (ts.isCallExpression(target) && this.maybeUndefined(target))) && !e.questionDotToken && this.looseReceiverKey(target) === null;
-		if (!unwrap) {
+		const chainedAnyCast = !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && this.isAny(target.expression) && !isUntyped(spelledType(this.typeOf(target)));
+		if (!unwrap && !chainedAnyCast) {
 			const value = this.methodValueRead(e);
 			if (value) return value;
 		}
-		return this.narrowed(e, this.marks.memberOf(unwrap ? this.marks.unwrappedCode(this.expr(target)) : this.expr(target), dot, this.readMember(e)));
+		return this.narrowed(e, this.marks.memberOf(unwrap ? this.marks.unwrappedCode(this.expr(target)) : this.expr(target), chainedAnyCast ? '?.' : dot, this.readMember(e)));
 	},
 
 	/**
@@ -433,7 +446,10 @@ export const accessMethods = {
 		if (t.startsWith('(') && ts.isNumericLiteral(key)) {
 			const part = splitTopLevel(t.slice(1, -1))[Number(key.text)];
 			const rt = this.typeOf(e);
-			return part && isOptional(part) && !isOptional(rt) && !isWriteTarget(e) ? this.undefinedAs(`${target}.${key.text}`, rt, part) : `${target}.${key.text}`;
+			const optTuple = this.typeOf(e.expression).endsWith('?') || this.optionalResult(e.expression) || /\bas\?\s*\(/.test(target) || target.startsWith(`${RT.jsImplicit}(`) || target.startsWith(`try ${RT.jsImplicit}(`);
+			const recv = !q && optTuple && !isOptional(rt) ? this.marks.unwrappedCode(target) : target;
+			const dot = q || (optTuple && isOptional(rt)) ? '?.' : '.';
+			return part && isOptional(part) && !isOptional(rt) && !isWriteTarget(e) ? this.undefinedAs(`${recv}${dot}${key.text}`, rt, part) : `${recv}${dot}${key.text}`;
 		}
 		// A tuple at a computed index (`pool[next++ % 5]`): its elements as an array, undefined past them.
 		if (t.startsWith('(') && this.checker.isTupleType(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression))) && !isWriteTarget(e)) {
@@ -441,7 +457,8 @@ export const accessMethods = {
 			const el = parts.every((x) => x === parts[0]) ? parts[0] : 'Any?';
 			const tuple = this.fresh('__tuple');
 			// An optional element (a lenient tuple's object) read past the end is still one undefined, not an optional of one.
-			const read = `{ (${tuple}: ${t}) -> ${optionalType(el)} in JSArray<${el}>([${parts.map((_, k) => `${tuple}.${k}`).join(', ')}]).element(${this.toNumber(key)})${isOptional(el) ? ' ?? nil' : ''} }(${target})`;
+			const keyThrows = this.throwsInfo.expr(key);
+			const read = `${keyThrows ? 'try ' : ''}{ (${tuple}: ${t}) ${keyThrows ? 'throws ' : ''}-> ${optionalType(el)} in ${keyThrows ? 'try ' : ''}JSArray<${el}>([${parts.map((_, k) => `${tuple}.${k}`).join(', ')}]).element(${this.toNumber(key)})${isOptional(el) ? ' ?? nil' : ''} }(${target})`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(el)) && !isUntyped(spelledType(rt)) ? this.fromAny(`(${read} ?? nil)`, rt) : this.undefinedAs(read, rt, optionalType(el));
 		}
@@ -460,18 +477,19 @@ export const accessMethods = {
 			const read = chained ? `${RT.jsImplicit}(${target})?[${keyCode}]` : `${target}${this.typeOf(e.expression).endsWith('?') ? '?' : ''}[${keyCode}]`;
 			if (isWriteTarget(e)) return read;
 			const vt = this.typeOf(e);
-			if (t === 'JSRecord<Any?>' && !isUntyped(spelledType(vt))) return this.fromAny(`(${read} ?? nil)`, vt);
+			if (t.replace(/[?!]$/, '') === 'JSRecord<Any?>' && !isUntyped(spelledType(vt))) return this.fromAny(`(${read} ?? nil)`, vt);
+			const stored = t.replace(/[?!]$/, '').slice('JSRecord<'.length, -1);
+			const entryRead = isOptional(stored) ? read.slice(0, -`[${keyCode}]`.length) + `[entry: ${keyCode}]` : read;
 			if (isOptional(vt)) {
 				// An optional value's entry reads back doubly optional: one nil for a missing key and a stored undefined alike.
-				const stored = t.replace(/[?!]$/, '').slice('JSRecord<'.length, -1);
-				return isOptional(stored) ? read.slice(0, -`[${keyCode}]`.length) + `[entry: ${keyCode}]` : read;
+				return entryRead;
 			}
 			// Lenient code: a missing object is undefined, which the code tests for (`if (!list) …`).
-			if (this.lenient && this.lenientRef(vt) !== vt) return this.marks.implicitOf(read);
+			if (this.lenient && this.lenientRef(vt) !== vt) return this.marks.implicitOf(entryRead);
 			// App code: a key never set reads undefined, not the value type's zero.
-			if (!this.library && !this.lenient && ['String', 'Double', 'Bool'].includes(vt) && this.states.appCode(e) && convertedRead(e)) return this.undefinedAs(read, vt, optionalType(vt));
+			if (!this.library && !this.lenient && ['String', 'Double', 'Bool'].includes(vt) && this.states.appCode(e) && convertedRead(e)) return this.undefinedAs(entryRead, vt, optionalType(vt));
 			const z = isFunctionType(vt) ? null : this.zero(vt);
-			return z ? `(${read} ?? ${z})` : this.marks.unwrappedCode(read);
+			return z ? `(${entryRead} ?? ${z})` : this.marks.unwrappedCode(entryRead);
 		}
 		// `Enum[name]`, `Enum[value]`: the object JavaScript makes of the enum, by key.
 		const enumDecl = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
@@ -481,8 +499,10 @@ export const accessMethods = {
 			const code = `${object}.jsEnumObject[jsKey: ${this.propertyKey(key)}]`;
 			return isUntyped(spelledType(rt)) ? code : this.fromAny(code, rt);
 		}
-		if (this.isAny(e.expression)) {
-			const code = `${RT.jsGet}(${target}, ${this.propertyKey(key)})`;
+		if (this.isAny(e.expression) || (e.expression.kind === ts.SyntaxKind.ThisKeyword && (target === ident('this') || target === '__this'))) {
+			const opt = ts.isOptionalChain(e) && !isWriteTarget(e);
+			const recv = opt && this.marks.isUnwrap(target) ? this.marks.unwrapInner(target)! : target;
+			const code = `${opt ? RT.jsGetIfPresent : RT.jsGet}(${recv}, ${this.propertyKey(key)})`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAny(code, rt);
 		}
@@ -494,7 +514,13 @@ export const accessMethods = {
 		}
 		if (ts.isStringLiteral(key) && declared) return `${target}${q}.${ident(key.text)}`;
 		const keyed = symbolField(this, e);
-		if (keyed) return `${target}${q}.${programSymbolKey(keyed, this.checker)?.member ?? `__symbol_${(key as ts.Identifier).text}`}`;
+		if (keyed) {
+			const read = `${target}${q}.${programSymbolKey(keyed, this.checker)?.member ?? `__symbol_${(key as ts.Identifier).text}`}`;
+			const rt = this.typeOf(e);
+			const keyedType = this.type(this.checker.getTypeOfSymbolAtLocation(keyed, e), e);
+			if (!isWriteTarget(e) && !q && isOptional(keyedType) && !isOptional(rt) && !isUntyped(spelledType(rt))) return this.marks.unwrappedCode(read);
+			return read;
+		}
 		// `x[Symbol.toStringTag]` on a class declaring it (a field or a getter).
 		const tag = ts.isPropertyAccessExpression(key) && key.name.text === 'toStringTag' && ts.isIdentifier(key.expression) && key.expression.text === 'Symbol' && isLibGlobal(this, key.expression);
 		if (
@@ -524,9 +550,19 @@ export const accessMethods = {
 		}
 		// A computed key on an object (`this[side + 'Drawer']`): its members by name.
 		if (this.isObjectRef(e.expression)) {
-			const code = `${target}${q}[jsKey: ${this.propertyKey(key)}]`;
+			const bare = ts.skipOuterExpressions(e.expression);
+			if (target === '__this' || this.untypedThis.has(bare)) {
+				const code = `${q ? RT.jsGetIfPresent : RT.jsGet}(${target}, ${this.propertyKey(key)})`;
+				const rt = this.typeOf(e);
+				return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
+			}
+			const recv = q === '?' && target.endsWith('!') ? target.slice(0, -1) : target;
+			const paramDecl = !q && ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
+			const nonOptCast = /\bas!\s+[^?)]+\)?$/.test(recv);
+			const optRecv = !q && !nonOptCast && (this.typeOf(e.expression).endsWith('?') || (!!paramDecl && ts.isParameter(paramDecl) && !paramDecl.dotDotDotToken && !paramDecl.initializer && (isOptional(this.paramType(paramDecl)) || this.optionalWidened(paramDecl))));
+			const code = `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
 			const rt = this.typeOf(e);
-			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
+			return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}
 		throw this.error(e, 'indexing this type', 'index-type');
 	},
@@ -630,7 +666,7 @@ export const accessMethods = {
 		if (!heritage) return false;
 		const base = this.checker.getTypeAtLocation(heritage.expression).getSymbol()?.valueDeclaration;
 		if (base && ts.isClassLike(base) && !base.getSourceFile().isDeclarationFile) return this.errorBased(base);
-		return !!ERRORS[heritage.expression.getText()];
+		return !!errorClassName(heritage.expression.getText());
 	},
 
 	/**

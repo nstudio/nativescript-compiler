@@ -4,14 +4,14 @@ import ts from 'typescript';
 import { LIB_CONSTANTS } from './library.ts';
 import { ident, isFunctionType, isNullable, isThisParameter, kotlinString, moduleProperty, optionalType, reportedInit, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
-import { boundNames, hasModifier, isLibDeclaration, implementationOf, moduleBlockVars, redeclaredVar } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, implementationOf, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { intersectionAliasMembers, isRegExpProtocol, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
 import { refusedStatements } from '../semantics/nullish.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { methodSlot, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
+import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const modulesMethods = {
@@ -459,8 +459,8 @@ export const modulesMethods = {
 
 	/** An identifier as a reference to what it names: qualified where its declaration is a namespace's. */
 	refName(this: Translator, e: ts.Identifier): string {
-		// Library mode: `{ prompt }` names the variable or function it reads, not the property.
-		const local = this.library && ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : this.checker.getSymbolAtLocation(e);
+		// `{ prompt }` names the variable or function it reads, not the property.
+		const local = shorthandOrLocalSymbol(e, this.checker);
 		// An imported type merged with a module's own variable of its name (`let WebViewClient: WebViewClient`): the variable.
 		const target = local && local.flags & ts.SymbolFlags.Alias && !local.valueDeclaration ? this.checker.getAliasedSymbol(local) : local;
 		const decl = target?.valueDeclaration;
@@ -472,7 +472,13 @@ export const modulesMethods = {
 	/** `{ name }`'s value: in library mode what the name reads (a module's variable, a class, a function) as any read of it is. */
 	shorthandValue(this: Translator, e: ts.Identifier): string {
 		if (this.library || (ts.isShorthandPropertyAssignment(e.parent) && isLibDeclaration(this.checker.getShorthandAssignmentValueSymbol(e.parent)?.declarations?.[0]))) return this.expr(e);
-		return this.shorthandFunction(e) ?? this.marks.pureCode(ident(e.text));
+		const fn = this.shorthandFunction(e);
+		if (fn) return fn;
+		const local = ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : undefined;
+		const target = local && local.flags & ts.SymbolFlags.Alias && !local.valueDeclaration ? this.checker.getAliasedSymbol(local) : local;
+		const decl = target?.valueDeclaration;
+		const name = decl && this.topNames().has(decl) ? this.topNames().get(decl)! : target && local !== target && decl && !decl.getSourceFile().isDeclarationFile ? target.name : e.text;
+		return (decl && this.qualifiedDecl(decl, target!.name)) ?? this.unshadowed(e, decl, this.marks.pureCode(ident(name)));
 	},
 
 	/** App mode: `{ removeAll }` of a function declaration held untyped, the function value, as one held untyped is. */
@@ -599,7 +605,27 @@ export const modulesMethods = {
 
 	/** An object type's fields: its properties, and its methods as fields holding functions, the first of each name. */
 	interfaceFields(this: Translator, all: readonly ts.TypeElement[]): ShapeField[] {
-		return all.filter((m, k) => (ts.isPropertySignature(m) || ts.isMethodSignature(m)) && all.findIndex((x) => x.name?.getText() === m.name?.getText()) === k).map((m) => this.interfaceField(m));
+		const out: ShapeField[] = [];
+		for (const m of all) {
+			if (!(ts.isPropertySignature(m) || ts.isMethodSignature(m)) || !m.name) continue;
+			const keyed = programSymbolKey(m.name, this.checker);
+			const known = !keyed && this.symbolMemberName(m.name);
+			if (known) {
+				if (!out.some((f) => f.name === known)) out.push({ name: known, type: this.resultFieldType(m) ?? this.typeOf(m), symbol: true });
+				continue;
+			}
+			if (keyed) {
+				const t = this.resultFieldType(m) ?? this.typeOf(m);
+				if (!out.some((f) => f.name === keyed.member)) out.push({ name: keyed.member, type: m.questionToken ? optionalType(t) : t, symbol: true, key: this.symbolKey(this.expr(keyed.key)) });
+				continue;
+			}
+			if (!(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) continue;
+			const mName = (m.name as ts.Identifier | ts.StringLiteral).text;
+			if (out.some((f) => f.name === mName)) continue;
+			const t = isMultiArityMethodMember(m, mName, all) ? 'Any?' : (this.resultFieldType(m) ?? this.typeOf(m));
+			out.push({ name: mName, type: m.questionToken ? optionalType(t) : t });
+		}
+		return out;
 	},
 
 	interfaceField(this: Translator, m: ts.TypeElement): ShapeField {
@@ -645,11 +671,11 @@ export const modulesMethods = {
 
 	/** An interface classes implement: a Kotlin interface, and `<Name>Object` for the object literals of its type. */
 	protocolCode(this: Translator, name: string, members: ts.NodeArray<ts.TypeElement>): string {
-		const fields = members.filter(ts.isPropertySignature).map((m) => {
+		const fields = protocolPropertySignatures(members).map((m) => {
 			const t = this.typeOf(m);
-			return { name: (m.name as ts.Identifier).text, type: m.questionToken ? optionalType(t) : t, readonly: hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) };
+			return { name: (m.name as ts.Identifier | ts.StringLiteral).text, type: m.questionToken ? optionalType(t) : t, readonly: hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) };
 		});
-		const methods = members.filter(ts.isMethodSignature).map((m) => {
+		const methods = protocolMethodSignatures(members, this.checker, ident).map((m) => {
 			const params = m.parameters.map((p, k) => {
 				const type = this.requirementParamType(p);
 				const defaultVal = p.questionToken ? (this.states.nullishHeld(p) ? ' = JSNullish.Undefined' : isNullable(type) || isUntyped(spelledType(type)) ? ' = null' : '') : '';
@@ -681,9 +707,8 @@ export const modulesMethods = {
 		return lines.join('\n') + withMethods;
 	},
 
-	interfacesOf(this: Translator, file: string): string {
+	interfacesOf(this: Translator, file: string, emitted = new Set<string>()): string {
 		let out = '';
-		const emitted = new Set<string>();
 		const norm = file.replace(/\\/g, '/');
 		for (let more = true; more;) {
 			more = false;
@@ -697,6 +722,11 @@ export const modulesMethods = {
 		return out;
 	},
 
+	/** The interfaces the code uses that files the build leaves out declare (e.g. a tree-shaken module's interface). */
+	emittedExternalInterfaces(this: Translator, files: ReadonlySet<string>): string {
+		return emitExternalInterfaces(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.factory.createNodeArray(m), d));
+	},
+
 	shapesCode(this: Translator): string {
 		return [...[...this.shapes.values()].map((s) => this.objectClass(s.name, s.fields, null)), ...this.globalAliases.values(), ...this.templateObjects].join('\n\n');
 	},
@@ -706,6 +736,7 @@ export const modulesMethods = {
 	},
 	/** `code`'s object as the shape class `name`: the one view of it, or in library code and for a class written without a view mode, a new object read from its keys. */
 	viewOf(this: Translator, name: string, code: string): string {
+		if (this.shapes.named(name)?.fields.some((f) => f.accessor)) return `${RT.jsUnchecked}<${name}>(${code})`;
 		if ((this.library && !resultShapeNamed(this, name)) || this.unviewable.has(name) || (this.shapesWritten.has(name) && !this.viewed.has(name))) return `${name}.fromJS(${code})`;
 		this.viewed.add(name);
 		return `${name}.jsView(${code})`;

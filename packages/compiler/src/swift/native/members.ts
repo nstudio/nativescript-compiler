@@ -8,6 +8,7 @@ import { implementedInterfaces } from '../../semantics/lang.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isWriteTarget, appMember } from '../../semantics/ast.ts';
+import { symbolField } from '../../semantics/spelled.ts';
 import { isNamed, isUntyped, spelledType } from '../../semantics/types.ts';
 
 export const nativeMembersMethods = {
@@ -197,6 +198,7 @@ export const nativeMembersMethods = {
 		}
 		const t = this.t.typeOf(x);
 		if (isUntyped(spelledType(t)) || t.endsWith('!')) return `${this.t.expr(x)}?.`;
+		if (isUntyped(spelledType(this.t.declaredTypeOf(inner))) || (ts.isElementAccessExpression(inner) && !!symbolField(this.t, inner))) return `(${this.t.expr(x)} as? ${t.replace(/[?!]$/, '')})?.`;
 		return `(${this.t.expr(x)} as ${optionalType(t)})?.`;
 	},
 

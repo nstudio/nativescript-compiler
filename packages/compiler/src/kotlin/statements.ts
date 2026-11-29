@@ -5,16 +5,23 @@ import { place, returnCell, type ResultSlot, type ReturnCell } from '../semantic
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { assignsTo, breaksOut, ident, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { containsJump } from '../semantics/ast.ts';
+import { containsJump, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
 
 export const statementsMethods = {
 	statements(this: Translator, list: ts.Statement[]): string[] {
 		const hoisted: ts.Statement[] = this.hoistedFunctions(list);
+		const prefix = [...this.scopedVars(list), ...this.forwardDeclarations(list), ...hoisted.map((s) => this.stmt(s)).filter(Boolean)];
 		// What follows a statement that never completes never runs: left out, as Kotlin would flag it.
-		const end = list.findIndex((s) => this.exits(s));
-		const live = end < 0 ? list : list.slice(0, end + 1);
-		return [...this.scopedVars(list), ...this.forwardDeclarations(list), ...[...hoisted, ...live.filter((s) => !hoisted.includes(s))].map((s) => this.stmt(s)).filter(Boolean)];
+		// Checked after translating each statement so earlier declarations have registered nullable/undefined bindings.
+		const body: string[] = [];
+		for (const s of list) {
+			if (hoisted.includes(s)) continue;
+			const code = this.stmt(s);
+			if (code) body.push(code);
+			if (this.exits(s)) break;
+		}
+		return [...prefix, ...body];
 	},
 
 	/**
@@ -87,17 +94,19 @@ export const statementsMethods = {
 			// A `var` is its function's from the start (hoisted), undefined until its declaration runs.
 			const isVar = !(st.declarationList.flags & ts.NodeFlags.BlockScoped);
 			for (const d of st.declarationList.declarations) {
-				if (!ts.isIdentifier(d.name) || !d.initializer || this.scopedDeclared.has(d)) continue;
+				if (!ts.isIdentifier(d.name) || this.scopedDeclared.has(d)) continue;
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				const hoistedVar = isVar && (sym?.declarations?.length ?? 0) < 2;
 				let early = false,
 					read = false;
 				const visit = (n: ts.Node, inFn: boolean) => {
 					if (early) return;
-					if ((inFn || hoistedVar) && ts.isIdentifier(n) && n !== d.name && this.checker.getSymbolAtLocation(n) === sym) {
-						early = true;
-						read = !inFn;
-						return;
+					if ((inFn || hoistedVar) && ts.isIdentifier(n) && n !== d.name) {
+						if (shorthandOrLocalSymbol(n, this.checker) === sym) {
+							early = true;
+							read = !inFn;
+							return;
+						}
 					}
 					ts.forEachChild(n, (c) => visit(c, inFn || ts.isFunctionLike(c)));
 				};
@@ -326,7 +335,7 @@ export const statementsMethods = {
 			a = this.asyncCtx;
 		switch (cell.step) {
 			case 'empty':
-				return a ? `${i}${a.ret(null, false)}\n${i}return` : cell.code ? `${i}return ${cell.code}` : this.returnLabel ? `${i}return@${this.returnLabel}` : `${i}return`;
+				return a ? `${i}${a.ret(null, false)}\n${i}return` : cell.code ? `${i}${this.returnKeyword()} ${cell.code}` : `${i}${this.returnKeyword()}`;
 			case 'drop': {
 				const code = this.exprStatement(cell.e);
 				return this.marks.isPure(code) ? `${i}return` : `${i}${code}\n${i}return`;

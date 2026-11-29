@@ -81,6 +81,13 @@ export function coreClass(index: Map<string, KitType>, name: string): string {
 	return renamed.length === 1 ? renamed[0] : name;
 }
 
+/** The kit's class of a core class name: the platform file's where the kit names it apart (`Font__font_ios` / `Font__font_android`), else `coreClass`. */
+export function platformClass(index: Map<string, KitType>, name: string, platform: 'ios' | 'android'): string {
+	const plat = `${name}__${name.replace(/[A-Z]/g, (c, k) => (k ? '_' : '') + c.toLowerCase())}_${platform}`;
+	if (index.has(plat)) return plat;
+	return coreClass(index, name);
+}
+
 /** A member of `type` or of a type it extends. */
 export function kitMember(index: Map<string, KitType>, type: string, name: string): KitMember | null {
 	for (let t = index.get(type); t; t = t.base ? index.get(t.base) : undefined) {

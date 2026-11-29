@@ -74,6 +74,7 @@ public enum JSPrototypes {
         table[id] = p
         owners[ObjectIdentifier(p)] = cls
         tableLock.unlock()
+        p.jsPrototype = class_getSuperclass(cls).map { of($0) } ?? objectPrototype
         markHasEntries()
         return p
     }
@@ -120,6 +121,13 @@ public enum JSPrototypes {
         tableLock.lock()
         customPrototypes[ObjectIdentifier(o)] = proto
         tableLock.unlock()
+    }
+
+    static func customPrototype(of o: AnyObject) -> Any? {
+        tableLock.lock()
+        let p = customPrototypes[ObjectIdentifier(o)]
+        tableLock.unlock()
+        return p ?? nil
     }
 
     /// `Object.getPrototypeOf` of a plain object: a class's prototype leads to its superclass's.
@@ -328,9 +336,11 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
     case is JSSetProtocol: return JSPrototypes.builtin("Set")
     case is JSSymbol: return JSPrototypes.builtin("Symbol")
     default:
+        if let obj = v as AnyObject?, let custom = JSPrototypes.customPrototype(of: obj) { return custom }
         if jsIsFunction(v) { return JSPrototypes.builtin("Function") }
-        // An object literal's (or interface value's) class: a plain object.
+        // An object literal's (or interface value's / JSRecord's) class: a plain object.
         if v is JSObjectConvertible { return JSPrototypes.objectPrototype }
+        if let d = v as? JSDynamic, d.jsClassName == nil { return JSPrototypes.objectPrototype }
         if jsIsObject(v) { return JSPrototypes.of(type(of: v as AnyObject)) }
         return JSPrototypes.objectPrototype
     }
@@ -338,8 +348,10 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
 
 /// `Object.prototype.hasOwnProperty.call(object, key)`.
 public func jsHasOwn(_ object: Any?, _ key: String) -> Bool {
-    if let error = jsFlat(object) as? JSError, jsErrorOwns(error, key) { return true }
-    switch jsFlat(object) {
+    let flat = jsFlat(object)
+    if flat is AnyClass { return false }
+    if let error = flat as? JSError, jsErrorOwns(error, key) { return true }
+    switch flat {
     case let o as JSObject: return o.has(key)
     case let f as JSFunctionObject: return f.hasOwn(key)
     case let e as JSExpando: return e.jsExpando?.has(key) == true || e.jsKeys.contains(key)
@@ -497,6 +509,7 @@ public func jsOwnProperty(_ object: Any?, _ key: String) -> Any?? {
 @discardableResult
 public func jsCallValue(_ function: Any?, this: Any?, optional: Bool, _ arguments: [Any?]) throws -> Any? {
     if optional && jsIsNullish(function) { return nil }
+    if let fn = jsFlat(function) as? JSFunctionObject { return try fn.call(this, arguments) }
     if let method = jsFlat(function) as? JSMethod { return try method(this, arguments) }
     return try jsCall(function, spread: arguments)
 }
@@ -506,4 +519,13 @@ public func jsCallValue(_ function: Any?, this: Any?, optional: Bool, _ argument
 public func jsCallFound(_ method: JSMethod?, _ this: Any?, _ arguments: [Any?]) throws -> Any? {
     guard let method else { throw JSException(JSTypeError("method is not a function")) }
     return try method(this, arguments)
+}
+
+/// A method field read from `receiver` for a typed shape view: binds any `JSMethod` to `receiver` so unboxing preserves `this`.
+public func jsMethodField(_ receiver: Any?, _ key: String) -> Any? {
+    let v = jsField(receiver, key)
+    if let method = jsFlat(v) as? JSMethod {
+        return ({ (_: Any?, a: [Any?]) throws -> Any? in try method(receiver, a) } as JSMethod)
+    }
+    return v
 }

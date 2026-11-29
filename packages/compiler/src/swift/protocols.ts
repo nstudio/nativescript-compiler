@@ -22,7 +22,7 @@ export const protocolsMethods = {
 	sourceExtends(this: Translator, cls: string, ancestor: string): boolean {
 		for (let c = this.classNamed(cls) as ts.ClassLikeDeclaration | undefined; c && ts.isClassLike(c); c = this.sourceBase(c)) {
 			if (c !== this.classNamed(cls) && c.name?.text === ancestor) return true;
-			if (implementedInterfaces(this.checker, c).some((i) => this.heritageName(i) === ancestor)) return true;
+			if (implementedInterfaces(this.checker, c).some((i) => this.heritageName(i) === ancestor) && this.conformsToProtocol(c, ancestor)) return true;
 		}
 		return false;
 	},
@@ -37,7 +37,7 @@ export const protocolsMethods = {
 		const named = implementedInterfaces(this.checker, cls).map((i) => ({ name: this.heritageName(i), type: this.checker.getTypeAtLocation(i) }));
 		const met = [...(this.structural.get(cls) ?? [])].map((d) => ({ name: this.topName(d, d.name.text), type: this.checker.getTypeAtLocation(d.name) }));
 		const implemented = [...named, ...met.filter((m) => !named.some((n) => n.name === m.name))]
-			.filter((i) => isEmittedInterface(i.type) && !isLibDeclaration(i.type.getSymbol()?.declarations?.[0]) && !this.uncompiledType(i.type))
+			.filter((i) => isEmittedInterface(i.type) && !isLibDeclaration(i.type.getSymbol()?.declarations?.[0]) && !this.uncompiledType(i.type) && (!i.type.getSymbol() || !this.isDynamicShape(i.type.getSymbol()!)))
 			// An interface only a declaration file has is no Swift protocol (a plugin's `IHttpsResponseLegacy` in its `.d.ts`), unless core's
 			// that the kit has; nor is one the program has no declaration of (a plugin's `import { IOptions } from '.'`, which the platform
 			// suffix resolves to the importing file itself).
@@ -58,7 +58,7 @@ export const protocolsMethods = {
 			const named = implementedInterfaces(this.checker, c).map((i) => ({ name: this.heritageName(i), type: this.checker.getTypeAtLocation(i) }));
 			const met = [...(this.structural.get(c) ?? [])].map((d) => ({ name: this.topName(d, d.name.text), type: this.checker.getTypeAtLocation(d.name) }));
 			const hit = [...named, ...met].find((i) => i.name === name);
-			if (!hit || !isEmittedInterface(hit.type) || isLibDeclaration(hit.type.getSymbol()?.declarations?.[0]) || this.uncompiledType(hit.type)) continue;
+			if (!hit || !isEmittedInterface(hit.type) || isLibDeclaration(hit.type.getSymbol()?.declarations?.[0]) || this.uncompiledType(hit.type) || (hit.type.getSymbol() && this.isDynamicShape(hit.type.getSymbol()!))) continue;
 			if ((hit.type.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile && (this.library || !isCoreDeclaration(d) || !this.core.has(hit.name)))) continue;
 			if (kitRoot && hit.type.getProperties().some((p) => !!this.core.kitMember(kitRoot, p.name))) continue;
 			if (this.protocolWitnesses(c, hit.name, hit.type, [], false)) return true;
@@ -117,7 +117,7 @@ export const protocolsMethods = {
 		const inherited = type
 			.getProperties()
 			.flatMap((p) => p.declarations ?? [])
-			.filter((d): d is ts.PropertySignature | ts.MethodSignature => (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && ts.isInterfaceDeclaration(d.parent) && d.parent !== decl && !d.parent.typeParameters?.length && !d.getSourceFile().isDeclarationFile && !decl.members.some((m) => m.name?.getText() === d.name.getText()));
+			.filter((d): d is ts.PropertySignature | ts.MethodSignature => (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && ts.isInterfaceDeclaration(d.parent) && d.parent !== decl && !d.getSourceFile().isDeclarationFile && !decl.members.some((m) => m.name?.getText() === d.name.getText()));
 		for (const req of [...decl.members, ...new Map(inherited.map((d) => [d.name.getText(), d])).values()]) {
 			const name = req.name?.getText();
 			if (!name) continue;
@@ -134,8 +134,8 @@ export const protocolsMethods = {
 				continue;
 			}
 			if (!ts.isMethodSignature(req) || !ts.isMethodDeclaration(m)) return false;
-			const want = req.parameters.map((p) => this.requirementParamType(p));
-			const have = m.parameters.map((p) => this.paramType(p));
+			const want = req.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p) => this.requirementParamType(p));
+			const have = m.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p) => this.paramType(p));
 			const ret = this.returnTypeOf(req),
 				ownRet = this.returnTypeOf(m);
 			if (want.length === have.length && want.every((t, k) => t === have[k]) && ret === ownRet) continue;

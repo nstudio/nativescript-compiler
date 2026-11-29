@@ -33,6 +33,7 @@ See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-wh
 | `@nstudio/nativescript-compiler-react` | `packages/react` | React TSX adapter (hooks, reconciler) |
 | `@nstudio/nativescript-compiler-solid` | `packages/solid` | Solid JSX adapter (signals, effects, control flow) |
 | `@nstudio/nativescript-compiler-octane` | `packages/octane` | Octane adapter |
+| `@nstudio/nativescript-compiler-effect-ui` | `packages/effect-ui` | Effect UI (`@effect/ui` + Effect v4) adapter |
 | `@nstudio/nativescript-compiler-stubs-nativescript-ui` | `packages/stubs-nativescript-ui` | Optional no-op stand-ins for closed-source `nativescript-ui-*` plugins (`private`) |
 | `@triniwiz/compiled-nativescript-canvas` | `packages/nativescript-canvas` | Native Swift & Kotlin/JNI binding package for `@nativescript/canvas` (`private`) |
 
@@ -215,6 +216,20 @@ See the full per-area report and reproduction instructions in [packages/compiler
 npm install
 npm run typecheck
 npm run test:compiler
+```
+
+### Publishing `@nstudio/nativescript-compiler-effect-ui`
+
+Preview the built package and tarball contents (no npm publish):
+
+```sh
+npm run publish:effect-ui -- --dry-run
+```
+
+Sync version + peerDependency and publish to npm:
+
+```sh
+npm run publish:effect-ui -- --version <ver> --tag alpha
 ```
 
 ### Generating Swift & Kotlin Kits from `@nativescript/core`

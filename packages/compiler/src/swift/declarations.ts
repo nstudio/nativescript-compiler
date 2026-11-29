@@ -19,7 +19,16 @@ export const declarationsMethods = {
 		const i = this.indent;
 		if (this.patterns.requiredCore(d) || prototypeAlias(this, d)) return '';
 		if (ts.isIdentifier(d.name)) {
-			const t = this.typeOf(d.name);
+			let t = this.typeOf(d.name);
+			if (d.initializer && ts.isBinaryExpression(d.initializer) && d.initializer.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+				const rt = this.typeOf(d.initializer.right).replace(/[?!]$/, '');
+				const lt = this.typeOf(d.initializer.left).replace(/[?!]$/, '');
+				if (lt !== rt && this.core.extendsKit(lt, rt)) {
+					t = optionalType(rt);
+					const sym = this.resolve(d.name);
+					if (sym) this.undefinedVars.set(sym, t);
+				}
+			}
 			const name = ident(d.name.text);
 			if (this.forwardDeclared.has(d)) return d.initializer ? `${i}${this.topNames().has(d) ? identPath(this.topNames().get(d)!) : name} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), this.stored(d.initializer, d, t))}` : '';
 			// `var m` again in the same block, or a module's `var` again in a nested block: the same variable, assigned.
@@ -255,10 +264,16 @@ export const declarationsMethods = {
 			if (mutable !== 'assign' && this.states.optionalBinding(n)) t = this.bindsOptional(n, t);
 			return mutable === 'assign' ? `${i}${ident(this.topName(n.parent, n.text))} = ${v}` : !this.isRead(n) ? `${i}_ = ${v}` : `${i}${keyword(n, t)}${ident(n.text)}: ${this.lenientRef(t)} = ${v}`;
 		};
-		if (ts.isIdentifier(name)) return declare(name, this.typeOf(name), value);
+		if (ts.isIdentifier(name)) {
+			const nt = this.typeOf(name);
+			const v = _type && isUntyped(spelledType(_type)) && !isUntyped(spelledType(nt)) ? this.fromAny(value, nt) : value;
+			return declare(name, nt, v);
+		}
 		const lines: string[] = [];
 		const source = this.checker.getTypeAtLocation(name);
+		const nonNullSource = this.checker.getNonNullableType(source);
 		const arrayValue = isKit(spelledType((_type || this.typeOf(name)).replace(/\?$/, '')), 'JSArray');
+		const isTuple = (this.checker.isTupleType(nonNullSource) || (nonNullSource.isUnion() && nonNullSource.types.every((u) => this.checker.isTupleType(u))) || (_type || this.typeOf(name)).replace(/[?!]$/, '').startsWith('(')) && !arrayValue;
 		const matchValue = ts.isArrayBindingPattern(name) && /^JSMatch[?!]?$/.test(_type || this.typeOf(name));
 		name.elements.forEach((el, k) => {
 			if (ts.isOmittedExpression(el)) return;
@@ -271,7 +286,7 @@ export const declarationsMethods = {
 					lines.push(ts.isIdentifier(el.name) ? `${this.indent}${keyword(el.name, restType)}${ident(mutable === 'assign' ? this.topName(el, el.name.text) : el.name.text)}${mutable === 'assign' ? '' : `: ${restType}`} = ${rest}` : this.bindTo(el.name, rest, '', mutable));
 					return;
 				}
-				const tuple = this.checker.isTupleType(source) && !arrayValue ? this.checker.getTypeArguments(source as ts.TypeReference).length : 0;
+				const tuple = isTuple ? this.checker.getTypeArguments(nonNullSource as ts.TypeReference).length : 0;
 				const array = (_type || this.typeOf(name)).replace(/[?!]$/, ''),
 					restType = ts.isIdentifier(el.name) ? this.typeOf(el.name) : array;
 				const sliced = arrayValue && restType !== array && isKit(spelledType(restType), 'JSArray') ? this.fromAny(`${value}.slice(${k})`, restType) : `${value}.slice(${k})`;
@@ -288,12 +303,17 @@ export const declarationsMethods = {
 				read = meets === 'keyed' ? `${RT.jsField}(${value}, ${swiftString(key)})` : this.isAny(name) || isUntyped(spelledType(_type)) ? this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(key)})`) : defined ? this.fromAnyCode(`${value}[jsKey: ${swiftString(key)}]`, this.typeOf(defined.name!), true) : record ? this.undefinedAs(`${value}[${swiftString(key)}]`, ts.isIdentifier(el.name) ? this.typeOf(el.name) : record[1]) : this.marks.tryIf(this.getterThrows(source, key), `${value}.${this.throwingGetterRead(source, key) ?? ident(key)}`);
 			} else if (isUntyped(spelledType(_type))) read = this.marks.ownTried(`${RT.jsGet}(${value}, "${k}")`);
 			else if (matchValue) read = this.undefinedAs(this.marks.orNil(this.marks.elementOf(value, k, '.values')), ts.isIdentifier(el.name) ? this.typeOf(el.name) : 'Any?');
-			else if (this.checker.isTupleType(source) && !arrayValue) read = `${value}.${k}`;
+			else if (isTuple) read = `${value}.${k}`;
 			// Past the end is undefined.
 			else if (this.isAny(name)) read = this.marks.ownTried(`${RT.jsGet}(${value}, "${k}")`);
 			else if (arrayValue && /^JSArray<Any\?>[?!]?$/.test(_type) && ts.isIdentifier(el.name)) read = this.marks.orNil(this.marks.elementOf(value, k));
 			else read = arrayValue && ts.isIdentifier(el.name) && meets !== 'element' && (!el.initializer || /[?!]$/.test(this.typeOf(el.name))) ? this.undefinedAs(this.marks.elementOf(value, k), this.typeOf(el.name)) : arrayValue && el.initializer ? (meets !== 'element' && isOptional(this.partType(name, el, k, source, _type) ?? '') ? this.marks.orNil(this.marks.elementOf(value, k)) : this.marks.elementOf(value, k)) : `${value}[${k}]`;
-			if (el.initializer && meets !== 'never') read = this.marks.leading(`(${read} ?? ${this.coerce(el.initializer, meets === 'keyed' ? 'Any?' : ts.isIdentifier(el.name) ? this.typeOf(el.name) : (this.partType(name, el, k, source, _type) ?? this.typeOf(el.name)))})`, read);
+			if (el.initializer && meets !== 'never') {
+				const fallback = this.coerce(el.initializer, meets === 'keyed' ? 'Any?' : ts.isIdentifier(el.name) ? this.typeOf(el.name) : (this.partType(name, el, k, source, _type) ?? this.typeOf(el.name)));
+				const initThrows = this.throwsInfo.expr(el.initializer);
+				const lhs = initThrows ? (this.marks.afterTry(read) ?? read) : read;
+				read = initThrows ? this.marks.ownTried(`(${lhs} ?? ${fallback})`) : this.marks.leading(`(${read} ?? ${fallback})`, read);
+			}
 			if (ts.isIdentifier(el.name)) {
 				const t = this.typeOf(el.name);
 				if (matchValue && !el.initializer && /^(Double|String|Bool)$/.test(t)) {
@@ -303,7 +323,7 @@ export const declarationsMethods = {
 				}
 				// An array's element past its end is undefined, which a number, string or boolean cannot hold: `if (second)` tests it.
 				const anyElements = /^JSArray<Any\?>[?!]?$/.test(_type);
-				if (arrayValue && !anyElements && !el.initializer && mutable !== 'assign' && /^(Double|String|Bool)$/.test(t) && !ts.isObjectBindingPattern(name) && !this.checker.isTupleType(source)) {
+				if (arrayValue && !anyElements && !el.initializer && mutable !== 'assign' && /^(Double|String|Bool)$/.test(t) && !ts.isObjectBindingPattern(name) && !isTuple) {
 					lines.push(`${i}${keyword(el.name, t)}${ident(el.name.text)}: ${this.bindsOptional(el.name, t)} = ${value}.element(${k})`);
 					return;
 				}

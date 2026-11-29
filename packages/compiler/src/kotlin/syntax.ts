@@ -155,6 +155,7 @@ export function ident(name: string): string {
 	const n = name
 		.replace(/^#/, '_p_')
 		.replace(/\$/g, '_')
+		.replace(/^-/, '_neg_')
 		.replace(/^(?=\d)/, '_')
 		.replace(/[^\w]/g, '_');
 	return KEYWORDS.has(n) ? `\`${n}\`` : n;
@@ -257,7 +258,7 @@ export const FALSY_CAPABLE = new Set(['Any', 'Unit', 'Nothing', 'JSNull', 'JSBig
 export const isNullable = (t: string) => t.endsWith('?') && !isFunctionType(t);
 
 /** A Kotlin function type (`(A) -> B`), not a nullable one or a generic of one. */
-export const isFunctionType = (t: string) => /^\(.*\) -> /.test(t) && !/^\(.*\)\?$/.test(t) && topLevelArrow(t);
+export const isFunctionType = (t: string) => /^\(.*\) -> /.test(t) && !(t.startsWith('(') && t.endsWith(')?') && grouped(t.slice(0, -1))) && topLevelArrow(t);
 
 function topLevelArrow(t: string): boolean {
 	let depth = 0;
@@ -270,7 +271,7 @@ function topLevelArrow(t: string): boolean {
 	return false;
 }
 /** iOS SDK declarations an Android build types app code with: NativeScript leaves them undefined on Android. */
-export const IOS_TYPINGS = /[\\/]@nativescript[\\/]types-ios[\\/]/;
+export const IOS_TYPINGS = /(?:[\\/]@nativescript[\\/]types-ios[\\/]|[\\/]objc![^/\\]+\.d\.ts$)/;
 /** The nullable property beside a field read before it is set (`Translator.earlyField`). */
 export const earlyBacking = (name: string) => `__early_${name.replace(/\W/g, '_')}`;
 
@@ -326,7 +327,7 @@ export const KOTLIN_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	ifOpen: (cond) => `if (${cond}) {`,
 	elseOpen: '} else {',
 	ifLine: (cond, statements) => `if (${cond}) { ${statements} }`,
-	scopeOpen: 'run {',
+	scopeOpen: 'kotlin.run {',
 	tryBlock: (body, onError, i) => [`${i}try {`, ...body.map((l) => '    ' + l), `${i}} catch (__error: Throwable) {`, `${i}    ${onError}(${RT.jsCaught}(__error))`, `${i}}`],
 	makeIterator: (name, seq) => `val ${name} = (${seq}).iterator()`,
 	nextItem: (item, iterator, otherwise, i) => [`${i}if (!${iterator}.hasNext()) { ${otherwise} }`, `${i}val ${item} = ${iterator}.next()`],

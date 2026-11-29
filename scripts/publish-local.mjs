@@ -50,7 +50,7 @@ const skipKits = args.includes('--skip-kits');
 const rebuildKits = args.includes('--rebuild-kits');
 const dryRun = args.includes('--dry-run');
 
-const ADAPTERS = ['angular', 'vue', 'svelte', 'react', 'solid', 'octane'];
+const ADAPTERS = ['angular', 'vue', 'svelte', 'react', 'solid', 'octane', 'effect-ui'];
 
 function run(cmd, cmdArgs, options = {}) {
   console.log(`\n$ ${cmd} ${cmdArgs.join(' ')}`);

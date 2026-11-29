@@ -12,7 +12,7 @@ import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { runtimeKitIndex } from './core-index.ts';
 import { usedBefore } from '../semantics/async.ts';
-import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType } from '../semantics/top-names.ts';
+import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
 import { COLLECTION_OVERRIDE_METHODS, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -102,11 +102,11 @@ export const overridesMethods = {
 	 * TypeScript body seeing its own types; what it throws is reported, as an
 	 * error escaping a native callback is.
 	 */
-	kitOverride(this: Translator, m: ts.MethodDeclaration, kit: { type: string; params?: string }): string {
-		return this.suppressingDeprecations(() => this.kitOverrideCode(m, kit));
+	kitOverride(this: Translator, m: ts.MethodDeclaration, kit: { type: string; params?: string }, name?: string): string {
+		return this.suppressingDeprecations(() => this.kitOverrideCode(m, kit, name));
 	},
 
-	kitOverrideCode(this: Translator, m: ts.MethodDeclaration, kit: { type: string; params?: string }): string {
+	kitOverrideCode(this: Translator, m: ts.MethodDeclaration, kit: { type: string; params?: string }, name?: string): string {
 		const kitParams = (kit.params ?? '').trim() ? splitTopLevel(kit.params!) : [];
 		const parsed = kitParams.map((p) => {
 			const colon = p.indexOf(':');
@@ -130,20 +130,26 @@ export const overridesMethods = {
 		const body = this.inFunction(tsRet, () => this.functionBody(m, tsRet, '        '));
 		const call = `(fun(): ${tsRet} ${body})()`;
 		const result = ret === 'Unit' ? `        ${RT.jsReport} { ${call} }` : `        val __result: ${tsRet} = ${call}\n        return ${this.convert('__result', tsRet, ret)}`;
-		return [`    override fun ${ident(m.name.getText())}(${parsed.map((p, k) => `${sig[k]}: ${p.type}`).join(', ')})${ret === 'Unit' ? '' : `: ${ret}`} {`, ...binds, result, '    }'].join('\n');
+		return [`    override fun ${name ?? ident(m.name.getText())}(${parsed.map((p, k) => `${sig[k]}: ${p.type}`).join(', ')})${ret === 'Unit' ? '' : `: ${ret}`} {`, ...binds, result, '    }'].join('\n');
 	},
 
 	/** Kotlin code of type `from` where Kotlin needs `to`. */
 	convert(this: Translator, code: string, from: string, to: string): string {
 		if (from === to || isUntyped(spelledType(to))) return code;
-		// A function of other parameter or result types (`(EventData) -> Unit` where `(Any?) -> Unit` is declared): adapted, each value converted.
+		// A function of other parameter or result types (`(EventData) -> Unit` where `(Any?) -> Unit` is declared, or `(View?) -> Boolean` where `(ViewCommon) -> Boolean` is): adapted, each value converted.
 		const f = isFunctionType(from) ? functionTypeParts(from) : null,
 			g = isFunctionType(to) ? functionTypeParts(to) : null;
-		if (this.library && f && g && f.params.length === g.params.length) {
+		if (f && g && f.params.length <= g.params.length) {
 			const names = g.params.map((_, k) => this.marks.pureCode(`__c${k}`));
 			const call = `__f(${f.params.map((p, k) => this.convert(names[k], g.params[k], p)).join(', ')})`;
 			const result = g.ret !== 'Unit' ? this.convert(call, f.ret, g.ret) : f.ret === 'Unit' ? call : `${call}; Unit`;
 			return `${code}.let { __f -> { ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${result} } }`;
+		}
+		// A kit base class where a kit subclass is expected (`ViewCommon` -> `View?`): cast.
+		const fromKitBase = from.replace(/\?$/, ''),
+			toKitBase = to.replace(/\?$/, '');
+		if (!this.library && fromKitBase !== toKitBase && this.core?.kitExtends?.(toKitBase, fromKitBase)) {
+			return isNullable(to) ? `(${code} as? ${toKitBase})` : `(${code} as ${toKitBase})`;
 		}
 		if (isUntyped(spelledType(from))) return this.fromAny(code, to);
 		if (!this.library && from === 'JSPromise<Unit>' && /^JSPromise<(.+)>$/.test(to) && to !== from) return this.fromAny(code, to);
@@ -163,7 +169,7 @@ export const overridesMethods = {
 		// An object of a known shape where a dictionary is wanted: a dictionary of its entries.
 		const record = /^JSRecord<(.+)>$/.exec(to.replace(/\?$/, ''));
 		const fromShape = from.replace(/\?$/, '');
-		if (record && this.isShapeType(fromShape)) {
+		if (record && (this.isShapeType(fromShape) || fromShape === 'EventData')) {
 			const entries = `JSRecord<${record[1]}>(__s.jsKeys.map { __k -> Pair(__k, ${this.fromAny('__s.jsGet(__k)', record[1])}) })`;
 			return from.endsWith('?') ? `${code}?.let { __s -> ${entries} }` : `${code}.let { __s -> ${entries} }`;
 		}
@@ -505,7 +511,7 @@ export const overridesMethods = {
 			if (!self) this.subst.delete(recv);
 		}
 		const value = this.fromAnyCode(`${RT.jsCallValue}(${[`${own}.value`, o, String(!!e.questionDotToken), ...args].join(', ')})`, this.typeOf(e), true);
-		return `run { ${self ? '' : `val ${o} = ${recvCode}; `}val ${own} = ${RT.jsOwnProperty}(${o}, ${kotlinString(callee.name.text)}); if (${own} != null) ${value} else ${plain} }`;
+		return `kotlin.run { ${self ? '' : `val ${o} = ${recvCode}; `}val ${own} = ${RT.jsOwnProperty}(${o}, ${kotlinString(callee.name.text)}); if (${own} != null) ${value} else ${plain} }`;
 	},
 
 	/** An `augmentedMember` read as `Any?`. */
@@ -540,7 +546,7 @@ export const overridesMethods = {
 	 * several modules declare is the module's own (`topName`).
 	 */
 	declaredName(this: Translator, e: ts.Identifier): string {
-		const local = this.checker.getSymbolAtLocation(e);
+		const local = ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : this.checker.getSymbolAtLocation(e);
 		if (!local) return e.text;
 		const alias = !!(local.flags & ts.SymbolFlags.Alias);
 		const target = alias ? this.checker.getAliasedSymbol(local) : local;
@@ -568,27 +574,10 @@ export const overridesMethods = {
 	topNames(this: Translator): Map<ts.Node, string> {
 		if (this.renamedTop) return this.renamedTop;
 		const byName = new Map<string, { decl: ts.Node; file: ts.SourceFile }[]>();
+		const sameFileTypes: { name: string; decl: ts.Node; file: ts.SourceFile }[] = [];
 		for (const sf of this.sourceFiles) {
 			if (sf.isDeclarationFile) continue;
-			const add = (name: string, decl: ts.Node) => {
-				const list = byName.get(name) ?? [];
-				// An interface beside a variable of its name (`let TabChangeListener: TabChangeListener`): the interface's class takes another.
-				const same = list.find((x) => x.file === sf);
-				const isType = (d: ts.Node) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d);
-				if (this.library && same && isType(same.decl) !== isType(decl)) {
-					this.typeRenames.set(isType(decl) ? decl : same.decl, `${name}Interface`);
-					if (isType(same.decl)) same.decl = decl;
-					return;
-				}
-				// App mode: Kotlin keeps a class and a value of one name apart, so the module's value is the one a rename must reach.
-				if (same && isType(same.decl) && !isType(decl)) {
-					same.decl = decl;
-					return;
-				}
-				if (!list.some((x) => x.file === sf)) list.push({ decl, file: sf });
-				else if (ts.isFunctionDeclaration(decl)) list.find((x) => x.file === sf)!.decl = decl.body ? decl : list.find((x) => x.file === sf)!.decl;
-				byName.set(name, list);
-			};
+			const add = (name: string, decl: ts.Node) => recordTopDecl(byName, sameFileTypes, name, decl, sf);
 			for (const st of sf.statements) {
 				if (ts.isClassDeclaration(st) && st.name) add(st.name.text, st);
 				// An object type becomes a class of its name too, so it shares the namespace with the classes.
@@ -631,6 +620,7 @@ export const overridesMethods = {
 		// (`label__index`, else `label__two_index` for another folder's index.ts).
 		const taken = new Set(byName.keys());
 		const renamed = (name: string, file: ts.SourceFile) => moduleSuffixedName(name, file.fileName, taken);
+		for (const x of sameFileTypes) this.renamedTop.set(x.decl, this.library ? `${x.name}Interface` : renamed(`${x.name}Interface`, x.file));
 		for (const [name, list] of byName) {
 			// A plugin's or the app's type named as a kit-android type takes its module's name too: a class (one extending core's
 			// `Observable`), and outside the kit a namespace, enum, interface or object type (ui-chart's `Utils`), since a declaration
@@ -700,8 +690,12 @@ export const overridesMethods = {
 			};
 			for (const sf of this.sourceFiles) if (!sf.isDeclarationFile) for (const st of sf.statements) if (ts.isModuleDeclaration(st)) collect(st);
 			for (const [name, list] of hoisted) {
-				if (!byName.has(name) && list.length < 2 && !this.core?.has(name)) continue;
-				for (const x of list) this.renamedTop.set(x.decl, `${name}__${(this.namespacePath(x.ns) ?? '').replace(/\./g, '_')}`);
+				if (!byName.has(name) && list.length < 2 && !this.core?.has(name) && !this.kotlinTypeClash(name)) continue;
+				for (const x of list) {
+					const base = `${name}__${(this.namespacePath(x.ns) ?? '').replace(/\./g, '_')}`;
+					const finalName = taken.has(base) ? renamed(base, x.decl.getSourceFile()) : (taken.add(base), base);
+					this.renamedTop.set(x.decl, finalName);
+				}
 			}
 		}
 		return this.renamedTop;

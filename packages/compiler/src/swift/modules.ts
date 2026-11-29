@@ -8,7 +8,7 @@ import { lookupClass, lookupMember } from './native/sdk.ts';
 import type { NativeMethod } from './native/sdk.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import type { StructuralFacts } from '../semantics/conversion.ts';
-import { boundNames, hasModifier, isLibDeclaration, moduleBlockVars, redeclaredVar } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { enteredGuard, onMainThread } from './native/bridging.ts';
 import { givenBy, onlyNullOrPresent, refusedStatements } from '../semantics/nullish.ts';
 import { intersectionAliasMembers, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
@@ -16,7 +16,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { prototypeDecorated } from '../semantics/classes.ts';
-import { methodSlot, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
+import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const modulesMethods = {
@@ -280,7 +280,7 @@ export const modulesMethods = {
 				field(`${modifiers}var ${name}: ${this.deferred(t)}`, name, this.deferred(t));
 				continue;
 			}
-			const init = !isTdz && this.pure(d.initializer) && this.constantInit(d.initializer) && !(constant && this.loose(d.initializer)) ? this.storedInit(d.initializer, t, constant, d) : null;
+			const init = !isTdz && !this.throwsInfo.expr(d.initializer) && this.pure(d.initializer) && this.constantInit(d.initializer) && !(constant && this.loose(d.initializer)) ? this.storedInit(d.initializer, t, constant, d) : null;
 			// A global's initializer cannot throw in Swift.
 			if (init !== null && !/^try /.test(init)) {
 				field(`${modifiers}${constant ? 'let' : 'var'} ${name}: ${constant ? t : this.lenientRef(t)} = ${init}`, name, constant ? t : this.lenientRef(t), false, constant);
@@ -394,8 +394,9 @@ export const modulesMethods = {
 	 * a module's function or variable (`<module enum>.name`); null for the rest.
 	 */
 	qualifiedDecl(this: Translator, decl: ts.Declaration, name: string): string | null {
-		if (decl.getSourceFile().isDeclarationFile) return null;
+		if (ts.isSourceFile(decl) || decl.getSourceFile().isDeclarationFile) return null;
 		const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+		if (!statement.parent) return null;
 		if (ts.isModuleBlock(statement.parent) && ts.isModuleDeclaration(statement.parent.parent)) {
 			const outer = this.namespacePath(statement.parent.parent);
 			return outer ? this.marks.pureCode(`${outer}.${ident(name)}`) : null;
@@ -441,6 +442,7 @@ export const modulesMethods = {
 			const sym = exported.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(exported) : exported;
 			const decl = sym.valueDeclaration;
 			if (!decl || !(sym.flags & ts.SymbolFlags.Value) || sym.flags & ts.SymbolFlags.Class || ts.isSourceFile(decl)) continue;
+			if (this.isShakenDecl(decl)) continue;
 			// A function another module's of the same name made the program rename (`createTestCase__scroll_view_tests`): by that name.
 			const named = this.qualifiedDecl(decl, sym.name) ?? (this.topNames().has(decl) ? identPath(this.topNames().get(decl)!) : ident(sym.name));
 			const ref = ts.isModuleDeclaration(decl) ? `${named}.self` : named;
@@ -468,11 +470,12 @@ export const modulesMethods = {
 	/** An identifier as a reference to what it names: qualified where its declaration is a namespace's or a library module's. */
 	refName(this: Translator, e: ts.Identifier): string {
 		// `{ prompt }`: the name's own symbol is the property; the value it reads is the variable or function of that name.
-		const local = ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : this.checker.getSymbolAtLocation(e);
+		const local = shorthandOrLocalSymbol(e, this.checker);
 		const target = local && local.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(local) : local;
 		const decl = target?.valueDeclaration;
 		const owned = !this.library && decl ? this.core.moduleFunction(decl) : null;
 		if (owned) return owned;
+		if (decl && ts.isParameter(decl) && ts.isIdentifier(decl.name) && decl.name.text === 'self' && ts.findAncestor(decl.parent, ts.isClassLike)) return '__param_self';
 		return (decl && this.qualifiedDecl(decl, target!.name)) ?? this.unshadowed(e, decl, this.marks.pureCode(identPath(this.declaredName(e))));
 	},
 
@@ -544,6 +547,8 @@ export const modulesMethods = {
 	},
 
 	isObjectShape(this: Translator, name: string): boolean {
+		if (name === 'Any') return false;
+		if (!this.library && this.core.has(name) && (!this.core.viewable(name) || this.core.isKitView(name))) return false;
 		return (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) && !this.protocols.has(name)) || !!this.shapes.named(name) || (!this.library && this.core.viewable(name));
 	},
 
@@ -584,9 +589,10 @@ export const modulesMethods = {
 				continue;
 			}
 			if (!(ts.isPropertySignature(m) || ts.isMethodSignature(m)) || !(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) continue;
-			if (out.some((f) => f.name === (m.name as ts.Identifier).text)) continue;
-			const t = this.resultFieldType(m) ?? this.typeOf(m);
-			out.push({ name: (m.name as ts.Identifier).text, type: m.questionToken ? optionalType(t) : t });
+			const mName = (m.name as ts.Identifier | ts.StringLiteral).text;
+			if (out.some((f) => f.name === mName)) continue;
+			const t = isMultiArityMethodMember(m, mName, members) ? 'Any?' : (this.resultFieldType(m) ?? this.typeOf(m));
+			out.push({ name: mName, type: m.questionToken ? optionalType(t) : t });
 		}
 		return out;
 	},
@@ -618,14 +624,14 @@ export const modulesMethods = {
 	},
 
 	protocolCode(this: Translator, name: string, members: readonly ts.TypeElement[]): string {
-		const fields = members.filter(ts.isPropertySignature).map((m) => {
+		const fields = protocolPropertySignatures(members).map((m) => {
 			const t = this.typeOf(m);
 			// A field a class implementing the interface has only a getter for is read-only through it.
-			const own = (m.name as ts.Identifier).text;
+			const own = (m.name as ts.Identifier | ts.StringLiteral).text;
 			return { name: own, type: m.questionToken ? optionalType(t) : t, readonly: hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) || this.implementedReadOnly(name, own) };
 		});
-		const methods = members.filter(ts.isMethodSignature).map((m) => {
-			const params = m.parameters.map((p, k) => ({ name: ts.isIdentifier(p.name) ? ident(p.name.text) : `p${k}`, type: this.requirementParamType(p) }));
+		const methods = protocolMethodSignatures(members, this.checker, ident).map((m) => {
+			const params = m.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p, k) => ({ name: ts.isIdentifier(p.name) ? ident(p.name.text) : `p${k}`, type: this.requirementParamType(p) }));
 			// Lenient code's classes return an object implicitly unwrapped, as the requirement they meet must.
 			const saved = this.currentFile;
 			this.currentFile = m.getSourceFile().fileName;
@@ -678,18 +684,7 @@ export const modulesMethods = {
 
 	/** The interfaces the code uses that files the build leaves out declare (a plugin's `RenderingContext`, implemented elsewhere). */
 	interfacesOutside(this: Translator, files: ReadonlySet<string>): string {
-		let out = '';
-		const emitted = new Set<string>();
-		for (let more = true; more;) {
-			more = false;
-			for (const [name, decl] of this.interfaces) {
-				if (files.has(decl.file) || emitted.has(name) || !this.used.has(name)) continue;
-				out = decl.code() + '\n\n' + out;
-				emitted.add(name);
-				more = true;
-			}
-		}
-		return out;
+		return emitExternalInterfaces(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? this.interfaceMembers(d) : m));
 	},
 
 	/**
@@ -918,6 +913,8 @@ ${members.join('\n')}
 	},
 	/** `code`'s object as the shape class `name`: the one view of it, or in library code and for a class written without a view mode, a new object read from its keys. */
 	viewOf(this: Translator, name: string, code: string): string {
+		if (name === 'Any') return code;
+		if (this.shapes.named(name)?.fields.some((f) => f.accessor)) return `(${code} as! ${name})`;
 		if ((this.library && !resultShapeNamed(this, name)) || this.unviewable.has(name) || (this.shapesWritten.has(name) && !this.viewed.has(name))) return `${name}(jsObject: ${code})`;
 		this.viewed.add(name);
 		return `${name}.jsView(${code})`;

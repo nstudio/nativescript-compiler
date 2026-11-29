@@ -1,11 +1,11 @@
 // `new` as Kotlin: constructions, arrays, errors and RegExp.
 import ts from 'typescript';
-import { BUFFER_TYPES, ERRORS, errorArguments, isLibGlobal } from '../semantics/globals.ts';
+import { BUFFER_TYPES, ERRORS, constructedGlobalName, errorArguments, isLibGlobal } from '../semantics/globals.ts';
 import { ident, isNullable, kotlinString, mentions, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
 import { isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
-import { hasModifier, isLibDeclaration } from '../semantics/ast.ts';
+import { hasModifier } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
 import { constClassExpr, constructorOf, spellInstantiatedCollection } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
@@ -22,7 +22,7 @@ export const constructionMethods = {
 		const t = this.typeOf(e);
 		let callee: ts.Expression = e.expression;
 		while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
-		const name = ts.isIdentifier(callee) ? callee.text : '';
+		const name = constructedGlobalName(callee);
 		const args = e.arguments ?? ts.factory.createNodeArray();
 		if (this.library && ts.isClassExpression(callee) && !args.length) return this.classExpressionObject(callee);
 		const clsExpr = constClassExpr(callee, this.checker);
@@ -36,7 +36,7 @@ export const constructionMethods = {
 		if (/^JS(Map|Set)</.test(colKind)) {
 			if (!args.length) return `${t}()`;
 			const src = args[0];
-			if (ts.isArrayLiteralExpression(src) && isKit(spelledType(colKind), 'JSMap')) {
+			if (ts.isArrayLiteralExpression(src) && !src.elements.some(ts.isSpreadElement) && isKit(spelledType(colKind), 'JSMap')) {
 				const [k, v] = splitTopLevel(/^JSMap<(.*)>$/.exec(colKind)![1]);
 				return `${t}(listOf(${src.elements.map((x) => (ts.isArrayLiteralExpression(x) ? `Pair<${k}, ${v}>(${this.coerce(x.elements[0], k)}, ${this.coerce(x.elements[1], v)})` : this.expr(x))).join(', ')}))`;
 			}
@@ -47,7 +47,7 @@ export const constructionMethods = {
 				const [k, v] = splitTopLevel(/^JSMap<(.*)>$/.exec(colKind)![1]);
 				return `${t}(${RT.jsMapEntries}(${this.expr(src)})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { Pair<${k}, ${v}>(${this.fromAnyCode('it.first', k, true)}, ${this.fromAnyCode('it.second', v, true)}) }`})`;
 			}
-			return `${t}(${this.iterable(src)})`;
+			return `${t}(${isNullable(this.typeOf(src)) ? `(${this.iterable(src)} ?: emptyList())` : this.iterable(src)})`;
 		}
 		if (isPromiseType(parseNativeType(t))) {
 			const v = t.replace(/^JSPromise<(.*)>$/, '$1');
@@ -58,7 +58,7 @@ export const constructionMethods = {
 			const binds: string[] = [];
 			if (res) {
 				this.resolvers.set(this.resolve(res)!, { name: r, type: v });
-				binds.push(v === 'Unit' ? `val ${ident(res.text)}: (${v}) -> Unit = { _: Unit? -> ${r}.resolve(Unit) }` : `val ${ident(res.text)}: (${v}) -> Unit = { ${r}.resolve(it) }`);
+				binds.push(v === 'Unit' ? `val ${ident(res.text)}: (${v}?) -> Unit = { _: Unit? -> ${r}.resolve(Unit) }` : `val ${ident(res.text)}: (${v}) -> Unit = { ${r}.resolve(it) }`);
 			}
 			if (rej) binds.push(`val ${ident(rej.text)}: (Any?) -> Unit = { ${r}.reject(it) }`);
 			const label = this.fresh('executor');
@@ -72,7 +72,7 @@ export const constructionMethods = {
 			return `JSPromise<${v}> ${text.includes(`return@${label}`) ? `${label}@` : ''}{ ${r}: JSResolvers<${v}> ->\n${text}\n${this.indent}}`;
 		}
 		if (ERRORS[name]) {
-			const appError = ts.isIdentifier(callee) && !isLibGlobal(this, callee) && !(this.resolve(callee)?.declarations ?? []).every((d) => isLibDeclaration(d));
+			const appError = ts.isIdentifier(callee) && !isLibGlobal(this, callee) && (this.resolve(callee)?.declarations ?? []).some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
 			if (!appError) return this.errorValue(name, args);
 		}
 		if (name === 'Date' && isLibGlobal(this, callee as ts.Identifier)) {
@@ -115,7 +115,7 @@ export const constructionMethods = {
 			if (args.length !== 1) return args.length ? `${RT.jsArrayOf}<${el}>(${args.map((a) => this.coerce(a, el)).join(', ')})` : `${t}()`;
 			if (this.typeOf(args[0]) !== 'Double') {
 				// Lenient code: a length or the one element, as the value is when this runs.
-				if (this.isAny(args[0]) && this.lenient && (isUntyped(spelledType(el)) || el.endsWith('?'))) return `run { val __n: Any? = ${this.expr(args[0])}; if (__n is Double) ${RT.jsArrayFilled}<${el}>(__n, null) else ${RT.jsArrayOf}<${el}>(__n as ${el}) }`;
+				if (this.isAny(args[0]) && this.lenient && (isUntyped(spelledType(el)) || el.endsWith('?'))) return `kotlin.run { val __n: Any? = ${this.expr(args[0])}; if (__n is Double) ${RT.jsArrayFilled}<${el}>(__n, null) else ${RT.jsArrayOf}<${el}>(__n as ${el}) }`;
 				// A value TypeScript types as no number (a core interface Kotlin holds untyped): the one element.
 				const declared = this.checker.getTypeAtLocation(args[0]);
 				const element = !(declared.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NumberLike | ts.TypeFlags.TypeParameter)) && !(declared.isUnion() && declared.types.some((u) => u.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.Any)));
@@ -148,17 +148,23 @@ export const constructionMethods = {
 				const code = `${RT.jsNew}(${this.expr(callee)}${this.untypedArgs(e)})`;
 				return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t);
 			}
-			// What script constructs untyped (a class looked up in a table).
-			if (isUntyped(spelledType(t)) && (this.library || this.isAny(callee))) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 			// A variable a lazily defined class is assigned to (`PagerAdapter = PagerAdapterImpl as any` in `initPagerAdapter()`): that class.
 			const lazy = !this.library && held && ts.isVariableDeclaration(held) ? this.assignedClass(held) : null;
 			if (lazy) return `${this.className(lazy)}(${this.args(e).join(', ')})`;
+			// What script constructs from a held constructor variable (e.g. a class looked up in a table: `const Ctor = map[tag]; new Ctor()`).
+			if (this.isAny(callee) && (this.library || (held && !ts.isClassLike(held) && !held.getSourceFile().isDeclarationFile))) {
+				const code = `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
+				return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t);
+			}
+			if (isUntyped(spelledType(t)) && this.library) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
+			if (isUntyped(spelledType(t)) && this.core?.has(name)) return `${name}(${this.args(e).join(', ')})`;
+			if (isUntyped(spelledType(t))) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 			return `${t}(${this.args(e).join(', ')})`;
 		}
 		this.refuseFunctionNew(e);
 		// `new (initializeImpl())()`: the class a value of that class's type holds, once the value is computed.
 		const made = this.checker.getTypeAtLocation(e).getSymbol()?.valueDeclaration;
-		if (this.library && made && ts.isClassDeclaration(made) && !made.getSourceFile().isDeclarationFile && !hasModifier(made, ts.SyntaxKind.DeclareKeyword)) return `run { ${this.exprStatement(callee)}; ${t}(${this.args(e).join(', ')}) }`;
+		if (this.library && made && ts.isClassDeclaration(made) && !made.getSourceFile().isDeclarationFile && !hasModifier(made, ts.SyntaxKind.DeclareKeyword)) return `kotlin.run { ${this.exprStatement(callee)}; ${t}(${this.args(e).join(', ')}) }`;
 		// Library mode: `new (initNativeScriptLifecycleCallbacks())()`, the class the call gives, constructed when this runs; and
 		// what any code constructs untyped (`new global.X.Y()`).
 		// A class held in a field or parameter (`new this.schedulerActionCtor(this, work)`): constructed when this runs.
@@ -198,7 +204,7 @@ export const constructionMethods = {
 		const errors = name === 'AggregateError' ? [list ? `JSArray<Any?>((${this.iterable(list)}).toList())` : 'JSArray<Any?>()'] : [];
 		// An optional string parameter left out (`new Error(message)` of `message?: string`): no message, as undefined gives none.
 		const param = first && ts.isIdentifier(first) ? this.resolve(first)?.valueDeclaration : undefined;
-		const message = first && param && ts.isParameter(param) && /^String\??$/.test(this.typeOf(first)) && isNullable(this.paramType(param)) ? `(${this.expr(first)} ?: "")` : first ? this.str(first) : null;
+		const message = first && (this.typeOf(first) === 'String?' || (param && ts.isParameter(param) && /^String\??$/.test(this.typeOf(first)) && isNullable(this.paramType(param)))) ? `(${this.expr(first)} ?: "")` : first ? this.str(first) : null;
 		const cause = options ? [`${RT.jsGetIfPresent}(${this.coerce(options, 'Any?')}, "cause")`] : [];
 		return [...errors, ...(message ? [message] : cause.length ? ['""'] : []), ...cause];
 	},

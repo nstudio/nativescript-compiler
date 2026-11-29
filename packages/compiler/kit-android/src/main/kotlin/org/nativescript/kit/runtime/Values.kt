@@ -722,7 +722,8 @@ private fun jsHasKeyOf(target: Any?, key: String): Boolean = if (target is JSErr
     is JSExpando -> if (jsIsSymbolKey(key)) jsExpandoHas(target, key) || target.jsSymbolKeys.contains(key) || target.jsGet(key) != null else jsExpandoHas(target, key) || key in target.jsKeys || target.jsHasMember(key) || JSPrototypes.objectPrototype.has(key)
     is JSDynamic -> if (jsIsSymbolKey(key)) ((target as? JSSymbolKeyed)?.jsSymbolKeys?.contains(key) ?: false) || target.jsGet(key) != null else key in target.jsKeys || target.jsHasMember(key) || JSPrototypes.objectPrototype.has(key)
     is JSArray<*> -> key == "length" || (jsArrayIndex(key)?.let { it < target.size && target.jsHoles?.get(it.toInt()) != true } ?: (target.jsProperties?.has(key) == true))
-    null, JSNull, is String, is Number, is Boolean, is Function<*>, is JSFunction -> false
+    is Function<*>, is JSFunction -> key == "length" || key == "name" || jsFunctionProperties(target, false)?.has(key) == true || JSPrototypes.customPrototypeOf(target).let { p -> p != null && p !== JSNull && jsHasKeyOf(jsIdentity(p), key) }
+    null, JSNull, is String, is Number, is Boolean -> false
     // A Java object (a native view): its methods and fields, as NativeScript's runtime exposes them.
     else -> !jsIsSymbolKey(key) && ((target is Class<*> && JSPrototypes.staticMember(target, key) != null) || (!target.javaClass.name.startsWith("org.nativescript.kit.") && jsJavaHas(target, key)))
 }
@@ -1327,10 +1328,33 @@ internal fun jsFunctionProperties(function: Any, create: Boolean): JSObject? {
     synchronized(functionProperties) { return functionProperties.get(f) ?: JSObject().also { functionProperties.set(f, it) } }
 }
 
+private fun jsArrayFromDynamic(args: List<Any?>): JSArray<Any?> {
+    val items = jsBox(jsArg(args, 0)) ?: throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+    if (items === JSNull) throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+    val mapFn = jsBox(jsArg(args, 1))
+    if (mapFn != null && !jsIsFunction(mapFn)) throw JSException(JSTypeError("Array.from mapFn is not a function"))
+    val thisArg = jsArg(args, 2)
+    val raw: List<Any?> = when {
+        items is String -> jsIteratorOf(items).jsCollect()
+        else -> jsIteratedValues(items) ?: run {
+            val len = maxOf(0.0, jsToIntegerOrInfinity(jsToNumber(jsGet(items, "length")))).clampToInt()
+            List(len) { jsGet(items, it.toString()) }
+        }
+    }
+    if (mapFn == null) return JSArray(ArrayList(raw))
+    val mapped = ArrayList<Any?>(raw.size)
+    for (i in raw.indices) mapped.add(jsCallValue(mapFn, thisArg, false, raw[i], i.toDouble()))
+    return JSArray(mapped)
+}
+
 // After the function-property table they write into: a file's top-level values initialize in order.
 /** `Array` held as a value: callable without `new` (`Array(3)`), as script's is. */
 val jsArrayBuiltin: JSFunction = jsFunction(1) { a -> jsArrayConstruct(a) }.also {
-    jsFunctionProperties(it, true)!!.put("isArray", jsFunction(1) { a -> JSArray.isArray(jsArg(a, 0)) })
+    jsFunctionProperties(it, true)!!.apply {
+        put("isArray", jsFunction(1) { a -> JSArray.isArray(jsArg(a, 0)) })
+        put("from", jsFunction(1) { a -> jsArrayFromDynamic(a) })
+        put("of", jsFunction(0) { a -> JSArray(ArrayList(a)) })
+    }
 }
 
 /** `Object` held as a value (`const { keys } = Object`): its functions over objects, called as script calls them. */
@@ -1340,7 +1364,13 @@ val jsObjectBuiltin: JSFunction = jsFunction(1) { a -> jsArg(a, 0).let { v -> if
         put("values", jsFunction(1) { a -> jsObjectValues(jsArg(a, 0)) })
         put("entries", jsFunction(1) { a -> JSArray.from<Any?>(jsObjectEntries(jsArg(a, 0)).map { (k, v) -> JSArray.of<Any?>(k, v) }) })
         put("assign", jsFunction(2) { a -> jsAssign(jsArg(a, 0), *a.drop(1).toTypedArray()) })
+        put("create", jsFunction(1) { a -> jsObjectCreate(jsArg(a, 0)) })
         put("getPrototypeOf", jsFunction(1) { a -> jsGetPrototypeOf(jsArg(a, 0)) })
+        put("setPrototypeOf", jsFunction(2) { a -> jsSetPrototypeOf(jsArg(a, 0), jsArg(a, 1)) })
+        put("defineProperty", jsFunction(3) { a -> jsDefineProperty(jsArg(a, 0), jsPropertyKey(jsArg(a, 1)), jsArg(a, 2)) })
+        put("hasOwn", jsFunction(2) { a -> jsHasOwn(jsArg(a, 0), jsPropertyKey(jsArg(a, 1))) })
+        put("fromEntries", jsFunction(1) { a -> jsObjectFromEntries(jsMapEntries(jsArg(a, 0)).map { Pair(jsPropertyKey(it.first), it.second) }) })
+        put("is", jsFunction(2) { a -> jsSameValue(jsArg(a, 0), jsArg(a, 1)) })
         put("prototype", JSPrototypes.objectPrototype)
     }
 }
@@ -1353,7 +1383,7 @@ internal fun jsFunctionGet(f: Any, key: String): Any? {
     if (key == "call") return jsFunctionCallMethod
     if (key == "apply") return jsFunctionApplyMethod
     if (key == "bind") return jsFunctionBindMethod
-    if (key != "length") return null
+    if (key != "length") return JSPrototypes.customPrototypeOf(f)?.let { p -> if (p !== JSNull) jsField(p, key) else null }
     return when (f) {
         is JSFunction -> f.length.toDouble()
         is JSMethod -> f.length.toDouble()

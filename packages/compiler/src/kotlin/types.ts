@@ -2,13 +2,14 @@
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
-import { SPELLING, spell, destructuringSource, functionTypeParts, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, RT } from './syntax.ts';
+import { SPELLING, spell, destructuringSource, functionTypeParts, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
-import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, takesOwnThis } from '../semantics/ast.ts';
+import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { coreTypeKind, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { isMultiArityCallable, renamedTypeOf } from '../semantics/top-names.ts';
+import { coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, primitiveConstrainedIntersection, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
@@ -36,6 +37,8 @@ export const typesMethods = {
 		// A namespace as a value (`{ Kinds: Trace.Kinds }`) or an ES module namespace (`typeof import('...')`).
 		const ns = valueModuleKind(t);
 		if (ns) return ns === 'module' ? 'Any?' : this.namespacePath(ns)!;
+		// `typeof globalThis` or `typeof coreNamespace` (`typeof coreLayout`): untyped object, never an instance of a kit object.
+		if (!this.library && t.flags & F.Object && !!(t.getSymbol()?.flags! & ts.SymbolFlags.ValueModule) && (t.getSymbol()!.name === 'globalThis' || isCoreDeclaration(t.getSymbol()!.declarations?.[0]))) return 'Any?';
 		// An enum as a value (`typeof Color`) in app code: the object JavaScript makes of it. Not the enum's own name, through
 		// which its members are read (`Color.Red`).
 		const enumObject = !this.library && t.flags & F.Object && (t.getSymbol()?.flags ?? 0) & ts.SymbolFlags.RegularEnum ? t.getSymbol()!.valueDeclaration : undefined;
@@ -81,17 +84,17 @@ export const typesMethods = {
 		const declared = sym?.valueDeclaration ? this.checker.getTypeOfSymbolAtLocation(sym, sym.valueDeclaration) : undefined;
 		const tested = declared && !(declared.flags & (F.StringLike | F.NumberLike | F.BooleanLike)) ? t.types.find((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike)) : undefined;
 		if (tested) return this.type(tested, where);
+		// A function carrying properties (`((p: P) => R) & { type: string }`, `((...a) => Node) & Element`): an untyped value, called as script calls it.
+		if (t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]) || this.native?.type(u))) return 'Any?';
 		const cls = t.types.find((u) => this.native?.type(u) || (u.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class);
 		if (cls) return this.type(cls, where);
 		// `T & string`, a type parameter narrowed by typeof, `keyof T & string`: the primitive.
-		const primitive = t.types.find((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike));
-		if (primitive && t.types.every((u) => u === primitive || u.flags & F.TypeParameter || (u.flags & F.Index && where && this.pluginFiles.has(where.getSourceFile().fileName)))) return this.type(primitive, where);
-		// `Source & StringLiteralCheck<Source, 'source'>` of `Source extends string`: checks only TypeScript resolves, over the primitive.
+		const primitive = primitiveConstrainedIntersection(t);
+		if (primitive) return this.type(primitive, where);
+		// `Source & StringLiteralCheck<Source, 'source'>` / `K & keyof E` of `K extends string`: checks only TypeScript resolves, over the primitive.
 		const bound = t.types.map((u) => (u.flags & F.TypeParameter ? this.checker.getBaseConstraintOfType(u) : undefined)).find((u) => u && u.flags & (F.String | F.Number | F.Boolean));
-		if (bound && t.types.every((u) => u.flags & (F.TypeParameter | F.Conditional))) return this.type(bound, where);
+		if (bound && t.types.every((u) => u.flags & (F.TypeParameter | F.Conditional | F.Index))) return this.type(bound, where);
 		if (membersOverTypeParameter(t, this.checker) || hasMappedIntersection(t)) return 'Any?';
-		// A function carrying properties (`((p: P) => R) & { type: string }`): an untyped value, called as script calls it.
-		if (t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]))) return 'Any?';
 		// Interfaces each held untyped (core's `BackstackEntry & ExpandedEntry`): untyped too. A shape would be a copy, so
 		// the caller's object would not see the writes and `===` would not find it.
 		if (
@@ -166,8 +169,17 @@ export const typesMethods = {
 		const javaClass = this.library && !!sym?.declarations?.length && sym.declarations.every((d) => this.native?.isNativeDeclaration(d)) ? this.native?.type(t) : null;
 		if (javaClass) return javaClass;
 		// A program type renamed for a name Kotlin has already (`Iterator`, `Pair`) is not the library's type of that name.
-		const clashing = !this.library && sym?.valueDeclaration && this.kotlinTypeClash(sym.name) ? this.topNames().get(sym.valueDeclaration) : undefined;
-		if (clashing) return `${clashing}${this.declaredTypeArguments(t, sym!.valueDeclaration!, where)}`;
+		const clashing = !this.library && sym && this.kotlinTypeClash(sym.name) ? renamedTypeOf(sym, this.topNames()) : undefined;
+		if (clashing) {
+			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+				this.used.add(clashing.name);
+				if (!this.interfaces.has(clashing.name) && !(sym.flags & ts.SymbolFlags.Class)) {
+					const iface = sym.declarations.find((d): d is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+					if (iface) this.registerInterface(clashing.name, iface.getSourceFile().fileName, iface.members, iface);
+				}
+			}
+			return `${clashing.name}${this.declaredTypeArguments(t, clashing.decl, where)}`;
+		}
 		const kind = name === undefined ? undefined : this.framework.signalKind(name);
 		if (kind === 'writable' || kind === 'input' || kind === 'model') {
 			if (!this.lenient && !this.library && nullishSignalType(c, t, (n) => this.framework.signalKind(n))) return `Signal<${nullishType(arg(0))}>`;
@@ -206,12 +218,14 @@ export const typesMethods = {
 			// call reaches; the kit's shapes keep the first overload, as code assigning them a typed function value has it.
 			const over = calls.length > 1 && !this.library ? t.getSymbol()?.valueDeclaration : undefined;
 			const impl = over && (ts.isFunctionDeclaration(over) || ts.isMethodDeclaration(over)) ? implementationOf(over) : null;
+			if (isMultiArityCallable(calls, impl, !!this.library)) return 'Any?';
 			const s = (impl && c.getSignatureFromDeclaration(impl)) || calls[0];
 			// App mode: a function type reading the receiver it is called with (`(this: Action, state) => void`) is a script
 			// function (a JSMethod), as `call`/`apply` pass that receiver.
 			if (!this.library && takesOwnThis(s.getDeclaration())) return 'Any?';
 			const sDecl = s.getDeclaration();
-			if (sDecl && ts.isFunctionExpression(sDecl) && this.readsArguments(sDecl)) {
+			if (sDecl && ts.isMethodDeclaration(sDecl) && ts.isObjectLiteralExpression(sDecl.parent) && this.readsArguments(sDecl)) return 'Any?';
+			if (sDecl && (ts.isFunctionExpression(sDecl) || ts.isMethodDeclaration(sDecl)) && this.readsArguments(sDecl)) {
 				const ret = this.widenedResultType(sDecl, this.type(s.getReturnType(), where));
 				return `(JSArray<Any?>) -> ${ret}`;
 			}
@@ -220,6 +234,8 @@ export const typesMethods = {
 			const params = [...(selfType && selfType !== 'Unit' ? [self!] : []), ...s.getParameters()].map((p) => {
 				if (p.valueDeclaration && this.states.nullish().held.has(p.valueDeclaration)) return 'Any?';
 				const plain = this.type(c.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!), where);
+				if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && isUntyped(spelledType(plain))) return 'JSArray<Any?>';
+				if (plain === 'Nothing' || (!this.library && (plain === 'Unit' || plain === 'Unit?'))) return 'Any?';
 				const pt = p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !p.valueDeclaration.dotDotDotToken && this.states.optionalElements(p.valueDeclaration) ? optionalElementsType(plain) : plain;
 				if (p.valueDeclaration && this.states.nullishHeld(p.valueDeclaration)) return nullishType(pt);
 				if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && (p.valueDeclaration.questionToken || p.valueDeclaration.initializer || this.states.widened(p.valueDeclaration))) return optionalType(pt);
@@ -230,10 +246,8 @@ export const typesMethods = {
 				return pt;
 			});
 			// A generic signature held as a value (`assertEqual<T>` of a module object): its type parameters are whatever script passes.
-			const generic = (s.typeParameters ?? []).map((p) => p.symbol.name);
-			const erase = (x: string) => generic.reduce((acc, n) => acc.replace(new RegExp(`\\b${n}\\b`, 'g'), 'Any?'), x).replace(/\?\?/g, '?');
 			const sd = s.getDeclaration() as ts.Declaration | undefined;
-			const mapped = erase(`(${params.join(', ')}) -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(s.getReturnType(), where)) : this.widenedResultType(sd, this.type(s.getReturnType(), where))}`);
+			const mapped = eraseSignatureTypeParams(s, `(${params.join(', ')}) -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(s.getReturnType(), where)) : this.widenedResultType(sd, this.type(s.getReturnType(), where))}`);
 			if (/^JSArray</.test(functionTypeParts(mapped)?.params.at(-1) ?? '')) {
 				const kind = !!sd && ts.isFunctionLike(sd) && !!sd.parameters.at(-1)?.dotDotDotToken ? 'rest' : 'array';
 				const seen = this.restFunctionTypes.get(mapped);
@@ -249,6 +263,8 @@ export const typesMethods = {
 		if (lazyClass) return this.className(lazyClass);
 		const extended = sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) ? extendedClass(t, this.checker) : null;
 		if (extended) return this.type(extended, where);
+		// A constructor interface held as a value (`PropertyBag: { new (): Bag }`, `Context.ServiceClass`) is constructed untyped.
+		if (!this.library && t.getConstructSignatures().length && !t.getCallSignatures().length && !((sym?.flags ?? 0) & ts.SymbolFlags.Class)) return 'Any?';
 		if (isAmbientClass(sym)) {
 			const base = ambientBase(sym!, this.checker);
 			return base ? this.type(base, where) : 'Any?';
@@ -276,21 +292,31 @@ export const typesMethods = {
 		const tokenBase = tokenClassBase(t, c, this.pluginFiles);
 		if (tokenBase) return this.type(c.getTypeAtLocation(tokenBase), where);
 		if (isJsDocConstructorFunction(sym)) return 'Any?';
-		const renamed = sym?.valueDeclaration && this.topNames().get(sym.valueDeclaration);
-		if (renamed) return `${renamed}${this.declaredTypeArguments(t, sym!.valueDeclaration!, where)}`;
-		if (sym?.valueDeclaration && ts.isClassExpression(sym.valueDeclaration) && !sym.valueDeclaration.getSourceFile().isDeclarationFile) return `${this.classExprs.name(sym.valueDeclaration)}${this.declaredTypeArguments(t, sym.valueDeclaration, where)}`;
-		const renamedType = sym && !sym.valueDeclaration && sym.declarations?.[0] ? this.topNames().get(sym.declarations[0]) : undefined;
-		if (renamedType) {
-			this.used.add(renamedType);
-			return renamedType;
+		const registerIfExternal = (usedName: string) => {
+			if (this.interfaces.has(usedName) || (sym && sym.flags & ts.SymbolFlags.Class)) return;
+			const iface = sym?.declarations?.find((d): d is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+			if (iface) this.registerInterface(usedName, iface.getSourceFile().fileName, iface.members, iface);
+		};
+		const renamed = renamedTypeOf(sym, this.topNames());
+		if (renamed) {
+			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+				this.used.add(renamed.name);
+				registerIfExternal(renamed.name);
+			}
+			return ts.isClassDeclaration(renamed.decl) ? `${renamed.name}${this.declaredTypeArguments(t, renamed.decl, where)}` : renamed.name;
 		}
+		if (sym?.valueDeclaration && ts.isClassExpression(sym.valueDeclaration) && !sym.valueDeclaration.getSourceFile().isDeclarationFile) return `${this.classExprs.name(sym.valueDeclaration)}${this.declaredTypeArguments(t, sym.valueDeclaration, where)}`;
 		// A mixin's class is the core class it is applied to.
 		const mixin = this.mixinOf(sym);
 		if (mixin) return mixin;
 		// An object rest's type (`const { a, ...rest } = x`) is named by the binding: a shape like a literal's.
 		const restType = !!sym?.declarations?.length && sym.declarations.every((d) => ts.isBindingElement(d) || ts.isVariableDeclaration(d) || ts.isParameter(d));
-		if (name && name !== '__type' && name !== '__object' && !restType) {
-			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.used.add(name);
+		if (name && !name.startsWith('__') && !restType) {
+			if (isLibDomInterface(sym)) return 'Any?';
+			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+				this.used.add(name);
+				registerIfExternal(name);
+			}
 			const classDecl = sym?.declarations?.find((d): d is ts.ClassDeclaration => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
 			// A plugin's generic class is untyped in its parameters, as its code treats them.
 			return classDecl ? `${name}${this.declaredTypeArguments(t, classDecl, where)}` : name;
@@ -410,6 +436,13 @@ export const typesMethods = {
 		// Library mode: a read checks narrow to nothing (`value` past `typeof value === 'string'` of a string): untyped, as unchecked code may reach it.
 		if (this.library && ts.isIdentifier(n) && this.checker.getTypeAtLocation(n).flags & ts.TypeFlags.Never && (n.parent as ts.NamedDeclaration | undefined)?.name !== n) return 'Any?';
 		const declared = this.type(this.checker.getTypeAtLocation(n), n);
+		if (ts.isIdentifier(n)) {
+			const pd = parameterDeclOf(n, this.checker);
+			if (pd) {
+				if (isUntyped(spelledType(declared)) && pd.dotDotDotToken) return 'JSArray<Any?>';
+				if (!this.library && !isThisParameter(pd) && (declared === 'Unit' || declared === 'Unit?')) return 'Any?';
+			}
+		}
 		const own = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) ? n : (n.parent as ts.NamedDeclaration | undefined)?.name === n ? n.parent : undefined;
 		const t = this.isLenientDecl(own) ? this.lenientRef(declared) : this.states.looseDeclaration(own) ? optionalType(declared) : declared;
 		if (this.holdingNull(t, n)) return t.replace(/>$/, '?>');

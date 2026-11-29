@@ -131,6 +131,7 @@ export const typeTestsMethods = {
 		const read = ts.skipOuterExpressions(e.expression, ts.OuterExpressionKinds.Parentheses);
 		// Feature-probing an unsupported static method on a built-in (`typeof (Uint8Array as any).fromBase64`): always `"undefined"`.
 		if (isUnsupportedLibStatic(this, read, (k) => !!LIB_CONSTANTS[k])) return known('undefined');
+		if (ts.isPropertyAccessExpression(read) && !ts.isOptionalChain(read) && read.expression.kind === ts.SyntaxKind.ThisKeyword && this.expr(read.expression) === '__this') return code(`${RT.jsTypeof}(${RT.jsGet}(__this, ${swiftString(read.name.text)}))`);
 		if (ts.isPropertyAccessExpression(read) && !ts.isOptionalChain(read) && ((this.isAny(read.expression) && !(ts.isIdentifier(read.expression) && isLibGlobal(this, read.expression))) || mergedInterfaceMemberOf(read, this.checker)) && !this.isAny(read)) return code(`${RT.jsTypeof}(${RT.jsGet}(${this.expr(read.expression)}, ${swiftString(read.name.text)}))`);
 		if (ts.isPropertyAccessExpression(read) && this.augmentedMember(read)) return code(`${RT.jsTypeof}(${this.augmentedRead(read)})`);
 		const newer = this.native.introducedAfterDeployment(e.expression);

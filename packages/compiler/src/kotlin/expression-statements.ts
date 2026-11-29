@@ -27,7 +27,7 @@ export const exprStatementsMethods = {
 			const code = this.expr(base);
 			this.subst.set(base, held);
 			try {
-				return `run { val ${held} = ${code}; ${this.exprStatement(e)} }`;
+				return `kotlin.run { val ${held} = ${code}; ${this.exprStatement(e)} }`;
 			} finally {
 				this.subst.delete(base);
 			}
@@ -53,7 +53,7 @@ export const exprStatementsMethods = {
 			const tmp = this.fresh('__swap');
 			const assigns: string[] = [];
 			this.assignPattern(e.left, tmp, this.untypedSource(e.right) ? null : this.checker.getTypeAtLocation(e.right), assigns);
-			return `run { val ${tmp} = ${this.expr(e.right)}; ${assigns.join('; ')} }`;
+			return `kotlin.run { val ${tmp} = ${this.expr(e.right)}; ${assigns.join('; ')} }`;
 		}
 		if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(e.operator)) {
 			if (ts.isElementAccessExpression(e.operand) && isKit(spelledType(this.typeOf(e.operand.expression).replace(/\?$/, '')), 'JSRecord')) return this.readWriteValue(e);
@@ -87,7 +87,7 @@ export const exprStatementsMethods = {
 			return `${this.expr(e.left.expression)}.addDoubleAt(${this.toNumber(e.left.argumentExpression)}, ${this.toNumber(e.right)})`;
 		}
 		const code = this.expr(e);
-		// A value converted to nothing (`run { call(); Unit }`) where nothing reads it: what gives the value, alone.
+		// A value converted to nothing (`kotlin.run { call(); Unit }`) where nothing reads it: what gives the value, alone.
 		const m = ts.isCallExpression(e) ? this.marks.markOf(code) : undefined;
 		const inner = m?.op === 'discarded' ? m.of.code : null;
 		return inner && oneExpression(inner) ? inner : code;

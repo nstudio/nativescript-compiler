@@ -305,6 +305,7 @@ export const nativeSubclassesMethods = {
 				const value = this.fromSwiftValue(names[k], swift, p.type);
 				// Lenient code's subclass of the native parameter's class: nil where the argument is not one.
 				const held = this.t.marks.rootImplicit(value) ? t.bindsOptional(m.parameters[k].name, p.type) : p.type;
+				if (!held.endsWith('?') && !held.endsWith('!')) t.nativeBoundNonOptional.add(m.parameters[k]);
 				return !mutable && value === p.name && p.type === swift ? '' : `        ${mutable ? 'var' : 'let'} ${p.name}: ${held} = ${value}`;
 			})
 			.filter(Boolean);

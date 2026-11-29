@@ -1,6 +1,6 @@
 // Loops as Kotlin: stepped loops, labels, loop bodies, iteration and for statements.
 import ts from 'typescript';
-import { ident, kotlinString, RT } from './syntax.ts';
+import { cast, ident, kotlinString, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { capturedIn, continuesTo, containsJump } from '../semantics/ast.ts';
 import { iteratedType, iteratesCheckedResult, redeclaredBeside } from '../semantics/lang.ts';
@@ -29,7 +29,7 @@ export const loopsMethods = {
 			const label = this.takeLabel();
 			const body = this.withClosingReturns(it, () => this.nested(() => this.nested(() => this.block(s.statement))));
 			const bound = this.nested(() => this.nested(() => this.nested(bind)));
-			return [`${i}run {`, `${i}    val ${it} = ${js}`, `${i}    try {`, `${i}        ${label}while (${it}.jsAdvance()) {`, bound, `${i}            run ${body}`, `${i}        }`, `${i}    } catch (__thrown: Throwable) {`, `${i}        ${it}.jsClose()`, `${i}        throw __thrown`, `${i}    } finally {`, `${i}        ${it}.jsCloseChecked()`, `${i}    }`, `${i}}`].join('\n');
+			return [`${i}kotlin.run {`, `${i}    val ${it} = ${js}`, `${i}    try {`, `${i}        ${label}while (${it}.jsAdvance()) {`, bound, `${i}            run ${body}`, `${i}        }`, `${i}    } catch (__thrown: Throwable) {`, `${i}        ${it}.jsClose()`, `${i}        throw __thrown`, `${i}    } finally {`, `${i}        ${it}.jsCloseChecked()`, `${i}    }`, `${i}}`].join('\n');
 		});
 	},
 
@@ -85,10 +85,17 @@ export const loopsMethods = {
 		if (t === 'String') return `${RT.jsCodePoints}(${this.expr(e)})`;
 		if (isKit(spelledType(t), 'JSMap')) return `${this.expr(e)}.entries()`;
 		if (t === 'JSMatch') return `${this.expr(e)}.values`;
-		if (t.startsWith('Pair<') || t.startsWith('Triple<')) return `${RT.jsTupleList}(${this.expr(e)})`;
+		if (t === 'Any') return `${RT.jsIteratorOf}(${this.expr(e)}).jsCollect()`;
+		if (t.startsWith('Pair<') || t.startsWith('Triple<')) {
+			const parts = splitTopLevel(t.replace(/^(?:Pair|Triple)<(.*)>$/, '$1'));
+			const homogeneous = parts.length > 0 && parts.every((x) => x === parts[0]) && !isUntyped(spelledType(parts[0]));
+			return homogeneous ? cast(`${RT.jsTupleList}(${this.expr(e)})`, `List<${parts[0]}>`) : `${RT.jsTupleList}(${this.expr(e)})`;
+		}
 		// An untyped value: whatever its iteration gives, a TypeError where it has none.
 		if (this.isAny(e)) return `${RT.jsIteratorOf}(${this.expr(e)}).jsCollect()`;
-		return this.expr(e);
+		const code = this.expr(e);
+		if (code.startsWith(`(${RT.jsCallMethodIfPresent}(`) || code.startsWith(`${RT.jsCallMethodIfPresent}(`)) return `${RT.jsIteratorOf}(${code}).jsCollect()`;
+		return code;
 	},
 
 	resumedValue(this: Translator, code: string, type: string): string {
@@ -110,7 +117,7 @@ export const loopsMethods = {
 		// The generated kit's class gives its own generator, its element type erased.
 		if (this.generatedKit && this.core?.has(t) && this.core.kitMember(t, 'jsSymbolIterator')?.type.startsWith('JSGenerator<')) return this.unchecked(`JSGenerator<${this.elementTypeOf(e)}>`, `${code}.jsSymbolIterator()`);
 		// A `[Symbol.iterator]()` giving other than an iterator class: its result checked as the class's `jsAnyIterator` checks it.
-		if (iteratesCheckedResult(e, this.checker, (m) => this.returnTypeOf(m))) return `JSIteratorAdapter<${this.elementTypeOf(e)}>(${code}.jsAnyIterator())`;
+		if (iteratesCheckedResult(e, this.checker, (m) => this.returnTypeOf(m)) || this.isShapeType(t)) return `JSIteratorAdapter<${this.elementTypeOf(e)}>(${code}.jsAnyIterator())`;
 		return `JSIteratorAdapter<${this.elementTypeOf(e)}>(${code}.jsSymbolIterator())`;
 	},
 
@@ -142,7 +149,7 @@ export const loopsMethods = {
 		const list = s.initializer && ts.isVariableDeclarationList(s.initializer) ? s.initializer : null;
 		// A `let` loop variable is the loop's own: a sibling declaring the same name needs the loop in a scope of its own.
 		if (!scoped && list && list.flags & ts.NodeFlags.BlockScoped && redeclaredBeside(s, list)) {
-			return `${i}run {\n${this.nested(() => this.forStatement(s, true))}\n${i}}`;
+			return `${i}kotlin.run {\n${this.nested(() => this.forStatement(s, true))}\n${i}}`;
 		}
 		const init = list ? this.declarationList(list, true) : s.initializer ? i + this.exprStatement(s.initializer as ts.Expression) : '';
 		const cond = s.condition ? this.cond(s.condition) : 'true';
@@ -158,7 +165,7 @@ export const loopsMethods = {
 				const first = this.fresh('__first');
 				const outer = names.map((n) => `__outer_${n}`);
 				const types = list!.declarations.map((d) => this.typeOf(d.name));
-				const lines = [`${i}run {`, ...init.split('\n').map((l) => '    ' + l)];
+				const lines = [`${i}kotlin.run {`, ...init.split('\n').map((l) => '    ' + l)];
 				lines.push(...names.map((n, k) => `${i}    var ${outer[k]}: ${types[k]} = ${n}`), `${i}    var ${first} = true`, `${i}    ${label}while (true) {`);
 				lines.push(...names.map((n, k) => `${i}        var ${n}: ${types[k]} = ${outer[k]}`));
 				const body = this.nested(() => this.nested(() => this.nested(() => this.block(s.statement))));

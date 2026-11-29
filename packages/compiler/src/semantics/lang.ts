@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator } from './ast.ts';
+import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarget } from './ast.ts';
 import { SHIM_GLOBAL_OBJECT_VARS } from './globals.ts';
 import { implementedInterfaces } from './lang/members.ts';
 export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult } from './lang/arrays.ts';
@@ -12,9 +12,28 @@ export type { ReadWrite } from './lang/prototypes.ts';
 
 // JavaScript semantics both translators share, decided from the syntax tree and the checker.
 
+/** Whether `bare` is a `??` expression placed as a function into an untyped slot (keeps `JSMethod` `this`). */
+export function isUntypedFunctionCoalesce(composite: string | undefined, bare: ts.Expression): bare is ts.BinaryExpression {
+	return composite === 'function' && ts.isBinaryExpression(bare) && bare.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
+}
+
+/** Whether `bare` is an element read from an untyped object placed as a function into an untyped slot. */
+export function isUntypedFunctionElementRead(composite: string | undefined, bare: ts.Expression, isAnyExpr: (e: ts.Expression) => boolean): bare is ts.ElementAccessExpression {
+	return composite === 'function' && ts.isElementAccessExpression(bare) && !isWriteTarget(bare) && isAnyExpr(bare.expression);
+}
+
 /** Whether `t`'s symbol has an explicit `interface` declaration (not a mapped/`Pick` type alias erased to `Any?`). */
 export function isEmittedInterface(t: ts.Type): boolean {
 	return (t.getSymbol()?.declarations ?? []).some(ts.isInterfaceDeclaration);
+}
+
+/**
+ * A variable declared untyped (`let x: boolean | Obj = false`) narrowed by control flow (which ignores closure writes):
+ * returns its identifier node when the comparison must read its actual untyped value rather than the narrowed view.
+ */
+export function untypedNarrowedId(x: ts.Expression, hasSubst: (n: ts.Node) => boolean, isDeclaredUntyped: (n: ts.Identifier) => boolean, isNarrowedUntyped: (n: ts.Identifier) => boolean): ts.Identifier | null {
+	const bare = ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses);
+	return ts.isIdentifier(bare) && !hasSubst(bare) && isDeclaredUntyped(bare) && !isNarrowedUntyped(bare) ? bare : null;
 }
 
 /** A type written with `| null` or `| undefined`, which code checked without strictNullChecks types without them. */

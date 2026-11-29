@@ -50,17 +50,21 @@ export class ProgramFacts {
 	private protoClasses: Set<ts.ClassDeclaration> | null = null;
 	private tdzSet: ReadonlySet<ts.VariableDeclaration> | null = null;
 	private ifaceDecls: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | null = null;
+	private classDeclsList: ts.ClassDeclaration[] | null = null;
 	private readonly ifaceNamesByTop = new WeakMap<object, Set<string>>();
 
 	/** All interface / object-shape type alias declarations across the program's source files. */
 	interfaceDecls(): readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] {
 		if (this.ifaceDecls) return this.ifaceDecls;
 		const out: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] = [];
+		const classes: ts.ClassDeclaration[] = [];
 		const visit = (n: ts.Node) => {
+			if (ts.isClassDeclaration(n) && n.name) classes.push(n);
 			if (isShapeInterfaceDecl(n) && !(this.checker.getSymbolAtLocation(n.name)?.flags! & ts.SymbolFlags.Class)) out.push(n);
 			ts.forEachChild(n, visit);
 		};
 		for (const f of this.files) visit(f);
+		this.classDeclsList = classes;
 		return (this.ifaceDecls = out);
 	}
 
@@ -69,7 +73,9 @@ export class ProgramFacts {
 		if (interfaces.has(name)) return true;
 		let set = this.ifaceNamesByTop.get(owner);
 		if (!set) {
-			set = new Set(this.interfaceDecls().map((n) => topName(n, n.name.text)));
+			const ifaces = this.interfaceDecls();
+			const classNames = new Set((this.classDeclsList ?? []).map((c) => topName(c, c.name!.text)));
+			set = new Set(ifaces.map((n) => topName(n, n.name.text)).filter((n) => !classNames.has(n)));
 			this.ifaceNamesByTop.set(owner, set);
 		}
 		return set.has(name);
@@ -181,14 +187,33 @@ export class ProgramFacts {
 	 */
 	functionObjectFields(): Set<ts.Node> {
 		if (this.functionObjects) return this.functionObjects;
-		const held = new Set<ts.PropertyDeclaration | ts.PropertySignature>();
+		const held = new Set<ts.Node>();
 		this.functionObjects = held;
 		const field = (d: ts.Node | undefined): d is ts.PropertyDeclaration | ts.PropertySignature => !!d && (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) && !d.getSourceFile().isDeclarationFile && ts.isIdentifier(d.name);
+		const localVar = (d: ts.Node | undefined): d is ts.VariableDeclaration => !!d && ts.isVariableDeclaration(d) && !d.type && !!d.initializer && !d.getSourceFile().isDeclarationFile && ts.isIdentifier(d.name);
+		const unwrap = (e: ts.Expression): ts.Expression => {
+			while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
+			return e;
+		};
 		const files = this.files.filter((sf) => !sf.isDeclarationFile);
 		const visit = (x: ts.Node): void => {
-			if (ts.isPropertyAccessExpression(x) && ['length', 'apply', 'call'].includes(x.name.text) && ts.isPropertyAccessExpression(x.expression)) {
-				const d = this.checker.getSymbolAtLocation(x.expression.name)?.valueDeclaration;
-				if (field(d) && this.checker.getTypeAtLocation(x.expression).getCallSignatures().length) held.add(d);
+			if (ts.isPropertyAccessExpression(x) && ['length', 'apply', 'call'].includes(x.name.text)) {
+				if (ts.isPropertyAccessExpression(x.expression)) {
+					const d = this.checker.getSymbolAtLocation(x.expression.name)?.valueDeclaration;
+					if (field(d) && this.checker.getTypeAtLocation(x.expression).getCallSignatures().length) held.add(d);
+				} else if (ts.isIdentifier(x.expression) && (x.name.text === 'call' || x.name.text === 'apply') && ts.isCallExpression(x.parent) && x.parent.expression === x && x.parent.arguments.length >= 1) {
+					// A local variable holding a function read from an object/call and invoked with an explicit `this` (`all.call(op, this)`):
+					// keep the JSFunctionObject/JSMethod untyped so `this` is preserved.
+					const d = this.checker.getSymbolAtLocation(x.expression)?.valueDeclaration;
+					if (localVar(d) && !ts.isArrowFunction(d.initializer!) && !ts.isFunctionExpression(d.initializer!) && this.checker.getNonNullableType(this.checker.getTypeAtLocation(d.name)).getCallSignatures().length) held.add(d);
+				}
+			} else if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.EqualsToken && (ts.isPropertyAccessExpression(x.left) || ts.isElementAccessExpression(x.left))) {
+				// Assigning a property onto a function-typed variable (`(cont as any)[sym] = cont`): keep the JSFunctionObject so the property sticks.
+				const base = unwrap(x.left.expression);
+				if (ts.isIdentifier(base)) {
+					const d = this.checker.getSymbolAtLocation(base)?.valueDeclaration;
+					if (localVar(d) && this.checker.getNonNullableType(this.checker.getTypeAtLocation(d.name)).getCallSignatures().length) held.add(d);
+				}
 			}
 			ts.forEachChild(x, visit);
 		};
@@ -216,6 +241,7 @@ export class ProgramFacts {
 			for (const t of types) {
 				for (const b of bases(t)) {
 					for (const d of [...held]) {
+						if (!field(d)) continue;
 						const name = (d.name as ts.Identifier).text;
 						const own = member(t, name),
 							base = member(b, name);

@@ -9,7 +9,7 @@ import { expandImportMetaGlob } from './glob.ts';
 import { NO_VITE_PLUGINS, type ViteAppPlugins } from './vite-plugins.ts';
 import { NATIVE_CONTROLLERS, NATIVE_VIEWS, nativeViewOf } from './core-facts.ts';
 import type { PluginSources } from '../plugins/source.ts';
-import { packageOf, runtimeFile } from '../plugins/resolve.ts';
+import { packageOf, resolvePackageImport, runtimeFile } from '../plugins/resolve.ts';
 import { localFilePackages } from '../targets/resources.ts';
 import { NATIVE_VIEWS_ANDROID } from '../kotlin/core-api.ts';
 import { BuildContext } from './build-context.ts';
@@ -315,11 +315,14 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 				const typedefs = pluginJsTypedefs(name, plugins);
 				return ts.createSourceFile(name, typedefs ? `${raw}\n${typedefs}\n` : raw, version, true, ts.ScriptKind.JS);
 			}
-			return ts.createSourceFile(name, desugarClassMixins(desugarConstructorFactories(declaredExports(name, raw), name), name), version, true);
+			const adapterTransformed = rules.transformSource ? rules.transformSource(raw, name) : raw;
+			const lowered = desugarClassMixins(desugarConstructorFactories(declaredExports(name, adapterTransformed), name), name);
+			return ts.createSourceFile(name, foldPlatform(lowered, name, platform, modules, build.defines), version, true);
 		}
 		const transformed = !key.startsWith('/__shims__/') && !key.startsWith('/__raw__/') && !key.startsWith('/__vite__/') && !key.endsWith('.d.ts') ? vitePlugins.transform(text, name) : text;
 		const expanded = !key.startsWith('/__shims__/') && !key.endsWith('.d.ts') ? desugarDefaultExport(expandImportMetaGlob(transformed, name, appRoot), name) : transformed;
-		const code = /\.tsx?$/.test(key) && !key.endsWith('.d.ts') ? desugarClassMixins(desugarConstructorFactories(declaredExports(name, expanded), name), name) : expanded;
+		const adapterTransformed = /\.tsx?$/.test(key) && !key.endsWith('.d.ts') && !key.startsWith('/__shims__/') && rules.transformSource ? rules.transformSource(expanded, name) : expanded;
+		const code = /\.tsx?$/.test(key) && !key.endsWith('.d.ts') ? desugarClassMixins(desugarConstructorFactories(declaredExports(name, adapterTransformed), name), name) : adapterTransformed;
 		return ts.createSourceFile(name, isSource(key) ? foldPlatform(code, name, platform, modules, build.defines) : code, version, true);
 	};
 	const fileExists = host.fileExists.bind(host);
@@ -444,18 +447,34 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			// A package the app replaces for the native build is the app's module.
 			const replacement = !m.startsWith('.') && !isAbsolute(m) ? replacements[packageOf(m)] : undefined;
 			if (replacement) return { resolvedModule: { resolvedFileName: replacement, extension: ts.Extension.Ts } };
+			// Node package.json `#subpath` imports (e.g. `#dev`, `#hot`), resolved with release (`production`) conditions.
+			if (plugins && m.startsWith('#')) {
+				const sub = resolvePackageImport(m, containing, platform);
+				if (sub) {
+					plugins.get(sub.packageDir);
+					const source = plugins.sourceOf(sub.file);
+					if (source) {
+						pluginFiles.add(source);
+						const extension = source.endsWith('.tsx') ? ts.Extension.Tsx : source.endsWith('.mjs') ? ts.Extension.Mjs : source.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts;
+						return { resolvedModule: { resolvedFileName: source, extension } };
+					}
+				}
+			}
 			// A plugin is compiled from its source: an import that reaches its code resolves to the file it was built from,
 			// from the app or from another plugin's source (one shipped in its package sits under node_modules).
-			// A type-only import still resolves to the source where the file also imports values from the package: TypeScript resolves a specifier once per file.
+			// A type-only import still resolves to the source where the file also imports values from the package or the
+			// package ships its own TypeScript source (so nominal brands/unique symbols never split across src/*.ts vs dist/*.d.ts).
 			const valueImport = (st: ts.Statement) => ts.isImportDeclaration(st) && !st.importClause?.isTypeOnly && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text === m;
 			const typeOnly = !containing.startsWith('/__shims__/') && ts.isImportDeclaration(lit.parent) && !!lit.parent.importClause?.isTypeOnly && !(lit.parent.parent && ts.isSourceFile(lit.parent.parent) && lit.parent.parent.statements.some(valueImport));
 			// A plugin's augmentation of another's module augments the module the program compiles: that package's source.
 			const augments = ts.isModuleDeclaration(lit.parent) && lit.parent.name === lit && !!plugins?.all().some((p) => containing.startsWith(p.root + '/'));
 			// Every import of `rxjs` (including `import type` and `.d.ts` files like `@angular/cdk`) must resolve to the same compiled `rxjs` source so Observable/OperatorFunction types match across the whole program.
 			const sharedRxjs = m === 'rxjs' || m.startsWith('rxjs/');
-			if (plugins && (isSource(containing) || pluginFiles.has(containing) || augments || containing.startsWith('/__shims__/') || (containing.endsWith('.d.ts') && sharedRxjs)) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m)) && (!typeOnly || sharedRxjs)) {
-				const js = runtimeFile(m, modules, platform, localPackages);
-				if (js) {
+			const appNodeModules = appRoot ? resolve(appRoot, 'node_modules') : undefined;
+			if (plugins && (isSource(containing) || pluginFiles.has(containing) || augments || containing.startsWith('/__shims__/') || containing.endsWith('.d.ts')) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
+				const js = runtimeFile(m, modules, platform, localPackages, appNodeModules);
+				const allowTypeOnly = sharedRxjs || (!!js && plugins.hasOrShipsSource(js.packageDir));
+				if (js && (!containing.endsWith('.d.ts') || allowTypeOnly) && (!typeOnly || allowTypeOnly)) {
 					plugins.get(js.packageDir);
 					const source = plugins.sourceOf(js.file);
 					// An entry whose components the front end compiles from their source keeps its declarations: claiming it

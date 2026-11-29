@@ -118,7 +118,7 @@ public func jsField(_ object: Any?, _ key: String) -> Any? {
 /// `Object.keys` for what translated code holds: a typed object, an untyped one, a dictionary.
 public func jsKeysOf(_ value: Any?) -> [String] {
     if let string = jsFlat(value) as? String { return (0..<string.utf16.count).map { String($0) } }
-    if let dynamic = value as? JSDynamic { return dynamic.jsKeys }
+    if !(value is AnyClass), let dynamic = value as? JSDynamic { return dynamic.jsKeys }
     if let dictionary = value as? [String: Any] { return Array(dictionary.keys).sorted() }
     if let array = value as? JSArrayProtocol { return (0..<array.jsLength).filter(array.jsHasElement).map(String.init) + (jsSideProperties(array, create: false)?.keys ?? []) }
     return []
@@ -153,6 +153,7 @@ public func jsHasKey(_ object: Any?, _ key: String) -> Bool {
     }
     if let dynamic = object as? JSDynamic {
         if dynamic.jsKeys.contains(key) || (dynamic as? JSMemberKeyed)?.jsHasMember(key) == true { return true }
+        if let proto = JSPrototypes.customPrototype(of: dynamic), !(proto is JSNull), jsHasKey(proto, key) { return true }
         // Accessors are the prototype's, as `in` finds them in JavaScript.
         return JSPrototypes.holder(type(of: dynamic) as AnyClass, key) != nil || JSPrototypes.objectPrototype.has(key)
     }
@@ -464,8 +465,9 @@ public func jsNumberToString(_ x: Double, radix: Double?) throws -> String { try
 public func jsRecordOf<T>(_ value: Any?, _ element: (Any?) throws -> T) rethrows -> JSRecord<T> {
     if let record = jsFlat(value) as? JSRecord<T> { return record }
     guard let object = jsFlat(value) as? JSDynamic else { return JSRecord<T>() }
+    if T.self == Any?.self, let jsObj = object as? JSObject { return JSRecord<T>(object: jsObj) }
     let record = JSRecord(try object.jsKeys.map { ($0, try element(object[jsKey: $0])) })
-    if !(object is JSObject) { record.backing = object }
+    if !(object is JSObject) || (object as? JSObject)?.jsPrototype != nil { record.backing = object }
     return record
 }
 

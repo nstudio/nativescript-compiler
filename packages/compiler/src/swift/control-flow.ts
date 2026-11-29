@@ -1,8 +1,9 @@
 // switch and try as Swift.
 import ts from 'typescript';
-import { isStringType, optionalType, RT } from './syntax.ts';
+import { isStringType, optionalType, RT, throwsOutside } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { containsJump } from '../semantics/ast.ts';
+import { isAsync } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { refusedFinally } from '../semantics/limits.ts';
 
@@ -158,14 +159,20 @@ export const controlFlowMethods = {
 		if (!s.finallyBlock) return code;
 		if (refusedFinally(s, this.ledger)) throw this.error(s.finallyBlock, 'return or throw in a finally block', 'finally-jump');
 		const fin = this.nested(() => this.block(s.finallyBlock!));
-		if (!this.throwsInfo.expr(s.finallyBlock) || this.asyncCtx) {
+		const guarded = [s.tryBlock, s.catchClause?.block].filter((b): b is ts.Block => !!b);
+		const hasBreakOrContinue = guarded.some((b) => containsJump(b, ts.SyntaxKind.BreakStatement) || containsJump(b, ts.SyntaxKind.ContinueStatement));
+		const outer = ts.findAncestor(s.parent, ts.isFunctionLike);
+		// Swift 6 treats `defer` inside a closure as nonisolated, which breaks both `@MainActor` calls and
+		// `MainActor.assumeIsolated` captures of local non-Sendable values; run the finally inline instead.
+		const inClosure = !this.library && !!outer && (ts.isArrowFunction(outer) || ts.isFunctionExpression(outer) || isAsync(outer) || ('asteriskToken' in outer && !!outer.asteriskToken));
+		const finThrows = this.throwsInfo.expr(s.finallyBlock);
+		if ((!finThrows && (!inClosure || hasBreakOrContinue)) || this.asyncCtx) {
 			const inner = this.nested(() => this.tryStatement(ts.factory.updateTryStatement(s, s.tryBlock, s.catchClause, undefined)));
 			return `${i}do {\n${i}    defer ${fin}\n${inner}\n${i}}`;
 		}
-		// A finally that throws, which a Swift `defer` cannot: the try's completion (an error, a return) is
+		// A finally that throws (or runs inline inside a closure): the try's completion (an error, a return) is
 		// recorded, the finally runs, and the completion is resumed after it, unless the finally throws first.
-		const guarded = [s.tryBlock, s.catchClause?.block].filter((b): b is ts.Block => !!b);
-		if (!this.ledger.finallyJumps && guarded.some((b) => containsJump(b, ts.SyntaxKind.BreakStatement) || containsJump(b, ts.SyntaxKind.ContinueStatement))) throw this.error(s, 'break or continue in a try whose finally block throws', 'finally-jump');
+		if (finThrows && !this.ledger.finallyJumps && hasBreakOrContinue) throw this.error(s, 'break or continue in a try whose finally block throws', 'finally-jump');
 		const returns = guarded.some((b) => containsJump(b, ts.SyntaxKind.ReturnStatement));
 		// The function's last statement, whose end the checker finds unreachable: every completion that gets past the finally is a return.
 		const fn = ts.findAncestor(s.parent, ts.isFunctionLike);
@@ -186,6 +193,23 @@ export const controlFlowMethods = {
 		}
 		// Inside another such try, the return goes on to that one's finally.
 		const resume = this.resumedReturn(value, saved);
-		return [`${i}do {`, `${i}    var ${error}: Error? = nil`, ...(flag ? [`${i}    var ${flag} = false`] : []), ...(returns && value ? [`${i}    var ${value}: ${optionalType(this.returnType)} = nil`] : []), `${i}    ${label}: do {`, inner, `${i}    } catch {`, `${i}        ${error} = error`, `${i}    }`, `${i}    do ${fin.trimStart()}`, `${i}    if let ${error} { throw ${error} }`, ...(returns ? [flag ? `${i}    if ${flag} { ${resume} }` : `${i}    ${resume}`] : []), `${i}}`].join('\n');
+		const catches = throwsOutside(inner);
+		if (!returns && !finThrows && catches) {
+			const plainInner = this.nested(() => this.tryStatement(ts.factory.updateTryStatement(s, s.tryBlock, s.catchClause, undefined)));
+			return [`${i}do {`, plainInner, `${i}} catch {`, `${i}    do ${fin.trimStart()}`, `${i}    throw error`, `${i}}`, `${i}do ${fin.trimStart()}`].join('\n');
+		}
+		return [
+			`${i}do {`,
+			...(catches ? [`${i}    var ${error}: Error? = nil`] : []),
+			...(flag ? [`${i}    var ${flag} = false`] : []),
+			...(returns && value ? [`${i}    var ${value}: ${optionalType(this.returnType)} = nil`] : []),
+			`${i}    ${label}: do {`,
+			inner,
+			...(catches ? [`${i}    } catch {`, `${i}        ${error} = error`, `${i}    }`] : [`${i}    }`]),
+			`${i}    do ${fin.trimStart()}`,
+			...(catches ? [`${i}    if let ${error} { throw ${error} }`] : []),
+			...(returns ? [flag ? `${i}    if ${flag} { ${resume} }` : `${i}    ${resume}`] : []),
+			`${i}}`,
+		].join('\n');
 	},
 };

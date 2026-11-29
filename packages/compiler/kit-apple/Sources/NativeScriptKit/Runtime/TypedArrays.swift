@@ -978,8 +978,16 @@ public final class JSDataView: JSArrayBufferView, JSToStringTag, JSHostObject {
 
 /// The iOS runtime's `interop` functions core calls.
 public enum interop {
-    /// `interop.bufferFromData(data)`: an ArrayBuffer of the data's bytes.
-    public static func bufferFromData(_ data: NSData?) -> JSArrayBuffer { JSArrayBuffer(data: (data ?? NSData()) as Data) }
+    /// `interop.bufferFromData(data)`: a zero-copy ArrayBuffer over the data's live bytes.
+    public static func bufferFromData(_ data: NSData?) -> JSArrayBuffer {
+        if let mutable = data as? NSMutableData, mutable.length > 0 {
+            return JSArrayBuffer(bytesNoCopy: mutable.mutableBytes, count: mutable.length, deallocator: { _ = mutable })
+        }
+        if let data, data.length > 0 {
+            return JSArrayBuffer(bytesNoCopy: UnsafeMutableRawPointer(mutating: data.bytes), count: data.length, deallocator: { _ = data })
+        }
+        return JSArrayBuffer(byteCount: 0)
+    }
     /// `new interop.FunctionReference(fn)`: the function, which a native callback parameter takes as it is.
     public static let FunctionReference = JSConstructor { args in args.first ?? nil }
 }

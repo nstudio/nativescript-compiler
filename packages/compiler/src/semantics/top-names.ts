@@ -26,8 +26,49 @@ export function keptDeclaration<T extends { decl: ts.Node; file: ts.SourceFile }
 /** What a renamed module-level declaration names together in its module: every overload of a function, every `var` of one variable. */
 export function declarationsNamedWith(decl: ts.Node, file: ts.SourceFile, name: string, checker: ts.TypeChecker): readonly ts.Node[] {
 	if (ts.isFunctionDeclaration(decl)) return file.statements.filter((st) => ts.isFunctionDeclaration(st) && st.name?.text === name);
-	if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return checker.getSymbolAtLocation(decl.name)?.declarations?.filter((d) => d.getSourceFile() === file) ?? [decl];
+	if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return checker.getSymbolAtLocation(decl.name)?.declarations?.filter((d) => ts.isVariableDeclaration(d) && d.getSourceFile() === file) ?? [decl];
 	return [decl];
+}
+
+/** The declaration a symbol's type-position name comes from: a class if merged with one, else its interface/type-alias, else its valueDeclaration. */
+export function typeDeclOf(sym: ts.Symbol | undefined): ts.Declaration | undefined {
+	if (!sym) return undefined;
+	if (sym.flags & ts.SymbolFlags.Class) return sym.declarations?.find(ts.isClassDeclaration) ?? sym.valueDeclaration;
+	return sym.declarations?.find((d) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d)) ?? sym.valueDeclaration ?? sym.declarations?.[0];
+}
+
+/** The renamed top-level type name of `sym` if its type declaration was renamed, else undefined. */
+export function renamedTypeOf(sym: ts.Symbol | undefined, topNames: ReadonlyMap<ts.Node, string>): { decl: ts.Declaration; name: string } | undefined {
+	const decl = typeDeclOf(sym);
+	const name = decl && topNames.get(decl);
+	return decl && name ? { decl, name } : undefined;
+}
+
+/** Whether a callable object type has multiple call overloads of different arities with no single implementation (e.g. `Function.dual`). */
+export function isMultiArityCallable(calls: readonly ts.Signature[], impl: ts.Declaration | null | undefined, library: boolean): boolean {
+	return !library && calls.length > 1 && !impl && calls.some((s) => s.getParameters().length !== calls[0].getParameters().length);
+}
+
+/** Records a top-level declaration in `byName`, separating a same-file type/value pair into `sameFileTypes` so neither hides the other. */
+export function recordTopDecl(
+	byName: Map<string, { decl: ts.Node; file: ts.SourceFile }[]>,
+	sameFileTypes: { name: string; decl: ts.Node; file: ts.SourceFile }[],
+	name: string,
+	decl: ts.Node,
+	sf: ts.SourceFile,
+): void {
+	const list = byName.get(name) ?? [];
+	const same = list.find((x) => x.file === sf);
+	const isType = (d: ts.Node) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d);
+	if (same && isType(same.decl) !== isType(decl)) {
+		sameFileTypes.push({ name, decl: isType(decl) ? decl : same.decl, file: sf });
+		if (isType(same.decl)) same.decl = decl;
+		byName.set(name, list);
+		return;
+	}
+	if (!same) list.push({ decl, file: sf });
+	else if (ts.isFunctionDeclaration(decl)) same.decl = decl.body ? decl : same.decl;
+	byName.set(name, list);
 }
 
 /** A declaration's name with its module's: the shortest end of the module's path no name in `taken` has (`label__index`, else `label__two_index`). */

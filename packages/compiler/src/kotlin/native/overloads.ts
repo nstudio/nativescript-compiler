@@ -18,12 +18,13 @@ export const nativeOverloadsMethods = {
 		const made = ts.isNewExpression(e) ? this.extensionNamed(e.expression) : null;
 		if (made) return { kind: 'object', classes: extensionClasses(made) };
 		if (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined')) return { kind: 'null' };
-		// `x as never` passes x as it is: the Java classes its type includes pick the overload.
+		// `x as never` passes x as it is: the Java classes or primitive kind its operand has pick the overload.
 		if (ts.isAsExpression(e) && this.t.checker.getTypeAtLocation(e).flags & ts.TypeFlags.Never) {
 			if (this.isBuffer(e)) return { kind: 'object', classes: ['java/nio/ByteBuffer'] };
 			const inner = this.t.checker.getNonNullableType(this.t.checker.getTypeAtLocation(e.expression));
 			const classes = (inner.isUnion() ? inner.types : [inner]).flatMap((p) => this.classesOf(p) ?? []);
 			if (classes.length) return { kind: 'object', classes };
+			return this.kind(e.expression);
 		}
 		const forced = this.forced(e);
 		if (forced) return { kind: 'number', forced: forced.desc };
@@ -199,7 +200,8 @@ export const nativeOverloadsMethods = {
 				const generic = chosen.m.signature ? signatureTypes(chosen.m.signature) : null;
 				const at = call.arguments?.indexOf(a) ?? -1;
 				const native = { nullable: !!chosen.m.nullableParams?.[k], nonNull, signature: generic && generic.params.length === chosen.params.length ? generic.params[k] : undefined, typeVar };
-				let code = place(this.t.placement, a, argumentSlot(this.t.placement, desc, undefined, { call, k: at, a: at < 0 ? undefined : a }, { native }));
+				const rawArg = ts.isAsExpression(a) && a.type.kind === ts.SyntaxKind.NeverKeyword && !this.isBuffer(a) ? a.expression : a;
+				let code = place(this.t.placement, rawArg, argumentSlot(this.t.placement, desc, undefined, { call, k: at, a: at < 0 ? undefined : rawArg }, { native }));
 				// Kotlin resolves the overload again: a null or untyped argument names the parameter type it means.
 				const loose = this.kind(a).kind;
 				if (overloaded && (desc.startsWith('L') || desc.startsWith('[')) && (loose === 'null' || loose === 'any')) code = cast(code, `${this.kotlinType(desc, 'Any?')}${nonNull && loose === 'any' ? '' : '?'}`);

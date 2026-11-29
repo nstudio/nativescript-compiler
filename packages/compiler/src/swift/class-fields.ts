@@ -4,9 +4,9 @@ import { ident, isFunctionType, isOptional, metatype, nullishType, optionalType,
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
-import { refersToThis } from '../semantics/ast.ts';
+import { hasModifier, refersToThis } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { overAbstractOnly, prototypeDecorated, readEarly } from '../semantics/classes.ts';
+import { inheritsPropertyDecl, overAbstractOnly, prototypeDecorated, readEarly } from '../semantics/classes.ts';
 import { literalKey } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { writtenFlag } from '../semantics/states/lenient.ts';
@@ -22,7 +22,7 @@ export const classFieldsMethods = {
 			// An optional parameter's property holds undefined: lenient code reads it as its type, the field's value before it is set.
 			const omitted = !!p.questionToken && !isOptional(t) && !isUntyped(spelledType(t));
 			const decl = omitted || this.lenient ? (this.lenient ? this.fieldType(t) : optionalType(t)) : this.deferred(t);
-			const held = omitted && !p.initializer ? /^(.*?) = (.*)$/.exec(decl) : null;
+			const held = (omitted || (this.lenient && isOptional(this.paramType(p)))) && !p.initializer ? /^(.*?) = (.*)$/.exec(decl) : null;
 			const unset = held && !/[?!]$/.test(held[1]) ? held[2] : undefined;
 			if (!root) {
 				k.lines.push(`    var ${ident(n)}: ${decl}`);
@@ -43,6 +43,7 @@ export const classFieldsMethods = {
 		const keyed = this.symbolMember(m.name);
 		if (keyed) return this.symbolKeyedField(k, m, keyed);
 		const n = this.staticName(m) ?? literalKey(m.name, this.checker) ?? m.name.getText();
+		if (!this.library && hasModifier(m, ts.SyntaxKind.DeclareKeyword) && !m.initializer && k.appBase && inheritsPropertyDecl(m, n, k.layout.inherited, k.appBase, this.checker)) return;
 		const t = this.typeOf(m.name);
 		if (isStatic(m)) this.staticField(k, m, n, t);
 		else this.instanceField(k, m, n, t);
@@ -216,11 +217,12 @@ export const classFieldsMethods = {
 			return true;
 		}
 		const kitOver = this.kitRedeclared(m);
-		if (root || kitOver?.same) {
+		const baseOpt = !root && !kitOver?.same ? this.baseOptionalMember(cls, n) : null;
+		if (root || kitOver?.same || baseOpt) {
 			if (root && overAbstractOnly(m, this.checker)) k.fields.push({ name: n, type: this.redeclaredType(root), at: m });
 			if (m.initializer) {
 				this.indent = '        ';
-				fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, root ? this.redeclaredType(root) : kitOver!.type))}`);
+				fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, root ? this.redeclaredType(root) : baseOpt ? optionalType(this.typeOf(baseOpt)) : kitOver!.type))}`);
 				this.indent = '    ';
 			}
 			return true;
@@ -293,6 +295,14 @@ export const classFieldsMethods = {
 
 	ownField(this: Translator, k: ClassParts, m: ts.PropertyDeclaration, n: string, t: string): void {
 		const { cls, lines, fieldInits } = k;
+		if (this.errorBased(cls) && !isStatic(m) && ['name', 'message', 'stack'].includes(n)) {
+			if (m.initializer) {
+				this.indent = '        ';
+				fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);
+				this.indent = '    ';
+			}
+			return;
+		}
 		// A field of a type the OS has only from a newer version (`controller: UIArrangementViewController`): held as an object, typed where the OS has it.
 		const needs = this.gatedFields.get(m) ?? this.fieldAvailability(m);
 		if (needs && (!m.initializer || m.initializer.kind === ts.SyntaxKind.NullKeyword)) {

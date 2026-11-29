@@ -1,15 +1,16 @@
 // The classes Swift declares for objects: object classes, accessor classes, dynamic members and key switches.
 import ts from 'typescript';
-import { NONISOLATED_DEINIT, functionParts, ident, initOrder, isFunctionType, label, optionalType, swiftString, RT, lenientReader } from './syntax.ts';
+import { NONISOLATED_DEINIT, functionParts, ident, initOrder, isFunctionType, label, metatype, optionalType, swiftString, RT, lenientReader } from './syntax.ts';
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
-import { UNKEYED, holdsNil, holdsNilOrUnwrapped, isFunctionHeld, isPropertyField, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, spelledOptional, resultShapeNamed, type ShapePlan } from '../semantics/shapes.ts';
+import { WELL_KNOWN_SYMBOL_KEYS, holdsNil, holdsNilOrUnwrapped, isFunctionHeld, isPropertyField, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, spelledOptional, resultShapeNamed, type ShapePlan } from '../semantics/shapes.ts';
 import { heldOf, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { abstractField, programBase } from '../semantics/classes.ts';
 
 export const objectClassesMethods = {
 	objectClassCode(this: Translator, name: string, allFields: ShapeField[], className: string | null): string {
+		allFields = allFields.map((f) => (f.type === 'Never' || f.type === 'Never?' || f.type === 'Void' ? { ...f, type: 'Any?' } : f));
 		if (allFields.some((f) => f.accessor)) return this.accessorClass(name, allFields);
 		const fields = allFields.filter((f) => !f.symbol);
 		const symbolic = allFields.filter((f) => f.symbol && !f.key);
@@ -31,11 +32,17 @@ export const objectClassesMethods = {
 				return f.name === 'toJSON' || base === 'Any' || isFunctionType(base.replace(/^\((.*)\)$/, '$1')) || /^JS(Nullish|BigInt)\b/.test(base);
 			});
 		this.shapesWritten.add(name);
-		const lines = [`final class ${name}: ${['JSDynamic', ...this.shapeProtocols(allFields).map((x) => x.conformance), ...(symbolic.length ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(keyed.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
-		const held = (f: ShapeField) => this.shapeHeld(f);
+		const lines = [`final class ${name}: ${['JSDynamic', 'JSMemberKeyed', ...this.shapeProtocols(allFields).map((x) => x.conformance), ...(symbolic.length ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(keyed.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
+		const protoObject = name.endsWith('Object') && this.protocols.has(name.slice(0, -6));
+		const held = (f: ShapeField) => (protoObject ? f.type : this.shapeHeld(f));
 		// A field the object lacks, or holds of another type (JSON without an optional field), reads as JavaScript converts it where used.
 		const fieldType = (f: ShapeField) => (this.lenient ? held(f).replace(/^\((.*)\)!$/, '($1)?') : held(f).endsWith('!') ? optionalType(f.type) : f.type);
-		const field = (f: ShapeField, from = 'jsObject') => (['String', 'Double', 'Bool'].includes(f.type) ? `${lenientReader(f.type)}(${RT.jsField}(${from}, ${f.key ?? swiftString(f.name)}))` : this.reportedRead(this.fromAnyValue(`${RT.jsField}(${from}, ${f.key ?? swiftString(f.name)})`, fieldType(f)), this.getterSlot(fieldType(f))));
+		const safeKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
+		const field = (f: ShapeField, from = 'jsObject') => {
+			const k = f.key ? safeKey(f.key) : (WELL_KNOWN_SYMBOL_KEYS[f.name] ?? swiftString(f.name));
+			const reader = isFunctionType(f.type.replace(/^\((.*)\)[?!]$/, '$1')) ? RT.jsMethodField : RT.jsField;
+			return ['String', 'Double', 'Bool'].includes(f.type) ? `${lenientReader(f.type)}(${RT.jsField}(${from}, ${k}))` : f.type === 'JSSymbol' ? `((${RT.jsField}(${from}, ${k}) as? JSSymbol) ?? JSSymbol(""))` : this.reportedRead(this.fromAnyValue(`${reader}(${from}, ${k})`, fieldType(f)), this.getterSlot(fieldType(f)));
+		};
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
 		const through = new Set(this.library || symbolic.length ? [] : fields.filter((f) => this.membersWritten().has(f.name)).map((f) => f.name));
 		// Only a field Swift holds as optional can be missing.
@@ -78,11 +85,23 @@ export const objectClassesMethods = {
 			lines.push(`    static func jsView(_ value: Any?) -> ${name} {`, `        guard let root = ${RT.jsViewRootOf}(value) else { return ${name}(jsObject: value) }`, `        return ${RT.jsViewOf}(root, ${name}.self) { ${name}(${RT.jsViewOf}: $0) }`, '    }');
 			this.declare('jsView', { kind: 'func', mods: 'static ', params: '_ value: Any?', type: name });
 			this.declare('jsViewRoot', { kind: 'var', type: 'JSDynamic?' });
+		} else if (this.viewed.has(name)) {
+			lines.push(`    static func jsView(_ value: Any?) -> ${name} { ${name}(jsObject: value) }`);
+			this.declare('jsView', { kind: 'func', mods: 'static ', params: '_ value: Any?', type: name });
 		}
 		// Keys beyond the type's: those of the untyped object it was read from (a cast of JSON.parse), in its order, and those set on it later (`o[key] = v`).
 		lines.push('    private var jsExtra: JSDynamic?');
 		if (symbolic.length) {
-			lines.push(...this.dynamicMembers(UNKEYED, { fields, className, symbols }), '}');
+			lines.push('    convenience init(jsObject: Any?) {');
+			this.declareInit('jsObject: Any?', false);
+			lines.push(`        self.init(${[...initOrder(allFields).map((f) => `${label(memberOf(f))}: ${field(f)}`), 'jsOrder: (jsObject as? JSDynamic)?.jsKeys'].join(', ')})`);
+			lines.push('        jsExtra = jsObject as? JSDynamic', '    }');
+			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
+			if (symMembers[0]?.startsWith('    var jsKeys: [String] { ')) {
+				const baseKeys = symMembers[0].slice('    var jsKeys: [String] { '.length, -2);
+				symMembers[0] = `    var jsKeys: [String] { let base: [String] = ${baseKeys}; return base + (jsExtra?.jsKeys ?? []).filter { !base.contains($0) } }`;
+			}
+			lines.push(...symMembers, '}');
 			return lines.join('\n');
 		}
 		lines.push('    convenience init(jsObject: Any?) {');
@@ -208,7 +227,7 @@ export const objectClassesMethods = {
 				params.push(`__set_${ak}: @escaping ${setType}`);
 				inits.push(`        self.__set_${ak} = __set_${ak}`);
 			}
-			const get = a.get ? this.marks.tryIf(a.throws, `__get_${ak}(self)`) : 'nil';
+			const get = a.get ? (a.set && a.throws ? `${RT.jsReported} { try __get_${ak}(self) } ?? ${this.undefinedValue(f.type) ?? `${RT.jsNativeZero}(${metatype(f.type)})`}` : this.marks.tryIf(a.throws, `__get_${ak}(self)`)) : 'nil';
 			if (a.set) lines.push(`    var ${n}: ${f.type} {`, `        get { ${get} }`, `        set { __set_${ak}(self, newValue${a.get ? '' : '!'}) }`, '    }');
 			else lines.push(`    var ${n}: ${f.type} {`, `        get${a.throws ? ' throws' : ''} { ${get} }`, '    }');
 			this.declare(f.name, { kind: 'var', type: f.type, throws: !a.set && !!a.throws });
@@ -342,17 +361,18 @@ export const objectClassesMethods = {
 		};
 		const definedGet = (f: { name: string }) => (defined(f.name) ? `if let __d = ${RT.jsDefinedGet}(self, ${swiftString(f.name)}) { return __d }; ` : '');
 		const definedSet = (f: { name: string }) => (defined(f.name) ? `if ${RT.jsDefinedSet}(self, ${swiftString(f.name)}, newValue) { return }; ` : '');
+		const safeSymKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
 		const lines = [
 			...keyLines,
 			...(symbols.length
 				? [
 						`    ${symbolKeyedBase ? 'override ' : ''}var jsSymbolKeys: [String] { ${symbolKeyedBase ? 'super.jsSymbolKeys + ' : ''}[${symbols
 							.filter((f) => !f.optional)
-							.map((f) => f.key)
+							.map((f) => safeSymKey(f.key))
 							.join(', ')}]${symbols
 							.filter((f) => f.optional)
-							.map((f) => ` + (${f.member} == nil ? [] : [${f.key}])`)
-							.join('')}${expando ? ' + (jsExpando?.jsSymbolKeys ?? [])' : ''} }`,
+							.map((f) => ` + (${f.member} == nil ? [] : [${safeSymKey(f.key)}])`)
+							.join('')}${expando ? ' + (jsExpando?.jsSymbolKeys ?? [])' : extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?? [])' : ''} }`,
 					]
 				: []),
 			`    ${o}var jsClassName: String? { ${className ? swiftString(className) : 'nil'} }`,
@@ -377,11 +397,11 @@ export const objectClassesMethods = {
 						}),
 				],
 				[
-					...symbols.map((f) => `            case ${f.key}: return ${f.member}`),
+					...symbols.map((f) => `            if key == ${safeSymKey(f.key)} { return ${f.member} }`),
 					...symbolMethods.map((sm) => {
 						const args = sm.params.map((p, k) => (sm.unread[k] && this.zero(p)) || this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p, true, true)));
 						const call = this.marks.tryCode(`(${RT.jsCastPresent}(__this) as ${sm.owner}).${sm.method}(${args.join(', ')})`);
-						return `            case ${sm.key}: return ({ (__this: Any?, __a: [Any?]) throws -> Any? in ${sm.ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, sm.ret, 'Any?')}`} } as JSMethod)`;
+						return `            if key == ${safeSymKey(sm.key)} { return ({ (__this: Any?, __a: [Any?]) throws -> Any? in ${sm.ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, sm.ret, 'Any?')}`} } as JSMethod) }`;
 					}),
 				],
 				`return ${override ? 'super[jsKey: key]' : expando ? `${RT.jsExpandoGet}(self, key)` : extra ? 'jsExtra?[jsKey: key] ?? nil' : 'nil'}`,
@@ -401,7 +421,7 @@ export const objectClassesMethods = {
 					}),
 					...accessors.filter((a) => a.set).map((a) => ({ name: a.name, code: `${a.set}; return` })),
 				],
-				symbols.map((f) => `            case ${f.key}: ${this.storeFromAny(f.member, f.type, f.member, true)}`),
+				symbols.map((f) => `            if key == ${safeSymKey(f.key)} { ${this.storeFromAny(f.member, f.type, f.member, true)}; return }`),
 				override ? 'super[jsKey: key] = newValue' : expando ? `${RT.jsExpandoSet}(self, key, newValue)` : extra ? 'if jsExtra == nil { jsExtra = JSObject() }; jsExtra?[jsKey: key] = newValue' : 'break',
 			),
 			'        }',
@@ -415,6 +435,9 @@ export const objectClassesMethods = {
 			const rest = hasMember.inherits ? 'super.jsHasMember(key)' : 'false';
 			lines.push(`    ${mods}func jsHasMember(_ key: String) -> Bool { ${patterns.length ? `switch key { case ${patterns.join(', ')}: return true; default: return ${rest} }` : `${rest}`} }`);
 			this.declare('jsHasMember', { kind: 'func', mods, params: '_ key: String', type: 'Bool' });
+		} else if (extra) {
+			lines.push(`    func jsHasMember(_ key: String) -> Bool { jsExtra.map { ${RT.jsHasKey}($0, key) } ?? false }`);
+			this.declare('jsHasMember', { kind: 'func', mods: '', params: '_ key: String', type: 'Bool' });
 		}
 		return lines;
 	},
@@ -444,8 +467,8 @@ export const objectClassesMethods = {
 			}
 			lines.push('            default: break', '            }');
 		}
-		if (symbols.length) lines.push('            switch key {', ...symbols, `            default: ${fallback}`, '            }');
-		else if (fallback !== 'break') lines.push(`            ${fallback}`);
+		if (symbols.length) lines.push(...symbols);
+		if (fallback !== 'break') lines.push(`            ${fallback}`);
 		return lines;
 	},
 };

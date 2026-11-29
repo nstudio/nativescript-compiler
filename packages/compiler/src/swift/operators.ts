@@ -10,7 +10,7 @@ import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/pl
 import { notedField } from '../semantics/shapes.ts';
 import { isLibDeclaration } from '../semantics/ast.ts';
 import { constClassExpr, hasInstanceClass } from '../semantics/classes.ts';
-import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { bigIntArithmetic, bigIntCompare, bigIntPlan, type BigIntInfix } from '../semantics/apis/bigint.ts';
 import { BIT_ASSIGNMENTS, addCall, bitOperation, concatOperand, numericThrowing, untypedBinary, untypedConversion } from '../semantics/apis/operators.ts';
 import { planArithmetic, planEquality, planLogicalAssign, planRelational, typeofComparison } from '../semantics/lower.ts';
@@ -109,17 +109,21 @@ export const operatorsMethods = {
 				return assigned(() => `${RT.jsMod}(${this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`);
 			case K.AsteriskAsteriskEqualsToken:
 				return assigned(() => `${RT.jsPow}(${this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`);
-			case K.QuestionQuestionEqualsToken:
-				if (this.isAny(e.left)) return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${l()}) { ${this.tryPrefix(e)}${this.assignment(e)} }`);
+			case K.QuestionQuestionEqualsToken: {
+				const arrRead = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSArray') ? `${this.expr(e.left.expression)}.element(${this.toNumber(e.left.argumentExpression)})` : null;
+				if (arrRead) return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${arrRead}) { ${this.tryPrefix(e)}${this.assignment(e)} }`);
+				if (this.isAny(e.left) || this.untypedMember(e.left)) return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${l()}) { ${this.tryPrefix(e)}${this.assignment(e)} }`);
 				// A variable held optional while undefined: assigned only while it is.
 				if (ts.isIdentifier(e.left) && this.undefinedVars.has(this.resolve(e.left)!)) return this.marks.blockCode(`if ${target()} == nil { ${this.tryPrefix(e.right)}${target()} = ${this.stored(e.right, e.left, this.typeOf(e.left).replace(/\?$/, ''))} }`);
 				// A slot held optional takes a fallback that may be undefined as it is (`this._appearance ??= lookup()` of null).
 				if (readWrite(e, this.checker)?.stored ?? true) return assigned(() => `${l()} ?? ${(isOptional(this.declaredTypeOf(e.left) ?? this.typeOf(e.left)) ? this.maybeUndefined(e.right) : null) ?? this.stored(e.right, e.left, this.typeOf(e.left).replace(/\?$/, ''))}`);
 				return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${l()}) { ${this.tryPrefix(e.right)}${target()} = ${(isOptional(this.declaredTypeOf(e.left) ?? this.typeOf(e.left)) ? this.maybeUndefined(e.right) : null) ?? this.stored(e.right, e.left, this.typeOf(e.left).replace(/\?$/, ''))} }`);
+			}
 			case K.BarBarEqualsToken:
 			case K.AmpersandAmpersandEqualsToken: {
 				const plan = planLogicalAssign(op)!;
-				return this.marks.blockCode(`if ${plan.op === '||=' ? '!' : ''}${RT.jsTruthy}(${this.tryPrefix(e.left)}${l()}) { ${this.tryPrefix(e)}${target()} = ${this.stored(e.right, e.left, this.typeOf(e.left))} }`);
+				const read = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSArray') ? `${this.expr(e.left.expression)}.element(${this.toNumber(e.left.argumentExpression)})` : l();
+				return this.marks.blockCode(`if ${plan.op === '||=' ? '!' : ''}${RT.jsTruthy}(${this.tryPrefix(e.left)}${read}) { ${this.tryPrefix(e)}${target()} = ${this.stored(e.right, e.left, this.typeOf(e.left))} }`);
 			}
 			case K.PlusToken:
 			case K.MinusToken:
@@ -455,7 +459,7 @@ export const operatorsMethods = {
 			return `${maybe} ${negate ? '!=' : '=='} nil`;
 		}
 		// A member of an untyped object compared with null or undefined: the value as read, before any conversion to the declared type.
-		const untypedRead = (x: ts.Expression) => (ts.isElementAccessExpression(x) || ts.isPropertyAccessExpression(x)) && this.isAny(x.expression) && !this.isAny(x);
+		const untypedRead = (x: ts.Expression) => (ts.isElementAccessExpression(x) || (ts.isPropertyAccessExpression(x) && !this.namespaceMember(x))) && this.isAny(x.expression) && !this.isAny(x);
 		const raw = (x: ts.Expression) => {
 			if (!untypedRead(x)) return this.observe(x);
 			const target = (x as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
@@ -498,6 +502,9 @@ export const operatorsMethods = {
 		};
 		if (isNullish(b) && !isUntyped(spelledType(lt))) return `${tested(a)} ${negate ? '!=' : '=='} nil`;
 		if (isNullish(a) && !isUntyped(spelledType(rt))) return `${tested(b)} ${negate ? '!=' : '=='} nil`;
+		const uva = this.untypedComparisonRef(a),
+			uvb = this.untypedComparisonRef(b);
+		if (uva || uvb) return `${negate ? '!' : ''}${strict ? RT.jsStrictEquals : RT.jsLooseEquals}(${uva ?? this.observe(a)}, ${uvb ?? this.observe(b)})`;
 		const script = scriptComparison(this.placement, e, (x) => this.unboundGeneric(x));
 		if (script?.cell === 'nullish') return `${negate ? '!' : ''}${RT.jsIsNullish}(${this.observe(script.x)})`;
 		if (script) return `${negate ? '!' : ''}${strict ? RT.jsStrictEquals : RT.jsLooseEquals}(${this.observe(assertedFrom(this.placement, a) ?? a)}, ${this.observe(assertedFrom(this.placement, b) ?? b)})`;

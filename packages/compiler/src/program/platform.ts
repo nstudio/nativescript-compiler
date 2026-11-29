@@ -192,9 +192,11 @@ function findFold(sf: ts.SourceFile, flag: (n: ts.Node) => boolean | undefined):
 		}
 		if (ts.isBinaryExpression(e)) {
 			const op = e.operatorToken.kind;
-			const text = (x: ts.Expression) => {
+			const text = (x: ts.Expression): string | undefined => {
 				while (ts.isParenthesizedExpression(x)) x = x.expression;
-				return ts.isStringLiteral(x) ? x.text : undefined;
+				if (ts.isStringLiteral(x)) return x.text;
+				if (ts.isTypeOfExpression(x) && constant(x.expression) !== undefined) return 'boolean';
+				return undefined;
 			};
 			const ls = text(e.left),
 				rs = text(e.right);
@@ -307,7 +309,8 @@ function needsStatement(text: string, at: number): boolean {
 
 function pure(e: ts.Expression): boolean {
 	while (ts.isParenthesizedExpression(e)) e = e.expression;
-	if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) return pure(e.left) && pure(e.right);
+	if (ts.isTypeOfExpression(e)) return true;
+	if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(e.operatorToken.kind)) return pure(e.left) && pure(e.right);
 	if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return pure(e.operand);
 	return ts.isIdentifier(e) || (ts.isPropertyAccessExpression(e) && pure(e.expression)) || e.kind === ts.SyntaxKind.ThisKeyword || ts.isLiteralExpression(e);
 }

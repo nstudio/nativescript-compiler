@@ -7,9 +7,10 @@ import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, statementLevel, tokenClassBase, undeclaredMemberOf, isArguments, nullableTypeNode } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
-import { hasModifier, isLibDeclaration, isSymbolIterator, isWriteTarget, implementationOf, declaresThis } from '../semantics/ast.ts';
+import { hasModifier, isLibDeclaration, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { coreTypeKind, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { isMultiArityCallable, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
+import { coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, primitiveConstrainedIntersection, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
 import { otherPlatformTypings } from '../semantics/platform-globals.ts';
@@ -60,8 +61,8 @@ export const typesMethods = {
 		const enumObject = t.flags & F.Object && (t.getSymbol()?.flags ?? 0) & ts.SymbolFlags.RegularEnum ? t.getSymbol()!.valueDeclaration : undefined;
 		const named = where && (ts.isIdentifier(where) || ts.isPropertyAccessExpression(where)) && this.resolve(ts.isPropertyAccessExpression(where) ? where.name : where)?.valueDeclaration === enumObject;
 		if (enumObject && !named && ts.isEnumDeclaration(enumObject) && (!enumObject.getSourceFile().isDeclarationFile || isCoreDeclaration(enumObject))) return 'JSObject';
-		// `typeof globalThis`: the global object, untyped.
-		if (t.flags & F.Object && t.getSymbol()?.name === 'globalThis' && t.getSymbol()!.flags & ts.SymbolFlags.ValueModule) return 'Any?';
+		// `typeof globalThis` or `typeof coreNamespace` (`typeof coreLayout`): untyped object, never an instance of a Swift enum.
+		if (t.flags & F.Object && !!(t.getSymbol()?.flags! & ts.SymbolFlags.ValueModule) && (t.getSymbol()!.name === 'globalThis' || isCoreDeclaration(t.getSymbol()!.declarations?.[0]))) return 'Any?';
 		if (t.flags & F.Index) return 'Any?';
 		return null;
 	},
@@ -95,19 +96,19 @@ export const typesMethods = {
 		if (t.types.some(prototype) && t.types.some((u) => this.native.type(u))) return 'AnyClass';
 		// Whichever of unrelated native classes an object is (`NSDictionary & NSData & NSArray`): NativeAPI.either.
 		if (this.native.either(t)) return 'NSObject';
+		// A function carrying properties (`((p: P) => R) & { type: string }`, `((...a) => Node) & Element`): an untyped value, called as script calls it.
+		if (t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]) || this.native.type(u))) return 'Any?';
 		// Two classes (`value: UIColor` narrowed by `instanceof Color`): the one the test found, which comes last.
 		const cls = [...t.types].reverse().find((u) => this.native.type(u) || (u.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class);
 		if (cls) return this.type(cls, where);
 		// `T & string`, a type parameter narrowed by typeof: the primitive.
-		const primitive = t.types.find((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike));
-		if (primitive && t.types.every((u) => u === primitive || u.flags & (F.TypeParameter | F.Index))) return this.type(primitive, where);
+		const primitive = primitiveConstrainedIntersection(t);
+		if (primitive) return this.type(primitive, where);
 		// `T & Record<K, unknown>`, a type parameter narrowed by `key in owner`: the type parameter, its key read by name.
 		const param = t.types.find((u) => u.flags & F.TypeParameter);
 		const inNarrowing = (u: ts.Type) => !!(u.flags & F.Object) && !u.getCallSignatures().length && u.getProperties().every((p) => c.getTypeOfSymbol(p).flags & F.Unknown);
 		if (param && (isUntyped(spelledType(this.type(param, where))) || t.types.every((u) => u === param || inNarrowing(u)))) return this.type(param, where);
 		if (membersOverTypeParameter(t, c) || hasMappedIntersection(t)) return 'Any?';
-		// A function carrying properties (`((p: P) => R) & { type: string }`): an untyped value, called as script calls it.
-		if (t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]))) return 'Any?';
 		// Interfaces each held untyped (core's `BackstackEntry & ExpandedEntry`): untyped too. A shape would be a copy, so
 		// the caller's object would not see the writes and `===` would not find it.
 		if (
@@ -200,8 +201,8 @@ export const typesMethods = {
 		if (index && sym?.getName() === '__object') return 'Any?';
 		const erasedType = mappedOrErasedType(t, name, sym);
 		if (erasedType) return erasedType === 'any' ? 'Any?' : this.type(erasedType, where);
-		// Library mode: a constructor held as a value (`PropertyBag: { new (): Bag }`) is constructed untyped.
-		if (this.library && t.getConstructSignatures().length && !t.getCallSignatures().length && !((sym?.flags ?? 0) & ts.SymbolFlags.Class)) return 'Any?';
+		// A constructor interface held as a value (`PropertyBag: { new (): Bag }`, `Context.ServiceClass`) is constructed untyped.
+		if (t.getConstructSignatures().length && !t.getCallSignatures().length && !((sym?.flags ?? 0) & ts.SymbolFlags.Class)) return 'Any?';
 		const calls = t.getCallSignatures();
 		// A function declaration given properties (`handler.tag = 'T'`) is its function: they are its function object's.
 		const expando = !!sym && !!(sym.flags & ts.SymbolFlags.Function) && !!sym.valueDeclaration && ts.isFunctionDeclaration(sym.valueDeclaration) && !sym.valueDeclaration.getSourceFile().isDeclarationFile;
@@ -210,34 +211,51 @@ export const typesMethods = {
 			const over = calls.length > 1 ? t.getSymbol()?.valueDeclaration : undefined;
 			const impl = over && (ts.isFunctionDeclaration(over) || ts.isMethodDeclaration(over)) ? implementationOf(over) : null;
 			if (impl && (ts.isFunctionDeclaration(impl) || ts.isMethodDeclaration(impl))) return this.functionValueType(impl);
+			if (isMultiArityCallable(calls, impl, !!this.library)) return 'Any?';
 			const s = calls[0];
 			// A function type reading the receiver it is called with (`(this: Action, state) => void`): a script function, as
 			// `call`/`apply` pass that receiver and a Swift closure has none.
 			const sd = s.getDeclaration() as ts.SignatureDeclaration | undefined;
 			if (sd && (ts.isFunctionTypeNode(sd) || ts.isFunctionExpression(sd) || ts.isFunctionDeclaration(sd) || ts.isMethodSignature(sd)) && declaresThis(sd)) return 'Any?';
-			if (sd && ts.isFunctionExpression(sd) && this.readsArguments(sd)) {
+			if (sd && ts.isMethodDeclaration(sd) && ts.isObjectLiteralExpression(sd.parent) && this.readsArguments(sd)) return 'Any?';
+			if (sd && (ts.isFunctionExpression(sd) || ts.isMethodDeclaration(sd)) && this.readsArguments(sd)) {
 				const ret = this.widenedResultType(sd, this.type(s.getReturnType(), where));
 				return `(JSArray<Any?>) throws -> ${ret}`;
 			}
-			// A generic function as a value (`obj.notify`) is no Swift closure's type: its own type parameters are their constraints.
-			const own = (x: ts.Type) => (x.flags & F.TypeParameter && s.typeParameters?.includes(x as ts.TypeParameter) ? (c.getBaseConstraintOfType(x) ?? c.getAnyType()) : x);
+			// A generic function as a value (`obj.notify`) is no Swift closure's type: its own type parameters are their constraints (or Any? when erased in the closure body).
+			const own = (x: ts.Type) => {
+				if (!(x.flags & F.TypeParameter && s.typeParameters?.includes(x as ts.TypeParameter))) return x;
+				const td = x.symbol?.declarations?.[0];
+				if (td && ((ts.isTypeParameterDeclaration(td) && (this.erasesGenerics(td.parent) || this.erasesTypeParameter(td))) || (this.pluginFiles.has(td.getSourceFile().fileName) && !(ts.isTypeParameterDeclaration(td) && this.keepsGenerics(td.parent))))) return c.getAnyType();
+				return c.getBaseConstraintOfType(x) ?? c.getAnyType();
+			};
 			const params = s
 				.getParameters()
 				.filter((p) => p.name !== 'this')
-				.map((p) => {
-					if (p.valueDeclaration && this.states.nullish().held.has(p.valueDeclaration)) return 'Any?';
-					const plain = this.type(own(c.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!)), where);
+				.flatMap((p) => {
+					if (p.valueDeclaration && this.states.nullish().held.has(p.valueDeclaration)) return ['Any?'];
+					const rawType = own(c.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!));
+					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && c.isTupleType(rawType)) {
+						const elems = c.getTypeArguments(rawType as ts.TypeReference).map((u) => {
+							const et = this.type(u, where);
+							return et === 'Never' ? 'Any?' : isFunctionType(et) ? `@escaping ${et}` : et;
+						});
+						if (elems.length) return elems;
+					}
+					const plain = this.type(rawType, where);
+					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && isUntyped(spelledType(plain))) return ['JSArray<Any?>'];
+					if (plain === 'Never') return ['Any?'];
 					const pt = p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !p.valueDeclaration.dotDotDotToken && this.states.optionalElements(p.valueDeclaration) ? optionalElementsType(plain) : plain;
-					if (p.valueDeclaration && this.states.nullishHeld(p.valueDeclaration)) return nullishType(pt);
-					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && (p.valueDeclaration.questionToken || p.valueDeclaration.initializer || nullableTypeNode(p.valueDeclaration.type) || this.states.scriptCalledParameter(p.valueDeclaration) || this.states.widened(p.valueDeclaration))) return optionalType(pt);
+					if (p.valueDeclaration && this.states.nullishHeld(p.valueDeclaration)) return [nullishType(pt)];
+					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && (p.valueDeclaration.questionToken || p.valueDeclaration.initializer || nullableTypeNode(p.valueDeclaration.type) || this.states.scriptCalledParameter(p.valueDeclaration) || this.states.widened(p.valueDeclaration))) return [optionalType(pt)];
 					// Lenient code may pass null for an object: the parameter is optional, as a closure's implicitly unwrapped one is.
-					if ((this.lenientRef(pt) !== pt || this.lenientAppParameter(p.valueDeclaration, pt)) && !(p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken)) return optionalType(pt);
+					if ((this.lenientRef(pt) !== pt || this.lenientAppParameter(p.valueDeclaration, pt)) && !(p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken)) return [optionalType(pt)];
 					// A rest parameter is spelled `JSRest` (an array, to Swift): a script function called as this type takes the array's elements as its arguments.
-					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && isKit(spelledType(pt), 'JSArray')) return `JSRest<${pt.slice(8)}`;
-					return isFunctionType(pt) ? `@escaping ${pt}` : pt;
+					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && isKit(spelledType(pt), 'JSArray')) return [`JSRest<${pt.slice(8)}`];
+					return [isFunctionType(pt) ? `@escaping ${pt}` : pt];
 				});
 			// One parameter of no value is spelled `(())`: Swift reads `(Void) -> T` as taking no arguments.
-			return `(${params.length === 1 && params[0] === 'Void' ? '()' : params.join(', ')}) throws -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(own(s.getReturnType()), where)) : this.widenedResultType(sd, this.type(own(s.getReturnType()), where))}`;
+			return eraseSignatureTypeParams(s, `(${params.length === 1 && params[0] === 'Void' ? '()' : params.join(', ')}) throws -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(own(s.getReturnType()), where)) : this.widenedResultType(sd, this.type(own(s.getReturnType()), where))}`);
 		}
 		// An interface extending one class is that class; one merged into a class of its name is the class.
 		const extended = sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) ? extendedClass(t, this.checker) : null;
@@ -274,18 +292,18 @@ export const typesMethods = {
 		const tokenBase = tokenClassBase(t, c, this.pluginFiles);
 		if (tokenBase) return this.type(c.getTypeAtLocation(tokenBase), where);
 		if (isJsDocConstructorFunction(sym)) return 'Any?';
-		const renamed = sym && this.topNames().get(sym.valueDeclaration ?? sym.declarations?.[0]!);
+		const renamed = renamedTypeOf(sym, this.topNames());
 		if (renamed) {
-			if (sym.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.used.add(renamed);
-			return `${renamed}${this.classTypeArguments(t, classDecl, where)}`;
+			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.used.add(renamed.name);
+			return `${renamed.name}${this.classTypeArguments(t, classDecl, where)}`;
 		}
 		// A mixin's class is the core class it is applied to.
 		const mixin = this.mixinOf(sym);
 		if (mixin) return mixin;
-		if (name && name !== '__type' && name !== '__object' && this.inNativeClassBody && this.appModule && sym?.flags! & ts.SymbolFlags.Class && sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
-			return `${this.appModule}.${this.topNames().get(sym!.valueDeclaration ?? sym!.declarations![0]) ?? name}`;
+		if (name && !name.startsWith('__') && this.inNativeClassBody && this.appModule && sym?.flags! & ts.SymbolFlags.Class && sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+			return `${this.appModule}.${(typeDeclOf(sym) && this.topNames().get(typeDeclOf(sym)!)) ?? name}`;
 		}
-		if (name && name !== '__type' && name !== '__object') {
+		if (name && !name.startsWith('__')) {
 			// An interface only a declaration file has (the DOM's `MediaQueryListEvent`, `AddEventListenerOptions`, `Document`, core's `AddChildFromBuilder` in library mode) has no Swift type.
 			if (sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && ((isLibDeclaration(d) && (/lib\.dom/.test(d.getSourceFile().fileName) || (this.library && DESCRIPTORS.has(name)))) || (this.library && isCoreDeclaration(d))))) return 'Any?';
 			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.used.add(name);
@@ -507,6 +525,7 @@ export const typesMethods = {
 		}
 		if ((ts.isPropertyAccessExpression(n) && untypedResultField(this, this.checker.getSymbolAtLocation(n.name))) || untypedResultBinding(this, n)) return 'Any?';
 		const t = this.type(this.checker.getTypeAtLocation(n), n);
+		if (isUntyped(spelledType(t)) && ts.isIdentifier(n) && parameterDeclOf(n, this.checker)?.dotDotDotToken) return 'JSArray<Any?>';
 		if (!isUntyped(spelledType(t)) && isUntyped(spelledType(heldType(t))) && this.heldRead(n)) return 'Any?';
 		if (t === 'Void' && ts.isCallExpression(n)) {
 			const decl = this.checker.getResolvedSignature(n)?.getDeclaration();

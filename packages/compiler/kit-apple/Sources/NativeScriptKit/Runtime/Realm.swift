@@ -55,7 +55,16 @@ public final class JSRealm: @unchecked Sendable {
     let regexVM = RegexVM()
 
     init(isMain: Bool = false) {
-        self.global = JSObject([("DOMException", jsDOMExceptionConstructor), ("performance", jsDateBuiltin)])
+        self.global = JSObject([
+            ("DOMException", jsDOMExceptionConstructor),
+            ("performance", jsDateBuiltin),
+            ("Array", jsArrayBuiltin),
+            ("Object", jsObjectBuiltin),
+            ("String", jsStringConstructor),
+            ("Number", jsNumberConstructor),
+            ("Boolean", jsBooleanConstructor),
+            ("Date", jsDateBuiltin),
+        ])
         self.loop = JSEventLoopState(isMain: isMain)
         self.microtasks = JSMicrotasks()
         if isMain {

@@ -1,7 +1,7 @@
 // JavaScript's library globals as both kits implement them. Each name is the kits' runtime class or helper of that name
 // (`JS` and the global's name for the buffer and web classes, the error classes' as listed), so a backend reads these
 // tables and spells the name.
-import type ts from 'typescript';
+import ts from 'typescript';
 import type { Ledger } from './ledger.ts';
 import type { StateBackend } from './states/value-states.ts';
 
@@ -12,6 +12,21 @@ export const BUFFER_TYPES: ReadonlySet<string> = new Set(['ArrayBuffer', ...TYPE
 
 // No prototype: a name like `toString` is no error class.
 export const ERRORS: Readonly<Record<string, string>> = Object.assign(Object.create(null), { Error: 'JSError', TypeError: 'JSTypeError', RangeError: 'JSRangeError', SyntaxError: 'JSSyntaxError', ReferenceError: 'JSReferenceError', AggregateError: 'JSAggregateError' });
+
+/** The kit error class for an `extends Error` / `extends globalThis.Error` base name, or undefined if not a built-in error. */
+export function errorClassName(baseName: string): string | undefined {
+	return ERRORS[baseName.replace(/^globalThis\./, '')];
+}
+
+/** Whether `sym` is the ambient `globalThis` namespace value module. */
+export function isGlobalThisSymbol(sym: ts.Symbol | undefined): boolean {
+	return sym?.name === 'globalThis' && !!(sym.flags & ts.SymbolFlags.ValueModule);
+}
+
+/** The global constructor name of `new Foo(...)` or `new globalThis.Foo(...)`, or `''`. */
+export function constructedGlobalName(callee: ts.Expression): string {
+	return ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'globalThis' ? callee.name.text : '';
+}
 
 /**
  * A library error constructor's arguments (`new TypeError(message, options)`, an error class's `super(…)`): an
@@ -70,4 +85,14 @@ export function isLibGlobal(b: Pick<StateBackend, 'resolve'>, id: ts.Identifier)
 	if (!LIB_GLOBALS.has(id.text) && !BUFFER_TYPES.has(id.text)) return false;
 	const decl = b.resolve(id)?.declarations?.[0];
 	return !decl || decl.getSourceFile().isDeclarationFile;
+}
+
+/** The standard library global name of `e` (`Number` or `globalThis.Number`), or null. */
+export function libGlobalName(b: Pick<StateBackend, 'resolve'>, e: ts.Expression): string | null {
+	if (ts.isIdentifier(e) && isLibGlobal(b, e)) return e.text;
+	if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'globalThis' && (LIB_GLOBALS.has(e.name.text) || BUFFER_TYPES.has(e.name.text))) {
+		const decls = b.resolve(e.expression)?.declarations ?? [];
+		if (decls.every((d) => d.getSourceFile().isDeclarationFile)) return e.name.text;
+	}
+	return null;
 }

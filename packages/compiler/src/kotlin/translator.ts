@@ -21,7 +21,7 @@ import { callbackArity, hasModifier } from '../semantics/ast.ts';
 import { Throws, isStatic } from '../semantics/throws.ts';
 import { observers } from '../semantics/observers.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { ClassExprRegistry, constClassExpr, programBase } from '../semantics/classes.ts';
+import { ClassExprRegistry, programBase } from '../semantics/classes.ts';
 import { mixins, type Mixins } from './install.ts';
 import type { KotlinConfig, ShapeField, KotlinCore, KotlinNative, ComponentInfo, KotlinLibrary } from './translator-types.ts';
 export type { ComponentInfo, KotlinNative, KotlinLibrary, KotlinCore, KotlinConfig, CallParams, DynamicMembers, ShapeField } from './translator-types.ts';
@@ -172,33 +172,7 @@ export class Translator implements AsyncTranslator {
 		this.native = c.native?.(this) ?? null;
 		this.patterns = recognizePatterns(checker, files);
 		this.lowering = new AsyncLowering(this);
-		for (const f of files) {
-			const visit = (n: ts.Node) => {
-				if (ts.isClassLike(n)) {
-					const base = n.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
-					if (base && ts.isIdentifier(base.expression)) {
-						this.extended.add(base.expression.text);
-						const d = this.resolve(base.expression)?.valueDeclaration;
-						if (d) this.extendedDecls.add(d);
-						const baseExpr = constClassExpr(base.expression, this.checker);
-						if (baseExpr) this.extendedDecls.add(baseExpr);
-					}
-					// `class Cache extends common.Cache`: a module's class read through its namespace import.
-					if (base && ts.isPropertyAccessExpression(base.expression)) {
-						const d = this.resolve(base.expression.name)?.valueDeclaration;
-						if (d) this.extendedDecls.add(d);
-					}
-					// `implements TKUnit.TestInfoEntry`: the interface by its own name, as its module declares it.
-					for (const i of implementedInterfaces(this.checker, n)) this.protocols.add(this.implementedName(i));
-				}
-				if (!this.library) {
-					const given = ts.isCallExpression(n) || ts.isNewExpression(n) ? (n.arguments ?? []) : ts.isVariableDeclaration(n) && n.type && n.initializer ? [n.initializer] : ts.isReturnStatement(n) && n.expression ? [n.expression] : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? [n.right] : [];
-					for (const x of given) this.noteStructural(x);
-				}
-				ts.forEachChild(n, visit);
-			};
-			visit(f);
-		}
+		this.scanProgramHeritage(files, (i) => this.implementedName(i));
 		// Mark unviewable interface object classes upfront before any module translates, so cross-file `fromAny` never emits `.jsView(...)` for one.
 		for (const f of this.sourceFiles) {
 			if (f.isDeclarationFile) continue;
@@ -331,9 +305,10 @@ export class Translator implements AsyncTranslator {
 	/** A constructor's `return`, inside the labeled block its `init` runs: Kotlin's `init` takes no `return`. */
 	returnLabel: string | null = null;
 
-	/** `return`, or in a lambda `return@` its label. */
+	/** `return`, or in a lambda / labeled init block `return@` its label. */
 	returnKeyword(): string {
-		return this.lambdaReturn ? `return@${this.lambdaReturn}` : 'return';
+		const label = this.lambdaReturn ?? this.returnLabel;
+		return label ? `return@${label}` : 'return';
 	}
 
 	/** The label a lambda being translated returns to (`return@fn1`), as a lambda's `return` would leave its caller. */
@@ -786,11 +761,11 @@ export class Translator implements AsyncTranslator {
 		if (f.parameters.at(-1)?.dotDotDotToken) {
 			const k = f.parameters.length - 1;
 			const args = types.map((t, i) => (i < k ? this.fromAny(this.marks.pureCode(`__a.getOrNull(${i})`), t) : this.fromAny(`JSArray<Any?>(__a.drop(${k}))`, t)));
-			return `run { val __f = ${this.closure(f)}; ${RT.jsFunction}(${k}) { __a -> __f(${args.join(', ')}) } }`;
+			return `kotlin.run { val __f = ${this.closure(f)}; ${RT.jsFunction}(${k}) { __a -> __f(${args.join(', ')}) } }`;
 		}
 		if (types.every((t) => isUntyped(spelledType(t)))) return this.coerce(e, 'Any?');
 		const names = types.map((_, k) => this.marks.pureCode(`__a${k}`));
-		return `run { val __f = ${this.closure(f)}; { ${names.map((n) => `${n}: Any?`).join(', ')} -> __f(${types.map((t, k) => this.fromAny(names[k], t)).join(', ')}) } }`;
+		return `kotlin.run { val __f = ${this.closure(f)}; { ${names.map((n) => `${n}: Any?`).join(', ')} -> __f(${types.map((t, k) => this.fromAny(names[k], t)).join(', ')}) } }`;
 	}
 
 	/** `<T>x` where T is a subclass of x's own class, neither of them native: what JavaScript may hold there is not always a T. */

@@ -58,6 +58,8 @@ export interface JavaClass {
 	methods: JavaMember[];
 	/** Compiled from Kotlin (annotated `kotlin.Metadata`): Kotlin reads its getters and setters as properties only. */
 	kotlin?: boolean;
+	/** String table `d2` from `kotlin.Metadata`: identifies computed `val` properties that have no backing field. */
+	kotlinStrings?: Set<string>;
 	deprecated?: boolean;
 }
 
@@ -217,17 +219,35 @@ export function parseClass(b: Buffer): JavaClass {
 			for (let k = 0; k < n; k++) skipValue();
 		} else q += 2;
 	};
+	let kotlin = false;
+	let kotlinStrings: Set<string> | undefined;
 	const annotation = (): string => {
 		const type = utf8[b.readUInt16BE(q)]!;
 		const pairs = b.readUInt16BE(q + 2);
 		q += 4;
 		for (let k = 0; k < pairs; k++) {
+			const key = utf8[b.readUInt16BE(q)];
 			q += 2;
-			skipValue();
+			if (type === 'Lkotlin/Metadata;' && key === 'd2' && String.fromCharCode(b[q]) === '[') {
+				q++;
+				const n = b.readUInt16BE(q);
+				q += 2;
+				kotlinStrings ??= new Set();
+				for (let j = 0; j < n; j++) {
+					const tag = String.fromCharCode(b[q++]);
+					if (tag === 's') {
+						const s = utf8[b.readUInt16BE(q)];
+						if (s) kotlinStrings.add(s);
+						q += 2;
+					} else {
+						q--;
+						skipValue();
+					}
+				}
+			} else skipValue();
 		}
 		return type;
 	};
-	let kotlin = false;
 	/** Whether the annotations read are `@Nullable` (1), `@NonNull` (2), `@RecentlyNullable` (3) or none of them (0). */
 	const nullableIn = (): number => {
 		let found = 0;
@@ -287,8 +307,10 @@ export function parseClass(b: Buffer): JavaClass {
 	const methods = members();
 	const result: JavaClass = { name, access, superName, interfaces, fields, methods };
 	kotlin = false;
+	kotlinStrings = undefined;
 	attributes(result);
 	if (kotlin) result.kotlin = true;
+	if (kotlinStrings) result.kotlinStrings = kotlinStrings;
 	return result;
 }
 

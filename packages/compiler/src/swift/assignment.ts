@@ -220,6 +220,9 @@ export const assignmentMethods = {
 		}
 		const throwing = this.throwingWrite(left) && this.throwingWriteCode(left, this.stored(right, left, this.declaredTypeOf(left) ?? this.typeOf(left), checks));
 		if (throwing) return throwing;
+		if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && this.isObjectRef(left.expression)) {
+			return this.marks.ownTried(`${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+		}
 		if (ts.isArrayLiteralExpression(left) || ts.isObjectLiteralExpression(left)) {
 			// Its value is the value assigned from (`result = [a, b] = list`).
 			let bare = right;
@@ -276,6 +279,8 @@ export const assignmentMethods = {
 		// `record.k = v` writes the record's entry, of the type the record holds (a function held untyped, as `record['k']` holds it).
 		const entry = ts.isPropertyAccessExpression(left) && byKey(this, left) ? /^JSRecord<(.*)>\??$/.exec(this.typeOf(left.expression))?.[1] : undefined;
 		const place = this.place(left);
-		return this.marks.assignedCode(place.code, this.stored(right, left, element ?? entry ?? this.declaredTypeOf(left) ?? this.typeOf(left), checks), place.throws);
+		let targetType = element ?? entry ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		if (!this.library && ts.isPropertyAccessExpression(left) && left.name.text === 'stack' && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSError') targetType = 'String';
+		return this.marks.assignedCode(place.code, this.stored(right, left, targetType, checks), place.throws);
 	},
 };

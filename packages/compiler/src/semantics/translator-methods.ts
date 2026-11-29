@@ -2,12 +2,12 @@
 // questions a translator is asked through `this` (by the front's StateBackend, by adapters through the adapter API).
 import ts from 'typescript';
 import type { StateBackend } from './states/value-states.ts';
-import { isEventDataSymbol, inheritedMethod, redeclaredField, rootMethod, type LiteralClassBackend } from './classes.ts';
+import { constClassExpr, isEventDataSymbol, inheritedMethod, redeclaredField, rootMethod, type LiteralClassBackend } from './classes.ts';
 import { isStatic, type Throws } from './throws.ts';
 import { definesRunTimeKey, keyOf, madeBit, memberPlanOf, shapePlanOfClass, type MadeKeys, type ShapeFacts, type ShapePlan } from './shapes.ts';
 import type { ValueStates } from './states/value-states.ts';
 import { declaresThis, isWriteTarget, notIterable, resolveSymbol, thisNodes } from './ast.ts';
-import { augmentedPropertyRead, ignoresThisArg, iterationThrows, thisArgCall, withoutThisArg, WELL_KNOWN_MEMBERS, type ThisArgUse } from './lang.ts';
+import { augmentedPropertyRead, ignoresThisArg, implementedInterfaces, iterationThrows, thisArgCall, untypedNarrowedId, withoutThisArg, WELL_KNOWN_MEMBERS, type ThisArgUse } from './lang.ts';
 import { isLibDeclaration } from './ast.ts';
 import { isLibGlobal } from './globals.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -17,7 +17,7 @@ import { traceMethods } from './decision-trace.ts';
 import { GENERIC_ARRAY_METHODS } from './apis/array.ts';
 import { conversionThrows, heldArithmetic, untypedArithmetic, untypedOperation, type KeyConversion, type UntypedOperation } from './apis/operators.ts';
 import { byKey, type TypeReader } from './spelled.ts';
-import { isKit, isPrimitive, isUntyped, parseNativeType, sameType, type NativeType } from './types.ts';
+import { isKit, isPrimitive, isUntyped, parseNativeType, sameType, spelledType, type NativeType } from './types.ts';
 import { rethrowUnlessRefused } from './refusals.ts';
 import type { CompilerRefusalId } from '../api/adapter-api.ts';
 import { assignsClassFields, classPlanOf, type AccessorPair, type ClassPlan } from './class-plan.ts';
@@ -142,7 +142,16 @@ export const frontMethods = traceMethods('front', {
 	 */
 	holdsFunctionObject(this: Front, n: ts.Node): boolean {
 		if (this.library) return false;
-		const decl = ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) ? n : ts.isIdentifier(n) && n.parent && (ts.isPropertyDeclaration(n.parent) || ts.isPropertySignature(n.parent)) && n.parent.name === n ? n.parent : ts.isPropertyAccessExpression(n) ? this.checker.getSymbolAtLocation(n.name)?.valueDeclaration : undefined;
+		const decl =
+			ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isVariableDeclaration(n)
+				? n
+				: ts.isIdentifier(n) && n.parent && (ts.isPropertyDeclaration(n.parent) || ts.isPropertySignature(n.parent) || ts.isVariableDeclaration(n.parent)) && n.parent.name === n
+					? n.parent
+					: ts.isPropertyAccessExpression(n)
+						? this.checker.getSymbolAtLocation(n.name)?.valueDeclaration
+						: ts.isIdentifier(n)
+							? this.checker.getSymbolAtLocation(n)?.valueDeclaration
+							: undefined;
 		return !!decl && this.facts.functionObjectFields().has(decl);
 	},
 
@@ -361,10 +370,12 @@ export const frontMethods = traceMethods('front', {
 	isDynamicShape(this: Front & { readonly core: { has(name: string): boolean } | null; readonly library: { resultShapes?: ReadonlyMap<ts.Symbol, ReadonlySet<string>> } | null; nativeDeclared(d: ts.Declaration): boolean }, sym: ts.Symbol): boolean {
 		const decls = sym.declarations ?? [];
 		if (!decls.length || this.library?.resultShapes?.has(sym)) return false;
-		const sf = decls[0].getSourceFile();
-		const shape = decls.every((d) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isTypeLiteralNode(d) || (ts.isClassDeclaration(d) && d.getSourceFile().isDeclarationFile));
-		if (!shape || sf.fileName.startsWith('/__shims__/') || this.nativeDeclared(decls[0]) || /[\\/]typescript[\\/]lib[\\/]/.test(sf.fileName)) return false;
-		if (isCoreDeclaration(decls[0])) return decls.every((d) => !ts.isClassDeclaration(d)) && !this.core?.has(sym.name) && !isEventDataSymbol(sym, this.checker);
+		const typeDecls = decls.filter((d) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isTypeLiteralNode(d) || ts.isClassDeclaration(d) || ts.isEnumDeclaration(d));
+		if (!typeDecls.length) return false;
+		const sf = typeDecls[0].getSourceFile();
+		const shape = typeDecls.every((d) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isTypeLiteralNode(d) || (ts.isClassDeclaration(d) && d.getSourceFile().isDeclarationFile));
+		if (!shape || sf.fileName.startsWith('/__shims__/') || this.nativeDeclared(typeDecls[0]) || /[\\/]typescript[\\/]lib[\\/]/.test(sf.fileName)) return false;
+		if (isCoreDeclaration(typeDecls[0])) return typeDecls.every((d) => !ts.isClassDeclaration(d)) && !this.core?.has(sym.name) && !isEventDataSymbol(sym, this.checker);
 		return this.pluginFiles.has(sf.fileName) || sf.isDeclarationFile;
 	},
 
@@ -615,6 +626,68 @@ export const frontMethods = traceMethods('front', {
 	/** The classes whose objects script gives members they don't declare (`expandoRootsOf`); none in library mode. */
 	givenUndeclared(this: Front): Set<ts.ClassLikeDeclaration> {
 		return this.facts.givenUndeclared();
+	},
+
+	/** Whether `decl` belongs to a top-level statement dropped by reachability tree-shaking. */
+	isShakenDecl(this: Front & { readonly reach?: { keeps(s: ts.Statement): boolean } | null }, decl: ts.Declaration): boolean {
+		const top = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+		return !!this.reach && ts.isStatement(top) && ts.isSourceFile(top.parent) && !this.reach.keeps(top);
+	},
+
+	/** Records non-dynamic interfaces implemented by class `n` into `protocols`. */
+	recordImplementedProtocols(this: Front & { readonly protocols: Set<string>; isDynamicShape(sym: ts.Symbol): boolean }, n: ts.ClassLikeDeclaration, nameOf: (i: ts.ExpressionWithTypeArguments) => string): void {
+		for (const i of implementedInterfaces(this.checker, n)) {
+			const sym = this.checker.getTypeAtLocation(i).getSymbol();
+			if (!sym || !this.isDynamicShape(sym)) this.protocols.add(nameOf(i));
+		}
+	},
+
+	/** Scans all program files to record extended bases, implemented non-dynamic protocols, and structural-copy sites. */
+	scanProgramHeritage(
+		this: Front & {
+			readonly extended: Set<string>;
+			readonly extendedDecls: Set<ts.Node>;
+			readonly protocols: Set<string>;
+			resolve(n: ts.Node): ts.Symbol | undefined;
+			isDynamicShape(sym: ts.Symbol): boolean;
+			noteStructural(e: ts.Expression): void;
+		},
+		files: readonly ts.SourceFile[],
+		nameOf: (i: ts.ExpressionWithTypeArguments) => string,
+	): void {
+		for (const f of files) {
+			const visit = (n: ts.Node) => {
+				if (ts.isClassLike(n)) {
+					const base = n.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+					if (base && ts.isIdentifier(base.expression)) {
+						this.extended.add(base.expression.text);
+						const d = this.resolve(base.expression)?.valueDeclaration;
+						if (d) this.extendedDecls.add(d);
+						const ce = constClassExpr(base.expression, this.checker);
+						if (ce) this.extendedDecls.add(ce);
+					} else if (base && ts.isPropertyAccessExpression(base.expression)) {
+						const d = this.resolve(base.expression.name)?.valueDeclaration;
+						if (d) this.extendedDecls.add(d);
+					}
+					for (const i of implementedInterfaces(this.checker, n)) {
+						const sym = this.checker.getTypeAtLocation(i).getSymbol();
+						if (!sym || !this.isDynamicShape(sym)) this.protocols.add(nameOf(i));
+					}
+				}
+				if (!this.library) {
+					const given = ts.isCallExpression(n) || ts.isNewExpression(n) ? (n.arguments ?? []) : ts.isVariableDeclaration(n) && n.type && n.initializer ? [n.initializer] : ts.isReturnStatement(n) && n.expression ? [n.expression] : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? [n.right] : [];
+					for (const x of given) this.noteStructural(x);
+				}
+				ts.forEachChild(n, visit);
+			};
+			visit(f);
+		}
+	},
+
+	/** If `x` is a variable declared untyped (`Any?`) but narrowed by control flow, returns its raw reference name. */
+	untypedComparisonRef(this: Front & { readonly subst: ReadonlyMap<ts.Node, string>; declaredTypeOf(n: ts.Node): string | null | undefined; typeOf(n: ts.Node): string; refName(e: ts.Identifier): string }, x: ts.Expression): string | null {
+		const id = untypedNarrowedId(x, (n) => this.subst.has(n), (n) => isUntyped(spelledType(this.declaredTypeOf(n) ?? undefined)), (n) => isUntyped(spelledType(this.typeOf(n))));
+		return id ? this.refName(id) : null;
 	},
 });
 export type FrontMethods = typeof frontMethods;

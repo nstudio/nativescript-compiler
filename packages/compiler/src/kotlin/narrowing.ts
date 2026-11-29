@@ -22,6 +22,10 @@ export const narrowingMethods = {
 		const sym = ts.isIdentifier(e) ? this.resolve(e) : undefined;
 		if (sym && this.undefinedVars.has(sym)) {
 			const actual = this.typeOf(e);
+			if (actual === 'Nothing') {
+				const base = this.undefinedVars.get(sym)!.replace(/\?$/, '');
+				return ['String', 'Double', 'Boolean'].includes(base) ? (code) => this.undefinedAs(code, base) : null;
+			}
 			// Library mode: narrowed to another type by a guard (`_isCssPendingSubstitution(value)` of a string): cast.
 			if (this.library && !isUntyped(spelledType(actual)) && this.undefinedVars.get(sym)!.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectType(actual)) return (code) => `(${code} as ${actual})`;
 			if (this.states.nullVars.has(sym) && ['Double', 'String', 'Boolean'].includes(actual)) return (code) => nullAs(code, actual);
@@ -31,6 +35,10 @@ export const narrowingMethods = {
 		if (!declared) return null;
 		const actual = this.typeOf(e);
 		if (declared === actual || isUntyped(spelledType(actual))) return null;
+		if (actual === 'Nothing') {
+			const base = declared.replace(/\?$/, '');
+			return declared.endsWith('?') && ['String', 'Double', 'Boolean'].includes(base) ? (code) => this.undefinedAs(code, base) : null;
+		}
 		// A string, number or boolean that may be undefined reads as JavaScript reads undefined there; never refused.
 		if (declared === optionalType(actual)) {
 			if (this.nullTolerant(e) || this.nullableArgument(e) || this.states.takesUndefined(e)) return null;
@@ -80,6 +88,10 @@ export const narrowingMethods = {
 			this.localWrites.set(sym, (writes = found));
 		}
 		if (writes.some((w) => ts.findAncestor(w.parent, ts.isFunctionLike) !== fn)) return false;
+		// A write inside a `&&`, `||`, `??` operand or a `for...of` loop (emitted in a `kotlin.run { … }` block) may prevent smart cast.
+		const declForOf = ts.findAncestor(d.parent, ts.isForOfStatement);
+		if (writes.some((w) => ts.findAncestor(w.parent, ts.isForOfStatement) !== declForOf)) return false;
+		if (writes.some((w) => !!ts.findAncestor(w.parent, (a) => (a === fn ? false : ts.isBinaryExpression(a) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.QuestionQuestionToken].includes(a.operatorToken.kind))))) return false;
 		// A local never written is a Kotlin `val`, smart-cast inside the closures that capture it as well.
 		if (writes.length && ts.findAncestor(e.parent, ts.isFunctionLike) !== fn) return false;
 		const x = ident(e.text);

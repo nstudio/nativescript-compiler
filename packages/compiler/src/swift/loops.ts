@@ -39,7 +39,7 @@ export const loopsMethods = {
 		const it = this.fresh('__it');
 		const bind = () => {
 			if (!ts.isVariableDeclarationList(list)) return [`let ${item}: Any? = ${it}.jsCurrent`, ...lines].map((l) => this.indent + l).join('\n');
-			const untyped = /^Any\??$/.test(this.typeOf(s.expression)) ? 'Any?' : '';
+			const untyped = /^Any\??$/.test(this.typeOf(s.expression)) || /^JSIterable<Any\?>[?!]?$/.test(this.typeOf(s.expression)) || isUntyped(spelledType(this.elementTypeOf(s.expression))) || iterator.includes(RT.jsIteratorOf) || iterator.includes('jsAnyIterator') || iterator.includes(RT.jsIteratorResult) ? 'Any?' : '';
 			return this.bindTo(list.declarations[0].name, `${it}.jsCurrent`, untyped, !(list.flags & ts.NodeFlags.Const));
 		};
 		return this.loopBody(() => {

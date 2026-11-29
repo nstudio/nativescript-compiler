@@ -144,7 +144,7 @@ export const methodValuesMethods = {
 		const call = this.marks.tryCode(`{ () throws -> ${ret} in${body.slice(1)}()`);
 		const result = ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, ret, 'Any?')}`;
 		const method = `{ (__this: Any?, __a: [Any?]) throws -> Any? in ${binds.join('; ')}${binds.length ? '; ' : ''}${result} }`;
-		const fnName = !this.library ? inferredFunctionName(fn) : '';
-		return fnName ? `${RT.jsMethodFunction}(${swiftString(fnName)}, ${scriptLength(fn)}, ${method})` : `(${method} as JSMethod)`;
+		const fnName = !this.library ? (fn.name?.text || inferredFunctionName(fn)) : '';
+		return !this.library ? `${RT.jsMethodFunction}(${swiftString(fnName)}, ${scriptLength(fn)}, ${method})` : `(${method} as JSMethod)`;
 	},
 };

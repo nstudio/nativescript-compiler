@@ -1,0 +1,52 @@
+{
+  "name": "@nstudio/nativescript-compiler-effect-ui",
+  "version": "9.2.0-alpha.13",
+  "description": "The Effect UI adapter of @nstudio/nativescript-compiler: compiles a NativeScript app written with @effect/ui and Effect v4 into a native iOS or Android app with no JavaScript runtime.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/"
+  ],
+  "scripts": {
+    "build": "ns-compiled-adapter build .",
+    "prepack": "npm run build"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nstudio/nativescript-compiler.git",
+    "directory": "packages/effect-ui"
+  },
+  "peerDependencies": {
+    "@nstudio/nativescript-compiler": "9.2.0-alpha.13"
+  },
+  "nativescript": {
+    "compilerAdapter": {
+      "apiVersion": 1,
+      "detect": {
+        "priority": 50,
+        "dependencies": [
+          "@effect/ui",
+          "@nstudio/nativescript-effect-ui"
+        ],
+        "entryImports": [
+          "@effect/ui",
+          "@nstudio/nativescript-effect-ui"
+        ]
+      },
+      "testedVersions": {
+        "@effect/ui": "*",
+        "effect": ">=4.0.0 <5.0.0"
+      }
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

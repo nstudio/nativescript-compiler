@@ -115,10 +115,11 @@ export const classConstructorMethods = {
 			return r;
 		};
 		const root = hierarchyRoot(cls);
-		const rootConstructible = !kitRoot && !k.collection && !k.isError && !this.inNativeClass(cls) && (!root.typeParameters?.some((p) => !this.erasesTypeParameter(p)) || this.erasesGenerics(root)) && this.facts.classes().some((c) => ts.isClassDeclaration(c) && hierarchyRoot(c) === root && this.heldAsValue(c));
-		if (rootConstructible && (!cls.typeParameters?.some((p) => !this.erasesTypeParameter(p)) || this.erasesGenerics(cls))) {
-			if (!appBase) k.conformances.push('JSConstructibleType');
-			const initCtor = constructorOf(cls, this.checker);
+		const kitConstructible = !!kitRoot && !this.library && !!this.core.kitMember(kitRoot, 'jsConstruct');
+		const rootConstructible = (!kitRoot || kitConstructible) && !k.collection && !k.isError && !this.inNativeClass(cls) && (!root.typeParameters?.some((p) => !this.erasesTypeParameter(p)) || this.erasesGenerics(root)) && this.facts.classes().some((c) => ts.isClassDeclaration(c) && hierarchyRoot(c) === root && this.heldAsValue(c));
+		const initCtor = constructorOf(cls, this.checker);
+		if (rootConstructible && (!kitConstructible || !!initCtor || this.core.hasPlainInit(kitRoot!)) && (!cls.typeParameters?.some((p) => !this.erasesTypeParameter(p)) || this.erasesGenerics(cls))) {
+			if (!appBase && !kitConstructible) k.conformances.push('JSConstructibleType');
 			const ctorArgs = !initCtor
 				? []
 				: this.inFile(initCtor.getSourceFile().fileName, () =>
@@ -132,9 +133,10 @@ export const classConstructorMethods = {
 									return this.presentFromAny(`${RT.jsArg}(__a, ${k})`, pt, true, true);
 								}),
 					);
-			const initThrows = ctor ? this.throwsInfo.fn(ctor) : (appBase ? this.throwsInfo.initThrows(appBase) : false) || this.throwsInfo.initThrows(cls) || (!!initCtor && this.throwsInfo.fn(initCtor));
-			k.lines.push(`    ${appBase ? 'override ' : ''}class func jsConstruct(_ __a: [Any?]) throws -> Any? { ${initThrows ? 'try ' : ''}${ident(name)}(${ctorArgs.join(', ')}) }`);
-			this.declare('jsConstruct', { kind: 'func', mods: `${appBase ? 'override ' : ''}class `, params: '_ __a: [Any?]', throws: true, type: 'Any?' });
+			const initThrows = ctor ? this.throwsInfo.fn(ctor) : (appBase ? this.throwsInfo.initThrows(appBase) : !!kitRoot && this.core.initThrows(kitRoot)) || this.throwsInfo.initThrows(cls) || (!!initCtor && this.throwsInfo.fn(initCtor));
+			const override = !!appBase || kitConstructible;
+			k.lines.push(`    ${override ? 'override ' : ''}class func jsConstruct(_ __a: [Any?]) throws -> Any? { ${initThrows ? 'try ' : ''}${ident(name)}(${ctorArgs.join(', ')}) }`);
+			this.declare('jsConstruct', { kind: 'func', mods: `${override ? 'override ' : ''}class `, params: '_ __a: [Any?]', throws: true, type: 'Any?' });
 		}
 	},
 };

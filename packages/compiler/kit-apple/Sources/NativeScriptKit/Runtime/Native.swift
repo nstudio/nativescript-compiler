@@ -304,6 +304,9 @@ private func jsNativeMethod(_ object: NSObject, _ key: String) -> JSFunction? {
             if full.hasPrefix("{CGPoint"), let p = jsNativeStruct(value, CGPoint.self) { doubles += [Double(p.x), Double(p.y)]; continue }
             if full.hasPrefix("{CGSize"), let z = jsNativeStruct(value, CGSize.self) { doubles += [Double(z.width), Double(z.height)]; continue }
             if full.hasPrefix("{CGRect"), let r = jsNativeStruct(value, CGRect.self) { doubles += [Double(r.origin.x), Double(r.origin.y), Double(r.width), Double(r.height)]; continue }
+            if full == "@?" && jsIsFunction(value) {
+                throw JSException(JSTypeError("\(key): passing a JS function dynamically to an Objective-C block parameter requires a typed native call"))
+            }
             let t = full.first ?? "?"
             switch t {
             case "@", "#":

@@ -109,7 +109,38 @@ export const classConstructorMethods = {
 			return out;
 		});
 		const errorName = isError ? Object.keys(ERRORS).find((k) => ERRORS[k] === base) : undefined;
-		const superArgs = !superCall ? [] : errorName ? this.errorArgs(errorName, superCall.arguments) : !appBase && k.collection && superCall.arguments.length === 1 && /^JS(Map|Set)</.test(k.collection) ? [this.iterable(superCall.arguments[0])] : kitRoot && !appBase && this.core?.superArgs ? this.core.superArgs(kitRoot, superCall, this.args(superCall)) : this.args(superCall);
+		// Defaulted constructor parameters are rebound in the body, after `: super(...)` runs: apply their defaults to any reads in `super(...)`.
+		const superSubst: ts.Node[] = [];
+		if (superCall) {
+			const defaulted = new Map<ts.Symbol, string>();
+			for (const p of ctor.parameters) {
+				if (p.initializer && !this.constantDefault(p) && ts.isIdentifier(p.name) && !this.states.nullishHeld(p)) {
+					const sym = this.checker.getSymbolAtLocation(p.name);
+					if (sym) defaulted.set(sym, `(${ident(p.name.text)} ?: ${this.stored(p.initializer, p, this.typeOf(p.name))})`);
+				}
+			}
+			if (defaulted.size) {
+				const mark = (n: ts.Node): void => {
+					if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
+						const sym = this.resolve(n);
+						const rep = sym ? defaulted.get(sym) : undefined;
+						if (rep && !this.subst.has(n)) {
+							this.subst.set(n, rep);
+							superSubst.push(n);
+						}
+						return;
+					}
+					if (!ts.isFunctionLike(n)) ts.forEachChild(n, mark);
+				};
+				for (const a of superCall.arguments) mark(a);
+			}
+		}
+		let superArgs: string[];
+		try {
+			superArgs = !superCall ? [] : errorName ? this.errorArgs(errorName, superCall.arguments) : !appBase && k.collection && superCall.arguments.length === 1 && /^JS(Map|Set)</.test(k.collection) ? [this.iterable(superCall.arguments[0])] : kitRoot && !appBase && this.core?.superArgs ? this.core.superArgs(kitRoot, superCall, this.args(superCall)) : this.args(superCall);
+		} finally {
+			for (const n of superSubst) this.subst.delete(n);
+		}
 		const delegation = superCall ? ` : super(${superArgs.join(', ')})` : base ? ' : super()' : '';
 		this.indent = '    ';
 		k.lines.push(`    constructor(${signature})${delegation} {`, ...body, '    }');

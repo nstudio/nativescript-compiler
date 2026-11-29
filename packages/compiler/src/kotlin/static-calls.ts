@@ -2,7 +2,7 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
-import { functionTypeParts, ident, isThisParameter, kotlinString, optionalType, RT } from './syntax.ts';
+import { functionTypeParts, ident, isNullable, isThisParameter, kotlinString, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
@@ -63,7 +63,7 @@ export const staticCallsMethods = {
 					const declared = method === 'values' ? el : el.replace(/^Pair<String, (.*)>$/, '$1');
 					const value = this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
 					const read = this.fromAnyCode(`${RT.jsField}(__o, it)`, value);
-					return `run { val __o: Any? = ${this.expr(arg(0))}; JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
+					return `kotlin.run { val __o: Any? = ${this.expr(arg(0))}; JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
 				}
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, ${method === 'seal'})`;
 				// A declared function by its reference, which every read of it gives (its properties are keyed by it).
@@ -106,6 +106,14 @@ export const staticCallsMethods = {
 				if (method === 'isArray') {
 					const guard = !this.library ? shapeArrayGuardAccess(arg(0), (t) => this.isShapeType(t), (x) => this.typeOf(x)) : null;
 					return guard ? `JSArray.isArray(${this.expr(guard.prop.expression)}${guard.optional ? '?' : ''}.jsGet(${kotlinString(guard.prop.name.text)}))` : `JSArray.isArray(${this.restArgument(e, arg(0), 'Any?')})`;
+				}
+				if (method === 'from' && e.arguments.length === 1 && ts.isObjectLiteralExpression(arg(0))) {
+					const lenExpr = arrayFromLengthInit(arg(0) as ts.ObjectLiteralExpression);
+					if (lenExpr) {
+						const el = T().replace(/^JSArray<(.*)>$/, '$1');
+						const val = this.zero(el) ?? (isNullable(el) || isUntyped(spelledType(el)) ? 'null' : `${RT.jsUncheckedNull}<${el}>()`);
+						return `JSArray.fromLength<${el}>(${this.toNumber(lenExpr)}, fun(__i: Double): ${el} { return ${val} })`;
+					}
 				}
 				if (method === 'from' && e.arguments.length === 1) {
 					const seq = this.iterable(arg(0));

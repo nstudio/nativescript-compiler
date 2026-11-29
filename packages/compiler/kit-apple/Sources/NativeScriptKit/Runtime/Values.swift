@@ -831,9 +831,18 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
             if !slot.writable { throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of object '#<Object>'")) }
         } else if storage[k] == nil {
             // OrdinarySet: an inherited accessor runs with this object as `this`; an inherited read-only value refuses.
-            if jsPrototype != nil, let inherited = inheritedHolder(k)?.slots[k] {
+            if jsPrototype != nil, let holder = inheritedHolder(k), let inherited = holder.slots[k] {
                 if inherited.isAccessor {
                     guard let setter = inherited.set else { throw JSException(JSTypeError("Cannot set property \(key) of #<Object> which has only a getter")) }
+                    if isClassPrototype && holder.isClassPrototype {
+                        do {
+                            try setter(self, value)
+                            return
+                        } catch let e as JSException where (e.value as? JSTypeError)?.message == "Illegal invocation" {
+                            define(key, k, value)
+                            return
+                        }
+                    }
                     return try setter(self, value)
                 }
                 if !inherited.writable { throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of object '#<Object>'")) }
@@ -1281,6 +1290,8 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
         throw JSException(JSTypeError("Cannot set properties of undefined (setting '\(key)')"))
     case is JSNull:
         throw JSException(JSTypeError("Cannot set properties of null (setting '\(key)')"))
+    case let cls as AnyClass:
+        JSPrototypes.declareStatics(cls, [(key, { value })])
     case let function? where (key == "name" || key == "length") && jsIsFunction(function):
         throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of function '\(jsToString(function))'"))
     case let plain as JSObject:
@@ -1343,6 +1354,7 @@ public func jsCall(_ function: Any?, spread arguments: [Any?]) throws -> Any? {
 /// `Object.keys(value)`.
 public func jsObjectKeys(_ value: Any?) -> JSArray<String> {
     switch jsFlat(value) {
+    case is AnyClass: return JSArray()
     case let dynamic as JSDynamic: return JSArray(dynamic.jsKeys)
     case let array as JSArrayProtocol: return JSArray(jsKeysOf(array))
     case let string as String: return JSArray((0..<string.utf16.count).map { String($0) })
@@ -1353,6 +1365,7 @@ public func jsObjectKeys(_ value: Any?) -> JSArray<String> {
 /// `Object.values(value)`.
 public func jsObjectValues(_ value: Any?) -> JSArray<Any?> {
     switch jsFlat(value) {
+    case is AnyClass: return JSArray()
     case let dynamic as JSDynamic: return JSArray(dynamic.jsKeys.map { dynamic[jsKey: $0] })
     case let array as JSArrayProtocol: return JSArray(jsKeysOf(array).map { jsField(array, $0) })
     default: return JSArray()
@@ -1362,6 +1375,7 @@ public func jsObjectValues(_ value: Any?) -> JSArray<Any?> {
 /// `Object.entries(value)`, each entry a `(key, value)` tuple.
 public func jsObjectEntries(_ value: Any?) -> JSArray<(String, Any?)> {
     switch jsFlat(value) {
+    case is AnyClass: return JSArray()
     case let dynamic as JSDynamic: return JSArray(dynamic.jsKeys.map { ($0, dynamic[jsKey: $0]) })
     case let array as JSArrayProtocol: return JSArray(jsKeysOf(array).map { ($0, jsField(array, $0)) })
     default: return JSArray()
@@ -1373,8 +1387,11 @@ public func jsObjectEntries(_ value: Any?) -> JSArray<(String, Any?)> {
 public func jsObjectAssign<T: JSDynamic>(_ target: T, _ sources: Any?...) throws -> T {
     for source in sources {
         switch jsFlat(source) {
+        case is AnyClass:
+            break
         case let dynamic as JSDynamic:
             for key in dynamic.jsKeys { try jsSet(target, key, dynamic[jsKey: key]) }
+            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(target, key, dynamic[jsKey: key]) }
         case let indexed? where indexed is JSArrayProtocol || indexed is String:
             for key in jsKeysOf(indexed) { try jsSet(target, key, jsField(indexed, key)) }
         default:
@@ -2002,9 +2019,33 @@ public let jsDateBuiltin = JSObject([
     ("now", jsFunction("now", 0) { _ in JSDate.now() }),
 ])
 
+private func jsArrayFromDynamic(_ args: [Any?]) throws -> JSArray<Any?> {
+    let items = jsFlat(jsArg(args, 0))
+    guard let items, !(items is JSNull) else { throw JSException(JSTypeError("Cannot convert undefined or null to object")) }
+    let mapFn = jsFlat(jsArg(args, 1))
+    if mapFn != nil && !jsIsFunction(mapFn) { throw JSException(JSTypeError("Array.from mapFn is not a function")) }
+    let thisArg = jsArg(args, 2)
+    let raw: [Any?]
+    if items is String {
+        raw = try jsIteratorOf(items).jsCollect()
+    } else if let iterated = try jsIteratedValues(items) {
+        raw = iterated
+    } else {
+        let len = jsClampedInt(Swift.max(0, jsToIntegerOrInfinity(jsToNumber(try jsGet(items, "length")))))
+        raw = try (0..<len).map { try jsGet(items, String($0)) }
+    }
+    guard let mapFn else { return JSArray<Any?>(raw) }
+    var mapped: [Any?] = []
+    mapped.reserveCapacity(raw.count)
+    for (i, v) in raw.enumerated() { mapped.append(try jsCallValue(mapFn, this: thisArg, optional: false, [v, Double(i)])) }
+    return JSArray<Any?>(mapped)
+}
+
 /// `Array` held as a value: callable without `new` (`Array(3)`), as script's is.
 public let jsArrayBuiltin = jsBuiltinFunction("Array", 1, { a in try jsArrayConstruct(a) }, [
     ("isArray", jsFunction("isArray", 1) { a in JSArray<Any?>.isArray(jsArg(a, 0)) }),
+    ("from", jsFunction("from", 1) { a in try jsArrayFromDynamic(a) }),
+    ("of", jsFunction("of", 0) { a in JSArray<Any?>(a) }),
 ])
 
 private func jsBuiltinFunction(_ name: String, _ length: Int, _ body: @escaping ([Any?]) throws -> Any?, _ members: [(String, Any?)]) -> JSFunctionObject {
@@ -2022,7 +2063,13 @@ public let jsObjectBuiltin = jsBuiltinFunction("Object", 1, { a in jsIsNullish(j
     ("values", jsFunction("values", 1) { a in jsObjectValues(jsArg(a, 0)) }),
     ("entries", jsFunction("entries", 1) { a in JSArray<Any?>(jsObjectEntries(jsArg(a, 0)).storage.map { JSArray<Any?>([$0.0, $0.1]) as Any? }) }),
     ("assign", jsFunction("assign", 2) { a in try jsObjectAssign(jsArg(a, 0), spread: Array(a.dropFirst())) }),
+    ("create", jsFunction("create", 1) { a in jsObjectCreate(jsArg(a, 0)) }),
     ("getPrototypeOf", jsFunction("getPrototypeOf", 1) { a in try jsGetPrototypeOf(jsArg(a, 0)) }),
+    ("setPrototypeOf", jsFunction("setPrototypeOf", 2) { a in try jsSetPrototypeOf(jsArg(a, 0), jsArg(a, 1)) }),
+    ("defineProperty", jsFunction("defineProperty", 3) { a in try jsDefineProperty(jsArg(a, 0), jsPropertyKey(jsArg(a, 1)), jsArg(a, 2)) }),
+    ("hasOwn", jsFunction("hasOwn", 2) { a in jsHasOwn(jsArg(a, 0), jsPropertyKey(jsArg(a, 1))) }),
+    ("fromEntries", jsFunction("fromEntries", 1) { a in try jsObjectFromEntries(try jsIteratorOf(jsArg(a, 0)).jsCollect()) }),
+    ("is", jsFunction("is", 2) { a in jsSameValue(jsArg(a, 0), jsArg(a, 1)) }),
     ("prototype", JSPrototypes.objectPrototype),
 ])
 

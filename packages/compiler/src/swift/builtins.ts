@@ -10,7 +10,7 @@ import { argumentRunsConversion, numberMember } from '../semantics/apis/number.t
 import { promiseMember } from '../semantics/apis/promise.ts';
 import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
-import { functionParts, heldType, ident, isNullish, isOptional, nullishType, optionalType, splitTopLevel, undefinedAbsent, RT } from './syntax.ts';
+import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, optionalType, splitTopLevel, undefinedAbsent, RT } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays } from '../semantics/lang.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { ELEMENT_CALLBACKS } from '../semantics/forms/flow.ts';
@@ -246,9 +246,13 @@ export const builtinMethods = {
 			case 'includes':
 				if ((isOptional(el) || isKit(spelledType(el), 'JSNullish')) && e.arguments[0] && !ts.isSpreadElement(e.arguments[0])) return `${t}.${name}(${[this.restArgument(e, e.arguments[0], el), ...a().slice(1)].join(', ')})`;
 			// falls through
-			case 'slice':
 			case 'at':
 				return name === 'at' && !isUntyped(spelledType(el)) && this.states.elementNilIsUndefined(target) ? `(${t}.at(${a().join(', ')}) ?? nil)` : `${t}.${name}(${a().join(', ')})`;
+			case 'slice': {
+				const sliceArgs = a();
+				if (sliceArgs[0] && /^(try )?jsLenientNumberOrNil\(/.test(sliceArgs[0])) sliceArgs[0] = `(${sliceArgs[0]} ?? 0)`;
+				return `${t}.slice(${sliceArgs.join(', ')})`;
+			}
 			case 'join':
 				return `${t}.join(${e.arguments[0] ? this.joinSeparator(e.arguments[0]) : ''})`;
 			case 'concat':
@@ -315,12 +319,23 @@ export const builtinMethods = {
 						const throwing = isLiteral ? this.throwsInfo.fn(callback) : this.valueThrows(callback);
 						return `${t}.${name}({ (__e: ${el}) ${throwing ? 'throws ' : ''}-> ${want} in ${held.result === 'Void' ? '' : 'return '}${this.convert(this.marks.tryIf(throwing, `(${this.fn(callback)})(${isUntyped(spelledType(el)) && isUntyped(spelledType(heldType(held.params[0].replace(/^@escaping /, '')))) && !isOptional(held.params[0]) ? this.presentFromAny('__e', held.params[0].replace(/^@escaping /, '')) : this.convert('__e', el, held.params[0])})`), held.result, want!)} })`;
 					}
+					if (isLiteral && name === 'map') {
+						const mapOut = /^JSArray<(.*)>[?!]?$/.exec(this.typeOf(e))?.[1];
+						const cbRet = this.returnTypeOf(callback);
+						if (mapOut && isUntyped(spelledType(mapOut)) && functionParts(cbRet.replace(/^\((.*)\)[?!]$/, '$1'))) {
+							const arity = Math.max(1, Math.min(3, callback.parameters.length));
+							const params = ['__e', '__i', '__a'].slice(0, arity);
+							const types = [el, 'Double', `JSArray<${el}>`];
+							const throwing = this.throwsInfo.fn(callback);
+							return `${t}.${name}({ (${params.map((p, k) => `${p}: ${types[k]}`).join(', ')}) ${throwing ? 'throws ' : ''}-> Any? in ${this.convert(this.marks.tryIf(throwing, `(${this.fn(callback)})(${params.join(', ')})`), cbRet, 'Any?')} })`;
+						}
+					}
 					return `${t}.${name}(${this.fn(callback)})`;
 				};
 				// A type-guard filter (`(s): s is UIWindowScene => …`): its elements as the guard narrows them.
 				const narrowed = name === 'filter' ? /^JSArray<(\w+)>$/.exec(this.typeOf(e))?.[1] : undefined;
 				// The guard passed each element, so each is of its class.
-				if (narrowed && narrowed !== el && (/^\w+$/.test(el) || (!this.library && isUntyped(spelledType(el)) && ['Double', 'String', 'Bool'].includes(narrowed)))) return `JSArray<${narrowed}>(${this.ignoringThisArg(e, target, call)}.storage.compactMap { $0 as? ${narrowed} })`;
+				if (narrowed && narrowed !== el && (/^\w+\??$/.test(el) || (!this.library && isUntyped(spelledType(el))))) return `JSArray<${narrowed}>(${this.ignoringThisArg(e, target, call)}.storage.compactMap { $0 as? ${narrowed} })`;
 				if (name === 'find' && /^\w+$/.test(el)) {
 					const found = this.typeOf(e).replace(/[?!]$/, '');
 					if (/^\w+$/.test(found) && found !== el && found !== 'Any') return `(${this.ignoringThisArg(e, target, call)}.flatMap { $0 as? ${found} })`;
@@ -416,8 +431,9 @@ export const builtinMethods = {
 	},
 
 	stringMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression): string {
-		const t = this.expr(target);
-		return this.marks.leading(this.stringMethodOf(name, e, t), t);
+		const rawT = this.expr(target);
+		const t = isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') ? `(${rawT} ?? "")` : rawT;
+		return this.marks.leading(this.stringMethodOf(name, e, t), rawT);
 	},
 
 	stringMethodOf(this: Translator, name: string, e: ts.CallExpression, t: string): string {
@@ -725,8 +741,17 @@ export const builtinMethods = {
 		const left = nullishAssignTarget(target);
 		const assigned = left ? (this.declaredTypeOf(left) ?? this.typeOf(left)) : null;
 		const type = (assigned ?? this.typeOf(target)).replace(/\?$/, '');
-		const [k, v] = /^JSMap<(.*), (.*)>$/.exec(type)?.slice(1) ?? [/^JSSet<(.*)>$/.exec(type)?.[1] ?? 'Any?', ''];
-		const arg = (n: number, as: string) => this.restArgument(e, e.arguments[n], as);
+		const [k, v] = /^JSMap<.*>$/.test(type) ? splitTopLevel(type.slice(6, -1)) : [/^JSSet<(.*)>$/.exec(type)?.[1] ?? 'Any?', ''];
+		const arg = (n: number, as: string) => {
+			const a = e.arguments[n];
+			if (!this.library && a && !isOptional(as) && ['String', 'Double', 'Bool'].includes(as)) {
+				if (this.isAny(a)) return `${lenientReader(as)}(${this.expr(a)})`;
+				const res = this.restArgument(e, a, as);
+				if (/^(try )?jsLenient(String|Number|Bool)OrNil\(/.test(res) && !res.endsWith('!')) return res.replace(/OrNil\(/, '(');
+				return res;
+			}
+			return this.restArgument(e, a, as);
+		};
 		// Lenient code: a key that may be missing finds nothing, as undefined finds nothing a program stored by object.
 		if (this.missingKeyLookup(e)) {
 			const k = /^JSMap<.*>$/.test(type) ? splitTopLevel(type.slice(6, -1))[0] : /^JSSet<(.*)>$/.exec(type)![1];
@@ -741,7 +766,7 @@ export const builtinMethods = {
 				const key = arg(0, k),
 					read = this.marks.marked(`${t}.get(${key})`, { op: 'entry', of: this.marks.valueOf(t), key: this.marks.valueOf(key) });
 				// An optional value's entry reads back doubly optional: one nil for a missing key and a stored undefined alike.
-				if (!isUntyped(spelledType(v)) && this.states.elementNilIsUndefined(target)) return `(${read} ?? nil)`;
+				if (!isUntyped(spelledType(v)) && (isOptional(v) || this.states.elementNilIsUndefined(target))) return `(${read} ?? nil)`;
 				return isUntyped(spelledType(v)) && !q ? this.marks.orNil(read) : read;
 			}
 			case 'has':

@@ -73,6 +73,7 @@ export const conversionMethods = {
 		// Already a script function (a built-in placed untyped, which counts its arguments).
 		if (/^jsFunction\("\w+", \d+\) \{ a in [^{}]*\}$/.test(code)) return code;
 		let fn = functionParts(isOptional(type) ? type.replace(/\?$/, '').replace(/^\((.*)\)$/, '$1') : type)!;
+		if (fn.params.some((p) => !!functionParts(p.replace(/^@escaping /, '')) && !p.startsWith('@escaping '))) fn = functionParts(escapingFunction(fn))!;
 		if (restAt < 0) restAt = fn.rest;
 		// Lenient code: the function's own declaration may give undefined for an object.
 		if (this.lenientRef(fn.result) !== fn.result) fn = functionParts(`(${fn.params.join(', ')}) throws -> ${optionalType(fn.result)}`)!;
@@ -112,11 +113,17 @@ export const conversionMethods = {
 	/** An untyped function value called as the typed function `fn`. */
 	unboxFunction(this: Translator, code: string, fn: FunctionParts, orNil = false): string {
 		const params = fn.params.map((p, k) => `__p${k}: ${p}`);
-		const arg = (p: string, k: number) => this.convert(`__p${k}`, p.replace(/^@escaping /, ''), 'Any?');
+		const escapingIdx = fn.params.map((p, k) => (!p.startsWith('@escaping ') && functionParts(p) && !isOptional(p) ? k : -1)).filter((k) => k >= 0);
+		const pname = (k: number) => (escapingIdx.includes(k) ? `__e${k}` : `__p${k}`);
+		const arg = (p: string, k: number) => this.convert(pname(k), p.replace(/^@escaping /, ''), 'Any?');
 		const call = fn.rest >= 0 ? this.marks.tryCode(`${RT.jsCall}(__f, spread: [${fn.params.slice(0, fn.rest).map(arg).join(', ')}] + __p${fn.rest}.storage.map { $0 as Any? })`) : this.marks.tryCode(`${RT.jsCall}(__f${fn.params.map((p, k) => `, ${arg(p, k)}`).join('')})`);
 		const body = fn.result === 'Void' ? `_ = ${call}` : `return ${this.presentFromAny(call, fn.result, true, true)}`;
 		const cell = this.functionCell(fn.text);
-		const made = `{ (${params.join(', ')}) throws -> ${fn.result} in ${cell ? this.keeping('__i', body, fn.result) : body} }`;
+		let inner = cell ? this.keeping('__i', body, fn.result) : body;
+		for (const k of [...escapingIdx].reverse()) {
+			inner = `${fn.result === 'Void' ? '' : 'return '}try withoutActuallyEscaping(__p${k}) { __e${k} in ${inner} }`;
+		}
+		const made = `{ (${params.join(', ')}) throws -> ${fn.result} in ${inner} }`;
 		// A closure of exactly this type passes through as it is.
 		if (!cell) return `{ (__f: Any?) -> ${fn.text} in (${RT.jsFlat}(__f) as? ${fn.text}) ?? ${made} }(${code})`;
 		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
@@ -171,23 +178,23 @@ export const conversionMethods = {
 	declaredValue(this: Translator, ref: string, decl: ts.FunctionDeclaration): string {
 		const type = escapingFunction(functionParts(this.functionValueType(decl))!);
 		const cell = this.functionCell(type);
-		if (!cell) return ref;
+		const topLevel = ts.isSourceFile(decl.parent) || ts.isModuleBlock(decl.parent);
+		const fn = functionParts(type)!;
+		const fwdArgs = fn.params.map((_, k) => `$${k}`).join(', ');
+		const fwd = `{ ${this.throwsInfo.fn(decl) ? 'try ' : ''}${ref}(${fwdArgs}) }`;
+		if (!cell) return topLevel ? fwd : ref;
 		const local = this.localDeclarations.get(decl);
 		if (local) {
-			const fn = functionParts(type)!;
 			const params = fn.params.map((p, k) => `__p${k}: ${escapingParam(p)}`);
 			const call = this.marks.tryCode(`__h(${fn.params.map((_, k) => `__p${k}`).join(', ')})`);
 			const closure = `{ (${params.join(', ')}) throws -> ${fn.result} in ${this.keeping('__i', fn.result === 'Void' ? call : `return ${call}`, fn.result)} }`;
-			return `${cell}.${this.cellStatic(cell, 'local', `let __i = JSFunctionAlias(declaration: __d); return ${RT.jsIdentified}(Self(f: ${closure}), __i).f`)}(${local}, ${ref})`;
+			return `${cell}.${this.cellStatic(cell, 'local', `let __i = JSFunctionAlias(declaration: __d); return ${RT.jsIdentified}(Self(f: ${closure}), __i).f`)}(${local}, ${fwd})`;
 		}
-		if (!ts.isSourceFile(decl.parent) && !ts.isModuleBlock(decl.parent)) return ref;
+		if (!topLevel) return ref;
 		// Named by its Swift path, which is the program's one function of that name.
 		const id = (this.appModule && ref.startsWith(`${this.appModule}.`) ? ref.slice(this.appModule.length + 1) : ref).replace(/`/g, '');
 		if (!this.functionDepth) this.isolatedInit = true;
 		// Wrap top-level `func` in a forwarding closure so Swift 6 `@MainActor @Sendable` function values convert cleanly to non-isolated closure types.
-		const fn = functionParts(type)!;
-		const fwdArgs = fn.params.map((_, k) => `$${k}`).join(', ');
-		const fwd = `{ ${this.throwsInfo.fn(decl) ? 'try ' : ''}${ref}(${fwdArgs}) }`;
 		return `${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(id)}, ${fwd})`;
 	},
 
@@ -218,6 +225,7 @@ export const conversionMethods = {
 	convert(this: Translator, input: string | Value, from: string, to: string): string {
 		const value = this.marks.valued(input),
 			code = value.code;
+		if (to.replace(/[?!]$/, '') === 'Double' && /^[A-Z]\w*\.[A-Za-z_]\w*$/.test(code) && this.native.isEnumType(code.split('.')[0])) return `Double(${code}.rawValue)`;
 		if (from === to) return code;
 		const widened = /^JSArray<(String|Double|Bool)>$/.exec(from);
 		if (widened && to === `JSArray<${widened[1]}?>`) return `${to}(${code}.storage.map { $0 })`;
@@ -243,15 +251,60 @@ export const conversionMethods = {
 			return /[?!]$/.test(to) || !/[?!]$/.test(from) ? read : this.marks.implicitOf(read);
 		}
 		// A tuple (`['a', 'b'] as const`) where an array or untyped value is wanted: an array of its elements.
-		const tuple = /^\((.*)\)$/.exec(from)?.[1];
+		const tupleMatch = /^\((.*)\)([?!]?)$/.exec(from);
+		const tuple = tupleMatch?.[1];
 		const element = /^JSArray<(.*)>[?!]?$/.exec(to)?.[1] ?? (this.pluginFiles.size > 0 && isUntyped(spelledType(to)) ? 'Any?' : undefined);
-		if (tuple && element && !functionParts(from)) {
+		if (tuple && element && !functionParts(from.replace(/[?!]$/, ''))) {
 			const items = splitTopLevel(tuple);
-			if (items.length > 1) return `{ (__t: ${from}) -> JSArray<${element}> in JSArray<${element}>([${items.map((it, k) => this.convert(`__t.${k}`, it, element)).join(', ')}]) }(${code})`;
+			if (items.length > 1) {
+				const arr = `JSArray<${element}>([${items.map((it, k) => this.convert(`__t.${k}`, it, element)).join(', ')}])`;
+				if (tupleMatch![2]) return `(${code}).map { (__t: (${tuple})) -> JSArray<${element}> in ${arr} }`;
+				return `{ (__t: ${from}) -> JSArray<${element}> in ${arr} }(${code})`;
+			}
+		}
+		// An array asserted or placed as a fixed-length tuple (`args.slice(0, 6).map(...) as Matrix2D`): tuple of its elements.
+		const arrEl = /^JSArray<(.+)>[?!]?$/.exec(from)?.[1];
+		const toTuple = /^\((.*)\)([?!]?)$/.exec(to);
+		if (arrEl && toTuple && !functionParts(to.replace(/[?!]$/, ''))) {
+			const items = splitTopLevel(toTuple[1]);
+			if (items.length > 1) {
+				const el = (it: string, k: number) => this.convert(`__a[${k}]`, arrEl, it);
+				const tup = `(${items.map(el).join(', ')})`;
+				const opt = isOptional(from) || from.endsWith('!');
+				const fn = `{ (__a: JSArray<${arrEl}>) -> (${toTuple[1]}) in ${tup} }`;
+				return opt ? this.marks.unwrappedIf(`(${code}).map(${fn})`, !toTuple[2]) : `${fn}(${code})`;
+			}
+		}
+		if (from.replace(/[?!]$/, '') === 'EventData' && to.replace(/[?!]$/, '') === 'JSRecord<Any?>') {
+			return /[?!]$/.test(from) ? `(${code}).map { JSRecord<Any?>(object: ($0 as? JSObject) ?? JSObject()) }` : `JSRecord<Any?>(object: (${code} as? JSObject) ?? JSObject())`;
 		}
 		// One interface's object where another, structurally the same, is wanted (`DuoFold` for `StageFold`): an object of that one with its keys.
 		const fromShape = from.replace(/[?!]$/, ''),
 			toShape = to.replace(/[?!]$/, '');
+		if (fromShape !== toShape && fromShape.startsWith('(') && toShape.startsWith('(') && !functionParts(fromShape) && !functionParts(toShape)) {
+			const fi = splitTopLevel(fromShape.slice(1, -1)),
+				ti = splitTopLevel(toShape.slice(1, -1));
+			if (fi.length > 1 && fi.length === ti.length && fi.some((x, k) => x !== ti[k])) {
+				const converted = fi.map((x, k) => this.convert(`__t.${k}`, x, ti[k]));
+				const throws = converted.some((c) => /\btry\s|\bfromScript(?:OrNil)?\(/.test(c));
+				const map = `{ (__t: ${fromShape}) ${throws ? 'throws ' : ''}-> ${toShape} in (${converted.map((c) => (/\bfromScript(?:OrNil)?\(/.test(c) && !/\btry\s/.test(c) ? `try ${c}` : c)).join(', ')}) }`;
+				const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`${throws ? 'try ' : ''}(${code}).map(${map})`, !(isOptional(to) || to.endsWith('!'))) : `${throws ? 'try ' : ''}${map}(${code})`;
+				return out;
+			}
+		}
+		if (fromShape !== toShape && fromShape.startsWith('JSIterable<') && toShape.startsWith('JSIterable<')) {
+			const adapted = isOptional(from) || from.endsWith('!') ? `(${code}).map { ${RT.jsIterable}($0 as JSIterableValue) as ${toShape} }` : `(${RT.jsIterable}(${code} as JSIterableValue) as ${toShape})`;
+			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(adapted, !(isOptional(to) || to.endsWith('!'))) : adapted;
+		}
+		if (fromShape !== toShape && (fromShape.startsWith('JSIterator<') || fromShape.startsWith('JSGenerator<')) && toShape.startsWith('JSIterator<')) {
+			const el = toShape.slice('JSIterator<'.length, -1);
+			const adapted = isOptional(from) || from.endsWith('!') ? `(${code}).map { JSIteratorAdapter<${el}>($0) }` : `JSIteratorAdapter<${el}>(${code})`;
+			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(adapted, !(isOptional(to) || to.endsWith('!'))) : adapted;
+		}
+		if (fromShape !== toShape && this.sourceExtends(toShape, fromShape)) {
+			const cast = isOptional(from) || from.endsWith('!') ? `(${code} as? ${toShape})` : `(${code} as! ${toShape})`;
+			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(cast, !(isOptional(to) || to.endsWith('!'))) : cast;
+		}
 		// An object of a known shape where a dictionary is wanted: a dictionary of its entries.
 		if (this.isObjectShape(fromShape) && /^JSRecord<.+>$/.test(toShape)) return this.fromAny(code, to);
 		const fromClass = fromShape !== toShape && this.isObjectShape(toShape) ? this.classNamed(fromShape) : undefined;
@@ -277,11 +330,18 @@ export const conversionMethods = {
 			if (fn) return this.boxFunction(code, fn.text);
 			return code;
 		}
+		if (to.replace(/[?!]$/, '') === 'Double' && this.boxStep(from).composite === 'enum') return this.untypedEnum(code, from);
 		if (isUntyped(spelledType(from))) return this.fromAny(code, to);
 		// An event's data read as the object type a handler declares (`({ window }: { window: NativeWindow })`).
 		if (from === 'EventData' && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), to.replace(/\?$/, '')) || !!this.shapes.named(to.replace(/\?$/, '')))) return this.fromAny(code, to);
 		const f = functionParts(unwrapFunction(from, false));
 		const g = functionParts(unwrapFunction(to, false));
+		if (g && /^FunctionCell_\w+\.script(?:OrNil)?\(/.test(code)) return this.fromAny(code, to);
+		if (g) {
+			const gc = this.functionCell(g.text);
+			if (gc && (code.startsWith(`${gc}.fromScript(`) || (isOptional(to) && code.startsWith(`${gc}.fromScriptOrNil(`)) || code.startsWith(`${gc}.adapting(`) || (isOptional(to) && code.startsWith(`${gc}.adaptingOrNil(`)))) return code;
+			if (gc && /^FunctionCell_\w+_to_/.test(code) && code.includes(`_to_${gc.slice('FunctionCell_'.length)}.adapting(`)) return code;
+		}
 		if (f && g && f.text === g.text && (isOptional(to) || to.endsWith('!')) && !isOptional(from) && !from.endsWith('!')) return code;
 		if (f && g && (f.params.length <= g.params.length || (this.pluginFiles.size > 0 && f.params.slice(g.params.length).every((p) => isOptional(p.replace(/^@escaping /, '')) || isUntyped(spelledType(p.replace(/^@escaping /, ''))) || /^JSArray<Any\?>$/.test(p.replace(/^@escaping /, '')))))) {
 			const params = g.params.map((p, k) => `__q${k}: ${escapingParam(p)}`);
@@ -325,9 +385,9 @@ export const conversionMethods = {
 			if (held === null && (this.isPresentFunction(code) || (!isOptional(from) && (!this.lenient || (!from.endsWith('!') && !isOptional(to) && !this.optionalSlot))))) return adapt(false);
 			// A missing function passed where one must be is a TypeError when called, as JavaScript's.
 			const mapped = adapt(true);
-			if (isOptional(to) || to.endsWith('!') || (this.lenient && this.optionalSlot)) return mapped;
+			if (isOptional(to) || to.endsWith('!')) return mapped;
 			// Lenient code's missing function given where one must be, under a `try`: V8's TypeError.
-			return this.lenient && this.underTry ? `${RT.jsCallable}(${mapped}, "callback")` : this.marks.unwrappedCode(mapped);
+			return this.lenient && this.underTry ? this.marks.ownTried(`${RT.jsCallable}(${mapped}, "callback")`) : this.marks.unwrappedCode(mapped);
 		}
 		// One promise where a promise of another type is wanted (`Promise.all(untyped)` returned as `Promise<void[]>`): its value converted.
 		const pf = /^JSPromise<(.*)>[?!]?$/.exec(from)?.[1],
@@ -341,7 +401,7 @@ export const conversionMethods = {
 			return `${this.lenient || isOptional(from) ? `(${code} as JSPromise<${pf}>?)?` : code}.then({ (__v: ${pf}) throws -> ${pt} in ${value} })`;
 		}
 		// An untyped array where an array of a type is wanted: its elements converted, in a new array.
-		if (from === 'JSArray<Any?>' && /^JSArray<.+>$/.test(to)) return this.arrayOf(code, to.slice(8, -1));
+		if (from === 'JSArray<Any?>' && /^JSArray<.+>[?!]?$/.test(to)) return this.arrayOf(code, to.replace(/[?!]$/, '').slice(8, -1));
 		// An array of one object type where an array of another is wanted: a new array of its elements, each converted.
 		const arrayFrom = /^JSArray<(.+)>[?!]?$/.exec(from)?.[1],
 			arrayTo = /^JSArray<(.+)>[?!]?$/.exec(to)?.[1];
@@ -354,12 +414,30 @@ export const conversionMethods = {
 			const each = (x: string) => `JSArray<${arrayTo}>(${x}.storage.map { (__e: ${arrayFrom}) -> ${arrayTo} in ${this.convert('__e', arrayFrom!, arrayTo!)} })`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${each('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : each(`(${code})`);
 		}
-		// An array of an app class's objects where an array of what it implements or extends is wanted: a new array of them as that.
-		const fe = /^JSArray<(\w+)>[?!]?$/.exec(from)?.[1],
-			te = /^JSArray<(\w+)>[?!]?$/.exec(to)?.[1];
-		if (!this.library && fe && te && fe !== te && this.classNamed(fe) && (this.protocols.has(te) || this.classNamed(te)) && this.sourceExtends(fe, te)) {
+		// An array or set of an app class's objects where one of what it implements or extends is wanted: a new collection of them as that.
+		const colFrom = /^JS(Array|Set)<(?:any )?(\w+)>[?!]?$/.exec(from),
+			colTo = /^JS(Array|Set)<((?:any )?\w+)>[?!]?$/.exec(to);
+		const fe = colFrom?.[2],
+			teFull = colTo?.[2],
+			te = teFull?.replace(/^any /, '');
+		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && this.classNamed(fe) && (this.protocols.has(te) || this.classNamed(te)) && this.sourceExtends(fe, te)) {
 			observers.keep?.('swift', 'upcast', from, to, this.currentFile, !!this.library);
-			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { JSArray<${te}>($0.storage.map { $0 as ${te} }) }`, !(isOptional(to) || to.endsWith('!'))) : `JSArray<${te}>(${code}.storage.map { $0 as ${te} })`;
+			const kind = `JS${colFrom[1]}`;
+			const mapped = colFrom[1] === 'Set' ? `${kind}<${teFull}>(${code}.map { $0 as ${teFull} })` : `${kind}<${teFull}>(${code}.storage.map { $0 as ${teFull} })`;
+			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${teFull}>($0.map { $0 as ${teFull} }) }` : `(${code}).map { ${kind}<${teFull}>($0.storage.map { $0 as ${teFull} }) }`;
+			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
+		}
+		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && this.protocols.has(te)) {
+			const kind = `JS${colFrom[1]}`;
+			const view = `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)`;
+			const mapped = colFrom[1] === 'Set' ? `${kind}<${teFull}>(${code}.map { ${view} })` : `${kind}<${teFull}>(${code}.storage.map { ${view} })`;
+			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${teFull}>($0.map { ${view} }) }` : `(${code}).map { ${kind}<${teFull}>($0.storage.map { ${view} }) }`;
+			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
+		}
+		// A typed set where an untyped one is wanted (`JSSet<FiberImpl>` -> `JSSet<Any?>`).
+		if (!this.library && /^JSSet<.+>[?!]?$/.test(from) && /^JSSet<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSSet<Any?>')) {
+			const optional = isOptional(from) || from.endsWith('!');
+			return optional ? this.marks.unwrappedIf(`(${code}).map { JSSet<Any?>($0.map { $0 as Any? }) }`, !(isOptional(to) || to.endsWith('!'))) : `JSSet<Any?>(${code}.map { $0 as Any? })`;
 		}
 		// A typed array where an untyped one is wanted (an erased generic's `T[]`): the one array.
 		if (!this.library && /^JSArray<.+>[?!]?$/.test(from) && /^JSArray<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSArray<Any?>')) {
@@ -368,6 +446,20 @@ export const conversionMethods = {
 			const shared = this.untypedArray(code, from, to, optional);
 			if (shared) return optional ? this.marks.unwrappedIf(shared, !(isOptional(to) || to.endsWith('!'))) : shared;
 			return optional ? this.marks.unwrappedIf(`(${code}).map { JSArray<Any?>($0.storage.map { $0 as Any? }) }`, !(isOptional(to) || to.endsWith('!'))) : `JSArray<Any?>(${code}.storage.map { $0 as Any? })`;
+		}
+		// A map whose key or value types differ from the slot's (`JSMap<Any?, Any?>` <-> `JSMap<String, Child>`): its entries converted.
+		const mapFrom = /^JSMap<(.+)>[?!]?$/.exec(from)?.[1],
+			mapTo = /^JSMap<(.+)>[?!]?$/.exec(to)?.[1];
+		if (!this.library && mapFrom && mapTo && mapFrom !== mapTo) {
+			const [sk, sv] = splitTopLevel(mapFrom),
+				[tk, tv] = splitTopLevel(mapTo);
+			if (isUntyped(spelledType(sk)) || isUntyped(spelledType(sv)) || isUntyped(spelledType(tk)) || isUntyped(spelledType(tv))) {
+				const mapKey = sk === tk ? '$0.0' : this.convert('$0.0', sk, tk);
+				const mapVal = sv === tv ? '$0.1' : this.convert('$0.1', sv, tv);
+				const optFrom = isOptional(from) || from.endsWith('!');
+				const built = optFrom ? `(${code}).map { JSMap<${tk}, ${tv}>($0.map { (${mapKey}, ${mapVal}) }) }` : `JSMap<${tk}, ${tv}>(${code}.map { (${mapKey}, ${mapVal}) })`;
+				return optFrom ? this.marks.unwrappedIf(built, !(isOptional(to) || to.endsWith('!'))) : built;
+			}
 		}
 		if (/^JSRecord<.+>[?!]?$/.test(from) && /^JSRecord<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSRecord<Any?>')) {
 			observers.keep?.('swift', 'record-widen', from, to, this.currentFile, !!this.library);

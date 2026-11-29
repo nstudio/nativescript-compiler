@@ -111,5 +111,5 @@ export function programSymbolKey(of: ts.Symbol | ts.PropertyName, checker: ts.Ty
 	if (!ts.isComputedPropertyName(of)) return null;
 	const t = checker.getTypeAtLocation(of.expression);
 	const d = t.flags & ts.TypeFlags.UniqueESSymbol ? t.symbol?.declarations?.[0] : undefined;
-	return d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && !d.getSourceFile().isDeclarationFile ? { member: `__symbol_${d.name.text}`, key: of.expression } : null;
+	return d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && !!d.initializer && !d.getSourceFile().isDeclarationFile ? { member: `__symbol_${d.name.text}`, key: of.expression } : null;
 }

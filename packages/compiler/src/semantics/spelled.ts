@@ -1,6 +1,7 @@
 // Questions the front answers from the native type a backend holds a value or a type as (`TypeReader`): untyped, the
 // kit's record, symbol or promise.
 import ts from 'typescript';
+import { hasModifier } from './ast.ts';
 import { memberOrKey } from './conversion.ts';
 import { isKit, isUntyped, parseNativeType, type NativeType } from './types.ts';
 import type { StateBackend } from './states/value-states.ts';
@@ -43,7 +44,8 @@ export function symbolField(b: TypeReader & { resolve(n: ts.Node): ts.Symbol | u
 				.getTypeAtLocation(e.expression)
 				.getProperties()
 				.find((p) => {
-					const n = p.valueDeclaration && (p.valueDeclaration as ts.NamedDeclaration).name;
+					const d = p.valueDeclaration;
+					const n = d && !d.getSourceFile().isDeclarationFile && !hasModifier(d, ts.SyntaxKind.DeclareKeyword) && (ts.isPropertyDeclaration(d) || (ts.isPropertySignature(d) && ts.isInterfaceDeclaration(d.parent))) && (d as ts.NamedDeclaration).name;
 					return !!n && ts.isComputedPropertyName(n) && b.resolve(n.expression) === b.resolve(key);
 				})
 		: undefined;

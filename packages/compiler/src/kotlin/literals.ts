@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { cast, destructuringSource, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted, wellKnownMember } from '../semantics/lang.ts';
-import { holdsNil, literalNotes, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { structural, type Structural, type StructuralFacts } from '../semantics/conversion.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
@@ -68,7 +68,7 @@ export const literalsMethods = {
 					.filter(isNullable)
 					.map(() => 'null');
 				const made = `${t.replace(/<.*/, '')}(${[...items, ...missing].join(', ')})`;
-				return binds.length ? `run { ${binds.join('; ')}; ${made} }` : made;
+				return binds.length ? `kotlin.run { ${binds.join('; ')}; ${made} }` : made;
 			}
 			// A literal shorter than its tuple type leaves an optional element out: undefined there.
 			const missing = types
@@ -78,7 +78,10 @@ export const literalsMethods = {
 			return `${t.replace(/<.*/, '')}(${[...e.elements.map((x, k) => this.coerce(x, types[k])), ...missing].join(', ')})`;
 		}
 		const el = t.replace(/^JSArray<(.*)>$/, '$1');
-		if (!e.elements.length) return t === 'JSArray<Double>' ? this.construction('JSArray.doubles()', t) : /^JSArray</.test(t) ? this.construction(`${t}()`, t) : `${t}()`;
+		if (!e.elements.length) {
+			if (/^JSIterator<(.*)>$/.test(t)) return `${RT.jsIterator}(JSArray<${t.slice('JSIterator<'.length, -1)}>())`;
+			return t === 'JSArray<Double>' ? this.construction('JSArray.doubles()', t) : /^JSArray</.test(t) ? this.construction(`${t}()`, t) : `${t}()`;
+		}
 		// An array of objects holds a Kotlin null, which reads as undefined.
 		const nulled = !isNullable(el) && e.elements.find((x) => !ts.isSpreadElement(x) && this.states.nullResult(ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses)));
 		if (nulled) throw this.error(nulled, `the null a non-strict function may give, in an array of ${el}`);
@@ -106,7 +109,7 @@ export const literalsMethods = {
 	},
 
 	/** An object literal, made as its contextual type, else its own; as `madeAs` where its placement decides that. */
-	object(this: Translator, e: ts.ObjectLiteralExpression, madeAs?: ts.Type): string {
+	object(this: Translator, e: ts.ObjectLiteralExpression, madeAs?: ts.Type, wantName?: string): string {
 		// `{ … } satisfies T` is of the literal's own type, and so are the literals in it: T only checks them.
 		let outer: ts.Node = e;
 		while (ts.isPropertyAssignment(outer.parent) && ts.isObjectLiteralExpression(outer.parent.parent)) outer = outer.parent.parent;
@@ -116,14 +119,19 @@ export const literalsMethods = {
 			const plain = contextual.types.filter((t) => !t.getProperty('then'));
 			if (plain.length === 1 && plain.length < contextual.types.length) contextual = plain[0];
 		}
+		const concreteReturn = isConcreteObjectReturn(e, this.returnType);
 		// An object held untyped is extensible, as every script object is.
-		if (contextual && contextual.flags & ts.TypeFlags.Any) return this.dynamicObject(e);
+		if (!madeAs && !wantName && !concreteReturn && contextual && contextual.flags & ts.TypeFlags.Any) return this.dynamicObject(e);
 		// `{ … } as unknown as T`: an object script reads and extends untyped.
-		if (contextual && contextual.flags & ts.TypeFlags.Unknown) return this.dynamicObject(e);
-		const type = contextual ?? this.checker.getTypeAtLocation(e);
+		if (!madeAs && !wantName && !concreteReturn && contextual && contextual.flags & ts.TypeFlags.Unknown) return this.dynamicObject(e);
+		let type = objectLiteralType(e, contextual, this.checker);
 		const struct = this.native?.structLiteral(e, this.checker.getNonNullableType(type));
 		if (struct) return struct;
-		const name = this.heldElements(e, this.type(this.checker.getNonNullableType(type), e).replace(/\?$/, ''));
+		let name = wantName ?? this.heldElements(e, this.type(this.checker.getNonNullableType(type), e).replace(/\?$/, ''));
+		if (concreteReturn && (isUntyped(spelledType(name)) || name === 'Any')) {
+			type = this.checker.getTypeAtLocation(e);
+			name = this.heldElements(e, this.type(this.checker.getNonNullableType(type), e).replace(/\?$/, ''));
+		}
 		const held = spelledType(name);
 		if (isKit(held, 'JSRecord')) {
 			const v = spell(held.args[0]);
@@ -136,7 +144,7 @@ export const literalsMethods = {
 					if (ts.isMethodDeclaration(p)) return `${r}.obj[${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.untypedMethod(p)}`;
 					throw this.error(p, 'this member in a dictionary literal');
 				});
-				return `run { val ${r} = ${name}(); ${steps.join('; ')}; ${r} }`;
+				return `kotlin.run { val ${r} = ${name}(); ${steps.join('; ')}; ${r} }`;
 			}
 			const entries = e.properties.map((p) => {
 				if (ts.isPropertyAssignment(p)) return `Pair(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, v)})`;
@@ -153,8 +161,8 @@ export const literalsMethods = {
 		// The generated kit: an object of an interface core declares (`TraceErrorHandler`), which core holds untyped and calls by name.
 		if (this.generatedKit && this.core?.has(`${name}Object`) && isCoreDeclaration(this.checker.getNonNullableType(type).getSymbol()?.declarations?.[0])) return this.dynamicObject(e);
 		if (/^JS(Iterator|AsyncIterator)</.test(name)) return this.scriptIterator(e, name);
-		// A spread of an open type (`{ ...state, x }` with `state: T`) carries keys no shape declares; the shape keeps them as extras.
-		if (e.properties.some((p) => ts.isSpreadAssignment(p) && openSpreadType(this.checker.getTypeAtLocation(p.expression)))) return this.fromAnyCode(this.dynamicObject(e), name);
+		// A spread of an open type (`{ ...state, x }` with `state: T`) or a computed accessor (`get [k]()`) carries keys no shape declares; keep them dynamically.
+		if (e.properties.some((p) => (ts.isSpreadAssignment(p) && openSpreadType(this.checker.getTypeAtLocation(p.expression))) || ((ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) && ts.isComputedPropertyName(p.name)))) return this.fromAnyCode(this.dynamicObject(e), name);
 		// So does an untyped spread, with keys holding undefined or null besides, in its order.
 		if (!this.lenient && !this.library && !this.pluginFiles.has(e.getSourceFile().fileName) && e.properties.some((p) => ts.isSpreadAssignment(p) && this.isAny(p.expression))) {
 			// Members reading `this` would read the untyped object, not the one made of it.
@@ -174,7 +182,7 @@ export const literalsMethods = {
 		if (this.protocols.has(name) && decl && ts.isInterfaceDeclaration(decl)) {
 			target = `${name}Object`;
 			const members = this.withInherited(decl, decl.members);
-			order = [...members.filter(ts.isPropertySignature).map((m) => ({ name: (m.name as ts.Identifier).text, type: m.questionToken ? optionalType(this.typeOf(m)) : this.typeOf(m) })), ...members.filter(ts.isMethodSignature).map((m) => signatureField(m.name.getText(), this.typeOf(m)))];
+			order = [...members.filter((m): m is ts.PropertySignature => ts.isPropertySignature(m) && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))).map((m) => ({ name: (m.name as ts.Identifier | ts.StringLiteral).text, type: m.questionToken ? optionalType(this.typeOf(m)) : this.typeOf(m) })), ...members.filter((m): m is ts.MethodSignature => ts.isMethodSignature(m) && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))).map((m) => signatureField(m.name.getText(), this.typeOf(m)))];
 		} else if (shape) order = shape.fields;
 		else if (decl && (ts.isInterfaceDeclaration(decl) || ts.isTypeLiteralNode(decl))) {
 			const all = this.withInherited(decl, decl.members);
@@ -282,7 +290,7 @@ export const literalsMethods = {
 				const want = order.find((f) => f.name === key)?.type;
 				given.set(
 					key,
-					this.withThis(p, self, false, () => this.closure(p, want)),
+					want && isUntyped(spelledType(want)) ? this.untypedMethod(p) : this.withThis(p, self, false, () => this.closure(p, want)),
 				);
 				continue;
 			}
@@ -307,13 +315,14 @@ export const literalsMethods = {
 				given.set(p.name.text, isUntyped(spelledType(ft)) ? (this.library || isLibDeclaration(this.checker.getShorthandAssignmentValueSymbol(p)?.declarations?.[0]) ? this.expr(p.name) : this.states.nilIsNull(p.name) ? `${RT.jsNulled}(${this.narrowed(p.name, ident(p.name.text))})` : this.narrowed(p.name, ident(p.name.text))) : this.coerce(p.name, ft));
 			} else if (ts.isSpreadAssignment(p)) {
 				const src = this.expr(p.expression);
-				if (this.isAny(p.expression)) {
-					// An untyped source (a `Partial<…>` patch): each field it has replaces the one before.
+				if (this.isAny(p.expression) || this.typeOf(p.expression).replace(/\?$/, '') === 'JSObject') {
+					// An untyped or dynamic `JSObject` source (a `Partial<…>` patch or prototype): each field it has replaces the one before.
 					const tmp = this.fresh('__spread');
 					spreadTemps.push(`val ${tmp}: Any? = ${src}`);
 					for (const f of order) {
+						const k = (f as ShapeField).key ?? kotlinString(f.name);
 						const prev = given.get(f.name) ?? (spelledOptional(heldOf(spelledType(f.type))) ? 'null' : (this.zero(f.type) ?? 'null'));
-						given.set(f.name, `(if (${RT.jsHasKey}(${tmp}, ${kotlinString(f.name)})) ${this.fromAnyCode(`${RT.jsField}(${tmp}, ${kotlinString(f.name)})`, f.type, true)} else ${prev})`);
+						given.set(f.name, `(if (${RT.jsHasKey}(${tmp}, ${k})) ${this.fromAnyCode(`${RT.jsField}(${tmp}, ${k})`, f.type, true)} else ${prev})`);
 					}
 					continue;
 				}
@@ -325,15 +334,20 @@ export const literalsMethods = {
 						.map((x) => programSymbolKey(x, this.checker)?.member ?? x.name),
 				);
 				const missing = this.states.spreadMayBeEmpty(p.expression);
+				const isErrorSrc = this.typeOf(p.expression).replace(/\?$/, '') === 'JSError';
 				for (const f of order) {
 					if (!fields.has(f.name)) continue;
+					if (isErrorSrc && !['name', 'message', 'stack', 'cause'].includes(f.name)) {
+						given.set(f.name, this.fromAnyCode(`${RT.jsGet}(${src}, ${kotlinString(f.name)})`, f.type, true));
+						continue;
+					}
 					const prev = missing ? (given.get(f.name) ?? 'null') : null;
 					given.set(f.name, prev === null || (prev === 'null' && !f.type.endsWith('?')) ? `${src}.${ident(f.name)}` : prev === 'null' ? `(${src})?.${ident(f.name)}` : `((${src})?.${ident(f.name)} ?: ${prev})`);
 				}
 			} else if (ts.isMethodDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();
 				const want = order.find((f) => f.name === key)?.type;
-				given.set(key, this.closure(p, want));
+				given.set(key, want && isUntyped(spelledType(want)) ? this.untypedMethod(p) : this.closure(p, want));
 			} else throw this.error(p, 'object member');
 		}
 		// Library mode: a literal of a result interface (`resultShapesOf`) has each key it names, undefined or not.
@@ -345,6 +359,9 @@ export const literalsMethods = {
 			}
 		}
 		this.used.add(name);
+		if (!this.library && !order.some((f) => !!(f as ShapeField).accessor) && order.some((f) => !given.has(f.name) && !holdsNil(heldOf(spelledType(f.type))))) {
+			return `${target}.fromJS(${this.dynamicObject(e)})`;
+		}
 		const inOrder = shapePlanOfLiteral(e, this.states)
 			.keys.map((k) => k.name)
 			.filter((k) => order.some((f) => f.name === k));
@@ -366,8 +383,8 @@ export const literalsMethods = {
 		if (keysVar) spreadTemps.unshift(`val ${keysVar} = JSLiteralKeys(${[...(nullKeys.length ? [`nulls = ${keySet(nullKeys)}`] : []), ...(unsetKeys.length ? [`unset = ${keySet(unsetKeys)}`] : [])].join(', ')})`, ...keyNotes);
 		const noted = keysVar ? `.also { it.jsNulls = ${keysVar}.nulls; it.jsUnset = ${keysVar}.unset }` : untypedKeys.length ? `.also { it.jsNulls = ${RT.jsNullKeysOf}(listOf(${nullKeys.map(kotlinString).join(', ')}), ${untypedKeys.join(', ')})${unsetKeys.length ? `; it.jsUnset = ${keySet(unsetKeys)}` : ''} }` : nullKeys.length || unsetKeys.length ? `.also { ${[...(nullKeys.length ? [`it.jsNulls = ${keySet(nullKeys)}`] : []), ...(unsetKeys.length ? [`it.jsUnset = ${keySet(unsetKeys)}`] : [])].join('; ')} }` : '';
 		const made = `${target}(${[...args, reorder].filter(Boolean).join(', ')})${noted}`;
-		const built = self ? `run { lateinit var ${self}: ${target}; val __made = ${made}; ${self} = __made; __made }` : made;
-		return this.construction(spreadTemps.length ? `run { ${spreadTemps.join('; ')}; ${built} }` : built, target);
+		const built = self ? `kotlin.run { lateinit var ${self}: ${target}; val __made = ${made}; ${self} = __made; __made }` : made;
+		return this.construction(spreadTemps.length ? `kotlin.run { ${spreadTemps.join('; ')}; ${built} }` : built, target);
 	},
 
 	/**
@@ -457,7 +474,9 @@ export const literalsMethods = {
 
 	/** An interface's or object shape's Kotlin class. */
 	isShapeType(this: Translator, name: string): boolean {
-		return this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) || !!this.shapes.named(name) || (!this.library && !!this.core?.viewable?.(name));
+		if (name === 'Any') return false;
+		if (!this.library && this.core?.has(name) && (!this.core?.viewable?.(name) || this.core?.isKitView(name))) return false;
+		return this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) || !!this.shapes.named(name) || (!this.library && !!this.core?.viewable?.(name) && !this.core?.isKitView(name));
 	},
 
 	/**
@@ -477,17 +496,16 @@ export const literalsMethods = {
 		if (this.constructs(code, to)) return code;
 		const reader = this.protocols.has(to) ? `${to}Object` : to;
 		const view = this.viewOf(reader, '__s');
-		if (!props.length || view === `${reader}.jsView(__s)`) return `(${code})${holdsNil(heldOf(spelledType(source))) ? '?' : ''}.let { __s -> ${view} }`;
-		const fields = props
-			.map((p) => programSymbolKey(p, this.checker)?.member ?? wellKnownMember(p.name) ?? p.name)
-			.map((n) => `${ident(n)} = __s.${ident(n)}`)
-			.join(', ');
+		const nullableSource = holdsNil(heldOf(spelledType(source))) || !!this.declaredTypeOf(e)?.endsWith('?');
+		const propNames = props.map((p) => programSymbolKey(p, this.checker)?.member ?? wellKnownMember(p.name) ?? p.name);
+		if (!props.length || view === `${reader}.jsView(__s)` || propNames.some((n) => !/^[A-Za-z_$][\w$]*$/.test(n))) return `(${code})${nullableSource ? '?' : ''}.let { __s -> ${view} }`;
+		const fields = propNames.map((n) => `${ident(n)} = __s.${ident(n)}`).join(', ');
 		const notesNulls = (n: string) => {
 			const s = this.shapes.named(n);
 			return !!s && !s.fields.some((f) => f.symbol || f.accessor) && s.fields.some((f) => holdsNil(heldOf(spelledType(f.type))));
 		};
 		const nulls = notesNulls(from) && notesNulls(to) ? '.also { it.jsNulls = __s.jsNulls?.toMutableSet() }' : '';
-		return `(${code})${holdsNil(heldOf(spelledType(source))) ? '?' : ''}.let { __s -> ${to}(${fields})${nulls} }`;
+		return `(${code})${nullableSource ? '?' : ''}.let { __s -> ${to}(${fields})${nulls} }`;
 	},
 
 	dynamicObject(this: Translator, e: ts.ObjectLiteralExpression): string {
@@ -508,7 +526,7 @@ export const literalsMethods = {
 		const accessorsDone = new Set<string>();
 		const steps = e.properties.flatMap((p) => {
 			if (ts.isSpreadAssignment(p)) return [`${RT.jsObjectSpread}(${o}, ${this.coerce(p.expression, 'Any?')})`];
-			if (ts.isShorthandPropertyAssignment(p)) return [`${o}[${kotlinString(p.name.text)}] = ${this.coerce(p.name, 'Any?')}`];
+			if (ts.isShorthandPropertyAssignment(p)) return [`${o}[${kotlinString(p.name.text)}] = ${this.untypedShorthandFunction(p.name) ?? this.coerce(p.name, 'Any?')}`];
 			if (ts.isPropertyAssignment(p)) return [`${o}[${key(p.name)}] = ${this.stored(p.initializer, p, 'Any?')}`];
 			if (ts.isMethodDeclaration(p)) return [`${o}[${key(p.name)}] = ${this.untypedMethod(p)}`];
 			if (ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) {
@@ -526,7 +544,7 @@ export const literalsMethods = {
 			}
 			throw this.error(p, 'this member in an untyped object literal');
 		});
-		return `run { val ${o} = JSObject(); ${steps.join('; ')}; ${o} }`;
+		return `kotlin.run { val ${o} = JSObject(); ${steps.join('; ')}; ${o} }`;
 	},
 
 	/** An object literal typed as an iterator (`{ next() {…}, return() {…} }`): its members are what the kit steps. */

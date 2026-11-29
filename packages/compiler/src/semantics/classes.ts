@@ -1,10 +1,27 @@
 // A class's place in its hierarchy, as the checker gives it: its program base, the constructor it runs, what it inherits.
 import ts from 'typescript';
-import { ERRORS, isLibGlobal } from './globals.ts';
+import { ERRORS, errorClassName, isLibGlobal } from './globals.ts';
 import { isStatic } from './throws.ts';
-import { hasModifier, isLibDeclaration, isWriteTarget } from './ast.ts';
+import { hasModifier, implementationOf, isLibDeclaration, isWriteTarget } from './ast.ts';
 import { literalKey, optionalBodilessMethod } from './lang.ts';
 import type { StateBackend } from './states/value-states.ts';
+
+/** Whether `m`'s property name is already declared by `inherited` or any program base class starting from `appBase`. */
+export function inheritsPropertyDecl(m: ts.PropertyDeclaration, propName: string, inherited: ReadonlySet<string>, appBase: ts.ClassLikeDeclaration | undefined, checker: ts.TypeChecker): boolean {
+	if (inherited.has(propName) || inherited.has(m.name.getText())) return true;
+	for (let b = appBase; b; b = programBase(b, checker)) {
+		if (b.members.some((bm) => ts.isPropertyDeclaration(bm) && (literalKey(bm.name, checker) ?? bm.name.getText()) === propName)) return true;
+	}
+	return false;
+}
+
+/** Resolves the implementation declaration of a call signature, falling back to the signature's own method/function when union signatures synthesize parameters without `valueDeclaration`. */
+export function resolvedCallImplementation(sig: ts.Signature | undefined): ts.FunctionLikeDeclaration | undefined {
+	const sigDecl = sig?.getDeclaration();
+	let impl: ts.FunctionLikeDeclaration | undefined = (sigDecl && implementationOf(sigDecl)) || undefined;
+	if (!impl && sigDecl && (ts.isMethodDeclaration(sigDecl) || ts.isFunctionDeclaration(sigDecl)) && sig?.getParameters().some((p) => !p.valueDeclaration)) impl = sigDecl;
+	return impl;
+}
 
 /** The program class declaring `static [Symbol.hasInstance]`, if `e` names one. */
 export function hasInstanceClass(e: ts.Expression, checker: ts.TypeChecker): ts.ClassDeclaration | null {
@@ -86,7 +103,7 @@ export function rootErrorBase(cls: ts.ClassLikeDeclaration, checker: ts.TypeChec
 	let root = cls;
 	for (let b = programBase(root, checker); b; b = programBase(b, checker)) root = b;
 	const h = root.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
-	return h ? (ERRORS[h.expression.getText()] ?? null) : null;
+	return h ? (errorClassName(h.expression.getText()) ?? null) : null;
 }
 
 /** The non-static member or constructor parameter property of `name` declared on `cls` or a program base class. */

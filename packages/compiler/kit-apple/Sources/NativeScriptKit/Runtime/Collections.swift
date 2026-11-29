@@ -357,22 +357,22 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
         jsTracker?.trigger()
     }
 
-    @inlinable public final var size: Double {
+    open var size: Double {
         jsTracker?.track()
         return Double(table.live)
     }
 
-    @inlinable public final func forEach(_ body: (Value, Key) throws -> Void) rethrows {
+    open func forEach(_ body: (Value, Key) throws -> Void) rethrows {
         jsTracker?.track()
         let cursor = table.makeCursor()
         while let entry = table.next(cursor) { try body(read(entry.value), entry.key) }
     }
 
-    @inlinable public final func forEach(_ body: (Value, Key, JSMap<Key, Value>) throws -> Void) rethrows {
+    public final func forEach(_ body: (Value, Key, JSMap<Key, Value>) throws -> Void) rethrows {
         try forEach { value, key in try body(value, key, self) }
     }
 
-    public final func keys() -> JSIterator<Key> {
+    open func keys() -> JSIterator<Key> {
         jsTracker?.track()
         let cursor = table.makeCursor()
         return JSIterator { [self] in
@@ -381,7 +381,7 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
         }
     }
 
-    public final func values() -> JSIterator<Value> {
+    open func values() -> JSIterator<Value> {
         jsTracker?.track()
         let cursor = table.makeCursor()
         return JSIterator { [self] in
@@ -391,7 +391,7 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
         }
     }
 
-    public final func entries() -> JSIterator<(Key, Value)> {
+    open func entries() -> JSIterator<(Key, Value)> {
         jsTracker?.track()
         let cursor = table.makeCursor()
         return JSIterator { [self] in
@@ -403,35 +403,64 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     public final func makeIterator() -> JSIterator<(Key, Value)> { entries() }
 
-    public final var jsSize: Int { Int(size) }
+    open var jsSize: Int { Int(size) }
 
-    public final var jsAnyEntries: [(Any?, Any?)] {
+    open var jsAnyEntries: [(Any?, Any?)] {
         jsTracker?.track()
         return table.entries.map { (jsFlat($0.key), jsFlat(read($0.value))) }
     }
 
-    public final func jsAnyGet(_ key: Any?) -> Any? {
+    open func jsAnyGet(_ key: Any?) -> Any? {
         jsTracker?.track()
         guard let position = table.find(JSCollectionKey.of(key)) else { return nil }
         return jsFlat(read(table.entry(at: position).value))
     }
 
-    public final func jsAnyHas(_ key: Any?) -> Bool {
+    open func jsAnyHas(_ key: Any?) -> Bool {
         jsTracker?.track()
         return table.find(JSCollectionKey.of(key)) != nil
     }
 
-    public final func jsAnySet(_ key: Any?, _ value: Any?) throws {
-        guard let k = jsConverted(key, to: Key.self), let v = jsConverted(value, to: Value.self) else {
+    open func jsAnySet(_ key: Any?, _ value: Any?) throws {
+        let k: Key
+        if Key.self == Any?.self {
+            k = jsFlat(key) as! Key
+        } else if let converted = jsConverted(key, to: Key.self) {
+            k = converted
+        } else {
+            throw JSException(JSTypeError("A Map of \(Key.self) to \(Value.self) cannot hold \(jsInspect(key)) → \(jsInspect(value))"))
+        }
+        let v: Value
+        if Value.self == Any?.self {
+            v = jsFlat(value) as! Value
+        } else if let converted = jsConverted(value, to: Value.self) {
+            v = converted
+        } else {
             throw JSException(JSTypeError("A Map of \(Key.self) to \(Value.self) cannot hold \(jsInspect(key)) → \(jsInspect(value))"))
         }
         set(k, v)
     }
 
-    public final func jsAnyDelete(_ key: Any?) -> Bool {
+    open func jsAnyDelete(_ key: Any?) -> Bool {
         guard table.remove(JSCollectionKey.of(key)) else { return false }
         jsTracker?.trigger()
         return true
+    }
+
+    /// Reads an untyped value as `JSMap<Key, Value>`: returns it directly when its generic types match, or a live view over any `JSMapProtocol` that delegates mutations in place.
+    public static func fromJS(_ raw: Any?, key: @escaping (Any?) throws -> Key, value: @escaping (Any?) throws -> Value) -> JSMap<Key, Value> {
+        let flat = jsFlat(raw)
+        if let same = flat as? JSMap<Key, Value> { return same }
+        if let map = flat as? JSMapProtocol { return JSMapView<Key, Value>(map, key: key, value: value) }
+        return flat as! JSMap<Key, Value>
+    }
+
+    public static func fromJSOrNil(_ raw: Any?, key: @escaping (Any?) throws -> Key, value: @escaping (Any?) throws -> Value) -> JSMap<Key, Value>? {
+        let flat = jsFlat(raw)
+        if flat == nil || flat is JSNull { return nil }
+        if let same = flat as? JSMap<Key, Value> { return same }
+        if let map = flat as? JSMapProtocol { return JSMapView<Key, Value>(map, key: key, value: value) }
+        return nil
     }
 
     public final func jsMakeReactive() {
@@ -504,12 +533,12 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
         jsTracker?.trigger()
     }
 
-    @inlinable public final var size: Double {
+    open var size: Double {
         jsTracker?.track()
         return Double(table.live)
     }
 
-    @inlinable public final func forEach(_ body: (Element) throws -> Void) rethrows {
+    open func forEach(_ body: (Element) throws -> Void) rethrows {
         jsTracker?.track()
         let cursor = table.makeCursor()
         while let entry = table.next(cursor) { try body(read(entry.key)) }
@@ -519,7 +548,7 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
         try forEach { value in try body(value, value) }
     }
 
-    public final func values() -> JSIterator<Element> {
+    open func values() -> JSIterator<Element> {
         jsTracker?.track()
         let cursor = table.makeCursor()
         return JSIterator { [self] in
@@ -541,29 +570,50 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
 
     public final func makeIterator() -> JSIterator<Element> { values() }
 
-    public final var jsSize: Int { Int(size) }
+    open var jsSize: Int { Int(size) }
 
-    public final var jsAnyValues: [Any?] {
+    open var jsAnyValues: [Any?] {
         jsTracker?.track()
         return table.entries.map { jsFlat(read($0.key)) }
     }
 
-    public final func jsAnyHas(_ value: Any?) -> Bool {
+    open func jsAnyHas(_ value: Any?) -> Bool {
         jsTracker?.track()
         return table.find(JSCollectionKey.of(value)) != nil
     }
 
-    public final func jsAnyAdd(_ value: Any?) throws {
-        guard let v = jsConverted(value, to: Element.self) else {
+    open func jsAnyAdd(_ value: Any?) throws {
+        let v: Element
+        if Element.self == Any?.self {
+            v = jsFlat(value) as! Element
+        } else if let converted = jsConverted(value, to: Element.self) {
+            v = converted
+        } else {
             throw JSException(JSTypeError("A Set of \(Element.self) cannot hold \(jsInspect(value))"))
         }
         add(v)
     }
 
-    public final func jsAnyDelete(_ value: Any?) -> Bool {
+    open func jsAnyDelete(_ value: Any?) -> Bool {
         guard table.remove(JSCollectionKey.of(value)) else { return false }
         jsTracker?.trigger()
         return true
+    }
+
+    /// Reads an untyped value as `JSSet<Element>`: returns it directly when its generic type matches, or a live view over any `JSSetProtocol` that delegates mutations in place.
+    public static func fromJS(_ raw: Any?, _ element: @escaping (Any?) throws -> Element) -> JSSet<Element> {
+        let flat = jsFlat(raw)
+        if let same = flat as? JSSet<Element> { return same }
+        if let set = flat as? JSSetProtocol { return JSSetView<Element>(set, element) }
+        return flat as! JSSet<Element>
+    }
+
+    public static func fromJSOrNil(_ raw: Any?, _ element: @escaping (Any?) throws -> Element) -> JSSet<Element>? {
+        let flat = jsFlat(raw)
+        if flat == nil || flat is JSNull { return nil }
+        if let same = flat as? JSSet<Element> { return same }
+        if let set = flat as? JSSetProtocol { return JSSetView<Element>(set, element) }
+        return nil
     }
 
     public final func jsMakeReactive() {
@@ -571,6 +621,130 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
     }
 
     public final var description: String { jsInspect(self) }
+}
+
+private final class JSMapView<Key, Value>: JSMap<Key, Value> {
+    nonisolated deinit {}
+    private let backing: JSMapProtocol
+    private let convertKey: (Any?) throws -> Key
+    private let convertValue: (Any?) throws -> Value
+
+    init(_ backing: JSMapProtocol, key: @escaping (Any?) throws -> Key, value: @escaping (Any?) throws -> Value) {
+        self.backing = backing
+        self.convertKey = key
+        self.convertValue = value
+        super.init()
+    }
+
+    override func get(_ key: Key) -> Value? {
+        guard backing.jsAnyHas(key) else { return nil }
+        return try! convertValue(backing.jsAnyGet(key))
+    }
+
+    @discardableResult
+    override func set(_ key: Key, _ value: Value) -> JSMap<Key, Value> {
+        try! backing.jsAnySet(key, value)
+        return self
+    }
+
+    override func has(_ key: Key) -> Bool { backing.jsAnyHas(key) }
+
+    @discardableResult
+    override func delete(_ key: Key) -> Bool { backing.jsAnyDelete(key) }
+
+    override func clear() { backing.clear() }
+    override var size: Double { Double(backing.jsSize) }
+
+    override func forEach(_ body: (Value, Key) throws -> Void) rethrows {
+        for (k, v) in backing.jsAnyEntries {
+            try body(try! convertValue(v), try! convertKey(k))
+        }
+    }
+
+    override func keys() -> JSIterator<Key> {
+        let list = backing.jsAnyEntries.map(\.0)
+        var i = 0
+        return JSIterator {
+            guard i < list.count else { return nil }
+            let item = list[i]; i += 1
+            return try! self.convertKey(item)
+        }
+    }
+
+    override func values() -> JSIterator<Value> {
+        let list = backing.jsAnyEntries.map(\.1)
+        var i = 0
+        return JSIterator {
+            guard i < list.count else { return nil }
+            let item = list[i]; i += 1
+            return try! self.convertValue(item)
+        }
+    }
+
+    override func entries() -> JSIterator<(Key, Value)> {
+        let list = backing.jsAnyEntries
+        var i = 0
+        return JSIterator {
+            guard i < list.count else { return nil }
+            let pair = list[i]; i += 1
+            return (try! self.convertKey(pair.0), try! self.convertValue(pair.1))
+        }
+    }
+
+    override var jsSize: Int { backing.jsSize }
+    override var jsAnyEntries: [(Any?, Any?)] { backing.jsAnyEntries }
+    override func jsAnyGet(_ key: Any?) -> Any? { backing.jsAnyGet(key) }
+    override func jsAnyHas(_ key: Any?) -> Bool { backing.jsAnyHas(key) }
+    override func jsAnySet(_ key: Any?, _ value: Any?) throws { try backing.jsAnySet(key, value) }
+    override func jsAnyDelete(_ key: Any?) -> Bool { backing.jsAnyDelete(key) }
+}
+
+private final class JSSetView<Element>: JSSet<Element> {
+    nonisolated deinit {}
+    private let backing: JSSetProtocol
+    private let convertElement: (Any?) throws -> Element
+
+    init(_ backing: JSSetProtocol, _ element: @escaping (Any?) throws -> Element) {
+        self.backing = backing
+        self.convertElement = element
+        super.init()
+    }
+
+    @discardableResult
+    override func add(_ value: Element) -> JSSet<Element> {
+        try! backing.jsAnyAdd(value)
+        return self
+    }
+
+    override func has(_ value: Element) -> Bool { backing.jsAnyHas(value) }
+
+    @discardableResult
+    override func delete(_ value: Element) -> Bool { backing.jsAnyDelete(value) }
+
+    override func clear() { backing.clear() }
+    override var size: Double { Double(backing.jsSize) }
+
+    override func forEach(_ body: (Element) throws -> Void) rethrows {
+        for v in backing.jsAnyValues {
+            try body(try! convertElement(v))
+        }
+    }
+
+    override func values() -> JSIterator<Element> {
+        let list = backing.jsAnyValues
+        var i = 0
+        return JSIterator {
+            guard i < list.count else { return nil }
+            let item = list[i]; i += 1
+            return try! self.convertElement(item)
+        }
+    }
+
+    override var jsSize: Int { backing.jsSize }
+    override var jsAnyValues: [Any?] { backing.jsAnyValues }
+    override func jsAnyHas(_ value: Any?) -> Bool { backing.jsAnyHas(value) }
+    override func jsAnyAdd(_ value: Any?) throws { try backing.jsAnyAdd(value) }
+    override func jsAnyDelete(_ value: Any?) -> Bool { backing.jsAnyDelete(value) }
 }
 
 /// A `Map`'s methods read by name from untyped code (`changeMap.forEach(fn)` where the map is `any`),

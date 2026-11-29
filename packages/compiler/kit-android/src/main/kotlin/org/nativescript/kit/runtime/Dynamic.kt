@@ -345,11 +345,14 @@ interface JSDeletable {
     fun jsDelete(key: String): Boolean
 }
 
-/** `Object.assign(target, ...sources)` onto any value: each source's own enumerable keys written in order. */
+/** `Object.assign(target, ...sources)` onto any value: each source's own enumerable string and symbol keys written in order. */
 fun jsAssign(target: Any?, vararg sources: Any?): Any? {
     for (source in sources) {
         when (source) {
-            is JSDynamic -> for (key in source.jsKeys.toList()) jsSet(target, key, source.jsGet(key))
+            is JSDynamic -> {
+                for (key in source.jsKeys.toList()) jsSet(target, key, source.jsGet(key))
+                if (source is JSSymbolKeyed) for (key in source.jsSymbolKeys.toList()) jsSet(target, key, source.jsGet(key))
+            }
             is JSArray<*>, is String -> for (key in jsKeysOf(source)) jsSet(target, key, jsField(source, key))
             else -> {}
         }
@@ -532,6 +535,8 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
     if (cls is JSConstructible) return cls.jsConstruct(args)
     if (cls is JSMethod) {
         val obj = JSObject()
+        val proto = jsGet(cls, "prototype")
+        if (proto != null && proto !== JSNull && (jsTypeof(proto) == "object" || jsIsFunction(proto))) jsSetPrototypeOf(obj, proto)
         if (cls.name.isNotEmpty()) obj.jsClassName = cls.name
         val result = jsBox(cls.call(obj, args))
         return if (result != null && result !== JSNull && (jsTypeof(result) == "object" || jsIsFunction(result))) result else obj

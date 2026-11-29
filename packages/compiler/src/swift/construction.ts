@@ -1,7 +1,7 @@
 // `new` as Swift: constructions, typed arrays, arrays and errors.
 import ts from 'typescript';
 import { isTypedArrayType } from './library.ts';
-import { ERRORS, TYPED_ARRAYS, errorArguments, isWebClass, isLibGlobal } from '../semantics/globals.ts';
+import { ERRORS, TYPED_ARRAYS, constructedGlobalName, errorArguments, isWebClass, isLibGlobal } from '../semantics/globals.ts';
 import { ident, isOptional, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
@@ -93,7 +93,8 @@ export const constructionMethods = {
 		const callee = e.expression;
 		const ce = constClassExpr(callee, this.checker);
 		if (ce) return `${this.emitClassExpr(ce)}(${this.args(e).join(', ')})`;
-		const name = ts.isIdentifier(callee) ? callee.text : '';
+		const name = constructedGlobalName(callee);
+		const isGlobalBuiltin = ts.isIdentifier(callee) ? isLibGlobal(this, callee) : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'globalThis';
 		const args = e.arguments ?? ts.factory.createNodeArray();
 		// A program's class extending Set or Map without its own constructor: made from an iterable as the collection is.
 		const own = ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
@@ -104,6 +105,7 @@ export const constructionMethods = {
 			// A Set of typed values from an untyped iterable (`new GPUSupportedFeatures(native.features)`): each value converted.
 			const element = /^JSSet<(.*)>$/.exec(collection ?? t)?.[1];
 			if (element && this.isAny(src)) return `${t}(try ${RT.jsCollectionSource}(${this.expr(src)})${isUntyped(spelledType(element)) ? '' : `.map { ${this.fromAnyCode('$0', element, true)} }`})`;
+			if (element && ts.isArrayLiteralExpression(src) && !src.elements.some(ts.isSpreadElement)) return `${t}(${this.array(src, `JSArray<${element}>`)})`;
 			// Entries written in place take the map's own types (a function value, which lenient code would hold optional).
 			const entry = /^JSMap<(.*)>$/.exec(collection ?? t)?.[1];
 			if (entry && this.isAny(src)) {
@@ -111,7 +113,7 @@ export const constructionMethods = {
 				return `${t}(try ${RT.jsMapEntries}(${this.expr(src)})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { (${this.fromAnyCode('$0.0', k, true)}, ${this.fromAnyCode('$0.1', v, true)}) }`})`;
 			}
 			if (entry && ts.isArrayLiteralExpression(src) && splitTopLevel(entry).length === 2) return `${t}(${this.coerce(src, `JSArray<(${splitTopLevel(entry).join(', ')})>`)})`;
-			return `${t}(${this.iterable(src)})`;
+			return `${t}(${isOptional(this.typeOf(src)) ? `(${this.iterable(src)} ?? ${this.typeOf(src).replace(/\?$/, '')}())` : this.iterable(src)})`;
 		}
 		if (isKit(spelledType(t), 'JSPromise')) {
 			const v = t.replace(/^JSPromise<(.*)>$/, '$1');
@@ -131,7 +133,7 @@ export const constructionMethods = {
 			const inner = this.indent + '    ';
 			return `${t} { (${r}: JSResolvers<${v}>) throws -> Void in\n${binds.map((b) => inner + b).join('\n')}${body.slice(1)}`;
 		}
-		if (ERRORS[name] && isLibGlobal(this, callee as ts.Identifier) === false && ERRORS[name] === t) {
+		if (ERRORS[name] && !isGlobalBuiltin && ERRORS[name] === t) {
 			const { message } = errorArguments(name, args);
 			return this.errorCall(t, name, args, message ? this.coerce(message, 'String') : undefined);
 		}
@@ -145,7 +147,7 @@ export const constructionMethods = {
 			const message = !given ? '""' : this.typeOf(given) === 'String' ? this.expr(given) : `${RT.jsStringOrEmpty}(${this.coerce(given, 'Any?')})`;
 			return this.errorCall(t, libError, args, message);
 		}
-		if (name === 'Date' && isLibGlobal(this, callee as ts.Identifier)) {
+		if (name === 'Date' && isGlobalBuiltin) {
 			if (args.length === 1 && this.typeOf(args[0]) !== 'Double' && !this.isString(args[0])) return `${RT.jsNewDate}(${this.coerce(args[0], 'Any?')})`;
 			if (args.length === 1) return `JSDate(${this.isString(args[0]) ? this.expr(args[0]) : this.toNumber(args[0])})`;
 			return `JSDate(${args.map((a) => this.toNumber(a)).join(', ')})`;
@@ -157,22 +159,22 @@ export const constructionMethods = {
 		if (intl) return `JS${intl}(${args.map((a) => this.coerce(a, 'Any?')).join(', ')})`;
 		this.refuseIntl(callee);
 		// `new Object()`: an empty object.
-		if (name === 'Object' && isLibGlobal(this, callee as ts.Identifier) && !args.length) return 'JSObject()';
+		if (name === 'Object' && isGlobalBuiltin && !args.length) return 'JSObject()';
 		// `new Object(v)`: v itself, a new object for undefined and null (a primitive stays one, as `new String(x)` does).
-		if (name === 'Object' && isLibGlobal(this, callee as ts.Identifier)) {
+		if (name === 'Object' && isGlobalBuiltin) {
 			const made = `{ (__v: Any?) -> Any? in ${RT.jsIsNullish}(__v) ? JSObject() : __v }(${this.coerce(args[0], 'Any?')})`;
 			return isUntyped(spelledType(t)) ? made : this.fromAny(made, t);
 		}
 		this.refuseWrapper(e);
 		// `new Number(x)`, `new Boolean(x)`, `new String(x)` in library mode: the primitive.
-		if (['Number', 'Boolean', 'String'].includes(name) && isLibGlobal(this, callee as ts.Identifier)) {
+		if (['Number', 'Boolean', 'String'].includes(name) && isGlobalBuiltin) {
 			const value = args[0] ? this.coerce(args[0], 'Any?') : 'nil';
 			const primitive = name === 'Number' ? `${RT.jsToNumber}(${value})` : name === 'Boolean' ? `${RT.jsTruthy}(${value})` : args[0] ? `${RT.jsToString}(${value})` : '""';
 			return isUntyped(spelledType(t)) ? `(${primitive} as Any?)` : primitive;
 		}
 		const hooked = this.framework.hooks.newCall?.(this, name, e);
 		if (hooked !== undefined) return hooked;
-		if (name === 'WeakRef' && isLibGlobal(this, callee as ts.Identifier)) {
+		if (name === 'WeakRef' && isGlobalBuiltin) {
 			// Where a weak reference to any object is declared (`instance: WeakRef<any>`), made as one.
 			const context = this.checker.getContextualType(e);
 			const wanted = context ? this.type(context, e).replace(/[?!]$/, '') : '';
@@ -181,7 +183,7 @@ export const constructionMethods = {
 			if (ref !== 'JSWeakRef<AnyObject>') return `${ref}(${this.expr(args[0])})`;
 			return `${ref}(${this.isAny(args[0]) ? `${this.library ? RT.jsCoreWeakTarget : RT.jsWeakTarget}(${this.expr(args[0])})` : `(${this.coerce(args[0], 'Any?')} as AnyObject)`})`;
 		}
-		if ((name === 'WeakMap' || name === 'WeakSet') && isLibGlobal(this, callee as ts.Identifier)) return args.length ? `${t}(${this.iterable(args[0])})` : `${t}()`;
+		if ((name === 'WeakMap' || name === 'WeakSet') && isGlobalBuiltin) return args.length ? `${t}(${this.iterable(args[0])})` : `${t}()`;
 		// `new interop.Reference(type, value)`: the type is only the runtime's; a sole argument of `interop.types` is a type too.
 		// `new interop.Pointer()`: the null pointer; one at an address is a value no compiled code has.
 		if (t === 'InteropPointer') {
@@ -193,9 +195,9 @@ export const constructionMethods = {
 			const value = args.length > 1 ? args[1] : args[0] && !isType(args[0]) ? args[0] : undefined;
 			return `InteropReference(${value ? this.coerce(value, 'Any?') : ''})`;
 		}
-		if (name === 'ArrayBuffer' && isLibGlobal(this, callee as ts.Identifier)) return `JSArrayBuffer(${args[0] ? this.toNumber(args[0]) : ''})`;
-		if (TYPED_ARRAYS.includes(name) && isLibGlobal(this, callee as ts.Identifier)) return this.newTypedArray(`JS${name}`, args);
-		if (name === 'DataView' && isLibGlobal(this, callee as ts.Identifier)) {
+		if (name === 'ArrayBuffer' && isGlobalBuiltin) return `JSArrayBuffer(${args[0] ? this.toNumber(args[0]) : ''})`;
+		if (TYPED_ARRAYS.includes(name) && isGlobalBuiltin) return this.newTypedArray(`JS${name}`, args);
+		if (name === 'DataView' && isGlobalBuiltin) {
 			const rest = args.slice(1).map((x) => this.toNumber(x));
 			if (args[0] && this.typeOf(args[0]).replace(/!$/, '') === 'JSArrayBuffer') return `JSDataView(buffer: ${[this.expr(args[0]), ...rest].join(', ')})`;
 			return `JSDataView.from(${[args[0] ? this.coerce(args[0], 'Any?') : 'nil', ...rest].join(', ')})`;

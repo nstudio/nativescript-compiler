@@ -720,6 +720,8 @@ export interface ModuleRules {
 	isLibraryEntry?(specifier: string, source: string, virtual: readonly string[]): boolean;
 	/** Constructor parameter decorators the framework runs when it makes the class: what their arguments name is reached. */
 	parameterDecorators?: string[];
+	/** Optional source transform applied to TypeScript modules loaded into the build's program. */
+	transformSource?(code: string, fileName: string): string;
 }
 
 /** A file a specifier resolves to: compiled as a package's source is, however it is imported. */

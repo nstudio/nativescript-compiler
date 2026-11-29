@@ -3,11 +3,10 @@ import ts from 'typescript';
 import { functionParts, heldType, isOptional, nullishType, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
-import { implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
-import { baseMethod } from '../semantics/classes.ts';
+import { baseMethod, resolvedCallImplementation } from '../semantics/classes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 
 export const argumentsMethods = {
@@ -60,6 +59,13 @@ export const argumentsMethods = {
 		const emitted = method && baseMethod(method, this.checker) ? this.emittedSignature(method).params[k]?.type.replace(/!$/, '?') : undefined;
 		// An optional parameter of the program's (`cssFileName?: string`, `namespace: string | undefined`) takes undefined as it is.
 		const omissible = !emitted && !erased && decl && ts.isParameter(decl) && (!!decl.questionToken || this.declaredUndefined(decl) || this.states.looseDeclaration(decl) || this.familyDefaultsDiffer(decl)) && !decl.getSourceFile().isDeclarationFile && (['String', 'Double', 'Bool'].includes(at) || (this.states.looseDeclaration(decl) && this.looseObjectType(at)));
+		// A held closure variable (`let failCause: (Cause) throws -> Any?`) has fixed Swift parameter types: do not widen non-optional parameters to optional.
+		const heldDecl = ts.isCallExpression(e) && ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
+		const heldFn = heldDecl && (ts.isVariableDeclaration(heldDecl) || ts.isParameter(heldDecl) || ts.isPropertyDeclaration(heldDecl)) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1')) : null;
+		const heldParam = heldFn?.params[k]?.replace(/^@escaping /, '');
+		if (!this.library && heldParam && (heldParam === 'Void?' || !isOptional(heldParam)) && !isUntyped(spelledType(heldParam)) && heldParam !== 'Never') {
+			return slot(heldParam);
+		}
 		// An object parameter the program's code takes optional or implicitly unwrapped: a value Swift holds optional is given as it is (`argument`).
 		const asIs = !emitted && !erased && decl && ts.isParameter(decl) && !decl.getSourceFile().isDeclarationFile && (this.states.mayBeNull(decl) || (!!decl.questionToken && !['String', 'Double', 'Bool'].includes(at))) ? { declared: at } : undefined;
 		// A parameter its group's form widens takes undefined and null as they are, as every member of the group spells it.
@@ -105,8 +111,8 @@ export const argumentsMethods = {
 		const list = count === undefined ? all : all.slice(0, count);
 		const sig = this.checker.getResolvedSignature(e);
 		// An overload's call is the implementation's in Swift: its parameters take the arguments.
-		const impl = sig?.getDeclaration() && implementationOf(sig.getDeclaration());
-		const params = impl ? impl.parameters.map((p) => this.checker.getSymbolAtLocation(p.name)!).filter(Boolean) : (sig?.getParameters() ?? []);
+		const impl = resolvedCallImplementation(sig);
+		const params = impl ? impl.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p) => this.checker.getSymbolAtLocation(p.name)!).filter(Boolean) : (sig?.getParameters() ?? []);
 		const target = impl ?? sig?.getDeclaration();
 		if (target && !ts.isJSDocSignature(target) && this.readsArguments(target)) {
 			const packed = [this.packed(all, 'JSArray<Any?>', this.restSlot(e, 'Any?'))];
@@ -117,10 +123,18 @@ export const argumentsMethods = {
 			return packed;
 		}
 		const out: string[] = [];
-		const restAt = params.findIndex((p) => p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken);
+		const calleeFn = ts.isCallExpression(e) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1')) : null;
+		const restAt = params.findIndex((p, k) => {
+			if (!p.valueDeclaration || !ts.isParameter(p.valueDeclaration) || !p.valueDeclaration.dotDotDotToken) return false;
+			if (calleeFn && k < calleeFn.params.length && /^JS(?:Array|Rest)</.test(calleeFn.params[k].replace(/^@escaping /, ''))) return true;
+			// A fixed tuple rest parameter (`...args: [A, B, C]`) is expanded into individual Swift parameters by `types.ts`.
+			// For a declared function/method, inspect the parameter's own type node (not the call-instantiated signature type, which turns `<S extends readonly [A, ...A[]]>(...s: S)` into a fixed tuple at a call site); for a function value (`const f: (...args: [A, B]) => R`), use its instantiated tuple type.
+			const checkType = impl && (ts.isFunctionDeclaration(impl) || ts.isMethodDeclaration(impl)) ? (p.valueDeclaration.type ? this.checker.getTypeFromTypeNode(p.valueDeclaration.type) : null) : this.checker.getTypeOfSymbol(p);
+			return !(checkType && this.checker.isTupleType(checkType) && !((checkType as ts.TypeReference).target as ts.TupleType).hasRestElement);
+		});
 		// A function type's rest parameter too (`mainThreadify(fn)` gives `(...args) => void`, or `String.fromCharCode.bind(String)`): Swift's function type takes it as `JSRest`.
 		const calleeRest = !this.library && ts.isCallExpression(e) && restAt >= 0 && !isCoreDeclaration(sig?.getDeclaration()) && functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.rest === restAt;
-		const appDeclared = (!!sig?.getDeclaration() && (!sig!.getDeclaration().getSourceFile().isDeclarationFile || (!this.library && ts.isFunctionTypeNode(sig!.getDeclaration())))) || calleeRest;
+		const appDeclared = (!!sig?.getDeclaration() && (!sig!.getDeclaration().getSourceFile().isDeclarationFile || (!this.library && ts.isFunctionTypeNode(sig!.getDeclaration())))) || (!!impl && !impl.getSourceFile().isDeclarationFile) || calleeRest;
 		let covered = list.length;
 		for (let k = 0; k < list.length; k++) {
 			const a = list[k];

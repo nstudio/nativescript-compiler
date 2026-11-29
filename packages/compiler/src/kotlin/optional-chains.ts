@@ -93,7 +93,7 @@ export const optionalChainsMethods = {
 		}
 		// A match's group that took no part in it: undefined, though TypeScript types every element a string.
 		if (ts.isElementAccessExpression(e) && !isWriteTarget(e) && isNamed(spelledType(this.typeOf(e.expression)), 'JSMatch', false) && !this.typeOf(e).endsWith('?')) {
-			const q = e.questionDotToken || this.typeOf(e.expression).endsWith('?') ? '?' : '';
+			const q = e.questionDotToken || this.typeOf(e.expression).endsWith('?') || !!this.declaredTypeOf(e.expression)?.endsWith('?') ? '?' : '';
 			const match = uncheckedMatch(e.expression, this.checker) ? `(${this.expr(e.expression)} ?: ${RT.jsCannotReadNull}(${this.keyText(e.argumentExpression)}))` : this.expr(e.expression);
 			return `${match}${q}.get(${this.toNumber(e.argumentExpression)})`;
 		}
@@ -152,7 +152,7 @@ export const optionalChainsMethods = {
 		// `a || b` of objects: missing where both are.
 		if (!this.library && ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken && this.isObjectType(this.typeOf(e)) && !isNullable(this.typeOf(e)) && !isFunctionType(this.typeOf(e)) && this.typeOf(e.left) === this.typeOf(e)) {
 			const v = this.fresh('__v');
-			return `run { val ${v} = ${this.maybeUndefined(e.left) ?? this.expr(e.left)}; if (${RT.jsTruthy}(${v})) ${v} else ${this.coerce(e.right, optionalType(this.typeOf(e)))} }`;
+			return `kotlin.run { val ${v} = ${this.maybeUndefined(e.left) ?? this.expr(e.left)}; if (${RT.jsTruthy}(${v})) ${v} else ${this.coerce(e.right, optionalType(this.typeOf(e)))} }`;
 		}
 		// An optional chain's object (`this.owner?.get()`, typed present where null checks are off) is missing where the chain stops.
 		if (!this.library && (ts.isCallExpression(e) || ts.isPropertyAccessExpression(e)) && e.flags & ts.NodeFlags.OptionalChain && !this.optionalReads.has(e) && this.isObjectType(this.typeOf(e)) && !isNullable(this.typeOf(e)) && !isFunctionType(this.typeOf(e))) {

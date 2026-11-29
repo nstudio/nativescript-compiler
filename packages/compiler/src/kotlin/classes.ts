@@ -63,6 +63,11 @@ export const classesMethods = {
 		const declares = (c: ts.ClassLikeDeclaration) => c.members.some((m) => m !== fn && m.name?.getText() === name);
 		for (let b = programBase(cls, this.checker); b; b = programBase(b, this.checker)) if (declares(b)) return false;
 		if (cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) && !programBase(cls, this.checker)) return false;
+		return !this.subclassMethods(cls).has(name);
+	},
+
+	/** The member names some subclass of `cls` (in the program) declares again. */
+	subclassMethods(this: Translator, cls: ts.ClassLikeDeclaration): Set<string> {
 		if (!this.subclassMethodNames) {
 			const map = new Map<ts.Node, Set<string>>();
 			const visit = (n: ts.Node) => {
@@ -75,7 +80,7 @@ export const classesMethods = {
 			for (const sf of this.sourceFiles) visit(sf);
 			this.subclassMethodNames = map;
 		}
-		return !this.subclassMethodNames.get(cls)?.has(name);
+		return this.subclassMethodNames.get(cls) ?? new Set();
 	},
 
 	/** The fields some subclass of `cls` (in the program) declares again. */

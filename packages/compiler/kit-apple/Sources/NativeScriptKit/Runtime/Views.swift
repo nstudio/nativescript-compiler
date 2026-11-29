@@ -44,7 +44,7 @@ public func jsIdentity(_ value: Any?) -> Any? {
 /// nil when it is an object with no keys of its own to read.
 public func jsViewRootOf(_ value: Any?) -> JSDynamic? {
     let flat = jsFlat(value)
-    guard let d = flat as? JSDynamic else {
+    guard !(flat is AnyClass), let d = flat as? JSDynamic else {
         switch flat {
         case nil, is JSNull, is Bool, is Double, is String, is JSSymbol, is JSBigInt: return JSPrimitiveRoot(flat)
         default: return nil

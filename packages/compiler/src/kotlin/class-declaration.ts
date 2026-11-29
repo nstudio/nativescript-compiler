@@ -2,8 +2,8 @@
 // decorator, statics-by-name, iterator, expando, conversion, shape and merged-namespace members, and the closing step
 // that makes the declaration's code.
 import ts from 'typescript';
-import { ERRORS } from '../semantics/globals.ts';
-import { OBJECT_TO_STRING, ident, kotlinString, lambda, optionalType, RT } from './syntax.ts';
+import { errorClassName } from '../semantics/globals.ts';
+import { OBJECT_TO_STRING, ident, kotlinString, lambda, optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { UNKEYED, isPropertyField, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../semantics/shapes.ts';
 import { droppedProtocolMemberNames, implementedInterfaces, initializedNull } from '../semantics/lang.ts';
@@ -49,7 +49,7 @@ export interface ClassParts {
 	/** Where each field's lines start, for its doc comment. */
 	readonly fieldStarts: [number, ts.PropertyDeclaration][];
 	readonly dynAccessors: { name: string; type: string; readable: boolean; settable: boolean; set?: string }[];
-	readonly dynMethods: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];
+	readonly dynMethods: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; rest?: boolean; readsArguments?: boolean; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];
 }
 
 export const classDeclMethods = {
@@ -125,27 +125,36 @@ export const classDeclMethods = {
 		const layout = this.classPlan(cls);
 		const heritage = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
 		const baseDecl = heritage && c.getTypeAtLocation(heritage.expression).getSymbol()?.valueDeclaration;
-		const appBase = layout.base;
+		let appBase = layout.base;
 		// A core class the class extends (directly or through the app's and plugins' classes): kit-android's class of that name.
 		const kitRoot = this.kitRootOf(cls);
 		const collection = this.collectionSuperType(cls);
 		let base: string | null = null;
 		if (heritage) {
 			const baseName = heritage.expression.getText();
+			const errBase = errorClassName(baseName);
 			if (appBase) {
+				const resolvedBase = appBase;
 				base = this.type(c.getTypeAtLocation(heritage), heritage);
 				// `any` for a bounded type parameter (`Test<any>` of `Test<T extends View>`): its bound, as Kotlin holds the parameter to it.
-				const bounds = appBase.typeParameters?.map((p) => (p.constraint && !this.library && !this.pluginFiles.has(appBase.getSourceFile().fileName) ? this.type(c.getTypeFromTypeNode(p.constraint), p) : null));
+				const bounds = resolvedBase.typeParameters?.map((p) => (p.constraint && !this.library && !this.pluginFiles.has(resolvedBase.getSourceFile().fileName) ? this.type(c.getTypeFromTypeNode(p.constraint), p) : null));
 				if (bounds?.some(Boolean) && heritage.typeArguments?.some((a) => a.kind === ts.SyntaxKind.AnyKeyword)) {
 					const kargs = heritage.typeArguments.map((a, k) => (a.kind === ts.SyntaxKind.AnyKeyword && bounds[k] ? bounds[k]!.replace(/\?$/, '') : this.type(c.getTypeFromTypeNode(a), a)));
 					base = `${base.replace(/<.*$/, '')}<${kargs.join(', ')}>`;
 				}
 			} else if (kitRoot && (isCoreDeclaration(baseDecl as ts.Declaration) || isShimDeclaration(baseDecl as ts.Declaration))) base = kitRoot;
-			else if (ERRORS[baseName]) base = ERRORS[baseName];
+			else if (errBase) base = errBase;
 			else if (collection) base = collection;
 			else throw this.error(heritage, `extending ${baseName}`, 'unsupported-base');
+			if (base === 'Any?' || base === 'Any') {
+				base = null;
+				appBase = undefined;
+			}
 		}
-		const isError = Boolean(base && !appBase && !kitRoot && !collection);
+		let rootCls: ts.ClassLikeDeclaration = cls;
+		for (let up = appBase; up; up = programBase(up, c)) rootCls = up;
+		const rootHeritage = rootCls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+		const isError = Boolean((base && !appBase && !kitRoot && !collection) || (appBase && !kitRoot && !collection && rootHeritage && errorClassName(rootHeritage.expression.getText())));
 		const isView = !!kitRoot && !!this.core?.isKitView(kitRoot);
 		const abstract = hasModifier(cls, ts.SyntaxKind.AbstractKeyword) || (!!this.library && this.leavesAbstract(cls));
 		// Library mode: a class core exports is one an app may extend (`class Card extends StackLayout`).
@@ -154,7 +163,7 @@ export const classDeclMethods = {
 		// The library's interfaces (`Iterable<T>`, `Iterator<T>`) are interfaces of the kit's, implemented below.
 		const witnesses: string[] = [];
 		const notOverrides = new Set<string>();
-		const implemented = this.implementedProtocols(cls, witnesses, notOverrides);
+		const implemented = this.implementedProtocols(cls, witnesses, notOverrides).filter((i) => i !== name);
 		const droppedProtocolMembers = droppedProtocolMemberNames(c, cls, this.protocols, implemented, (i) => this.implementedName(i), (i, t, n) => this.untranslatedInterface(i) || this.declaredOnlyInterface(i) || (!!this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) || this.declaresInterface(c.getTypeAtLocation(cls.name ?? cls), n));
 		for (const i of implemented) this.used.add(i);
 		const ownToString = layout.toString;
@@ -269,7 +278,9 @@ export const classDeclMethods = {
 		for (const { method: m, key } of prototypeMethodList(cls, {
 			skip: (m, key) => m.parameters.some((p) => p.dotDotDotToken || (ts.isIdentifier(p.name) && p.name.text === 'this')) || this.readsArguments(m) || (k.plugin && !k.layout.inherited.has(key) && !(k.kitRoot && this.core?.kitMember(k.kitRoot, key)) && !this.facts.isNamed(key)),
 		})) {
-			const args = m.parameters.map((p, idx) => this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${idx})`), this.paramType(p), true));
+			const kit = k.kitRoot ? this.core?.kitMember(k.kitRoot, key) : null;
+			const kitParams = kit?.kind === 'func' && !kit.static && kit.params ? splitTopLevel(kit.params).map((p) => p.split(':').slice(1).join(':').trim().replace(/\s*=.*$/, '')) : null;
+			const args = m.parameters.map((p, idx) => this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${idx})`), kitParams?.[idx] ?? this.paramType(p), true));
 			const call = `__o.${this.methodIdent(key)}(${args.join(', ')})`;
 			const body = this.returnTypeOf(m) === 'Unit' ? `${call}; null` : call;
 			this.staticInits.push(`    JSPrototypes.of(${owner}::class.java).defineProperty(${kotlinString(key)}, JSPropertyDescriptor(value = JSMethod(${m.parameters.length}) { __this, __a -> val __o = ${RT.jsBox}(__this) as? ${owner} ?: throw JSException(JSTypeError("Illegal invocation")); ${body} }, hasValue = true, enumerable = false, writable = true, configurable = true))`);

@@ -98,7 +98,7 @@ export const optionalChainsMethods = {
 		// `a?.b()` whose result TypeScript types present: Swift's chain gives an optional.
 		if (ts.isCallExpression(e) && ts.isOptionalChain(e) && !['Any?', 'Void'].includes(this.typeOf(e)) && !isOptional(this.typeOf(e))) return () => this.rawRead(e);
 		// `a?.b() as T`: undefined where the chain stops, whatever the assertion says.
-		if (ts.isAsExpression(e) && ts.isOptionalChain(e.expression) && !this.typeOf(e).endsWith('?') && this.isObjectRef(e)) {
+		if (ts.isAsExpression(e) && ts.isOptionalChain(e.expression) && !this.typeOf(e).endsWith('?') && this.typeOf(e) !== 'Never' && this.isObjectRef(e)) {
 			const inner = e.expression;
 			if (this.isAny(inner)) return () => this.fromAny(this.expr(inner), optionalType(this.typeOf(e)));
 			return () => (sameClass(this.typeOf(inner), this.typeOf(e)) ? this.expr(inner) : this.marks.castCode(this.expr(inner), this.typeOf(e), 'as?'));
@@ -108,7 +108,12 @@ export const optionalChainsMethods = {
 			const r = e;
 			return () => {
 				const key = ts.isPropertyAccessExpression(r) ? swiftString(r.name.text) : this.str(r.argumentExpression);
-				return this.typeOf(r.expression) === 'JSRecord<Any?>' ? this.marks.orNil(`${this.expr(r.expression)}[${key}]`) : `${this.expr(r.expression)}[${key}]`;
+				if (this.typeOf(r.expression) === 'JSRecord<Any?>') {
+					const recCode = `${this.expr(r.expression)}[entry: ${key}]`;
+					const narrowed = this.typeOf(r).replace(/[?!]$/, '');
+					return narrowed !== 'Any' && (this.isObjectRef(r) || ['Double', 'String', 'Bool'].includes(narrowed)) ? `(${recCode} as? ${narrowed})` : recCode;
+				}
+				return `${this.expr(r.expression)}[${key}]`;
 			};
 		}
 		// `a || undefined`, `a && null`: the left operand or undefined, which a value type cannot hold.
@@ -240,8 +245,9 @@ export const optionalChainsMethods = {
 			const t = this.typeOf(e),
 				a = access;
 			const base = this.typeOf(access.expression).replace(/\?$/, '');
-			if (!t.endsWith('?') && !isUntyped(spelledType(t)) && this.isObjectRef(e) && !/^JS(Array|Record|Match)/.test(base) && !base.startsWith('(') && base !== 'String') {
-				return () => `(${this.expr(a.expression)}${a.questionDotToken ? '?' : ''}[jsKey: ${this.propertyKey(a.argumentExpression)}] as? ${t})`;
+			if (!t.endsWith('?') && t !== 'Never' && !isUntyped(spelledType(t)) && this.isObjectRef(e) && !/^JS(Array|Record|Match)/.test(base) && !base.startsWith('(') && base !== 'String') {
+				const optExpr = a.questionDotToken || isOptional(this.declaredTypeOf(a.expression) ?? '');
+				return () => `(${this.expr(a.expression)}${optExpr ? '?' : ''}[jsKey: ${this.propertyKey(a.argumentExpression)}] as? ${t})`;
 			}
 		}
 		// `ref.get()`: undefined once the object is gone, though core's typings say `T`.

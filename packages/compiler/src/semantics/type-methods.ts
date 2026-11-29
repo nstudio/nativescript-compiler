@@ -3,6 +3,7 @@
 // (`typeOf`: the backend's own type of it, `plainTypeOf`, as the value states hold it), and the questions over that
 // type. Not traced: they read the backend's own spellings (the decision trace records `StateBackend.typeOf`).
 import ts from 'typescript';
+import { declaresThis } from './ast.ts';
 import { iteratedType } from './lang.ts';
 import { literalTypeClassOf, type LiteralClassBackend } from './classes.ts';
 import { erasesTypeParameter } from './conversion.ts';
@@ -21,6 +22,7 @@ interface TypeHost {
 	/** The types `type()` is spelling, outermost first, each with whether it is on a cycle. */
 	readonly spelling: { type: ts.Type; cycle: boolean }[];
 	readonly shaping: ReadonlySet<ts.Type>;
+	readonly untypedThis?: ReadonlySet<ts.Node>;
 	appInterfaces: { name: string; type: ts.Type }[] | null;
 	appInterfaceList(): { name: string; type: ts.Type }[];
 	typeOf(n: ts.Node): string;
@@ -69,6 +71,7 @@ export const typeMethods = {
 	 */
 	typeOf(this: TypeHost, n: ts.Node): string {
 		const s = this.typeView.spelling;
+		if (this.untypedThis?.has(n)) return s.spell(untyped(s));
 		const narrowed = this.narrowedHeld(n);
 		if (narrowed) return this.type(narrowed.type, n);
 		if (this.untypedArithmetic(n)) return s.spell(untyped(s));
@@ -182,7 +185,21 @@ export const typeMethods = {
 	/** Library mode: an object literal's own type, spelled as the class its literal is held as (`literalTypeClassOf`); null for any other type. */
 	heldAs(this: TypeHost & LiteralClassBackend, t: ts.Type, where?: ts.Node): string | null {
 		const cls = literalTypeClassOf(this, t);
-		return cls ? this.type(this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(cls.name!)!), where) : null;
+		if (cls) return this.type(this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(cls.name!)!), where);
+		// An object literal declaring an explicit `this:` parameter on a method (`{ toJSON(this: any) { ... } }`) or spreading a dynamic `JSObject` prototype (`{ ...PipeInspectableProto, ... }`) is a dynamic `JSObject` whose methods bind `this` at call time.
+		const lit = t.getSymbol()?.declarations?.[0];
+		if (
+			lit &&
+			ts.isObjectLiteralExpression(lit) &&
+			lit.properties.some(
+				(p) =>
+					(ts.isMethodDeclaration(p) && declaresThis(p)) ||
+					(ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && declaresThis(p.initializer)) ||
+					(ts.isSpreadAssignment(p) && this.type(this.checker.getTypeAtLocation(p.expression), p.expression).replace(/[?!]$/, '') === 'JSObject'),
+			)
+		)
+			return 'JSObject';
+		return null;
 	},
 
 	/** The type of what iterating `e` gives (`for…of`, a spread). */

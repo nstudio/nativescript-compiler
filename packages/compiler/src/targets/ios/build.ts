@@ -192,7 +192,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 	// Written to a scratch folder and mirrored into the project: Xcode recompiles a file whose mtime changed.
 	const sourcesDir = mkdtempSync(join(tmpdir(), 'ns-compiled-sources-'));
 	try {
-		const header = (from: string) => `// Compiled by ns-compiled from ${shownSource(from)}; edit that file, not this one.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `import ${m}\n`).join('')}${SDK_IMPORTS}\n`;
+		const header = (from: string) => `// Compiled by ns-compiled from ${shownSource(from)}; edit that file, not this one.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}${SDK_IMPORTS}\n`;
 		// A component's file declares more than the component (interfaces, constants): it is a module as well.
 		// The SDK frameworks beyond UIKit the program's code names (CoreSpotlight, SafariServices), imported by every file once all are known.
 		const SDK_IMPORTS = '// @sdk-imports\n';
@@ -245,7 +245,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			writeFileSync(join(sourcesDir, file + '.swift'), header(m.file) + located(m.code));
 		}
 		const shapes = SourceLines.strip((translator.interfacesOutside(new Set(translated.map((m) => m.file))) + translator.shapesCode()).trim());
-		if (shapes) writeFileSync(join(sourcesDir, '__Objects.swift'), `// Compiled by ns-compiled: the app's object literals without a declared type.\nimport Foundation\nimport NativeScriptKit\n${native.modules.length || /\bUI[A-Z]/.test(shapes) ? `import UIKit\n${native.modules.map((m) => `import ${m}\n`).join('')}` : ''}${SDK_IMPORTS}\n${shapes}\n`);
+		if (shapes) writeFileSync(join(sourcesDir, '__Objects.swift'), `// Compiled by ns-compiled: the app's object literals without a declared type.\nimport Foundation\nimport NativeScriptKit\n${native.modules.length || /\bUI[A-Z]/.test(shapes) ? `import UIKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}` : ''}${SDK_IMPORTS}\n${shapes}\n`);
 		const isWorker = (file: string) => !!translator.workerScripts?.has(file.replace(/\\/g, '/'));
 		const workerRegs = translated
 			.filter((m) => isWorker(m.file))
@@ -297,7 +297,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 					`${xmlModules}        NativeScriptApplication.prepare(cssAST: appCSS)\n${inits}`
 				: `${inits}${frameworkEntry.beforeRoot ?? ''}        NativeScriptApplication.run(cssAST: appCSS) { ${rootView(root, `try ${behaviour.kit?.construct ? `${behaviour.kit.construct} { ${infos.get(root)?.initThrows ? 'try ' : ''}${swiftClass(root)}() }` : `${swiftClass(root)}()`}.${infos.get(root)!.members.render}()`)} }\n`);
 		const dispatch = nativeDispatch(native.modules, untypedMembers(checker, sourceFiles), deploymentTarget, native.classes, (n) => translator.programDeclares(n) || translator.isKitType(n));
-		if (dispatch) writeFileSync(join(sourcesDir, '__NativeDispatch.swift'), `// Compiled by ns-compiled: the plugins' native members untyped TypeScript calls, by name.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `import ${m}\n`).join('')}\n${dispatch}`);
+		if (dispatch) writeFileSync(join(sourcesDir, '__NativeDispatch.swift'), `// Compiled by ns-compiled: the plugins' native members untyped TypeScript calls, by name.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}\n${dispatch}`);
 		if (translator.usedAppNative.size) writeFileSync(join(sourcesDir, '__AppNative.swift'), `// Compiled by ns-compiled: the app's own Swift classes, called by name from untyped TypeScript.\nimport Foundation\nimport NativeScriptKit\n\n${appNativeObjects([...translator.usedAppNative].map((c) => appNative[c]))}`);
 		const sdkModules = translator.native.sdkModules().filter((m) => !['Foundation', 'UIKit', ...native.modules].includes(m));
 		// A file imports only the plugin and pod modules it names: one module that fails to build stops only the files using it.

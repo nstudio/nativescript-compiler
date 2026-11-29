@@ -107,17 +107,41 @@ export const declarationsMethods = {
 		if (extension) return extension;
 		if (this.patterns.requiredCore(d) || this.native?.isClassAlias(d) || prototypeAlias(this, d)) return '';
 		if (ts.isIdentifier(d.name)) {
-			// A variable only ever undefined (this platform's half of `__APPLE__ ? x : undefined`) holds nothing: any value.
-			let t = this.typeOf(d.name) === 'Unit' ? 'Any?' : this.typeOf(d.name);
+			// A variable only ever undefined (this platform's half of `__APPLE__ ? x : undefined`) holds any value; `const x = expr as never` takes the operand's type.
+			const asNeverInit = d.initializer && ts.isAsExpression(d.initializer) && d.initializer.type.kind === ts.SyntaxKind.NeverKeyword ? d.initializer.expression : null;
+			const rawType = this.typeOf(d.name);
+			let t = rawType === 'Unit' ? 'Any?' : rawType === 'Nothing' && asNeverInit ? this.typeOf(asNeverInit) : rawType;
+			const initExpr = rawType === 'Nothing' && asNeverInit ? asNeverInit : d.initializer;
+			// Non-strict `a ?? b` where `a` (`Page`, `masonkit.View`) is a subclass/impl of `b` (`View`, `masonkit.Element`): widen to `b`.
+			if (initExpr && ts.isBinaryExpression(initExpr) && initExpr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+				const rt = this.typeOf(initExpr.right).replace(/\?$/, '');
+				const lt = t.replace(/\?$/, '');
+				if (lt !== rt && (this.core?.kitExtends?.(lt, rt) || (lt.includes('.') && rt.includes('.') && this.native?.isSubtype?.(lt, rt)))) {
+					t = isNullable(t) || isNullable(this.typeOf(initExpr.right)) ? optionalType(rt) : rt;
+					const sym = this.resolve(d.name);
+					if (sym) this.undefinedVars.set(sym, t);
+				}
+			}
+			// A Java `List<T>` getter stored in a local typed `MutableList<T>?`: keep Kotlin's `List<T>?`.
+			if (initExpr && /^MutableList<.*>\??$/.test(t) && ts.isCallExpression(initExpr) && this.native?.call(initExpr)) {
+				t = t.replace(/^MutableList</, 'List<');
+			}
 			const parts = this.literalFunctionLocal(d) ? functionTypeParts(t) : null;
 			if (parts) t = `(${parts.params.map((p) => (this.isObjectType(p) ? optionalType(p) : p)).join(', ')}) -> ${parts.ret}`;
 			const name = ident(d.name.text);
-			if (this.forwardDeclared.has(d) || this.scopedDeclared.has(d)) return d.initializer ? `${i}${ident(this.topName(d, d.name.text))} = ${this.stored(d.initializer, d, t)}` : '';
+			if (this.forwardDeclared.has(d) || this.scopedDeclared.has(d)) return initExpr ? `${i}${ident(this.topName(d, d.name.text))} = ${this.stored(initExpr, d, t)}` : '';
 			// `var m` again in the same block, or a module's `var` again in a nested block: the same variable, assigned.
-			if (redeclaredVar(d, this.checker)) return d.initializer ? `${i}${this.lvalue(d.name)} = ${this.stored(d.initializer, d, t)}` : '';
-			if (this.states.nullishHeld(d)) return `${i}${constant && (!lowered || ts.isForStatement(d.parent.parent)) ? 'val' : 'var'} ${name}: ${t} = ${d.initializer ? this.stored(d.initializer, d, t) : 'JSNullish.Undefined'}`;
-			const nullInit = !!d.initializer && (d.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(d.initializer) && d.initializer.text === 'undefined'));
-			if ((nullInit || (!d.initializer && !lowered)) && this.pluginFiles.has(d.getSourceFile().fileName) && !t.endsWith('?') && this.isObjectType(t)) {
+			if (redeclaredVar(d, this.checker)) return initExpr ? `${i}${this.lvalue(d.name)} = ${this.stored(initExpr, d, t)}` : '';
+			if (this.states.nullishHeld(d)) return `${i}${constant && (!lowered || ts.isForStatement(d.parent.parent)) ? 'val' : 'var'} ${name}: ${t} = ${initExpr ? this.stored(initExpr, d, t) : 'JSNullish.Undefined'}`;
+			// `weakRef.get()` / `weakRef.deref()` returns nullable `T?` in Kotlin even where lenient/plugin TypeScript types it non-null.
+			const weakInit = !!initExpr && ts.isCallExpression(initExpr) && ts.isPropertyAccessExpression(initExpr.expression) && ['get', 'deref'].includes(initExpr.expression.name.text) && /^JSWeakRef</.test(this.typeOf(initExpr.expression.expression).replace(/\?$/, ''));
+			if (weakInit && !lowered && !isNullable(t) && !isUntyped(spelledType(t))) {
+				const sym = this.checker.getSymbolAtLocation(d.name);
+				if (sym) this.nullableDecls.add(sym);
+				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(initExpr!, d, optionalType(t))}`;
+			}
+			const nullInit = !!initExpr && (initExpr.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(initExpr) && initExpr.text === 'undefined'));
+			if ((nullInit || (!d.initializer && !lowered)) && (this.pluginFiles.has(d.getSourceFile().fileName) || isFunctionType(t)) && !isNullable(t) && (this.isObjectType(t) || isFunctionType(t))) {
 				// Unset (or `null`) in code checked without strictNullChecks: nullable, unwrapped where it is read.
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
@@ -210,10 +234,16 @@ export const declarationsMethods = {
 				if (sym) this.undefinedVars.set(sym, optionalType(t));
 				return `${i}var ${name}: ${optionalType(t)} = null`;
 			}
-			if (!d.initializer) return `${i}${lowered || !t.endsWith('?') ? this.deferredDeclaration(name, t) : `var ${name}: ${t} = null`}`;
+			if (!d.initializer) {
+				if (isFunctionType(t) && !isNullable(t)) {
+					const sym = this.checker.getSymbolAtLocation(d.name);
+					if (sym) this.nullableDecls.add(sym);
+				}
+				return `${i}${lowered || !isNullable(t) ? this.deferredDeclaration(name, t) : `var ${name}: ${t} = null`}`;
+			}
 			// A value whose functions name it (a function calling itself, a listener removing itself): declared first, so they can.
 			if (refersTo(d.initializer, this.checker.getSymbolAtLocation(d.name), this.checker)) {
-				return `${i}${t.endsWith('?') ? `var ${name}: ${t} = null` : this.deferredDeclaration(name, t)}\n${i}${name} = ${this.stored(d.initializer, d, t)}`;
+				return `${i}${isNullable(t) ? `var ${name}: ${t} = null` : this.deferredDeclaration(name, t)}\n${i}${name} = ${this.stored(d.initializer, d, t)}`;
 			}
 			const maybe = (!lowered || ts.isAwaitExpression(ts.skipOuterExpressions(d.initializer))) && !t.endsWith('?') ? (this.maybeUndefined(d.initializer) ?? (this.states.optionalElementRead(ts.skipOuterExpressions(d.initializer, ts.OuterExpressionKinds.Parentheses)) ? this.expr(d.initializer) : null) ?? (this.states.optionalVariable(d) ? this.heldStore(d, optionalType(t)) : null)) : !t.endsWith('?') && this.states.optionalVariable(d) ? this.heldStore(d, optionalType(t)) : null;
 			this.noteNullVar(d);
@@ -304,9 +334,9 @@ export const declarationsMethods = {
 		};
 		if (ts.isIdentifier(name)) return declare(name, this.typeOf(name), isUntyped(spelledType(type)) && !this.isAny(name) ? this.fromAnyCode(value, this.typeOf(name), true) : value);
 		const lines: string[] = [];
-		const source = this.checker.getTypeAtLocation(name);
-		const count = this.checker.isTupleType(source) ? this.checker.getTypeArguments(source as ts.TypeReference).length : 0;
+		const source = this.checker.getNonNullableType(this.checker.getTypeAtLocation(name));
 		const held = (type || this.typeOf(name)).replace(/\?$/, '');
+		const count = this.checker.isTupleType(source) ? this.checker.getTypeArguments(source as ts.TypeReference).length : held.startsWith('Pair<') ? 2 : held.startsWith('Triple<') ? 3 : 0;
 		// A short tuple Kotlin holds as an array (one with a rest element, or on a recursive alias's cycle) is read as an array.
 		const tuple = count <= 3 && isKit(spelledType(held), 'JSArray') ? 0 : count;
 		// A tuple of more than three elements is an untyped array: each element read as the pattern types it.
@@ -358,6 +388,8 @@ export const declarationsMethods = {
 				// A field the checker calls present that Kotlin holds nullable (one assigned `null!`): read as present, as script does.
 				const heldOptional = !this.lenient && fd && (ts.isPropertyDeclaration(fd) || ts.isParameter(fd)) && isNullable(this.declaredTypeOf(fd.name as ts.Identifier) ?? '');
 				if (field && !el.initializer && !isNullable(t) && !isUntyped(spelledType(t)) && (lenientOptional || heldOptional)) read = this.undefinedAs(read, t);
+				// A field emitted untyped (erased generic on a plugin interface/class) destructured as a typed binding: convert from Any?.
+				if (field && fd && !el.initializer && !isUntyped(spelledType(t)) && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && isUntyped(spelledType(this.typeOf(fd.name)))) read = this.fromAny(read, t);
 				// Library mode: a literal the pattern gives untyped fields (`{ m: r, m: g } = { m: … }`) builds them as `Any?`.
 				const literal = ts.isVariableDeclaration(name.parent) && name.parent.initializer && ts.isObjectLiteralExpression(name.parent.initializer) ? name.parent.initializer : undefined;
 				const built = literal && this.checker.getContextualType(literal)?.getProperty(key);
@@ -381,7 +413,7 @@ export const declarationsMethods = {
 					return;
 				}
 				// Library mode: past the array's end binds undefined, which the binding holds as null.
-				if (!el.initializer && !t.endsWith('?') && !(this.library && ['String', 'Double', 'Boolean'].includes(t) && mutable !== 'assign')) {
+				if (!el.initializer && !isNullable(t) && !(this.library && ['String', 'Double', 'Boolean'].includes(t) && mutable !== 'assign')) {
 					// A string, number or boolean is held as null past the end, as JavaScript holds undefined there.
 					if (!this.library && mutable !== 'assign' && ts.isIdentifier(el.name) && (this.states.arrayPiece(el) || (['String', 'Double', 'Boolean'].includes(t) && this.truthTested(el.name)) || this.states.storesOptional(el.name))) {
 						const sym = this.checker.getSymbolAtLocation(el.name);

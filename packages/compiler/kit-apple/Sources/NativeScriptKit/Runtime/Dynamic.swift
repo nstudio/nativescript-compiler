@@ -14,6 +14,7 @@ public func jsArg(_ arguments: [Any?], _ index: Int) -> Any? {
 @discardableResult
 public func jsDelete(_ object: Any?, _ key: String) throws -> Bool {
     switch jsIdentity(jsFlat(object)) {
+    case is AnyClass: return true
     case let o as JSObject:
         if !o.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of #<Object>")) }
         return true
@@ -224,6 +225,8 @@ public protocol JSAccessorKeyed: AnyObject {
 public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) throws -> Any? {
     let d = try JSPropertyDescriptor(descriptor)
     switch jsFlat(object) {
+    case let cls as AnyClass:
+        if case .some(let v) = d.value { JSPrototypes.declareStatics(cls, [(key, { v })]) }
     case let o as JSObject: try o.defineProperty(key, d)
     case let definable as JSDefinable where definable.jsDefinable(key):
         let own = jsSideProperties(definable, create: true)!
@@ -299,6 +302,7 @@ func jsSideProperties(_ object: AnyObject, create: Bool) -> JSObject? {
 /// `Object.getOwnPropertyDescriptor(object, key)`.
 public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
     switch jsFlat(object) {
+    case is AnyClass: return nil
     case let o as JSObject: return o.descriptor(key)
     case let expando as JSExpando where expando.jsExpando?.has(key) == true: return expando.jsExpando!.descriptor(key)
     case let function as JSFunctionObject: return function.ownDescriptor(key)
@@ -419,8 +423,10 @@ public func jsObjectAssign(_ target: Any?, _ sources: Any?...) throws -> Any? {
 @discardableResult
 public func jsObjectAssign(_ target: Any?, spread sources: [Any?]) throws -> Any? {
     for source in sources {
-        if let dynamic = jsFlat(source) as? JSDynamic {
+        let flat = jsFlat(source)
+        if !(flat is AnyClass), let dynamic = flat as? JSDynamic {
             for key in dynamic.jsKeys { try jsSet(target, key, dynamic[jsKey: key]) }
+            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(target, key, dynamic[jsKey: key]) }
         } else if let indexed = jsIndexedSource(source) {
             for key in jsKeysOf(indexed) { try jsSet(target, key, jsField(indexed, key)) }
         }
@@ -440,7 +446,8 @@ public func jsObjectSpread(_ target: JSObject, _ source: Any?) {
         for key in jsKeysOf(indexed) { target[key] = jsField(indexed, key) }
         return
     }
-    guard let dynamic = jsFlat(source) as? JSDynamic else { return }
+    let flat = jsFlat(source)
+    guard !(flat is AnyClass), let dynamic = flat as? JSDynamic else { return }
     for key in dynamic.jsKeys { target[key] = dynamic[jsKey: key] }
     for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { target[key] = dynamic[jsKey: key] }
 }
@@ -448,7 +455,8 @@ public func jsObjectSpread(_ target: JSObject, _ source: Any?) {
 /// `const { a, b, ...rest } = source`: the source's own enumerable properties but those the pattern names.
 public func jsObjectRest(_ source: Any?, _ excluded: Set<String>) -> JSObject {
     let target = JSObject([])
-    guard let dynamic = jsFlat(source) as? JSDynamic else { return target }
+    let flat = jsFlat(source)
+    guard !(flat is AnyClass), let dynamic = flat as? JSDynamic else { return target }
     for key in dynamic.jsKeys where !excluded.contains(key) { target[key] = dynamic[jsKey: key] }
     for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] where !excluded.contains(key) { target[key] = dynamic[jsKey: key] }
     return target
@@ -457,6 +465,7 @@ public func jsObjectRest(_ source: Any?, _ excluded: Set<String>) -> JSObject {
 /// `key in object`, for any dynamic value.
 public func jsIn(_ key: String, _ object: Any?) -> Bool {
     switch jsIdentity(jsFlat(object)) {
+    case is AnyClass: return false
     case let o as JSObject: return o.has(key)
     case let d as JSDynamic: return d.jsKeys.contains(key) || d[jsKey: key] != nil
     default: return false

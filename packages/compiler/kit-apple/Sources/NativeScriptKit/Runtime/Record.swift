@@ -33,7 +33,7 @@ public final class JSRecord<Value>: JSDynamic, JSReactiveConvertible, Expressibl
 
     public subscript(key: String) -> Value? {
         get {
-            if object.has(key) { return object[key] as? Value }
+            if object.has(key) || backing == nil { return object[jsKey: key] as? Value }
             return backing?[jsKey: key] as? Value
         }
         set {
@@ -49,7 +49,7 @@ public final class JSRecord<Value>: JSDynamic, JSReactiveConvertible, Expressibl
 
     /// The entry of a record whose values may be undefined: nil for a missing key and a stored undefined alike.
     public subscript<Wrapped>(entry key: String) -> Wrapped? where Value == Wrapped? {
-        if object.has(key) { return (object[key] as? Value) ?? nil }
+        if object.has(key) || backing == nil { return (object[jsKey: key] as? Value) ?? nil }
         return (backing?[jsKey: key] as? Value) ?? nil
     }
 
@@ -63,7 +63,7 @@ public final class JSRecord<Value>: JSDynamic, JSReactiveConvertible, Expressibl
     public var jsKeys: [String] { object.jsKeys }
     public var jsClassName: String? { nil }
     public subscript(jsKey key: String) -> Any? {
-        get { object.has(key) ? object[jsKey: key] : backing?[jsKey: key] }
+        get { (object.has(key) || backing == nil) ? object[jsKey: key] : backing?[jsKey: key] }
         set {
             object[jsKey: key] = newValue
             backing?[jsKey: key] = newValue

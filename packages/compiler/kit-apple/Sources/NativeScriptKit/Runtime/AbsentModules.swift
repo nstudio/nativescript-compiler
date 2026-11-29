@@ -45,6 +45,7 @@ public func jsConstruct(_ f: Any?, spread arguments: [Any?]) throws -> Any? {
     if let c = flat as? JSConstructibleType.Type { return try c.jsConstruct(arguments) }
     if let fn = flat as? JSFunctionObject, fn.constructible {
         let obj = JSObject()
+        if let proto = try? jsGet(fn, "prototype"), !(proto is JSNull), jsIsObject(proto) || jsIsFunction(proto) { _ = try? jsSetPrototypeOf(obj, proto) }
         if !fn.name.isEmpty { obj.jsClassName = fn.name }
         let result = jsFlat(try fn.call(obj, arguments))
         if let result, !(result is JSNull), jsIsObject(result) || jsIsFunction(result) { return result }
@@ -52,6 +53,7 @@ public func jsConstruct(_ f: Any?, spread arguments: [Any?]) throws -> Any? {
     }
     if let fn = flat as? JSMethod {
         let obj = JSObject()
+        if let proto = try? jsGet(fn, "prototype"), !(proto is JSNull), jsIsObject(proto) || jsIsFunction(proto) { _ = try? jsSetPrototypeOf(obj, proto) }
         let result = jsFlat(try fn(obj, arguments))
         if let result, !(result is JSNull), jsIsObject(result) || jsIsFunction(result) { return result }
         return obj

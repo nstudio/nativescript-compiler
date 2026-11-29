@@ -17,4 +17,5 @@ export const FIRST_PARTY_ADAPTERS: Readonly<Record<string, FirstPartyAdapter>> =
 	react: { package: '@nstudio/nativescript-compiler-react', markers: ['react-nativescript', 'react'] },
 	solid: { package: '@nstudio/nativescript-compiler-solid', markers: ['@nativescript-community/solid-js', 'solid-js'] },
 	octane: { package: '@nstudio/nativescript-compiler-octane', markers: ['@nativescript-community/octane', '@nativescript/octane'] },
+	'effect-ui': { package: '@nstudio/nativescript-compiler-effect-ui', markers: ['@effect/ui', '@nstudio/nativescript-effect-ui'] },
 };

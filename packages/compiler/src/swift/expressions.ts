@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { propertyKeyCode, templateSubstitution } from '../semantics/apis/operators.ts';
 import { awaitedCell, conditionCell, nullishField, type ConditionCell } from '../semantics/placement.ts';
-import { assignmentValue, functionParts, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, swiftString, RT, lenientReader } from './syntax.ts';
+import { assignmentValue, functionParts, hasTopLevelArrow, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr, templateParts, isSelf } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
@@ -139,9 +139,12 @@ export const expressionsMethods = {
 			const rt = isUntyped(spelledType(t)) && !isUntyped(spelledType(exprType)) && exprType !== 'Void' ? exprType : t;
 			const retType = this.lenientRef(rt) !== rt ? optionalType(rt) : rt;
 			const tp = this.tryPrefix(a);
-			const retVal = rt !== t ? this.fromAnyCode(this.expr(a.left), rt, true) : this.expr(a.left);
+			const write = this.binary(a);
+			const tdzRaw = /^__tdz_set_([A-Za-z0-9_]+)\(/.exec(write)?.[1];
+			const leftRead = tdzRaw ? this.marks.tryCode(`__tdz_get_${tdzRaw}()`) : this.expr(a.left);
+			const retVal = rt !== t ? this.fromAnyCode(leftRead, rt, true) : leftRead;
 			const retThrows = tp || /\btry\b/.test(retVal);
-			return `({ () ${retThrows ? 'throws ' : ''}-> ${retType} in ${tp}${this.binary(a)}; return ${retVal} }())`;
+			return `({ () ${retThrows ? 'throws ' : ''}-> ${retType} in ${tp}${write}; return ${retVal} }())`;
 		}
 		if (ts.isParenthesizedExpression(e)) {
 			const inner = this.expr(e.expression);
@@ -151,7 +154,10 @@ export const expressionsMethods = {
 		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && !statementLevel(e) && !ts.isArrayLiteralExpression(e.left) && !this.subst.has(e.right)) {
 			const stored = this.storedLiteralType(e);
 			const outerTarget = isNullish(e.right) && ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && e.parent.right === e ? (this.declaredTypeOf(e.parent.left) ?? this.typeOf(e.parent.left)) : null;
-			const t = stored ?? (outerTarget && isOptional(outerTarget) ? outerTarget : this.typeOf(e.right) === 'Void' ? 'Any?' : this.typeOf(e.right));
+			const emptyCol = ts.isNewExpression(e.right) && ts.isIdentifier(e.right.expression) && ['Map', 'Set'].includes(e.right.expression.text) && !e.right.arguments?.length;
+			const parentVar = ts.isVariableDeclaration(e.parent) && e.parent.initializer === e && ts.isIdentifier(e.parent.name) ? this.typeOf(e.parent.name).replace(/[?!]$/, '') : null;
+			const leftDeclared = emptyCol && (!parentVar || !/^JS(Map|Set)</.test(parentVar)) ? (this.declaredTypeOf(e.left) ?? this.typeOf(e.left)).replace(/[?!]$/, '') : null;
+			const t = stored ?? (leftDeclared && /^JS(Map|Set)</.test(leftDeclared) ? leftDeclared : outerTarget && isOptional(outerTarget) ? outerTarget : this.typeOf(e.right) === 'Void' ? 'Any?' : this.typeOf(e.right));
 			const v = this.fresh('__assigned');
 			const tp = this.tryPrefix(e);
 			const value = `${this.marks.tryBefore(this.tryPrefix(e.right), this.stored(e.right, e.left, t))}`;
@@ -172,12 +178,18 @@ export const expressionsMethods = {
 			const t = assigned ? declared.slice(0, -1) : declared;
 			const tp = this.tryPrefix(e);
 			// A member by key (`scope[SLOT] ??= new Map()`) reads back untyped: as the target's type.
-			const target = this.expr(e.left);
+			const write = this.binary(e);
+			const tdzRaw = /^__tdz_set_([A-Za-z0-9_]+)\(/.exec(write)?.[1];
+			const target = tdzRaw ? this.marks.tryCode(`__tdz_get_${tdzRaw}()`) : this.expr(e.left);
 			// A record's entry reads back optional, though TypeScript types it as the value.
 			const entry = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSRecord') && !isUntyped(spelledType(t)) && !isOptional(t);
-			const read = /\[jsKey: [^\]]+\]$/.test(target) && !isUntyped(spelledType(t)) ? this.fromAnyCode(target, t, true) : assigned || entry ? this.marks.unwrappedCode(target) : target;
-			const write = this.binary(e);
-			return `({ () ${tp ? 'throws ' : ''}-> ${t} in ${this.marks.markOf(write)?.op === 'block' ? write : tp + write}; return ${this.tryPrefix(e.left)}${read} }())`;
+			const readRaw = (/\[jsKey: [^\]]+\]$/.test(target) || target.startsWith(`${RT.jsGet}(`)) && !isUntyped(spelledType(t)) ? this.fromAnyCode(target, t, true) : assigned || entry ? this.marks.unwrappedCode(target) : target;
+			const exprT = this.typeOf(e);
+			const retT = isUntyped(spelledType(t)) && !isUntyped(spelledType(exprT)) && exprT !== 'Void' ? exprT : t;
+			const read = retT !== t ? this.fromAnyCode(readRaw, retT, true) : readRaw;
+			const readExpr = tdzRaw ? target : this.marks.tryBefore(this.tryPrefix(e.left), read);
+			const bodyThrows = tp || /\btry\b/.test(readExpr) || /\bfromScript(?:OrNil)?\(/.test(readExpr);
+			return `({ () ${bodyThrows ? 'throws ' : ''}-> ${retT} in ${this.marks.markOf(write)?.op === 'block' ? write : tp + write}; return ${readExpr} }())`;
 		}
 		if (ts.isNumericLiteral(e)) return this.marks.pureCode(numberLiteral(e.text));
 		if (ts.isBigIntLiteral(e)) return `JSBigInt(literal: ${swiftString(e.text.replace(/n$/, ''))})`;
@@ -221,7 +233,7 @@ export const expressionsMethods = {
 			const from = this.typeOf(e.expression);
 			const to = this.typeOf(e);
 			if (from === 'Double' && this.native.isEnumType(to)) return this.native.toSwift(e.expression, to);
-			if (to === 'Never') return this.expr(e.expression);
+			if (to === 'Never' || to === 'Never?') return this.expr(e.expression);
 			const entry = this.checkedAssertion(e);
 			if (entry) return this.checkedConvert(this.expr(e.expression), entry, e)!;
 			const iterable = this.assertedIterable(e);
@@ -242,6 +254,8 @@ export const expressionsMethods = {
 				if (raw) return raw;
 				const maybe = this.maybeUndefined(e.expression);
 				if (maybe) return this.marks.leading(`(${maybe} as Any?)`, maybe);
+				const inner = this.expr(e.expression);
+				if (this.marks.isUnwrap(inner)) return this.marks.leading(`(${this.marks.unwrapInner(inner)!} as Any?)`, inner);
 			}
 			// `<Array<View>>views` of a ViewBase[]: Swift's arrays of the two are distinct types, so the elements are read as the asserted one, in a copy unless the array already is one.
 			const fromArray = /^JSArray<(.+)>[?!]?$/.exec(from),
@@ -249,6 +263,11 @@ export const expressionsMethods = {
 			if (fromArray && toArray && fromArray[1] !== toArray[1] && !isUntyped(spelledType(toArray[1]))) {
 				const copy = this.arrayOf(this.expr(e.expression), toArray[1]);
 				return this.marks.leading(`(${copy} as JSArray<${toArray[1]}>)`, copy);
+			}
+			const fromIter = /^JS(?:Iterator|Generator)<(.+)>$/.exec(from),
+				toIter = /^JSIterator<(.+)>[?!]?$/.exec(to);
+			if (fromIter && toIter && fromIter[1] !== toIter[1]) {
+				return `JSIteratorAdapter<${toIter[1]}>(${this.expr(e.expression)})`;
 			}
 			if (from !== to && from.replace(/[?!]$/, '') !== to.replace(/[?!]$/, '') && this.isObjectRef(e) && this.isObjectRef(e.expression)) {
 				// An object of another shape asserted to an interface (`cur as ICalEvent`): the interface's class read from it.
@@ -278,6 +297,7 @@ export const expressionsMethods = {
 			if (this.lenientApp && from === optionalType(to) && !isUntyped(spelledType(to)) && !isFunctionType(to)) return this.marks.unwrappedCode(this.expr(e.expression));
 			const fnOf = (t: string) => t.replace(/^\((.*)\)[?!]$/, '$1');
 			if (from !== to && isFunctionType(fnOf(from)) && isFunctionType(fnOf(to))) return this.convert(this.expr(e.expression), from, to);
+			if (from !== to && /^JSArray</.test(from) && /^\(/.test(to) && !functionParts(to.replace(/[?!]$/, ''))) return this.convert(this.expr(e.expression), from, to);
 			return this.expr(e.expression);
 		}
 		// `f<T>`: the function, its type arguments only TypeScript's.
@@ -290,7 +310,18 @@ export const expressionsMethods = {
 			const t = this.typeOf(e);
 			// `!` asserts nothing at run time: a missing string, number or boolean converts as JavaScript converts undefined.
 			if (!this.library && ['String', 'Double', 'Bool'].includes(t) && this.typeOf(e.expression) === optionalType(t) && convertedRead(e)) return this.undefinedAs(inner, t, optionalType(t));
-			return this.typeOf(e.expression).endsWith('?') && !this.isAny(e.expression) && inner !== 'nil' ? this.marks.unwrappedCode(inner) : inner;
+			const declT = this.declaredTypeOf(e.expression);
+			const sym = ts.isIdentifier(e.expression) ? this.resolve(e.expression) : undefined;
+			const bindingName = sym?.valueDeclaration && ts.isBindingElement(sym.valueDeclaration) && ts.isIdentifier(sym.valueDeclaration.name) ? sym.valueDeclaration.name : undefined;
+			const arrPat = bindingName && ts.isArrayBindingPattern(sym!.valueDeclaration!.parent) ? sym!.valueDeclaration!.parent : undefined;
+			const isTupleType = (s: string) => s.startsWith('(') && s.endsWith(')') && !hasTopLevelArrow(s);
+			const patSelf = arrPat ? this.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(arrPat)), arrPat).replace(/[?!]$/, '') : '';
+			const patInit = arrPat && ts.isVariableDeclaration(arrPat.parent) && arrPat.parent.initializer ? this.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(arrPat.parent.initializer)), arrPat.parent.initializer).replace(/[?!]$/, '') : '';
+			const patType = isTupleType(patSelf) ? patSelf : isTupleType(patInit) ? patInit : '';
+			const tupleElType = arrPat && patType ? splitTopLevel(patType.slice(1, -1))[arrPat.elements.indexOf(sym!.valueDeclaration as ts.BindingElement)] : undefined;
+			const tupleBindingNonOpt = !!tupleElType && !tupleElType.endsWith('?');
+			const bindingNonOpt = tupleBindingNonOpt || (!!bindingName && !this.undefinedVars.has(sym!) && !this.states.optionalBinding(bindingName) && !this.typeOf(bindingName).endsWith('?'));
+			return this.typeOf(e.expression).endsWith('?') && (!declT || declT.endsWith('?')) && !bindingNonOpt && !this.isAny(e.expression) && inner !== 'nil' ? this.marks.unwrappedCode(inner) : inner;
 		}
 		if (ts.isPropertyAccessExpression(e)) {
 			if (this.functionObjectOf(e)) return this.propertyRead(e);
@@ -481,6 +512,8 @@ export const expressionsMethods = {
 		// Typed `T | null` (`headers.get(name)`), held as an optional: missing is null, not undefined.
 		if (this.states.nilIsNull(e) && /\?$/.test(t) && !isUntyped(spelledType(t))) return `(${this.expr(e)}.map { ${RT.jsToString}($0) } ?? "null")`;
 		if (this.states.nullDistinct(e)) return `${RT.jsToString}(${this.coerce(e, 'Any?')})`;
+		const rawUntyped = this.untypedComparisonRef(e);
+		if (rawUntyped) return `${RT.jsToString}(${rawUntyped})`;
 		return `${RT.jsToString}(${this.expr(e)})`;
 	},
 };

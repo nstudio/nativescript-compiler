@@ -1,15 +1,15 @@
 // A class declaration's methods as Kotlin: native setters and setProperty, symbol-named and abstract methods, methods and their entries by name.
 import ts from 'typescript';
-import { OBJECT_TO_STRING, ident, kotlinString, substituteTypes, RT } from './syntax.ts';
+import { OBJECT_TO_STRING, ident, isThisParameter, kotlinString, substituteTypes, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { hasModifier, nonVirtualName } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { kitMember } from '../kit/kit-index.ts';
 import { runtimeKitIndex } from './core-index.ts';
-import { inheritsToString, toStringGivesNonString, uncheckedIteratorResult } from '../semantics/classes.ts';
+import { inheritsToString, programBase, toStringGivesNonString, uncheckedIteratorResult } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
-import { isDirectSymbolMethod } from '../semantics/lang.ts';
+import { isDirectSymbolMethod, literalKey } from '../semantics/lang.ts';
 
 export const classMethodsMethods = {
 	/**
@@ -23,16 +23,29 @@ export const classMethodsMethods = {
 	computedMethodsCode(this: Translator, k: ClassParts): void {
 		const { cls, isView, open, lines } = k;
 		const setters: { property: string; method: string; param: string; key: ts.Expression }[] = [];
+		let computedIdx = 0;
 		for (const m of cls.members) {
 			if (!ts.isMethodDeclaration(m) || !m.body || !ts.isComputedPropertyName(m.name)) continue;
 			const property = this.nativeSetterProperty(m.name.expression);
 			if (!property) {
-				if (!this.symbolMember(m.name)) throw this.error(m.name, 'a computed method name');
-				continue;
+				if (this.symbolMember(m.name)) continue;
+				if (this.library || k.kitRoot || k.expando || this.generatedKit || k.plugin) {
+					const method = `__computed_${computedIdx++}`;
+					lines.push('    ' + this.func(m, method, open ? 'open ' : ''));
+					if (!isStatic(m) && !m.parameters.some((p) => p.dotDotDotToken) && !this.generics(m) && !this.readsArguments(m)) {
+						k.dynMethods.push({ name: method, key: this.propertyKey(m.name.expression), params: m.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(m) });
+					}
+					continue;
+				}
+				throw this.error(m.name, 'a computed method name');
 			}
 			const method = `__setNative_${property}`;
 			setters.push({ property, method, param: m.parameters[0] ? this.typeOf(m.parameters[0].name) : 'Unit', key: m.name.expression });
-			lines.push('    ' + this.func(m, method, open ? 'open ' : ''));
+			let baseHasSetter = false;
+			for (let b = programBase(cls, this.checker); b && !baseHasSetter; b = programBase(b, this.checker)) {
+				baseHasSetter = b.members.some((bm) => ts.isMethodDeclaration(bm) && !!bm.body && ts.isComputedPropertyName(bm.name) && this.nativeSetterProperty(bm.name.expression) === property);
+			}
+			lines.push('    ' + this.func(m, method, baseHasSetter ? 'override ' : open ? 'open ' : ''));
 		}
 		// The generated kit applies a property as core does: through the method its `setNative` symbol names (`jsGet`, below).
 		if (setters.length && !this.generatedKit) {
@@ -58,7 +71,7 @@ export const classMethodsMethods = {
 		const { cls, plugin, kitRoot, memberOpen, overridden, lines } = k;
 		const { inherited } = k.layout;
 		const c = this.checker;
-		if (m.body && ts.isComputedPropertyName(m.name) && this.nativeSetterProperty(m.name.expression)) return;
+		if (m.body && ts.isComputedPropertyName(m.name) && (this.nativeSetterProperty(m.name.expression) || (!this.symbolMember(m.name) && (this.library || k.kitRoot || k.expando || this.generatedKit || k.plugin)))) return;
 		if (!m.body && hasModifier(m, ts.SyntaxKind.AbstractKeyword)) return this.abstractMethodCode(k, m);
 		if (!m.body) return;
 		const keyed = this.symbolMember(m.name);
@@ -72,8 +85,9 @@ export const classMethodsMethods = {
 			return;
 		}
 		if (keyed) throw this.error(m.name, 'a method named by this symbol');
-		const n = m.name.getText();
-		if (plugin && !this.library && !inherited.has(n) && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
+		const n = literalKey(m.name, this.checker) ?? m.name.getText();
+		const overriddenBySubclass = this.subclassMethods(cls).has(n);
+		if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
 		if (isStatic(m)) {
 			const clash = cls.members.some((x) => {
 				if (!isStatic(x) || !(ts.isPropertyDeclaration(x) || ts.isAccessor(x)) || !x.name || !ts.isIdentifier(x.name)) return false;
@@ -91,7 +105,7 @@ export const classMethodsMethods = {
 			lines.push('    ' + this.func(m, object ? OBJECT_TO_STRING : 'toString', !object || inheritsToString(cls, c) ? 'override ' : memberOpen));
 			return;
 		}
-		const kit = kitRoot && !inherited.has(n) ? (this.core ? this.core.kitMember(kitRoot, n) : kitMember(runtimeKitIndex(this.config.adapter.kit), kitRoot, n)) : null;
+		const kit = kitRoot ? (this.core ? this.core.kitMember(kitRoot, n) : kitMember(runtimeKitIndex(this.config.adapter.kit), kitRoot, n)) : null;
 		if (kit && kit.kind === 'func' && !kit.static) {
 			lines.push(this.kitOverride(m, kit));
 			return;
@@ -122,12 +136,17 @@ export const classMethodsMethods = {
 		else if (base) this.takeBaseNames(m, this.paramNames(base));
 		// A template's own bindings and handlers (`$b0`, `$e1`) are read only by the module's generated views.
 		const own = !overridden.has(n) && /^\$[be]\d+$/.test(n) ? 'internal ' : '';
-		lines.push('    ' + this.func(m, this.methodIdent(n), (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : '') + own + (kotlinEquals ? 'override ' : this.memberMods(k, n))));
+		const missingKitOverride = overridden.has(n) && !base && !!kitRoot && !kit;
+		lines.push('    ' + this.func(m, this.methodIdent(n), (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : '') + own + (kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n))));
 		// A plugin's objects are read untyped too (`handler.attachToView(view)` on an `any`): their methods by name.
-		if (plugin && !this.generics(m) && !m.parameters.some((p) => p.dotDotDotToken)) k.dynMethods.push({ name: n, params: m.parameters.map((p) => this.paramType(p)), ret: this.returnTypeOf(m) });
+		if (plugin && !this.generics(m)) {
+			const rest = m.parameters.some((p) => p.dotDotDotToken);
+			k.dynMethods.push({ name: n, params: m.parameters.filter((p) => !isThisParameter(p)).map((p) => this.paramType(p)), rest, readsArguments: this.readsArguments(m), ret: this.returnTypeOf(m) });
+		}
 	},
 
 	abstractMethodCode(this: Translator, k: ClassParts, m: ts.MethodDeclaration): void {
+		if (ts.isComputedPropertyName(m.name)) return;
 		const ret = this.returnTypeOf(m);
 		k.lines.push(`    ${k.overridden.has(m.name.getText()) ? 'override ' : ''}abstract fun ${ident(m.name.getText())}(${this.params(m, false)})${ret === 'Unit' ? '' : `: ${ret}`}`);
 	},
@@ -140,7 +159,7 @@ export const classMethodsMethods = {
 			const ret = this.returnTypeOf(m);
 			lines.push('    ' + this.func(m, '__symbol_toPrimitive'));
 			const call = `__symbol_toPrimitive(${m.parameters.length ? 'hint' : ''})`;
-			lines.push(`    override fun jsToPrimitive(hint: String): Any? = ${ret === 'Unit' ? `run { ${call}; null }` : call}`);
+			lines.push(`    override fun jsToPrimitive(hint: String): Any? = ${ret === 'Unit' ? `kotlin.run { ${call}; null }` : call}`);
 			supertypes.push('JSToPrimitive');
 			return true;
 		}
@@ -150,7 +169,7 @@ export const classMethodsMethods = {
 			supertypes.push(async ? 'JSAsyncIterableValue' : 'JSIterableValue');
 			const made = async ? 'jsSymbolAsyncIterator()' : 'jsSymbolIterator()';
 			const ret = this.returnTypeOf(m);
-			const rawExpr = ret === 'Unit' ? `run { ${made}; null }` : made;
+			const rawExpr = ret === 'Unit' ? `kotlin.run { ${made}; null }` : made;
 			const iterator = !async && uncheckedIteratorResult(m, this.checker) ? `${RT.jsIteratorResult}(${rawExpr})` : this.library ? `(${made} ?: ${RT.jsNoIterator}())` : made;
 			lines.push(async ? `    override fun jsAnyAsyncIterator(): JSAsyncIteratorProtocol = ${iterator}` : `    override fun jsAnyIterator(): JSIteratorProtocol = ${iterator}`);
 			if (!async) lines.push(`    override fun jsRawIterator(): Any? = ${rawExpr}`);
@@ -158,12 +177,16 @@ export const classMethodsMethods = {
 		}
 		if (keyed?.key) {
 			// An override of a symbol-named method takes the topmost declaration's Kotlin signature.
-			let root = this.library && inherited.has(m.name.getText()) ? this.inheritedMethod(cls, m.name.getText()) : undefined;
+			let root = inherited.has(m.name.getText()) ? this.inheritedMethod(cls, m.name.getText()) : undefined;
 			for (let up = root && this.inheritedMethod(root.parent as ts.ClassLikeDeclaration, m.name.getText()); up; up = this.inheritedMethod(up.parent as ts.ClassLikeDeclaration, m.name.getText())) root = up;
-			if (root && (root.parameters.length !== m.parameters.length || root.parameters.some((p, k) => this.paramType(p) !== this.paramType(m.parameters[k])) || this.returnTypeOf(root) !== this.returnTypeOf(m))) lines.push(this.appOverride(m, root, keyed.member));
+			const kitSym = !root && k.kitRoot ? this.core?.kitMember(k.kitRoot, keyed.member) : null;
+			if (kitSym && kitSym.kind === 'func' && !kitSym.static && kitSym.type.trim() !== this.returnTypeOf(m)) {
+				lines.push(this.kitOverride(m, kitSym, keyed.member));
+			} else if (root && (root.parameters.length !== m.parameters.length || root.parameters.some((p, k) => this.paramType(p) !== this.paramType(m.parameters[k])) || this.returnTypeOf(root) !== this.returnTypeOf(m))) lines.push(this.appOverride(m, root, keyed.member));
 			else {
 				if (root) this.takeBaseNames(m, this.paramNames(root));
-				lines.push('    ' + this.func(m, keyed.member, this.library ? this.memberMods(k, m.name.getText()) : ''));
+				const mods = kitSym ? 'override ' : this.memberMods(k, m.name.getText());
+				lines.push('    ' + this.func(m, keyed.member, mods));
 			}
 			// Called by its symbol with the Kotlin signature it has: the overridden one's.
 			const sig = root && root !== m ? root : m;
@@ -183,11 +206,12 @@ export const classMethodsMethods = {
 		if (this.library || byName || droppedProtocolMembers.size > 0 || this.membersByName(cls) || this.states.downcastClass(cls) || this.states.byNameClass(cls)) {
 			const addMethod = (m: ts.MethodDeclaration) => {
 				if (!m.body || isStatic(m) || ts.isComputedPropertyName(m.name) || ts.isPrivateIdentifier(m.name) || this.generics(m) || m.parameters.some((p) => p.dotDotDotToken) || this.readsArguments(m)) return;
-				const n = m.name.getText();
+				const n = literalKey(m.name, this.checker) ?? m.name.getText();
 				if (dynMethods.some((d) => d.name === n && !d.key) || n === 'toString' || n === 'equals') return;
 				if (!droppedProtocolMembers.has(n) && !this.memberByName(cls, n) && !this.states.byNameMember(cls, n)) return;
 				// A plugin's method nothing names is not compiled; one overriding the kit's is read through the kit's own table.
-				if (plugin && !this.library && !inherited.has(n) && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
+				const overriddenBySubclass = this.subclassMethods(cls).has(n);
+				if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
 				if (!this.library && kitRoot && this.core?.kitMember(kitRoot, n)) return;
 				let root: ts.MethodDeclaration = m;
 				for (let up = this.inheritedMethod(cls, n); up; up = this.inheritedMethod(up.parent as ts.ClassLikeDeclaration, n)) root = up;

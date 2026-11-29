@@ -67,7 +67,7 @@ export const nativeSubclassesMethods = {
 						const unwrapped = target.m.nullableParams?.[k] && !tsType.endsWith('?') && !isUntyped(spelledType(tsType)) ? this.t.asserted(own) : own;
 						const desc = target.params[k];
 						// Script types a parameter more narrowly than Java (`activity: AppCompatActivity` for an Activity, `result: string` for an Object): cast, as script trusts it.
-						const narrowed = t.library && desc.startsWith('L') && !isUntyped(spelledType(tsType)) && types[k].replace(/\?$/, '') !== tsType.replace(/\?$/, '');
+						const narrowed = (t.library || desc === 'Ljava/lang/Object;') && desc.startsWith('L') && !isUntyped(spelledType(tsType)) && types[k].replace(/\?$/, '') !== tsType.replace(/\?$/, '');
 						// A Java class narrower than Java's (`host: ViewGroup` for any View): held as Java's, its methods cast to as script trusts.
 						if (narrowed && desc !== 'Ljava/lang/Object;' && /^[a-z]\w*[._]/.test(tsType)) {
 							t.widenedAccessors.set(p, types[k]);
@@ -165,7 +165,7 @@ ${indent}}`;
 			const self = this.t.fresh('__self');
 			this.t.thisAlias = self;
 			try {
-				return `run { val ${self} = this; ${this.implementation(cls, literal, e)} }`;
+				return `kotlin.run { val ${self} = this; ${this.implementation(cls, literal, e)} }`;
 			} finally {
 				this.t.thisAlias = null;
 			}

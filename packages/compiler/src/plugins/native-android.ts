@@ -69,6 +69,45 @@ interface Library {
 	aar: string;
 }
 
+/** Transitive NativeScript plugin dependencies (e.g. `@triniwiz/nativescript-masonkit` -> `@nativescript/font-manager`) that ship `platforms/android`. */
+function withTransitiveNativeAndroid(sources: PluginSource[]): PluginSource[] {
+	const seen = new Set(sources.map((s) => s.name));
+	const queue = [...sources];
+	const out = [...sources];
+	const resolveDep = (fromDir: string, dep: string): string | null => {
+		for (let dir = fromDir; ; dir = dirname(dir)) {
+			const candidate = join(dir, 'node_modules', ...dep.split('/'));
+			if (existsSync(join(candidate, 'package.json'))) return candidate;
+			if (dirname(dir) === dir) return null;
+		}
+	};
+	while (queue.length) {
+		const cur = queue.shift()!;
+		const pkgPath = join(cur.dir, 'package.json');
+		if (!existsSync(pkgPath)) continue;
+		let deps: Record<string, string> | undefined;
+		try {
+			deps = JSON.parse(readFileSync(pkgPath, 'utf8')).dependencies;
+		} catch {
+			continue;
+		}
+		for (const dep of Object.keys(deps ?? {})) {
+			if (seen.has(dep) || dep === '@nativescript/core') continue;
+			const depDir = resolveDep(cur.dir, dep);
+			if (!depDir || !existsSync(join(depDir, 'platforms', 'android'))) continue;
+			seen.add(dep);
+			let version = '0.0.0';
+			try {
+				version = JSON.parse(readFileSync(join(depDir, 'package.json'), 'utf8')).version ?? version;
+			} catch {}
+			const added: PluginSource = { ...cur, name: dep, version, dir: depDir };
+			out.push(added);
+			queue.push(added);
+		}
+	}
+	return out;
+}
+
 export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPluginOptions): PluginNativeAndroid {
 	const cache = options.cache ?? DEFAULT_CACHE;
 	const errors: string[] = [];
@@ -77,7 +116,7 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 	const libraries: Library[] = [];
 	// Plugins that only declare dependencies: built as empty libraries once, for Gradle to fetch what the translation reads classes from.
 	const fetches: Library[] = [];
-	for (const source of [...sources].sort((a, b) => compareText(a.name, b.name))) {
+	for (const source of withTransitiveNativeAndroid(sources).sort((a, b) => compareText(a.name, b.name))) {
 		const dir = join(source.dir, 'platforms', 'android');
 		if (!existsSync(dir)) continue;
 		const fail = (file: string, why: string) => errors.push(`${source.name}@${source.version}: ${relative(source.dir, file)}: ${why}`);

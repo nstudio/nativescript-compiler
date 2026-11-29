@@ -271,7 +271,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	}
 	flush();
 	writeFileSync(join(b.out, 'source-lines.json'), JSON.stringify({ package: pkg, files: table }) + '\n');
-	const shapes = SourceLines.strip(translator.shapesCode());
+	const shapes = SourceLines.strip((translator.emittedExternalInterfaces(new Set(modules.filter((m) => m.code.trim()).map((m) => m.file))) + translator.shapesCode()).trim());
 	if (shapes) writeFileSync(join(sources, '__Objects.kt'), hideKitAndroid(`// Compiled by ns-compiled: the app's object literals without a declared type.\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n${shapes}\n`));
 	// A worker script's top level runs on its worker's thread, not with the app's modules.
 	const workers = modules

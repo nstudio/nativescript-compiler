@@ -1,4 +1,6 @@
 import ts from 'typescript';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, matchesGlob, posix, relative } from 'node:path';
 import { runtimeRelative } from '../plugins/resolve.ts';
 import { isNativePropertyDecorator, recognizePatterns } from './patterns.ts';
 import type { ModuleRules } from '../api/adapter-api.ts';
@@ -114,6 +116,12 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		if (ts.isIdentifier(e)) {
 			const s = checker.getSymbolAtLocation(e);
 			if (s && params.has(s)) return params.get(s)!;
+			const target = resolveSym(e);
+			const decl = target?.valueDeclaration;
+			if (decl && ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) && !!(decl.parent.flags & ts.NodeFlags.Const) && decl.initializer) {
+				const lit = literal(decl.initializer);
+				if (lit !== null) return lit;
+			}
 		}
 		return null;
 	};
@@ -173,6 +181,56 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		while (n?.parent && !ts.isSourceFile(n.parent)) n = n.parent;
 		return n?.parent && ts.isSourceFile(n.parent) ? (n as ts.Statement) : null;
 	};
+	const sideEffectFreeCache = new Map<string, boolean>();
+	const pkgCache = new Map<string, { dir: string; sideEffects: unknown } | null>();
+	const packageOfFile = (file: string): { dir: string; sideEffects: unknown } | null => {
+		const start = dirname(file);
+		if (pkgCache.has(start)) return pkgCache.get(start)!;
+		const visited: string[] = [];
+		let found: { dir: string; sideEffects: unknown } | null = null;
+		for (let d = start; ; d = dirname(d)) {
+			if (pkgCache.has(d)) {
+				found = pkgCache.get(d)!;
+				break;
+			}
+			visited.push(d);
+			const manifest = join(d, 'package.json');
+			if (existsSync(manifest)) {
+				try {
+					const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+					if (typeof pkg.name === 'string') {
+						found = { dir: d, sideEffects: pkg.sideEffects };
+						break;
+					}
+				} catch {}
+			}
+			if (dirname(d) === d) break;
+		}
+		for (const d of visited) pkgCache.set(d, found);
+		return found;
+	};
+	const sideEffectFreeFile = (file: string): boolean => {
+		const cached = sideEffectFreeCache.get(file);
+		if (cached !== undefined) return cached;
+		const pkg = packageOfFile(file);
+		let free = false;
+		if (pkg) {
+			const declared = pkg.sideEffects;
+			if (declared === false) free = true;
+			else if (Array.isArray(declared) && declared.every((g): g is string => typeof g === 'string')) {
+				const rel = posix.normalize(relative(pkg.dir, file).split('\\').join('/'));
+				const globs = declared
+					.map((g) => g.replace(/^\.\//, ''))
+					.flatMap((g) => (g.includes('/') ? [g] : [`**/${g}`]))
+					.flatMap((g) => [g, `${g}/**`]);
+				free = !globs.some((g) => matchesGlob(rel, g));
+			}
+		}
+		sideEffectFreeCache.set(file, free);
+		return free;
+	};
+	const moduleHasSideEffect = (st: ts.Statement, file: string) => hasEffects(st) && (!sideEffectFreeFile(file) || !ts.isVariableStatement(st));
+
 	const load = (file: string) => {
 		if (modules.has(file)) return;
 		const sf = program.getSourceFile(file);
@@ -180,8 +238,10 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		modules.add(file);
 		for (const st of sf.statements) {
 			if (ts.isImportDeclaration(st) && !st.importClause) loadImport(st, sf);
-			else if (ts.isExportDeclaration(st) && st.moduleSpecifier && !st.isTypeOnly && (!st.exportClause || hasValueExports(st))) loadImport(st, sf);
-			else if (hasEffects(st)) push(st);
+			else if (ts.isExportDeclaration(st) && st.moduleSpecifier && !st.isTypeOnly && (!st.exportClause || hasValueExports(st))) {
+				const target = importedFile(st, sf);
+				if (target && pluginFiles.has(target) && !sideEffectFreeFile(target)) load(target);
+			} else if (moduleHasSideEffect(st, file)) push(st);
 		}
 	};
 	const loadImport = (st: ts.ImportDeclaration | ts.ExportDeclaration, sf: ts.SourceFile) => {
@@ -232,6 +292,14 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		return found.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(found) : found;
 	};
 
+	const reachModuleValue = (sym: ts.Symbol, at: ts.Node) => {
+		if (!(sym.flags & ts.SymbolFlags.ValueModule) || !sym.valueDeclaration || !ts.isSourceFile(sym.valueDeclaration)) return;
+		for (const exported of checker.getExportsOfModule(sym)) {
+			const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+			if (isValue(target)) reachDecl(target, at);
+		}
+	};
+
 	const reachDecl = (sym: ts.Symbol, at: ts.Node) => {
 		const s = platformTwin(runtimeOf(sym, at));
 		for (const d of s.declarations ?? []) {
@@ -245,11 +313,20 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		}
 	};
 
+	const reachType = (t: ts.Type, at: ts.Node, visited = new Set<ts.Type>()) => {
+		if (visited.has(t)) return;
+		visited.add(t);
+		const sym = t.getSymbol();
+		if (sym && sym.flags & ts.SymbolFlags.Class) reachDecl(sym, at);
+		if (t.isUnionOrIntersection()) for (const u of t.types) reachType(u, at, visited);
+	};
+
 	const reachClassTypes = (n: ts.Node) => {
 		if (ts.isTypeReferenceNode(n)) {
 			const name = ts.isQualifiedName(n.typeName) ? n.typeName.right : n.typeName;
 			const sym = resolveSym(name);
 			if (sym && sym.flags & ts.SymbolFlags.Class) reachDecl(sym, name);
+			else if (sym && sym.flags & ts.SymbolFlags.TypeAlias) reachType(checker.getTypeAtLocation(n), name);
 		}
 		ts.forEachChild(n, reachClassTypes);
 	};
@@ -308,6 +385,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 			const sym = local && local.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(local) : local;
 			if (sym && isValue(sym)) {
 				reachDecl(sym, n.name);
+				reachModuleValue(sym, n.name);
 				const importDecl = local?.declarations?.[0] && ts.findAncestor(local.declarations[0], ts.isImportDeclaration);
 				if (importDecl) loadImport(importDecl, importDecl.getSourceFile());
 			}
@@ -316,6 +394,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 			const sym = resolveSym(n);
 			if (sym && isValue(sym)) {
 				reachDecl(sym, n);
+				if (!(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n)) reachModuleValue(sym, n);
 				// Reading an imported name loads its module.
 				const local = checker.getSymbolAtLocation(n);
 				const importDecl = local?.declarations?.[0] && ts.findAncestor(local.declarations[0], ts.isImportDeclaration);
@@ -343,8 +422,8 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 			for (const st of sf.statements) {
 				if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly) continue;
 				const target = importedFile(st, sf);
-				const tsf = target && pluginFiles.has(target) && !modules.has(target) ? program.getSourceFile(target) : undefined;
-				if (tsf && tsf.statements.some(hasEffects)) {
+				const tsf = target && pluginFiles.has(target) && !modules.has(target) && !sideEffectFreeFile(target) ? program.getSourceFile(target) : undefined;
+				if (tsf && tsf.statements.some((s) => moduleHasSideEffect(s, target!))) {
 					load(target!);
 					more = true;
 				}
@@ -356,7 +435,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		modules,
 		declarations,
 		dead,
-		keeps: (st) => !isPlugin(st.getSourceFile()) || declarations.has(st) || (modules.has(st.getSourceFile().fileName) && hasEffects(st)),
+		keeps: (st) => !isPlugin(st.getSourceFile()) || declarations.has(st) || (modules.has(st.getSourceFile().fileName) && moduleHasSideEffect(st, st.getSourceFile().fileName)),
 		constant,
 	};
 }

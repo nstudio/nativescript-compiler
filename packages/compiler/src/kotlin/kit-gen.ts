@@ -452,7 +452,7 @@ const JAVA_NAME = /(?<![\w.$`])(?:android|androidx|java|javax|dalvik|org\.(?:nat
  * `deprecated`: whether an imported class (`android/widget/TabHost`) is a deprecated one core may use.
  */
 function withImports(code: string, taken: Set<string>, pkg = KIT_PACKAGE, deprecated: (internal: string) => boolean = () => false): string {
-	// Kotlin's `run { … }` by its package: core's classes declare a `run` of their own (`Application.run()`), which would take the block.
+	// Kotlin's `kotlin.run { … }` by its package: core's classes declare a `run` of their own (`Application.run()`), which would take the block.
 	code = code.replace(/(?<=[\s(=,!/])run (?=\{|\w+@ \{)/g, 'kotlin.run ');
 	const named = new Set<string>();
 	let rest = '';

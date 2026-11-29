@@ -70,8 +70,12 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
 
     /// `Object.defineProperty(fn, key, descriptor)`: an own property, an accessor's getter reading the function as `this`.
     func defineOwn(_ key: String, _ d: JSPropertyDescriptor) throws {
-        if key == "name" || key == "length" { throw JSException(JSTypeError("Cannot redefine property: \(key)")) }
-        try ownProperties().defineProperty(key, d)
+        let own = ownProperties()
+        if (key == "name" || key == "length") && !own.has(key) {
+            let initial: Any? = key == "name" ? name : Double(length)
+            try own.defineProperty(key, JSPropertyDescriptor(value: initial, enumerable: false, writable: false, configurable: true))
+        }
+        try own.defineProperty(key, d)
     }
 
     public subscript(jsKey key: String) -> Any? {
@@ -85,7 +89,11 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
             case "call": return jsFunctionCallMethod
             case "apply": return jsFunctionApplyMethod
             case "bind": return jsFunctionBindMethod
-            default: return nil
+            default:
+                if let proto = JSPrototypes.customPrototype(of: self), !(proto is JSNull) {
+                    return try? jsGet(proto, key)
+                }
+                return nil
             }
         }
         set {

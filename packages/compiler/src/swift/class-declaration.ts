@@ -2,7 +2,7 @@
 // view, decorator, iterator, shape and static-key members, and the closing step that makes the declaration's code.
 import ts from 'typescript';
 import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
-import { ERRORS } from '../semantics/globals.ts';
+import { errorClassName } from '../semantics/globals.ts';
 import { NONISOLATED_DEINIT, ident, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { SymbolMethod } from './translator-types.ts';
@@ -10,7 +10,7 @@ import { UNKEYED, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../
 import { droppedProtocolMemberNames, initializedNull } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprCaptures, classExprScriptName, programBase } from '../semantics/classes.ts';
+import { classExprCaptures, classExprScriptName, programBase, rootErrorBase } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -122,13 +122,14 @@ export const classDeclMethods = {
 		const collection = this.collectionBase(cls);
 		if (heritage) {
 			const baseName = heritage.expression.getText();
+			const errBase = errorClassName(baseName);
 			if (appBase) base = this.className(appBase) + this.typeArguments(heritage, appBase);
 			else if (kitRoot && (isCoreDeclaration(baseDecl) || isShimDeclaration(baseDecl))) base = kitRoot;
-			else if (ERRORS[baseName]) base = ERRORS[baseName];
+			else if (errBase) base = errBase;
 			else if (collection) base = collection;
 			else throw this.error(heritage, `extending ${baseName}`, 'unsupported-base');
 		}
-		const isError = !!base && !appBase && !kitRoot && !collection;
+		const isError = (!!base && !appBase && !kitRoot && !collection) || !!rootErrorBase(cls, c);
 		// A class at the root of its hierarchy keeps what script adds to its instances (JSExpando): core's, and a
 		// plugin's, written as JavaScript is (`device[adapter_] = adapter`).
 		const expando = (!!this.library || this.pluginFiles.has(cls.getSourceFile().fileName) || this.givenUndeclared().has(cls)) && !base;

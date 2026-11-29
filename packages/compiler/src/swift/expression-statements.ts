@@ -264,7 +264,14 @@ export const exprStatementsMethods = {
 			const tmp = this.fresh('__assigned');
 			// A value with no effects is read where it is assigned; any other once, held. An object literal is made as its context has it (a kit property's untyped object): held as made.
 			const held = !this.pure(value) || ts.isObjectLiteralExpression(value) || ts.isArrayLiteralExpression(value);
-			const out = !held ? [] : [ts.isObjectLiteralExpression(value) ? `let ${tmp} = ${this.marks.tryBefore(this.tryPrefix(value), this.expr(value))}` : `let ${tmp}: ${this.typeOf(value)} = ${this.marks.tryBefore(this.tryPrefix(value), this.expr(value))}`];
+			const rawInit = () => {
+				const target = this.typeOf(value);
+				const from = ts.isCallExpression(value) ? (this.calledType(value) ?? target) : target;
+				const raw = this.expr(value);
+				return from !== target ? this.convert(raw, from, target) : this.coerce(value, target);
+			};
+			const assignedType = this.lenient && ts.isCallExpression(value) && this.lenientRef(this.typeOf(value)) !== this.typeOf(value) ? this.lenientRef(this.typeOf(value)) : this.typeOf(value);
+			const out = !held ? [] : [ts.isObjectLiteralExpression(value) ? `let ${tmp} = ${this.marks.tryBefore(this.tryPrefix(value), this.expr(value))}` : `let ${tmp}: ${assignedType} = ${this.marks.tryBefore(this.tryPrefix(value), rawInit())}`];
 			const read = [value, ...chain.slice(1)];
 			this.subst.set(value, held ? tmp : this.expr(value));
 			try {

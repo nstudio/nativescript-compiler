@@ -81,7 +81,7 @@ export const expressionsMethods = {
 			const kept = isNullable(target) ? this.undefinedAs(read, this.typeOf(e)) : read;
 			this.subst.set(e.right, value);
 			try {
-				return `run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${assigned}; ${this.assignment(e.left, e.right)}; ${value} } else ${kept} }`;
+				return `kotlin.run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${assigned}; ${this.assignment(e.left, e.right)}; ${value} } else ${kept} }`;
 			} finally {
 				this.subst.delete(e.right);
 			}
@@ -96,14 +96,14 @@ export const expressionsMethods = {
 			const entry = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSRecord') && t !== 'Unit' && !isNullable(t);
 			// `x ??= v` is never nullish after it where null checks are strict (lenient code may assign a missing value).
 			const assigned = !this.lenient && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken && !isUntyped(spelledType(t)) && !isNullable(t) && isNullable(this.shapes.question(() => this.declaredTypeOf(e.left) ?? this.typeOf(e.left)));
-			return `run { ${this.binary(e)}; ${untyped && !isUntyped(spelledType(t)) && t !== 'Unit' ? this.checkedCast(after, t) : entry || assigned ? this.asserted(after) : after} }`;
+			return `kotlin.run { ${this.binary(e)}; ${untyped && !isUntyped(spelledType(t)) && t !== 'Unit' ? this.checkedCast(after, t) : entry || assigned ? this.asserted(after) : after} }`;
 		}
 		// `x = ([a, b] = [b, a])`: the right side's value.
 		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && !statementLevel(e) && (ts.isArrayLiteralExpression(e.left) || ts.isObjectLiteralExpression(e.left)) && !this.subst.has(e.right)) {
 			const tmp = this.fresh('__swap');
 			const assigns: string[] = [];
 			this.assignPattern(e.left, tmp, this.untypedSource(e.right) ? null : this.checker.getTypeAtLocation(e.right), assigns);
-			return `run { val ${tmp} = ${this.expr(e.right)}; ${assigns.join('; ')}; ${tmp} }`;
+			return `kotlin.run { val ${tmp} = ${this.expr(e.right)}; ${assigns.join('; ')}; ${tmp} }`;
 		}
 		// `(info.name = v)` as a value: the value assigned, evaluated once (Kotlin's assignment has none).
 		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && !statementLevel(e) && !ts.isArrayLiteralExpression(e.left) && !this.subst.has(e.right)) {
@@ -131,11 +131,13 @@ export const expressionsMethods = {
 			if (this.library && this.isObjectType(t) && this.declaredTypeOf(e.left) === optionalType(t) && this.nullTolerant(e)) t = optionalType(t);
 			// `(map[k] = [])`: TypeScript types the empty literal `never[]`; it is made as the target's array, the one stored.
 			if (ts.isArrayLiteralExpression(last) && !last.elements.length && t === 'JSArray<Any?>' && isKit(spelledType(target), 'JSArray')) t = target;
+			// `(entry = [new Map(), new Set()])`: a tuple literal whose empty elements take their types from the target's tuple.
+			if (ts.isArrayLiteralExpression(last) && /^(Pair|Triple)</.test(t) && /^(Pair|Triple)</.test(target.replace(/\?$/, '')) && target.replace(/\?$/, '') !== t) t = target.replace(/\?$/, '');
 			const v = this.fresh('__assigned');
 			const value = this.stored(e.right, e.left, t);
 			this.subst.set(e.right, v);
 			try {
-				return `run { val ${v}: ${t} = ${value}; ${this.binary(e)}; ${v} }`;
+				return `kotlin.run { val ${v}: ${t} = ${value}; ${this.binary(e)}; ${v} }`;
 			} finally {
 				this.subst.delete(e.right);
 			}
@@ -180,26 +182,33 @@ export const expressionsMethods = {
 		if (ts.isSatisfiesExpression(e) && ts.isObjectLiteralExpression(e.expression)) return this.coerce(e.expression, this.typeOf(e));
 		if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) {
 			// `x as never`, which script writes to pass anything: the value as it is.
-			if (this.library && this.isAny(e) && this.checker.getTypeAtLocation(e).flags & ts.TypeFlags.Never) return this.coerce(e.expression, 'Any?');
-			const from = this.typeOf(e.expression);
+			if (this.library && this.checker.getTypeAtLocation(e).flags & ts.TypeFlags.Never) return this.coerce(e.expression, 'Any?');
+			// Double cast `x as never as T`: unwrap the inner `as never` so `from` and the operand come from `x`, not `Nothing`.
+			const innerAsNever = ts.isAsExpression(e.expression) && e.expression.type.kind === ts.SyntaxKind.NeverKeyword ? e.expression.expression : e.expression;
+			const from = this.typeOf(innerAsNever);
 			const to = this.typeOf(e);
 			// A declared function asserted a function type (`identity as UnaryFunction<any, any>`): placed as its reference.
-			const named = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
-			if (named && ts.isFunctionDeclaration(named) && !named.getSourceFile().isDeclarationFile && (isFunctionType(to.replace(/^\((.*)\)\?$/, '$1')) || (isUntyped(spelledType(to)) && !this.library))) return this.coerce(e.expression, to);
+			const named = ts.isIdentifier(innerAsNever) ? this.resolve(innerAsNever)?.valueDeclaration : undefined;
+			if (named && ts.isFunctionDeclaration(named) && !named.getSourceFile().isDeclarationFile && (isFunctionType(to.replace(/^\((.*)\)\?$/, '$1')) || (isUntyped(spelledType(to)) && !this.library))) return this.coerce(innerAsNever, to);
+			// A function reading `arguments`, taking `this`, or taking a rest parameter asserted untyped: held as a JSMethod so `jsCall` unpacks/packs arguments properly.
+			const bareFn = ts.skipParentheses(innerAsNever);
+			if (isUntyped(spelledType(to)) && !this.library && (ts.isArrowFunction(bareFn) || ts.isFunctionExpression(bareFn)) && (this.readsArguments(bareFn) || bareFn.parameters.at(-1)?.dotDotDotToken)) {
+				return this.coerce(bareFn, 'Any?');
+			}
 			// A function of a rest parameter asserted untyped: held as script calls it, its arguments packed.
-			const rest = isUntyped(spelledType(to)) && !this.library ? this.restCallable(e.expression) : null;
+			const rest = isUntyped(spelledType(to)) && !this.library ? this.restCallable(innerAsNever) : null;
 			if (rest) return rest;
 			const iterated = this.iterableCast(e);
 			if (iterated) return iterated;
 			const shared = this.uncheckedCast(e);
-			if (shared) return cast(this.expr(e.expression), shared);
+			if (shared) return cast(this.expr(innerAsNever), shared);
 			const wider = isUntyped(spelledType(from)) ? this.widenedAssertion(e) : null;
-			if (wider) return this.fromAny(this.expr(e.expression), isNullable(to) ? optionalType(wider) : wider);
+			if (wider) return this.fromAny(this.expr(innerAsNever), isNullable(to) ? optionalType(wider) : wider);
 			// The assertion is erased in JavaScript: where Kotlin needs the type, the value is converted as script converts it there.
 			const entry = isUntyped(spelledType(from)) && !this.library && !this.lenient ? this.states.foreignEntry(e) : null;
-			const checked = entry && this.type(entry.type, e) === to ? this.checkedConvert(this.expr(e.expression), entry, e) : null;
+			const checked = entry && this.type(entry.type, e) === to ? this.checkedConvert(this.expr(innerAsNever), entry, e) : null;
 			if (checked) return checked;
-			if (!this.library && isUntyped(spelledType(from)) && ['String', 'Double', 'Boolean'].includes(to)) return `${assertedReader(to)}(${this.expr(e.expression)})`;
+			if (!this.library && isUntyped(spelledType(from)) && ['String', 'Double', 'Boolean'].includes(to)) return `${assertedReader(to)}(${this.expr(innerAsNever)})`;
 			if (isUntyped(spelledType(from)) && !isUntyped(spelledType(to))) {
 				// A script function asserted to a function type taking a rest (`as (...a: unknown[]) => unknown`): the rest is spread
 				// into its arguments, as JavaScript calls it.
@@ -210,10 +219,16 @@ export const expressionsMethods = {
 					const names = g.params.map((_, k) => this.marks.pureCode(`__c${k}`));
 					const call = `${RT.jsCall}(__f, ${[...names.slice(0, rest), `*${names[rest]}.toList().toTypedArray()`].join(', ')})`;
 					const lam = `{ ${g.params.map((t, k) => `${names[k]}: ${t}`).join(', ')} -> ${g.ret === 'Unit' ? `${call}; Unit` : this.fromAny(call, g.ret)} }`;
-					return `run { val __f = ${this.expr(e.expression)}; ${/\)\?$/.test(to) ? `if (${RT.jsIsNullish}(__f)) null else ${lam}` : lam} }`;
+					return `kotlin.run { val __f = ${this.expr(innerAsNever)}; ${/\)\?$/.test(to) ? `if (${RT.jsIsNullish}(__f)) null else ${lam}` : lam} }`;
 				}
-				return this.fromAny(this.expr(e.expression), to);
+				// `(x as Foo | undefined)?.bar`: a guarded cast to a class under `?.` is safe (`as? Foo`), matching Swift.
+				const outer = ts.walkUpParenthesizedExpressions(e.parent);
+				if (!this.library && to.endsWith('?') && !isFunctionType(to.slice(0, -1)) && !['String?', 'Double?', 'Boolean?'].includes(to) && this.isObjectType(to) && !this.isShapeType(to.slice(0, -1)) && (ts.isPropertyAccessExpression(outer) || ts.isElementAccessExpression(outer)) && ts.skipParentheses(outer.expression) === e && !!outer.questionDotToken) {
+					return safeCast(this.expr(innerAsNever), to.slice(0, -1));
+				}
+				return this.fromAny(this.expr(innerAsNever), to);
 			}
+			if (innerAsNever !== e.expression && from !== to && !isUntyped(spelledType(to))) return this.fromAny(this.coerce(innerAsNever, 'Any?'), to);
 			// `<androidx.fragment.app.Fragment>object` of a `java.lang.Object`.
 			if (from === 'Any' && to !== 'Any' && !isUntyped(spelledType(to))) return this.fromAny(this.expr(e.expression), to);
 			// `x as string` of a string that may be undefined: the value as JavaScript then reads it as one.
@@ -222,7 +237,7 @@ export const expressionsMethods = {
 			// the object is read as the asserted interface's, by its keys.
 			const [fromName, toName] = [from.replace(/\?$/, ''), to.replace(/\?$/, '')];
 			const fieldClass = (n: string) => (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), n) && !this.protocols.has(n)) || !!this.shapes.named(n);
-			if (!this.library && fromName !== toName && fieldClass(fromName) && this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), toName) && !this.protocols.has(toName)) {
+			if (!this.library && fromName !== toName && toName !== 'Any' && !this.core?.has(toName) && fieldClass(fromName) && this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), toName) && !this.protocols.has(toName)) {
 				return from.endsWith('?') ? `${this.expr(e.expression)}?.let { ${this.viewOf(toName, 'it')} }` : this.viewOf(toName, this.expr(e.expression));
 			}
 			if (from !== to && from.replace(/\?$/, '') !== to.replace(/\?$/, '') && this.isObjectRef(e) && this.isObjectRef(e.expression)) {
@@ -259,7 +274,11 @@ export const expressionsMethods = {
 			const primitive = !this.library && !this.lenient && ['String', 'Double', 'Boolean'].includes(this.typeOf(e)) && convertedRead(e);
 			if (maybe) return primitive ? this.undefinedAs(this.unasserted(maybe), this.typeOf(e)) : this.asserted(maybe);
 			const inner = this.expr(e.expression);
-			const optional = this.typeOf(e.expression).endsWith('?') || this.declaredTypeOf(e.expression)?.endsWith('?');
+			const callDecl = ts.isCallExpression(e.expression) ? this.checker.getResolvedSignature(e.expression)?.getDeclaration() : undefined;
+			const callFnType = ts.isCallExpression(e.expression) ? (this.declaredTypeOf(e.expression.expression) ?? this.typeOf(e.expression.expression)) : '';
+			const callFnRet = callFnType ? functionTypeParts(callFnType.replace(/^\((.*)\)\?$/, '$1'))?.ret : undefined;
+			const callReturnsNull = (!!callDecl && !ts.isJSDocSignature(callDecl) && isNullable(this.returnTypeOf(callDecl))) || !!callFnRet?.endsWith('?');
+			const optional = this.typeOf(e.expression).endsWith('?') || this.declaredTypeOf(e.expression)?.endsWith('?') || callReturnsNull;
 			return optional ? (primitive ? this.undefinedAs(this.unasserted(inner), this.typeOf(e)) : this.asserted(inner)) : inner;
 		}
 		if (ts.isPropertyAccessExpression(e) && this.isAmbient(e)) return `${RT.jsGetIfPresent}(${this.expr(e.expression)}, ${kotlinString(e.name.text)})`;
@@ -276,8 +295,12 @@ export const expressionsMethods = {
 			// A namespace's enum as a value (`Object.keys(Shapes.Kind)`): the object JavaScript makes of it.
 			const p0 = e.parent;
 			if (!this.library && decl && ts.isEnumDeclaration(decl) && isEnumObject(this.placement, e) && !((ts.isPropertyAccessExpression(p0) || ts.isElementAccessExpression(p0)) && p0.expression === e) && !ts.isTypeOfExpression(p0)) return `${member}.jsEnumObject`;
-			// A namespace's function as a value (`valueConverter: Length.parse`): a reference to it.
-			if (member && this.library && decl && ts.isFunctionDeclaration(decl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) {
+			// A namespace's function as a value (`valueConverter: Length.parse`, `Equal.equals`): adapted or referenced.
+			if (member && decl && ts.isFunctionDeclaration(decl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) {
+				if (!this.library && this.readsArguments(decl)) {
+					const adapted = this.functionRefAdapter(e, this.typeOf(e));
+					if (adapted) return adapted;
+				}
 				const dot = member.lastIndexOf('.');
 				return dot < 0 ? `::${member}` : `${member.slice(0, dot)}::${member.slice(dot + 1)}`;
 			}
@@ -328,13 +351,13 @@ export const expressionsMethods = {
 				if (!ts.isIdentifier(t.expression) && t.expression.kind !== ts.SyntaxKind.ThisKeyword) throw this.error(e, 'delete of a field of an object this expression makes', 'delete-member');
 				const o = this.expr(t.expression),
 					n = t.name.text;
-				return `run { if (${o}.__has_${n}) { ${o}.${ident(n)} = null; ${o}.__has_${n} = false }; true }`;
+				return `kotlin.run { if (${o}.__has_${n}) { ${o}.${ident(n)} = null; ${o}.__has_${n} = false }; true }`;
 			}
 			throw this.error(e, 'delete of this member', 'delete-member');
 		}
 		if (ts.isVoidExpression(e)) {
 			const code = this.exprStatement(e.expression);
-			return this.marks.isPure(code) ? 'null' : `run { ${code}; null }`;
+			return this.marks.isPure(code) ? 'null' : `kotlin.run { ${code}; null }`;
 		}
 		if (ts.isRegularExpressionLiteral(e)) {
 			const text = e.text;

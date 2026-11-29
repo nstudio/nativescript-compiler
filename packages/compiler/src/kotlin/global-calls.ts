@@ -7,7 +7,7 @@ import type { Store } from '../semantics/placement.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
 import { classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
-import { hasModifier, isAppDeclarationFile, isLibDeclaration, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
+import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -104,7 +104,7 @@ export const globalCallsMethods = {
 					const params = e.arguments.length > 2 ? functionTypeParts(this.typeOf(arg(0)).replace(/^\((.*)\)\?$/, '$1'))?.params : undefined;
 					if (params) {
 						const given = e.arguments.slice(2, 2 + params.length).map((x, k) => `val __x${k} = ${this.coerce(x, params[k])}; `);
-						return `run { val __f = ${this.fn(arg(0))}; ${given.join('')}${timer}({ __f(${params.map((_, k) => (k < given.length ? `__x${k}` : 'null')).join(', ')}); Unit }, ${ms}) }`;
+						return `kotlin.run { val __f = ${this.fn(arg(0))}; ${given.join('')}${timer}({ __f(${params.map((_, k) => (k < given.length ? `__x${k}` : 'null')).join(', ')}); Unit }, ${ms}) }`;
 					}
 					return `${timer}(${this.callback(arg(0))}, ${ms})`;
 				}
@@ -128,7 +128,7 @@ export const globalCallsMethods = {
 			if (fn?.args) return runtimeCall(this, fn, e);
 			// `Error('x')` constructs as `new Error('x')` does; so does `Array(n)`.
 			if (ERRORS[name]) return this.errorValue(name, e.arguments);
-			if (name === 'getComputedStyle') return `run { ${arg(0) ? `${this.coerce(arg(0), 'Any?')}; ` : ''}JSObject("getPropertyValue" to JSFunction { "" }) }`;
+			if (name === 'getComputedStyle') return `kotlin.run { ${arg(0) ? `${this.coerce(arg(0), 'Any?')}; ` : ''}JSObject("getPropertyValue" to JSFunction { "" }) }`;
 			if (name === 'Array' && isLibGlobal(this, callee as ts.Identifier)) return this.arrayConstruct(e, this.typeOf(e), e.arguments);
 			// `RegExp(re)` without flags is `re` itself; otherwise it constructs as `new RegExp` does.
 			if (name === 'RegExp' && decl && isLibDeclaration(decl)) return e.arguments.length === 1 && this.isRegExp(e.arguments[0]) ? this.expr(e.arguments[0]) : this.regExpConstruct(e.arguments, true);
@@ -143,8 +143,9 @@ export const globalCallsMethods = {
 		const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
 		const isFunctionValue = !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
 		const fnType = this.declaredTypeOf(callee) ?? this.typeOf(callee);
+		const varDecl = this.resolve(callee)?.valueDeclaration;
 		// A function held untyped (one of several function types): called as script calls it.
-		if (isUntyped(spelledType(fnType)) || this.isAny(callee)) {
+		if (isUntyped(spelledType(fnType)) || isUntyped(spelledType(this.typeOf(callee))) || (varDecl && ts.isVariableDeclaration(varDecl) && isUntyped(spelledType(this.typeOf(varDecl.name)))) || this.isAny(callee)) {
 			const code = `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
@@ -170,7 +171,10 @@ export const globalCallsMethods = {
 			});
 		}
 		const call = `${nullable || this.isAsserted(fn) ? `(${this.unasserted(fn)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : fn}(${args.join(', ')})`;
-		return this.library ? this.fromPluginCall(e, call) : this.lenientResult(e, call);
+		const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
+		const rt = this.typeOf(e);
+		const result = impl && isUntyped(spelledType(this.returnTypeOf(impl))) && rt !== 'Unit' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
+		return this.library ? this.fromPluginCall(e, result) : this.lenientResult(e, result);
 	},
 
 	/** A memo of `fn` (`computed(fn)`) as a `Memo<rt>`: a recomputed result Object.is the kept one keeps it. */

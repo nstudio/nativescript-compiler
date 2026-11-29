@@ -8,7 +8,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { COLLECTION_OVERRIDE_METHODS, collectionBaseInfo, programBase, uncheckedIteratorResult } from '../semantics/classes.ts';
 import { namesMembersBySymbol } from '../semantics/read-sites.ts';
 import { fixedKey } from '../semantics/translator-methods.ts';
-import { isDirectSymbolMethod } from '../semantics/lang.ts';
+import { isDirectSymbolMethod, literalKey } from '../semantics/lang.ts';
 import type { SymbolMethod } from './translator-types.ts';
 type NativeSetter = { property: string; method: string; param: string; throws: boolean };
 
@@ -24,7 +24,7 @@ export const classMethodsMethods = {
 			this.declare('jsSymbolMethod', { kind: 'func', mods: expando ? '' : 'override ', params: '_ key: String', type: 'JSMethod?' });
 			for (const sm of symbolMethods) {
 				const args = sm.params.map((p, k) => (sm.unread[k] && this.zero(p)) || this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p, true, true)));
-				const call = this.marks.tryCode(`(${RT.jsCastPresent}(__this) as ${ident(name)}).${sm.method}(${args.join(', ')})`);
+				const call = this.marks.tryCode(`(__this == nil ? self : (${RT.jsCastPresent}(__this) as ${ident(name)})).${sm.method}(${args.join(', ')})`);
 				lines.push(`        if key == ${sm.key} { return { __this, __a in ${sm.ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, sm.ret, 'Any?')}`} } }`);
 			}
 			lines.push(`        return ${expando ? 'nil' : 'super.jsSymbolMethod(key)'}`, '    }');
@@ -117,10 +117,18 @@ export const classMethodsMethods = {
 			return;
 		}
 		if (keyed?.key) {
-			lines.push('    ' + this.memberFunc(m, keyed.member));
+			let baseSym: ts.MethodDeclaration | undefined;
 			if (!isStatic(m)) {
-				const key = keyed.fixed || !keyed.of ? keyed.key : this.storedSymbolKey(k, keyed.of, keyed.key);
-				const entry: SymbolMethod = { key, method: keyed.member, owner: ident(k.name), params: m.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(m), throws: this.throwsInfo.fn(m) };
+				for (let b = this.sourceBase(k.cls); b && !baseSym; b = this.sourceBase(b)) {
+					baseSym = b.members.find((bm): bm is ts.MethodDeclaration => ts.isMethodDeclaration(bm) && !!bm.body && ts.isComputedPropertyName(bm.name) && this.symbolMember(bm.name)?.member === keyed.member);
+				}
+			}
+			const sigMethod = baseSym ?? m;
+			lines.push('    ' + this.memberFunc(m, keyed.member, baseSym ? 'override ' : ''));
+			if (!isStatic(m)) {
+				const rawKey = keyed.fixed && keyed.of && this.throwsInfo.expr(keyed.of) ? `(try? ${keyed.key})` : keyed.key;
+				const key = keyed.fixed || !keyed.of ? rawKey : this.storedSymbolKey(k, keyed.of, keyed.key);
+				const entry: SymbolMethod = { key, method: keyed.member, owner: ident(k.name), params: sigMethod.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(sigMethod), throws: this.throwsInfo.fn(sigMethod) };
 				if (this.library || k.kitRoot || k.expando || this.inheritsSymbolPlain(k)) symbolMethods.push(entry);
 				else if (!m.typeParameters?.length && !m.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(m)) k.symbolMethods.push(entry);
 			}
@@ -179,8 +187,20 @@ export const classMethodsMethods = {
 		const generic = !this.library && ts.isMethodDeclaration(m) && !this.erasesGenerics(m) && !!m.typeParameters?.some((p) => !this.erasesTypeParameter(p));
 		if (ts.isMethodDeclaration(m) && !m.body && hasModifier(m, ts.SyntaxKind.AbstractKeyword)) return this.abstractMethod(k, m);
 		if (!ts.isMethodDeclaration(m) || !m.body) return;
-		const n = m.name.getText();
-		if (!this.library && this.pluginFiles.has(cls.getSourceFile().fileName) && !inherited.has(n) && !(kitRoot && this.core.kitMember(kitRoot, n)) && !this.facts.isNamed(n) && !k.implicitlyCalled.has(n)) return;
+		const n = literalKey(m.name, this.checker) ?? m.name.getText();
+		const overriddenBySubclass = this.sourceFiles.some((sf) => {
+			let found = false;
+			const walk = (node: ts.Node): void => {
+				if (found) return;
+				if (ts.isClassLike(node) && node !== cls && node.members.some((bm) => ts.isMethodDeclaration(bm) && !!bm.body && !isStatic(bm) && (literalKey(bm.name, this.checker) ?? bm.name.getText()) === n)) {
+					for (let b = programBase(node, this.checker); b; b = programBase(b, this.checker)) if (b === cls) { found = true; return; }
+				}
+				ts.forEachChild(node, walk);
+			};
+			walk(sf);
+			return found;
+		});
+		if (!this.library && this.pluginFiles.has(cls.getSourceFile().fileName) && !inherited.has(n) && !overriddenBySubclass && !(kitRoot && this.core.kitMember(kitRoot, n)) && !this.facts.isNamed(n) && !k.implicitlyCalled.has(n)) return;
 		// Over a kit method, directly or through a program base that overrides it: the kit's signature.
 		const kit = kitRoot && !isStatic(m) ? this.core.kitMember(kitRoot, n) : null;
 		if (kit && kit.kind === 'func') {
@@ -222,7 +242,7 @@ export const classMethodsMethods = {
 				y = this.signatureOf(b).params;
 			return x.length === y.length && x.every((p, k) => p.type === y[k].type);
 		};
-		const modifiers = isStatic(m) ? (overriddenStatic && sameParams(m, overriddenStatic) ? 'override class ' : 'class ') : inherited.has(n) || overridesCollection ? 'override ' : '';
+		const modifiers = isStatic(m) ? (overriddenStatic && sameParams(m, overriddenStatic) ? 'override class ' : 'class ') : (inherited.has(n) && (!!overridden || !kitRoot || !!kit)) || overridesCollection ? 'override ' : '';
 		lines.push('    ' + this.memberFunc(m, ident(n), modifiers, extra));
 		if (!isStatic(m) && !generic && this.nonVirtualEntry(m)) lines.push('    ' + this.memberFunc(m, ident(nonVirtualName(n, cls.name?.text ?? k.name)), 'final '));
 		// A plugin's objects are read untyped too (`handler.attachToView(view)` on an `any`): their methods by name.

@@ -86,6 +86,7 @@ export const narrowingMethods = {
 		// Narrowed to `never` (a branch the checker deems unreachable): the declared value as it is.
 		if (declared === actual || isUntyped(spelledType(actual)) || actual === 'Never') return null;
 		if (declared === optionalType(actual)) {
+			if (sym?.valueDeclaration && ts.isBindingElement(sym.valueDeclaration) && ts.isArrayBindingPattern(sym.valueDeclaration.parent) && ts.isIdentifier(sym.valueDeclaration.name) && !this.undefinedVars.has(sym) && !this.states.optionalBinding(sym.valueDeclaration.name) && !this.typeOf(sym.valueDeclaration.name).endsWith('?')) return null;
 			// Inside an optional chain (`group?.items[i]`): the chain goes on through the optional.
 			const p = e.parent;
 			if (ts.isOptionalChain(e) && (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === e && ts.isOptionalChain(p)) return null;

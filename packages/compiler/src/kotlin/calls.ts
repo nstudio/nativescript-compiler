@@ -1,7 +1,7 @@
 // Arguments and calls as Kotlin: functions, methods, JavaScript globals and statics.
 import ts from 'typescript';
-import { TYPED_ARRAYS, isLibGlobal } from '../semantics/globals.ts';
-import { cast, functionTypeParts, ident, isFunctionType, kotlinString, optionalType, splitTopLevel, RT } from './syntax.ts';
+import { TYPED_ARRAYS, isLibGlobal, libGlobalName } from '../semantics/globals.ts';
+import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { hookedDynamicImport, intlConstructor, isObjectToStringCall, literalKey, mergedInterfaceMemberOf, isSelf } from '../semantics/lang.ts';
@@ -65,7 +65,7 @@ export const callsMethods = {
 			try {
 				const t = this.typeOf(e);
 				const code = this.call(e);
-				return t === 'Unit' || isUntyped(spelledType(t)) ? code : cast(code, t);
+				return t === 'Unit' || isUntyped(spelledType(t)) ? code : isNullable(t) ? this.fromAny(code, t) : this.fromAnyCode(code, t, true);
 			} finally {
 				this.erasedCall.delete(e);
 			}
@@ -78,7 +78,7 @@ export const callsMethods = {
 				const t = this.typeOf(e),
 					declared = this.returnTypeOf(member);
 				const code = this.call(e);
-				return t === 'Unit' || t === declared || !isUntyped(spelledType(declared)) ? code : cast(code, t);
+				return t === 'Unit' || t === declared || !isUntyped(spelledType(declared)) ? code : isNullable(t) ? this.fromAny(code, t) : this.fromAnyCode(code, t, true);
 			} finally {
 				this.erasedCall.delete(e);
 			}
@@ -93,12 +93,18 @@ export const callsMethods = {
 		// `getWindow<UIWindow>?.()`: the type arguments are only TypeScript's, and a function declaration is always there.
 		const declaredFunction = (x: ts.Expression) => ts.isIdentifier(x) && !!this.resolve(x)?.declarations?.some(ts.isFunctionDeclaration);
 		if (ts.isExpressionWithTypeArguments(callee) && (!e.questionDotToken || declaredFunction(callee.expression))) return this.call(ts.factory.updateCallExpression(e, callee.expression, callee.typeArguments, e.arguments));
-		if (e.questionDotToken && this.isAny(callee)) return `${RT.jsCallOptional}(${this.expr(callee)}${this.untypedArgs(e)})`;
+		if (e.questionDotToken && this.isAny(callee)) {
+			if (ts.isElementAccessExpression(callee) && callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
+				return `${RT.jsCallOptional}(super.jsGet(${this.propertyKey(callee.argumentExpression)})${this.untypedArgs(e)})`;
+			}
+			return `${RT.jsCallOptional}(${this.expr(callee)}${this.untypedArgs(e)})`;
+		}
 		// `obj.method?.()`: a method the program declares is always there.
 		const declaredMethod = ts.isPropertyAccessExpression(callee) && !!this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) && !!d.body);
 		// `iterator.next?.()`: a method the library declares on a typed value is always there too.
 		const libMethod = !this.library && ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.length && this.resolve(callee.name)!.declarations!.every((d) => isLibDeclaration(d) && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)));
-		if (e.questionDotToken && !declaredMethod && !libMethod && !isKitInstanceMethod(this.core, callee) && !declaredFunction(callee) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
+		const nativeMethod = ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.some((d) => d.getSourceFile().isDeclarationFile && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)));
+		if (e.questionDotToken && !declaredMethod && !libMethod && !nativeMethod && !isKitInstanceMethod(this.core, callee) && !declaredFunction(callee) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
 			const fn = this.expr(callee);
 			// A Java method read untyped (`window.getInsetsController?.()`): called as script calls it.
 			if (/^js(Java)?Get(Optional)?\(/.test(fn)) return this.fromAnyCode(`${RT.jsCallOptional}(${fn}${this.untypedArgs(e)})`, this.typeOf(e), true);
@@ -123,12 +129,12 @@ export const callsMethods = {
 				const run = file ? `AppModules.runImport(${kotlinString(this.moduleKey!(file))}); ` : '';
 				return `AppModules.register(${kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}) { ${run}${ts.isObjectLiteralExpression(p.initializer) ? this.dynamicObject(p.initializer) : this.stored(p.initializer, p, 'Any?')} }`;
 			});
-			return `run { ${entries.join('; ')} }`;
+			return `kotlin.run { ${entries.join('; ')} }`;
 		}
 		if (ts.isIdentifier(callee)) return this.core?.call(e) ?? this.globalCall(callee, e);
 		const nsMember = ts.isPropertyAccessExpression(callee) ? this.namespaceMember(callee) : null;
 		if (nsMember) {
-			if (this.isAny(callee)) {
+			if (this.isAny(callee) || isUntyped(spelledType(this.typeOf(callee)))) {
 				const code = `${RT.jsCall}(${this.narrowed(callee, nsMember)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
@@ -136,7 +142,10 @@ export const callsMethods = {
 			const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
 			const isFunctionValue = !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
 			const call = `${this.narrowed(callee, nsMember)}(${this.args(e, isFunctionValue ? undefined : this.arity(e)).join(', ')})`;
-			return this.library ? this.fromPluginCall(e, call) : call;
+			const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
+			const rt = this.typeOf(e);
+			const result = impl && isUntyped(spelledType(this.returnTypeOf(impl))) && rt !== 'Unit' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
+			return this.library ? this.fromPluginCall(e, result) : result;
 		}
 		const intl = intlConstructor(callee, this.checker);
 		if (intl) return `JS${intl}(${e.arguments.map((a) => this.restArgument(e, a, 'Any?')).join(', ')})`;
@@ -156,7 +165,7 @@ export const callsMethods = {
 			if (ce) return `${this.emitClassExprCode(ce)}.${ident(method)}(${this.args(e).join(', ')})`;
 			// `await import('./x')`, which the build reads as `Promise.resolve({ a: __import0_a })`: the module runs first, if it has not.
 			const imported = this.moduleKey && method === 'resolve' && ts.isIdentifier(target) && target.text === 'Promise' && isLibGlobal(this, target) ? this.dynamicImport(e.arguments[0]) : null;
-			if (imported) return `run { AppModules.runImport(${kotlinString(this.moduleKey!(imported))}); ${this.staticCall('Promise', method, e)} }`;
+			if (imported) return `kotlin.run { AppModules.runImport(${kotlinString(this.moduleKey!(imported))}); ${this.staticCall('Promise', method, e)} }`;
 			// `(super[prop.setNative] as any).call(this, value)`: the base class's method under the key, called on this object.
 			let inner: ts.Expression = target;
 			while (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isNonNullExpression(inner)) inner = inner.expression;
@@ -185,7 +194,8 @@ export const callsMethods = {
 				const listed = ({ 'String.fromCharCode': RT.jsFromCharCodeList, 'Math.max': RT.jsMathMaxList, 'Math.min': RT.jsMathMinList } as Record<string, string>)[`${target.expression.text}.${target.name.text}`];
 				if (listed) return `${listed}(${this.coerce(e.arguments[1], 'Any?')})`;
 			}
-			if (ts.isIdentifier(target) && isLibGlobal(this, target)) return this.staticCall(target.text, method, e);
+			const libGlobal = libGlobalName(this, target);
+			if (libGlobal) return this.staticCall(libGlobal, method, e);
 			// `object.hasOwnProperty(key)`, Object.prototype's.
 			if (method === 'hasOwnProperty' && e.arguments.length === 1 && this.resolve(callee.name)?.declarations?.every((d) => isLibDeclaration(d))) return `${RT.jsHasOwn}(${this.coerce(target, 'Any?')}, ${this.propertyKey(e.arguments[0])})`;
 			// Core's `timer` module imported whole (`timer.setTimeout(…)`): the runtime's timers.
@@ -209,7 +219,7 @@ export const callsMethods = {
 					key = kotlinString(method);
 				const call = `${RT.jsCallMethod}(${o}, ${key}${this.untypedArgs(e)})`;
 				const present = [...(callee.questionDotToken ? [`${RT.jsIsNullish}(${o})`] : []), ...(e.questionDotToken ? [`${RT.jsIsNullish}(${RT.jsGet}(${o}, ${key}))`] : [])].join(' || ');
-				const code = `run { val ${o}: Any? = ${this.coerce(target, 'Any?')}; ${present ? `if (${present}) null else ` : ''}${call} }`;
+				const code = `kotlin.run { val ${o}: Any? = ${this.coerce(target, 'Any?')}; ${present ? `if (${present}) null else ` : ''}${call} }`;
 				const rt = present ? optionalType(this.typeOf(e)) : this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
@@ -233,9 +243,10 @@ export const callsMethods = {
 			// `(<any>Object).entries(x)`: the library's own function, whatever the assertion says.
 			if (!this.library && inner !== target && ts.isIdentifier(inner) && isLibGlobal(this, inner)) return this.staticCall(inner.text, method, e);
 			if ((this.isAny(target) && !staticOwn) || (!this.library && this.isGlobalObject(target))) {
-				const code = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.isGlobalObject(target) ? 'jsGlobalThis' : this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
+				const code = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.isGlobalObject(target) ? 'jsGlobalThis' : this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
-				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : callee.questionDotToken ? (this.library ? this.fromAnyCode(code, optionalType(rt), true) : code) : this.untypedResult(e, code, rt);
+				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : opt ? this.fromAnyCode(code, this.library ? optionalType(rt) : rt, true) : this.untypedResult(e, code, rt);
 			}
 			// An untyped field holding a function (`private _resolve;`, `_loader: Function`), called as script calls it.
 			const untypedField = this.library || this.holdsFunctionObject(callee) || this.isAny(callee) ? this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration : undefined;
@@ -247,8 +258,15 @@ export const callsMethods = {
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
 			const t = this.typeOf(target).replace(/\?$/, '');
+			// A method declared in a plugin's `.d.ts` on a Java class that is absent from the installed `.jar`/`.aar` (e.g. newer masonkit API): dispatch dynamically.
+			if (!this.library && /^[a-z]\w*(\.\w+)+$/.test(t) && this.native?.hasMethod && !this.native.hasMethod(t, method)) {
+				const code = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(target, 'Any?')}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const rt = this.typeOf(e);
+				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
+			}
 			// Within a chain Kotlin's value is nullable after any `?.`, whatever TypeScript types the link; `?.` on a value present is legal.
-			let q = callee.questionDotToken || (callee.flags & ts.NodeFlags.OptionalChain && (this.typeOf(target).endsWith('?') || !this.library)) ? '?' : this.typeOf(target).endsWith('?') ? '!!' : '';
+			const heldNull = this.typeOf(target).endsWith('?') || !!this.declaredTypeOf(target)?.endsWith('?');
+			let q = callee.questionDotToken || (callee.flags & ts.NodeFlags.OptionalChain && (this.typeOf(target).endsWith('?') || !this.library)) ? '?' : heldNull ? '!!' : '';
 			// A call of a function an untrusted value may be returned from, too: its member read is JavaScript's TypeError where it gives undefined.
 			const looseCall = ts.isCallExpression(target) && !this.library && this.unwrapsResult(target);
 			const assertedArray = isKit(spelledType(t), 'JSArray') && q !== '?' && !this.subst.has(target) ? assertedReceiverCell(this.receivers, target, method) : null;
@@ -337,7 +355,7 @@ export const callsMethods = {
 			const held = this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration;
 			// Library mode: a method an interface declares (`interface ItemSpec { toJSON() }`) that the class holds as an optional function field.
 			const memberField = this.library && held && !(ts.isPropertyDeclaration(held) || ts.isPropertySignature(held)) ? this.fieldIn(this.checker.getNonNullableType(this.checker.getTypeAtLocation(target)), method) : undefined;
-			const optionalFn = (!!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || (ts.isParameter(held) && ts.isParameterPropertyDeclaration(held, held.parent))) && /^\(.*\)\?$/.test(this.declaredTypeOf(callee) ?? '') && isFunctionType((this.declaredTypeOf(callee) ?? '').slice(1, -2))) || (!!memberField && (!!memberField.questionToken || !!(this.resolve(memberField.name) && this.nullableDecls.has(this.resolve(memberField.name)!))));
+			const optionalFn = (!!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held) || (ts.isParameter(held) && ts.isParameterPropertyDeclaration(held, held.parent))) && /^\(.*\)\?$/.test(this.declaredTypeOf(callee) ?? '') && isFunctionType((this.declaredTypeOf(callee) ?? '').slice(1, -2))) || (!!memberField && (!!memberField.questionToken || !!(this.resolve(memberField.name) && this.nullableDecls.has(this.resolve(memberField.name)!))));
 			const checked = !callee.questionDotToken ? this.receiver(target, method) : null;
 			const args = this.args(e, this.arity(e));
 			// A field holding a function (an overloaded method type, its first signature's): the arguments script leaves out are undefined.
@@ -347,12 +365,24 @@ export const callsMethods = {
 			for (let k = args.length; field && k < field.params.length; k++) args.push(field.params[k] === 'Unit' ? 'Unit' : 'null');
 			// Kotlin's super calls take every argument: those script leaves out are the defaults the parameters declare.
 			if (target.kind === ts.SyntaxKind.SuperKeyword) {
-				const sd = this.checker.getResolvedSignature(e)?.getDeclaration();
-				const impl = sd && !ts.isJSDocSignature(sd) ? (implementationOf(sd) ?? sd) : undefined;
-				if (impl && ts.isMethodDeclaration(impl) && !impl.getSourceFile().isDeclarationFile && !this.readsArguments(impl)) {
-					for (let k = args.length; k < impl.parameters.length && !impl.parameters[k].dotDotDotToken; k++) {
-						const p = impl.parameters[k];
-						args.push(this.constantDefault(p) ? this.stored(p.initializer!, p, this.typeOf(p.name)) : 'null');
+				const hostCls = ts.findAncestor(e, ts.isClassLike);
+				const kitRoot = hostCls ? this.kitRootOf(hostCls) : null;
+				const km = kitRoot ? this.core?.kitMember(kitRoot, method) : null;
+				if (km?.params?.trim()) {
+					const params = splitTopLevel(km.params);
+					for (let k = 0; k < args.length && k < params.length; k++) {
+						const pt = /^[\w`]+\s*:\s*([^=]+)/.exec(params[k].trim())?.[1]?.trim();
+						if (pt && !isUntyped(spelledType(pt)) && e.arguments[k] && this.isAny(e.arguments[k])) args[k] = this.fromAny(args[k], pt);
+					}
+					for (let k = args.length; k < params.length; k++) args.push(/=\s*(.+)$/.exec(params[k])?.[1].trim() ?? 'null');
+				} else {
+					const sd = this.checker.getResolvedSignature(e)?.getDeclaration();
+					const impl = sd && !ts.isJSDocSignature(sd) ? (implementationOf(sd) ?? sd) : undefined;
+					if (impl && ts.isMethodDeclaration(impl) && !impl.getSourceFile().isDeclarationFile && !this.readsArguments(impl)) {
+						for (let k = args.length; k < impl.parameters.length && !impl.parameters[k].dotDotDotToken; k++) {
+							const p = impl.parameters[k];
+							args.push(this.constantDefault(p) ? this.stored(p.initializer!, p, this.typeOf(p.name)) : 'null');
+						}
 					}
 				}
 			}
@@ -389,6 +419,8 @@ export const callsMethods = {
 				const emitted = this.returnTypeOf(root),
 					own = this.typeOf(e);
 				if (root !== decl && emitted !== 'Unit' && emitted !== this.returnTypeOf(decl)) return this.convert(this.fromPluginCall(e, call), emitted, own);
+				// A fluent method returning `this` (`ElementBuilder.attr(): this`) called on a subclass (`NativeElement`, `HtmlElement`): cast to the subclass.
+				if (decl.type?.kind === ts.SyntaxKind.ThisType && emitted !== 'Unit' && emitted.replace(/\?$/, '') !== own.replace(/\?$/, '')) return this.convert(this.fromPluginCall(e, call), emitted, own);
 			}
 			return this.fromPluginCall(e, call);
 		}
@@ -416,9 +448,12 @@ export const callsMethods = {
 				return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, (${this.expr(callee.argumentExpression)} as JSSymbol).key${this.untypedArgs(e)})`;
 			}
 			if (property) return `${this.expr(callee.expression)}.__setNative_${property}(${e.arguments.map((a) => this.restArgument(e, a, 'Any?')).join(', ')})`;
-			// `obj[key](…)`: a method call, the object its `this`.
-			if (this.isAny(callee) && !this.library && !ts.isOptionalChain(e) && this.checker.getTypeAtLocation(callee.argumentExpression).flags & ts.TypeFlags.StringLike && callee.expression.kind !== ts.SyntaxKind.SuperKeyword) {
-				return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.str(callee.argumentExpression)}${this.untypedArgs(e)})`;
+			// `obj[key](…)`: a method call, the object its `this` (whether typed as a function or `any`).
+			if (!this.library && !e.questionDotToken && callee.expression.kind !== ts.SyntaxKind.SuperKeyword && (this.isAny(callee.expression) || this.typeOf(callee.expression).replace(/\?$/, '') === 'JSObject' || /^JSRecord</.test(this.typeOf(callee.expression)) || (this.isAny(callee) && !ts.isOptionalChain(e) && this.checker.getTypeAtLocation(callee.argumentExpression).flags & ts.TypeFlags.StringLike))) {
+				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
+				const call = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(callee.argumentExpression)}${this.untypedArgs(e)})`;
+				const rt = this.typeOf(e);
+				return isUntyped(spelledType(rt)) || rt === 'Unit' ? call : this.fromAnyCode(call, rt, true);
 			}
 			if (this.isAny(callee)) return `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;
 		}
@@ -430,7 +465,7 @@ export const callsMethods = {
 		if (ts.isParenthesizedExpression(callee) && (ts.isAsExpression(callee.expression) || ts.isTypeAssertionExpression(callee.expression) || ts.isSatisfiesExpression(callee.expression))) {
 			// A value held untyped (`(<Template>this.itemTemplate)()`, a field of a union type): called as script calls it.
 			const inner = callee.expression.expression;
-			if (this.library && (this.isAny(inner) || isUntyped(spelledType(this.declaredTypeOf(inner))))) {
+			if (this.isAny(callee) || (this.library && (this.isAny(inner) || isUntyped(spelledType(this.declaredTypeOf(inner)))))) {
 				const code = `${RT.jsCall}(${this.expr(inner)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
@@ -452,11 +487,15 @@ export const callsMethods = {
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 		}
-		if (ts.isElementAccessExpression(callee) || ts.isCallExpression(callee)) return `${this.expr(callee)}(${this.args(e).join(', ')})`;
+		if (ts.isElementAccessExpression(callee) || ts.isCallExpression(callee)) {
+			const calleeCode = this.expr(callee);
+			const nullableCallee = isNullable(this.typeOf(callee)) || calleeCode.startsWith(`${RT.jsUnlessNullish}(`);
+			return `${nullableCallee ? `(${calleeCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : calleeCode}(${this.args(e).join(', ')})`;
+		}
 		// `handler!(…)`: the function, where undefined is not a function.
 		if (ts.isNonNullExpression(callee) && /\?$/.test(this.typeOf(callee.expression))) return `(${this.expr(callee.expression)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.expression.getText().replace(/\s+/g, ''))}))(${this.args(e).join(', ')})`;
-		// `comparator!(a, b)` where the checker has already narrowed it: the call without the assertion.
-		if (ts.isNonNullExpression(callee) && ts.isIdentifier(callee.expression)) return `${this.expr(callee.expression)}(${this.args(e).join(', ')})`;
+		// `comparator!(a, b)` or `handlers[i]!()` where the checker has already narrowed it: the call without the assertion.
+		if (ts.isNonNullExpression(callee)) return this.call(ts.factory.updateCallExpression(e, callee.expression, e.typeArguments, e.arguments));
 		throw this.error(e, 'call');
 	},
 };

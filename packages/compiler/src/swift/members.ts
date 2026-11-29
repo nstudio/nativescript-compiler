@@ -1,9 +1,9 @@
 // The members a program's classes declare as Swift: kit and program declarations, member names, redeclared and compiled members.
 import ts from 'typescript';
 import { ident, throwingGetter } from './syntax.ts';
-import { replaceableMethod } from '../semantics/shapes.ts';
+import { implementedOptionalMembers, replaceableMethod } from '../semantics/shapes.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { accessedDeclaration, intersectionAliasMembers } from '../semantics/lang.ts';
+import { accessedDeclaration, implementedInterfaces, intersectionAliasMembers } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import type { Translator } from './translator.ts';
 
@@ -136,8 +136,38 @@ export const membersMethods = {
 		if (!ts.isClassLike(cls)) return false;
 		const name = get.name.getText();
 		const set = cls.members.find((m): m is ts.SetAccessorDeclaration => ts.isSetAccessorDeclaration(m) && m.name.getText() === name && isStatic(m) === isStatic(get));
-		const overField = !set && !isStatic(get) && this.baseHasField(cls, name);
+		const kitRoot = !isStatic(get) ? this.kitRootOf(cls) : null;
+		const kitVar = kitRoot ? this.core.kitMember(kitRoot, name) : null;
+		const overKit = kitVar?.kind === 'var' && !kitVar.throws;
+		const overError = !isStatic(get) && this.errorBased(cls) && ['message', 'name', 'stack'].includes(name);
+		const overNonThrowing = !set && !isStatic(get) && this.baseGetterNonThrowing(cls, name, throws);
+		const overField = !set && !isStatic(get) && (this.baseHasField(cls, name) || overKit || overError || overNonThrowing);
 		return (!!set || overField) && (throws(get) || (!!set && throws(set)));
+	},
+
+	/** Whether a source base class declares a non-throwing getter of `name` (so Swift forbids overriding it with `get throws`). */
+	baseGetterNonThrowing(this: Translator, cls: ts.ClassLikeDeclaration, name: string, throws: (fn: ts.Node) => boolean = (f) => this.throwsInfo.fn(f)): boolean {
+		for (let b = this.sourceBase(cls); b; b = this.sourceBase(b)) {
+			const g = b.members.find((m): m is ts.GetAccessorDeclaration => ts.isGetAccessorDeclaration(m) && !isStatic(m) && m.name.getText() === name);
+			if (g) {
+				if (!g.body || !throws(g)) return true;
+				// If the base conforms to a protocol requiring `name`, the base getter was emitted non-throwing (reported).
+				const baseIfaces = implementedInterfaces(this.checker, b).map((i) => this.checker.getTypeAtLocation(i));
+				if (baseIfaces.some((t) => t.getProperties().some((p) => p.name === name))) return true;
+				return false;
+			}
+		}
+		return false;
+	},
+
+	/** An optional interface property synthesized as a stored field on a source base class. */
+	baseOptionalMember(this: Translator, cls: ts.ClassLikeDeclaration, name: string): (ts.PropertySignature & { name: ts.Identifier }) | null {
+		if (this.library) return null;
+		for (let b = this.sourceBase(cls); b; b = this.sourceBase(b)) {
+			const hit = implementedOptionalMembers(b, this.checker).find((m) => m.name.text === name);
+			if (hit) return hit;
+		}
+		return null;
 	},
 
 	/** An accessor whose throw Swift reports (`Throws`'s `reported`): a setter, or a getter `reportedGetter` names, that no throwing method (`throwingAccessor`) stands in for. */
@@ -157,6 +187,7 @@ export const membersMethods = {
 
 	/** Whether a source base class declares a field, or a settable accessor, of this name. */
 	baseHasField(this: Translator, cls: ts.ClassLikeDeclaration, name: string): boolean {
+		if (this.baseOptionalMember(cls, name)) return true;
 		for (let b = this.sourceBase(cls); b; b = this.sourceBase(b)) {
 			if (b.members.some((x) => (ts.isPropertyDeclaration(x) || ts.isSetAccessorDeclaration(x)) && !isStatic(x) && x.name.getText() === name)) return true;
 		}

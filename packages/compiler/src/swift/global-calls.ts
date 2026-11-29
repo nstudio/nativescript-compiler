@@ -1,10 +1,10 @@
 // Calls of JavaScript's globals as Swift: signals, globalCall, toNumber and navigate.
 import ts from 'typescript';
 import { ERRORS } from '../semantics/globals.ts';
-import { functionParts, ident, isFunctionType, swiftString, RT } from './syntax.ts';
+import { functionParts, ident, isFunctionType, isOptional, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { Store } from '../semantics/placement.ts';
-import { hasModifier, isAppDeclarationFile, isLibDeclaration, shadowedByMember } from '../semantics/ast.ts';
+import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, shadowedByMember } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
@@ -144,9 +144,9 @@ export const globalCallsMethods = {
 		}
 		const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
 		const isFunctionValue = !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
-		// A function held untyped (one of several function types): called as script calls it.
-		if (this.isAny(callee) && !(declared && ts.isFunctionDeclaration(declared) && declared.body)) {
-			const code = `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;
+		// A function held untyped (one of several function types, or a multi-arity dual): called as script calls it.
+		if ((this.isAny(callee) || isUntyped(spelledType(this.declaredTypeOf(callee) ?? this.typeOf(callee)))) && !(declared && ts.isFunctionDeclaration(declared) && declared.body)) {
+			const code = `${RT.jsCall}(${this.untypedComparisonRef(callee) ?? this.expr(callee)}${this.untypedArgs(e)})`;
 			const t = this.typeOf(e);
 			return isUntyped(spelledType(t)) || t === 'Void' ? code : this.fromAnyCode(code, t, true);
 		}
@@ -154,8 +154,14 @@ export const globalCallsMethods = {
 		const qualified = this.appModule && shadowedByMember(e, this.resolve(callee)?.declarations?.[0], fn, ident) ? `${this.appModule}.${fn}` : fn;
 		const args = this.args(e, isFunctionValue ? undefined : this.arity(e));
 		const value = this.narrowed(callee, qualified);
-		const call = `${this.loose(callee) ? `${RT.jsCallable}(${value}, ${swiftString(callee.text)})` : value}(${(!this.library && decl ? this.core.exportArgs(e, decl, args) : args).join(', ')})`;
-		return !this.library && decl ? this.core.moduleCall(decl, call, this.typeOf(e), e) : call;
+		const resolvedDecl = this.resolve(callee)?.valueDeclaration;
+		const pluginOptFn = !!resolvedDecl && ts.isVariableDeclaration(resolvedDecl) && this.pluginFiles.has(resolvedDecl.getSourceFile().fileName) && !!functionParts(this.typeOf(callee).replace(/^\((.*)\)[?!]$/, '$1'));
+		const call = `${this.loose(callee) || isOptional(this.declaredTypeOf(callee) ?? '') || pluginOptFn ? `${RT.jsCallable}(${value}, ${swiftString(callee.text)})` : value}(${(!this.library && decl ? this.core.exportArgs(e, decl, args) : args).join(', ')})`;
+		const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
+		const rt = this.typeOf(e);
+		const calleeRet = functionParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)[?!]$/, '$1'))?.result;
+		const result = ((impl && isUntyped(spelledType(this.returnTypeOf(impl)))) || (calleeRet && isUntyped(spelledType(calleeRet)))) && rt !== 'Void' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
+		return !this.library && decl ? this.core.moduleCall(decl, result, rt, e) : result;
 	},
 
 	/** A navigation (`$navigateTo(Page, { props })`) to a component, with the props its options give. */

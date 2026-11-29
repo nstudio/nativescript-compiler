@@ -1,6 +1,6 @@
 // Parameters as Swift: their types, defaults and the prelude a function body starts with.
 import ts from 'typescript';
-import { assignsTo, ident, isFunctionType, isOptional, nullishType, optionalType, swiftString, RT } from './syntax.ts';
+import { assignsTo, ident, implicitType, isFunctionType, isOptional, nullishType, optionalType, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { boundNames, hasModifier } from '../semantics/ast.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -28,7 +28,7 @@ export const parametersMethods = {
 	params(this: Translator, fn: ts.SignatureDeclaration, closure: boolean): string {
 		const receiver = this.implicitThis(fn) ? [`${closure ? '' : '_ '}${ident('this')}: Any?`] : [];
 		if (this.readsArguments(fn)) {
-			const explicitThis = !closure ? fn.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === 'this' && p.type?.kind !== ts.SyntaxKind.VoidKeyword) : undefined;
+			const explicitThis = !closure && !ts.isMethodDeclaration(fn) && !ts.isMethodSignature(fn) ? fn.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === 'this' && p.type?.kind !== ts.SyntaxKind.VoidKeyword) : undefined;
 			const selfParam = receiver.length ? receiver : explicitThis ? [`_ ${ident('this')}: ${this.typeOf(explicitThis.name)}`] : [];
 			return [...selfParam, `${closure ? '' : '_ '}__arguments: JSArray<Any?>`].join(', ');
 		}
@@ -36,9 +36,9 @@ export const parametersMethods = {
 		return [
 			...receiver,
 			...fn.parameters
-				.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this' && (closure || p.type?.kind === ts.SyntaxKind.VoidKeyword)))
+				.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this' && (closure || ts.isMethodDeclaration(fn) || ts.isMethodSignature(fn) || p.type?.kind === ts.SyntaxKind.VoidKeyword)))
 				.map((p, k) => {
-					const name = ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`;
+					const name = ts.isIdentifier(p.name) ? (p.name.text === 'self' && ts.findAncestor(fn, ts.isClassLike) ? '__param_self' : ident(p.name.text)) : `__p${k}`;
 					if (p.dotDotDotToken) return `${closure ? '' : '_ '}${name}: ${this.typeOf(p.name)}`;
 					let t = this.typeOf(p.name);
 					// An object element's parameter stays as `mayBeNull` spells it (implicitly unwrapped, which takes the optional).
@@ -46,7 +46,7 @@ export const parametersMethods = {
 					if (this.states.nullishHeld(p)) return closure ? `${name}: ${nullishType(t)}` : `_ ${name}: ${nullishType(t)}${p.questionToken || p.initializer ? ' = nil' : ''}`;
 					// `accessory: UITabAccessory | null`, checked without strictNullChecks: null still passes; the body reads it unwrapped.
 					if (!closure && this.optionalWidened(p)) t = optionalType(t);
-					else if (this.states.mayBeNull(p)) t = this.lenient ? optionalType(t) : `${t}!`;
+					else if (this.states.mayBeNull(p)) t = this.lenient || (closure && (this.protocols.has(t) || t.startsWith('any '))) ? optionalType(t) : implicitType(t);
 					let given = '';
 					if (p.questionToken || (p.initializer && !this.templateParams)) {
 						if (!closure && this.constantDefault(p)) given = ` = ${this.storedInit(p.initializer!, t, false, p)}`;
@@ -151,7 +151,7 @@ export const parametersMethods = {
 			return lines;
 		}
 		fn.parameters.forEach((p, k) => {
-			const name = ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`;
+			const name = ts.isIdentifier(p.name) ? (p.name.text === 'self' && ts.findAncestor(fn, ts.isClassLike) ? '__param_self' : ident(p.name.text)) : `__p${k}`;
 			// A parameter the body assigns is a variable of its own (Swift parameters are constants).
 			const assigned = ts.isIdentifier(p.name) && 'body' in fn && !!fn.body && this.needsVar(p.name, this.typeOf(p.name));
 			const pt = this.typeOf(p.name);
@@ -168,7 +168,7 @@ export const parametersMethods = {
 				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${optionalType(pt)} = ${this.tryPrefix(p.initializer)}${name} ?? ${this.fromAny(read, optionalType(pt))}`);
 			} else if (p.initializer && !this.templateParams && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || !this.constantDefault(p))) {
 				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${this.typeOf(p.name)} = ${this.tryPrefix(p.initializer)}${name} ?? ${this.stored(p.initializer, p, this.typeOf(p.name))}`);
-			} else if (!p.initializer && this.optionalWidened(p) && !ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${pt}! = ${name}`);
+			} else if (!p.initializer && ((this.optionalWidened(p) && !ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && !this.lenient && this.states.mayBeNull(p) && (this.protocols.has(pt) || pt.startsWith('any '))))) push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${implicitType(pt)} = ${name}`);
 			else if (assigned) push(p, this.states.mayBeNull(p) ? `${i}var ${name}: ${this.lenient ? optionalType(pt) : `${pt}!`} = ${name}` : `${i}var ${name} = ${name}`);
 			if (this.states.destructuresEmpty(p)) {
 				const first = ts.isObjectBindingPattern(p.name) ? p.name.elements[0] : undefined;
@@ -177,7 +177,7 @@ export const parametersMethods = {
 				push(p, `${i}let ${name} = try ${ts.isArrayBindingPattern(p.name) || keyText ? `${RT.jsDestructured}(${name}, ${keyText ?? 'nil'})` : `${RT.jsObjectRequired}(${name})`}`);
 			}
 			// A destructured parameter the body assigns binds variables.
-			if (!ts.isIdentifier(p.name)) push(p, this.bindTo(p.name, name, '', 'body' in fn && !!fn.body && boundNames(p.name).some((b) => assignsTo(fn.body!, this.checker.getSymbolAtLocation(b), this.checker))));
+			if (!ts.isIdentifier(p.name)) push(p, this.bindTo(p.name, name, isUntyped(spelledType(this.paramType(p))) ? 'Any?' : '', 'body' in fn && !!fn.body && boundNames(p.name).some((b) => assignsTo(fn.body!, this.checker.getSymbolAtLocation(b), this.checker))));
 		});
 		return lines;
 	},

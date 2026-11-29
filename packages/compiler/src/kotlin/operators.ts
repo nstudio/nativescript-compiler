@@ -59,7 +59,7 @@ export const operatorsMethods = {
 				const assigned = this.assignment(e.left, e.right);
 				const plain = /^(jsSet\(|\w+\.set\()/.test(assigned) || !assigned.includes(' = ');
 				// A value the caller holds (`subst`, an assignment used as a value) is not read back: a getter would run.
-				return ts.isExpressionStatement(e.parent) || (ts.isParenthesizedExpression(e.parent) && ts.isExpressionStatement(e.parent.parent)) || ts.isForStatement(e.parent) || plain || this.subst.has(e.right) ? assigned : `run { ${assigned}; ${target()} }`;
+				return ts.isExpressionStatement(e.parent) || (ts.isParenthesizedExpression(e.parent) && ts.isExpressionStatement(e.parent.parent)) || ts.isForStatement(e.parent) || plain || this.subst.has(e.right) ? assigned : `kotlin.run { ${assigned}; ${target()} }`;
 			}
 			// An untyped variable holds whatever the operation gives: a string, or a number.
 			case K.PlusEqualsToken: {
@@ -102,7 +102,8 @@ export const operatorsMethods = {
 			case K.BarBarEqualsToken:
 			case K.AmpersandAmpersandEqualsToken: {
 				const plan = planLogicalAssign(op)!;
-				const guard = plan.op === '??=' ? `${RT.jsIsNullish}(${l()})` : plan.op === '||=' ? `!${RT.jsTruthy}(${l()})` : `${RT.jsTruthy}(${l()})`;
+				const read = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSArray') ? `${this.expr(e.left.expression)}.element(${this.toNumber(e.left.argumentExpression)})` : l();
+				const guard = plan.op === '??=' ? `${RT.jsIsNullish}(${read})` : plan.op === '||=' ? `!${RT.jsTruthy}(${read})` : `${RT.jsTruthy}(${read})`;
 				return `if (${guard}) ${this.assignment(e.left, e.right)}`;
 			}
 			case K.PlusToken:
@@ -154,7 +155,10 @@ export const operatorsMethods = {
 					return this.isAsserted(right) ? this.asserted(`(${maybe} ?: ${this.unasserted(right)})`) : `(${maybe} ?: ${right})`;
 				}
 				// TypeScript types `s ?? 1` as the string `s` is declared; a missing `s` gives the fallback as a string.
-				if (maybe) return `(${maybe} ?: ${t === 'String' && this.typeOf(e.right) !== 'String' ? this.str(e.right) : this.coerce(e.right, t)})`;
+				if (maybe) {
+					const leftMaybe = t === 'Double' && !maybe.endsWith('toDouble()') && ts.isPropertyAccessExpression(ts.skipOuterExpressions(e.left)) && !!this.native?.property(ts.skipOuterExpressions(e.left) as ts.PropertyAccessExpression) ? `${maybe}?.toDouble()` : maybe;
+					return `(${leftMaybe} ?: ${t === 'String' && this.typeOf(e.right) !== 'String' ? this.str(e.right) : this.coerce(e.right, t)})`;
+				}
 				const member = ts.skipOuterExpressions(e.left, ts.OuterExpressionKinds.Parentheses);
 				const untyped = t === this.typeOf(member) ? this.untypedMemberRead(member) : null;
 				if (untyped) return `(${untyped} ?: ${this.coerce(e.right, t)})`;
@@ -227,7 +231,7 @@ export const operatorsMethods = {
 				// A boolean of a value's truth: the truth itself, as the operator gives it.
 				if (leftValue === `${RT.jsTruthy}(${v})` && t === 'Boolean') return `(${RT.jsTruthy}(${left}) ${sym} ${right})`;
 				// jsTruthy's contract makes the tested value non-null where it holds.
-				const chosen = op === K.BarBarToken ? `run { val ${v} = ${left}; if (${RT.jsTruthy}(${v})) ${leftValue === `${v}!!` ? v : leftValue} else ${branch(right)} }` : `run { val ${v} = ${left}; if (${RT.jsTruthy}(${v})) ${branch(right)} else ${leftValue} }`;
+				const chosen = op === K.BarBarToken ? `kotlin.run { val ${v} = ${left}; if (${RT.jsTruthy}(${v})) ${leftValue === `${v}!!` ? v : leftValue} else ${branch(right)} }` : `kotlin.run { val ${v} = ${left}; if (${RT.jsTruthy}(${v})) ${branch(right)} else ${leftValue} }`;
 				// A right operand held nullable gives its undefined, which a use wanting the type's value reads as undefined reads.
 				const heldRight = !this.library && !tested && ['String', 'Double', 'Boolean'].includes(t) && this.declaredTypeOf(e.right) === optionalType(t) && !this.nullTolerant(e);
 				return heldRight ? this.undefinedAs(chosen, t) : chosen;
@@ -244,7 +248,7 @@ export const operatorsMethods = {
 				// A compiled program makes no String, Number or Boolean wrapper objects.
 				if (['String', 'Number', 'Boolean'].includes(name) && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) {
 					const left = this.coerce(e.left, 'Any?');
-					return this.marks.isPure(left) ? 'false' : `run { ${left}; false }`;
+					return this.marks.isPure(left) ? 'false' : `kotlin.run { ${left}; false }`;
 				}
 				// The library's classes: the runtime's type of any of their instances (a promise of any result).
 				const builtin = BUILTIN_CLASSES[name];
@@ -277,7 +281,7 @@ export const operatorsMethods = {
 				return this.decidedInstanceOf(e) ? `${RT.jsIs}<${tested ?? name}>(${left})` : `(${left} is ${tested ?? name})`;
 			}
 			case K.CommaToken:
-				return `run { ${this.exprStatement(e.left)}; ${r()} }`;
+				return `kotlin.run { ${this.exprStatement(e.left)}; ${r()} }`;
 			case K.InKeyword:
 				return `${RT.jsHasKey}(${this.coerce(e.right, 'Any?')}, ${this.propertyKey(e.left)})`;
 		}
@@ -297,7 +301,7 @@ export const operatorsMethods = {
 		const sign = e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : '-',
 			v = this.fresh('__old'),
 			t = this.lvalue(e.operand);
-		return ts.isPostfixUnaryExpression(e) ? `run { val ${v} = ${this.heldNumber(e.operand)}; ${t} = ${v} ${sign} 1.0; ${v} }` : `run { val ${v} = ${this.heldNumber(e.operand)} ${sign} 1.0; ${t} = ${v}; ${v} }`;
+		return ts.isPostfixUnaryExpression(e) ? `kotlin.run { val ${v} = ${this.heldNumber(e.operand)}; ${t} = ${v} ${sign} 1.0; ${v} }` : `kotlin.run { val ${v} = ${this.heldNumber(e.operand)} ${sign} 1.0; ${t} = ${v}; ${v} }`;
 	},
 
 	bigIntBinary(this: Translator, e: ts.BinaryExpression): string | null {
@@ -347,6 +351,9 @@ export const operatorsMethods = {
 		};
 		if (isNullish(b) && !isUntyped(spelledType(lt))) return absent(a, lt);
 		if (isNullish(a) && !isUntyped(spelledType(rt))) return absent(b, rt);
+		const uva = this.untypedComparisonRef(a),
+			uvb = this.untypedComparisonRef(b);
+		if (uva || uvb) return `${negate ? '!' : ''}${strict ? RT.jsStrictEquals : RT.jsLooseEquals}(${uva ?? this.observe(a)}, ${uvb ?? this.observe(b)})`;
 		const script = scriptComparison(this.placement, e, (_, t) => /^[A-Z]\??$/.test(t));
 		if (script?.cell === 'nullish') return `${negate ? '!' : ''}${RT.jsIsNullish}(${this.observe(script.x)})`;
 		if (script) return `${negate ? '!' : ''}${strict ? RT.jsStrictEquals : RT.jsLooseEquals}(${this.observe(assertedFrom(this.placement, a) ?? a)}, ${this.observe(assertedFrom(this.placement, b) ?? b)})`;

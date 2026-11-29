@@ -78,16 +78,14 @@ export const builtinMethods = {
 			return this.optionalElementCallback(b, target, el, slot, at, arity) ?? this.fn(b, type);
 		};
 		// The branches' lambdas take the slot's type from where the choice goes.
-		return `run<${type}> { ${branch(choice)} }`;
+		return `kotlin.run<${type}> { ${branch(choice)} }`;
 	},
 
 	arrayMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression, q: string): string {
 		this.refuseTypedUnsetCallback(e);
 		const t = `${this.expr(target)}${q}`;
-		const el = this.typeOf(target)
-			.replace(/\?$/, '')
-			.replace(/^JSArray<(.*)>$/, '$1')
-			.replace(/^(Pair|Triple)<.*>$/, 'Any?');
+		const rawTarget = this.typeOf(target).replace(/\?$/, '');
+		const el = /^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?');
 		const elOf = () => (this.subst.has(target) ? (/^JSArray<(.*)>\(/.exec(this.subst.get(target)!)?.[1] ?? el) : el);
 		const element = elOf();
 		// Elements held untyped (not a tuple's, which Kotlin holds as its Pair): a literal declaring their type is adapted.
@@ -319,14 +317,14 @@ export const builtinMethods = {
 		const use = this.thisArgUse(e, target);
 		if (use.kind === 'plain') return make();
 		if (use.kind === 'unbound') return this.withThis(use.bound, 'null', true, make);
-		if (use.kind === 'evaluated') return `run { ${this.exprStatement(use.thisArg)}; ${make()} }`;
+		if (use.kind === 'evaluated') return `kotlin.run { ${this.exprStatement(use.thisArg)}; ${make()} }`;
 		const declared = use.self ? this.type(this.checker.getTypeAtLocation(use.self.name), use.self) : 'Any?';
 		const type = !isUntyped(spelledType(declared)) ? declared : 'Any?';
 		const held = this.fresh('__thisArg');
 		const code = this.withThis(use.bound, held, isUntyped(spelledType(type)), make);
 		// The thisArg slot is untyped, where an object literal is made untyped: read as the declared `this`.
 		const value = !isUntyped(spelledType(type)) && ts.isObjectLiteralExpression(ts.skipParentheses(use.thisArg)) ? this.fromAnyCode(this.coerce(use.thisArg, 'Any?'), type, true) : this.coerce(use.thisArg, type);
-		return `run { val ${held}: ${type} = ${value}; ${code} }`;
+		return `kotlin.run { val ${held}: ${type} = ${value}; ${code} }`;
 	},
 
 	/** A pattern an assertion from untyped gives (`assertedPattern`), as its untyped value. */

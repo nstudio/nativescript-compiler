@@ -1,7 +1,7 @@
 // Calls of statics as Swift: staticCall, Object.defineProperties and the promise combinators.
 import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
-import { ident, isFunctionType, optionalType, swiftString, RT } from './syntax.ts';
+import { heldType, ident, isFunctionType, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalKey, statementLevel, undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
@@ -98,7 +98,34 @@ export const staticCallsMethods = {
 					const g = !this.library ? shapeArrayGuardAccess(arg(0), (t) => this.isObjectShape(t), (x) => this.typeOf(x)) : null;
 					return `JSArray<Any?>.isArray(${g ? `${this.expr(g.prop.expression)}${g.optional && this.typeOf(g.prop.expression).endsWith('?') ? '?' : ''}[jsKey: ${swiftString(g.prop.name.text)}]` : this.restArgument(e, arg(0), 'Any?')})`;
 				}
-				if (method === 'from' && e.arguments.length === 1) return `${T()}.from(${this.iterable(arg(0))})`;
+				if (method === 'from' && e.arguments.length === 1 && ts.isObjectLiteralExpression(arg(0))) {
+					const lenInit = arrayFromLengthInit(arg(0) as ts.ObjectLiteralExpression);
+					if (lenInit) {
+						const el = T().replace(/^JSArray<(.*)>$/, '$1');
+						const val = this.zero(el) ?? (isOptional(el) || isUntyped(spelledType(el)) ? 'nil' : `unsafeBitCast(nil as AnyObject?, to: ${el}.self)`);
+						return `${T()}.from(length: ${this.expr(lenInit)}) { (_: Double) -> ${el} in ${val} }`;
+					}
+				}
+				if (method === 'from' && e.arguments.length === 1) {
+					const el = T().replace(/^JSArray<(.*)>$/, '$1');
+					const a0 = arg(0);
+					let srcEl = /^JS(?:Iterator|Iterable|Generator|Array|Set)<(.+)>[?!]?$/.exec(this.typeOf(a0))?.[1];
+					const mapTarget = ts.isCallExpression(a0) && ts.isPropertyAccessExpression(a0.expression) && a0.expression.name.text === 'entries' ? a0.expression.expression : a0;
+					const mapDecl = this.declaredTypeOf(mapTarget) ?? this.typeOf(mapTarget);
+					const mapMatch = /^JSMap<(.+)>[?!]?$/.exec(mapDecl);
+					if (mapMatch) {
+						const [mk, mv] = splitTopLevel(mapMatch[1]);
+						const heldK = heldType(this.heldElements(mapTarget, mk));
+						const heldV = heldType(this.heldElements(mapTarget, mv));
+						srcEl = `(${heldK}, ${heldV})`;
+					}
+					if (srcEl && srcEl !== el) {
+						const mapped = this.convert('__e', srcEl, el);
+						const throws = /\btry\s|\bfromScript(?:OrNil)?\(/.test(mapped);
+						return `${T()}(${throws ? 'try ' : ''}Array(${this.iterable(a0)}).map { (__e: ${srcEl}) ${throws ? 'throws ' : ''}-> ${el} in ${mapped} })`;
+					}
+					return `${T()}.from(${this.iterable(a0)})`;
+				}
 				if (method === 'from' && (e.arguments.length === 2 || e.arguments.length === 3) && ts.isObjectLiteralExpression(arg(0))) {
 					const lenInit = arrayFromLengthInit(arg(0) as ts.ObjectLiteralExpression);
 					const fn = arg(1);

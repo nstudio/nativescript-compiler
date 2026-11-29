@@ -4,7 +4,7 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { holdsNil, literalNotes, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -18,17 +18,27 @@ export const literalsMethods = {
 		const patterned = (ts.isVariableDeclaration(e.parent) || ts.isBindingElement(e.parent) || ts.isParameter(e.parent)) && e.parent.initializer === e && ts.isArrayBindingPattern(e.parent.name);
 		const context = patterned ? undefined : this.checker.getContextualType(e);
 		let t = want ?? this.typeOf(e);
+		let contextArray = false;
 		if (!want && context && !(context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter))) {
 			const full = this.heldElements(e, this.type(context, e));
 			const c = full.replace(/\?$/, '');
 			// A spread's length is known only when it runs: no tuple.
-			if (!isUntyped(spelledType(full)) && (isKit(spelledType(c), 'JSArray') || (c.startsWith('(') && !e.elements.some(ts.isSpreadElement)) || !e.elements.length)) t = c;
+			if (!isUntyped(spelledType(full)) && (isKit(spelledType(c), 'JSArray') || (c.startsWith('(') && !e.elements.some(ts.isSpreadElement)) || !e.elements.length)) {
+				t = c;
+				contextArray = isKit(spelledType(c), 'JSArray');
+			}
 			// Where an array or other kinds of value go (`data: Selector[][] | string`): that array.
 			const arrays = context.isUnion() ? context.types.filter((u) => this.checker.isArrayType(u)) : [];
-			if (isUntyped(spelledType(full)) && arrays.length === 1) t = this.type(arrays[0], e);
+			if (isUntyped(spelledType(full)) && arrays.length === 1) {
+				t = this.type(arrays[0], e);
+				contextArray = true;
+			}
 		}
-		const placedElement = !want && this.states.literalElementType(e);
-		if (placedElement) t = this.heldElements(e, `JSArray<${this.type(placedElement, e)}>`);
+		const placedElement = !want && !contextArray && this.states.literalElementType(e);
+		if (placedElement) {
+			const pe = this.type(placedElement, e);
+			if (!(t !== 'JSArray<Any?>' && isKit(spelledType(t), 'JSArray') && isUntyped(spelledType(pe)))) t = this.heldElements(e, `JSArray<${pe}>`);
+		}
 		if (isUntyped(spelledType(t)) || t === 'JSArray<Never>') t = 'JSArray<Any?>';
 		if (t.startsWith('(')) {
 			const tupleTypes = splitTopLevel(t.slice(1, -1));
@@ -72,7 +82,7 @@ export const literalsMethods = {
 			return `(${[...e.elements.map((x, k) => (types[k] ? this.coerce(x, types[k]) : this.expr(x))), ...missing].join(', ')})`;
 		}
 		const el = t.replace(/^JSArray<(.*)>$/, '$1');
-		if (!e.elements.length) return `${t}()`;
+		if (!e.elements.length) return /^JSIterable<(.*)>$/.test(t) ? `${RT.jsIterable}(JSArray<${t.slice('JSIterable<'.length, -1)}>())` : /^JSIterator<(.*)>$/.test(t) ? `JSArray<${t.slice('JSIterator<'.length, -1)}>().values()` : `${t}()`;
 		const parts: string[] = [];
 		let run: string[] = [];
 		for (const x of e.elements) {
@@ -82,14 +92,19 @@ export const literalsMethods = {
 					run = [];
 				}
 				// The spread's elements as this array's (`[name, ...untyped]` into a `string[]`, or `[...derived]` into a base shape array).
-				const needsMap = spreadElementNeedsMap(this.elementTypeOf(x.expression), el, (n) => this.isObjectShape(n), true);
-				parts.push(needsMap ? `Array(${this.iterable(x.expression)}).map { ${this.fromAny('$0', el)} }` : `Array(${this.iterable(x.expression)})`);
+				const mapEntry = /^JSMap<(.+)>[?!]?$/.exec(this.typeOf(x.expression))?.[1];
+				const srcEl = mapEntry ? `(${mapEntry})` : this.elementTypeOf(x.expression);
+				const needsMap = spreadElementNeedsMap(srcEl, el, (n) => this.isObjectShape(n), true);
+				parts.push(needsMap ? `Array(${this.iterable(x.expression)}).map { ${this.fromAny('$0', el)} }` : mapEntry && srcEl !== el ? `Array(${this.iterable(x.expression)}).map { (__e: ${srcEl}) -> ${el} in ${this.convert('__e', srcEl, el)} }` : `Array(${this.iterable(x.expression)})`);
 			} else if (ts.isOmittedExpression(x)) throw this.error(x, 'an array hole', 'array-hole');
 			else if (!this.lenient && isNullish(ts.skipOuterExpressions(x)) && !isOptional(el) && !isUntyped(spelledType(el)) && !isKit(spelledType(el), 'JSNullish') && this.zero(el) === null) {
 				throw this.error(x, `null or undefined in an array of ${el}, whose type leaves both out (declare the element type \`${el} | null\`)`);
 			} else if (this.lenientApp && !isOptional(el) && !isUntyped(spelledType(el)) && this.zero(el) === null && this.heldOptionalResult(x)) {
 				throw this.error(x, `a value a non-strict function may give as null or undefined, in an array of ${el}`);
-			} else run.push(place(this.placement, x, this.elementSlot(e, el)(x)));
+			} else {
+				const placed = place(this.placement, x, this.elementSlot(e, el)(x));
+				run.push(!isOptional(el) && !isUntyped(spelledType(el)) && !this.library && this.core.optionalKitValue(x) && !placed.endsWith('!') ? this.marks.unwrappedCode(placed) : placed);
+			}
 		}
 		if (run.length) parts.push(`[${run.join(', ')}]`);
 		return `${t}(${parts.join(' + ')})`;
@@ -112,17 +127,22 @@ export const literalsMethods = {
 		while (ts.isObjectLiteralExpression(up) && ts.isPropertyAssignment(up.parent) && ts.isObjectLiteralExpression(up.parent.parent)) up = up.parent.parent;
 		const satisfying = ts.isSatisfiesExpression(up.parent) && up.parent.expression === up;
 		const contextual = withoutThenables(destructured || spreadOperand(e) ? undefined : satisfying ? (up === e ? (this.checker.getContextualType(e.parent as ts.SatisfiesExpression) ?? undefined) : undefined) : (evolvingElementContext(e, this.checker, this.holeless) ?? this.checker.getContextualType(e)));
+		const concreteReturn = isConcreteObjectReturn(e, this.returnType);
 		// `{ … } as unknown as T`: an object script reads and extends untyped.
-		if (contextual && contextual.flags & ts.TypeFlags.Unknown) return this.dynamicObject(e);
+		if (!want && !concreteReturn && contextual && contextual.flags & ts.TypeFlags.Unknown) return this.dynamicObject(e);
 		// An object held untyped that code fills in by key (`node = {}; node[key] = …`): extensible, as every script object is.
-		if (!want && contextual && contextual.flags & ts.TypeFlags.Any) return this.dynamicObject(e);
-		const type = contextual && !(contextual.flags & ts.TypeFlags.Any) ? contextual : this.checker.getTypeAtLocation(e);
+		if (!want && !concreteReturn && contextual && contextual.flags & ts.TypeFlags.Any) return this.dynamicObject(e);
+		let type = objectLiteralType(e, contextual, this.checker);
 		const struct = this.native.structLiteral(e, this.checker.getNonNullableType(type));
 		if (struct) return struct;
 		const literalClass = this.library ? literalClassOf(this, e) : null;
 		if (literalClass) return this.classLiteral(e, literalClass);
 		const untyped = ts.isVariableDeclaration(e.parent) && e.parent.initializer === e && this.untypedRecord(e.parent);
-		const name = want ?? (untyped ? 'JSRecord<Any?>' : this.heldElements(e, this.type(this.checker.getNonNullableType(type), e).replace(/\?$/, '')));
+		let name = want ?? (untyped ? 'JSRecord<Any?>' : this.heldElements(e, this.type(this.checker.getNonNullableType(type), e).replace(/\?$/, '')));
+		if (!want && concreteReturn && (isUntyped(spelledType(name)) || name === 'Any')) {
+			type = this.checker.getTypeAtLocation(e);
+			name = this.heldElements(e, this.type(this.checker.getNonNullableType(type), e).replace(/\?$/, ''));
+		}
 		const held = spelledType(name);
 		if (isKit(held, 'JSRecord')) {
 			const v = spell(held.args[0]);
@@ -309,18 +329,19 @@ export const literalsMethods = {
 				given.set(p.name.text, actual && want && functionParts(want) && actual !== want ? this.convert(code, actual, want) : isUntyped(spelledType(want)) && !this.states.nilIsNull(p.name) ? this.shorthandEntry(p, want!, code) : undefinedVar ? this.undefinedAs(code, want!) : unwrap && !this.marks.isUnwrap(code) ? this.marks.unwrappedCode(code) : isUntyped(spelledType(want)) && this.states.nilIsNull(p.name) ? `${RT.jsNulled}(${code})` : code);
 			} else if (ts.isSpreadAssignment(p)) {
 				const src = this.expr(p.expression);
-				if (this.isAny(p.expression)) {
+				if (this.isAny(p.expression) || this.typeOf(p.expression).replace(/[?!]$/, '') === 'JSObject') {
 					const tmp = this.fresh('__spread');
 					spreadTemps.push(`let ${tmp}: Any? = ${this.tryPrefix(p.expression)}${src}`);
 					for (const f of order) {
-						const field = `${RT.jsField}(${tmp}, ${swiftString(f.name)})`;
+						const k = (f as ShapeField).key ?? swiftString(f.name);
+						const field = `${RT.jsField}(${tmp}, ${k})`;
 						// A field the class holds present takes lenient code's value as its zero, or checked where it has none: JavaScript's TypeError where it is missing.
 						const strict = this.lenient && this.shapeHeld(f) === f.type && !holdsNil(heldOf(spelledType(f.type)));
 						const present = strict && this.spreadChecked(f.type) ? this.presentFromAny(field, f.type, true) : null;
 						const read = present?.startsWith('try ') ? `(${present})` : (present ?? (strict ? this.fromAnyOrZero(field, f.type) : this.fromAnyCode(field, f.type, true)));
 						const prev = given.get(f.name) ?? (spelledOptional(heldOf(spelledType(f.type))) ? 'nil' : this.zero(f.type));
 						// A field no other key gives and no zero fills (`device: GPUDevice`): only the spread can.
-						given.set(f.name, prev === null ? read : `(${RT.jsHasKey}(${tmp}, ${swiftString(f.name)}) ? ${read} : ${prev})`);
+						given.set(f.name, prev === null ? read : `(${RT.jsHasKey}(${tmp}, ${k}) ? ${read} : ${prev})`);
 					}
 					continue;
 				}
@@ -360,7 +381,11 @@ export const literalsMethods = {
 								.replace(/!$/, '?'),
 						)
 					: [];
-				const adapt = want && !p.parameters.some((q) => q.dotDotDotToken) && params.length <= want.params.length && (params.length < want.params.length || (ret === 'Void' && want.result !== 'Void'));
+				const adapt =
+					want &&
+					!p.parameters.some((q) => q.dotDotDotToken) &&
+					params.length <= want.params.length &&
+					(params.length < want.params.length || (ret === 'Void' && want.result !== 'Void') || params.some((pt, k) => pt !== want.params[k].replace(/^@escaping /, '')));
 				given.set(key, adapt ? this.convert(fn, `(${params.join(', ')}) throws -> ${ret}`, want!.text) : fn);
 			} else throw this.error(p, 'object member');
 		}
@@ -373,6 +398,9 @@ export const literalsMethods = {
 			}
 		}
 		this.used.add(name);
+		if (!this.library && !order.some((f) => !!(f as ShapeField).accessor) && order.some((f) => !given.has(f.name) && !holdsNil(heldOf(spelledType(f.type))))) {
+			return `${target}(jsObject: ${this.dynamicObject(e)})`;
+		}
 		const inOrder = shapePlanOfLiteral(e, this.states)
 			.keys.map((k) => k.name)
 			.filter((k) => order.some((f) => f.name === k));
@@ -490,7 +518,8 @@ export const literalsMethods = {
 			throw this.error(p, 'this member in an untyped object literal');
 		});
 		// Whether building the object throws (closures it holds throw on their own).
-		const throws = this.throwsInfo.expr(e) || steps.some((x) => x.startsWith('try '));
-		return `{ () ${throws ? 'throws ' : ''}-> JSObject in let ${o} = JSObject(); ${steps.join('; ')}; return ${o} }()`;
+		const throws = this.throwsInfo.expr(e) || steps.some((x) => x.startsWith('try ') || /^__o_\d+\[try\s/.test(x) || /^__o_\d+\[[^\]]+\] = try\s/.test(x));
+		const iife = `{ () ${throws ? 'throws ' : ''}-> JSObject in let ${o} = JSObject(); ${steps.join('; ')}; return ${o} }()`;
+		return throws && !this.throwsInfo.expr(e) ? this.marks.tryCode(iife) : iife;
 	},
 };

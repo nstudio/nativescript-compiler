@@ -5,7 +5,7 @@ import type { Translator } from './translator.ts';
 import { inferredFunctionName, methodValues } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { isLibDeclaration, thisNodes, takesOwnThis } from '../semantics/ast.ts';
-import { isStatic } from '../semantics/throws.ts';
+import { isAsync, isStatic } from '../semantics/throws.ts';
 
 export const untypedValuesMethods = {
 	thisMethod(this: Translator, fn: ts.FunctionExpression): string {
@@ -20,9 +20,13 @@ export const untypedValuesMethods = {
 			if (sym) this.nullableDecls.add(sym);
 		}
 		const thisType = self ? this.type(this.checker.getTypeAtLocation(self.name), self) : 'Any?';
-		if (!isUntyped(spelledType(thisType))) binds.unshift(`val __this: ${thisType} = (__self as ${thisType})`);
-		else binds.unshift('val __this: Any? = __self');
-		const body = this.withThis(fn, '__this', isUntyped(spelledType(thisType)), () => this.functionBody(fn, ret, this.indent));
+		const nullableThis = isUntyped(spelledType(thisType)) || thisType.endsWith('?') || this.lenient || this.pluginFiles.has(fn.getSourceFile().fileName);
+		if (this.readsArguments(fn)) binds.unshift('val __arguments: JSArray<Any?> = JSArray(__a.toMutableList())');
+		if (!isUntyped(spelledType(thisType))) {
+			const base = thisType.replace(/\?$/, '');
+			binds.unshift(nullableThis ? `val __this: ${base}? = (__self as? ${base})` : `val __this: ${thisType} = (__self as ${thisType})`);
+		} else binds.unshift('val __this: Any? = __self');
+		const body = this.withThis(fn, '__this', nullableThis, () => this.functionBody(fn, ret, this.indent));
 		const methodName = this.library ? '' : inferredFunctionName(fn);
 		const ctor = methodName ? `JSMethod(${kotlinString(methodName)}, ${params.length})` : 'JSMethod';
 		return `${ctor} ${lambda(['__self', '__a'], `${binds.map((b) => b + '; ').join('')}(fun()${ret === 'Unit' ? '' : `: ${ret}`} ${body})()`)}`;
@@ -247,21 +251,22 @@ export const untypedValuesMethods = {
 
 	/** A method of an untyped object literal: a function value, or one taking `this` when its body reads it. */
 	untypedMethod(this: Translator, p: ts.MethodDeclaration): string {
+		const rawRet = this.returnTypeOf(p);
+		const ret = !p.type && !isAsync(p) && !p.asteriskToken && rawRet !== 'Unit' ? 'Any?' : rawRet;
 		const rest = p.parameters.some((q) => q.dotDotDotToken);
-		if (!thisNodes(p).length && !rest) {
+		if (!thisNodes(p).length && !rest && !this.readsArguments(p)) {
 			// Called untyped (an options object's `valueChanged`), with undefined where a number, string or boolean goes, and
 			// an app's object, or null where it may be one, as the script value it is.
 			const types = p.parameters.map((q) => this.paramType(q));
 			const kit = this.library || this.pluginFiles.has(p.getSourceFile().fileName);
-			const converted = (t: string) => (kit ? ['Double', 'Boolean', 'String'].includes(t) : !isUntyped(spelledType(t)) && (this.isObjectType(t) || /^(Double|Boolean|String)\?$/.test(t)) && !isFunctionType(t));
-			if (!types.some(converted) || p.parameters.some((q) => isThisParameter(q) || !ts.isIdentifier(q.name))) return this.closure(p);
-			const ret = this.returnTypeOf(p);
+			const converted = (t: string) => (kit ? /^(Double|Boolean|String)\??$/.test(t) : !isUntyped(spelledType(t)) && (this.isObjectType(t) || /^(Double|Boolean|String)\?$/.test(t)) && !isFunctionType(t));
+			if (!types.some(converted) || p.parameters.some((q) => isThisParameter(q) || !ts.isIdentifier(q.name))) return this.closure(p, ret === 'Any?' && rawRet !== 'Any?' ? `(${types.join(', ')}) -> Any?` : undefined);
 			const names = types.map((_, k) => this.marks.pureCode(`__u${k}`));
 			const call = `__f(${types.map((t, k) => (isUntyped(spelledType(t)) ? names[k] : this.fromAnyCode(names[k], t, true))).join(', ')})`;
-			return `run { val __f = ${this.closure(p, `(${types.join(', ')}) -> ${ret}`)}; { ${names.map((n) => `${n}: Any?`).join(', ')} -> ${ret === 'Unit' ? `${call}; Unit` : call} } }`;
+			return `kotlin.run { val __f = ${this.closure(p, `(${types.join(', ')}) -> ${ret}`)}; { ${names.map((n) => `${n}: Any?`).join(', ')} -> ${ret === 'Unit' ? `${call}; Unit` : call} } }`;
 		}
-		const ret = this.returnTypeOf(p);
-		const binds = p.parameters.filter((q) => !isThisParameter(q)).map((q, k) => `val ${ident((q.name as ts.Identifier).text)}: ${this.typeOf(q.name)} = ${q.dotDotDotToken ? `JSArray(__a.drop(${k}).map { ${this.fromAnyCode('it', this.typeOf(q.name).replace(/^JSArray<(.*)>$/, '$1'), true)} }.toMutableList())` : this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${k})`), this.typeOf(q.name), true)}`);
+		const argBind = this.readsArguments(p) ? ['val __arguments = JSArray<Any?>(__a.toMutableList())'] : [];
+		const binds = [...argBind, ...p.parameters.filter((q) => !isThisParameter(q)).map((q, k) => `val ${ident((q.name as ts.Identifier).text)}: ${this.typeOf(q.name)} = ${q.dotDotDotToken ? `JSArray(__a.drop(${k}).map { ${this.fromAnyCode('it', this.typeOf(q.name).replace(/^JSArray<(.*)>$/, '$1'), true)} }.toMutableList())` : this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${k})`), this.typeOf(q.name), true)}`)];
 		const body = this.withThis(p, '__this', true, () => this.functionBody(p, ret, this.indent));
 		return `JSMethod ${lambda(['__this', '__a'], `${binds.map((b) => b + '; ').join('')}(fun()${ret === 'Unit' ? '' : `: ${ret}`} ${body})()`)}`;
 	},
@@ -284,8 +289,9 @@ export const untypedValuesMethods = {
 		const callee = generic ? name.replace(/^\((\S*)::([\w`]+)\)$/, (_, recv: string, fn: string) => (recv ? `${recv}.${fn}` : fn)) : name;
 		const call = `${callee}${generic}(${args.join(', ')})`;
 		// The function's own reference keys what script sets on it, as each wrapper is made where it is read.
+		// A local function declaration makes a new function object on each call to its enclosing function, so never share a key across calls.
 		const original =
-			generic || !keyed
+			generic || !keyed || !ts.isSourceFile(decl.parent)
 				? undefined
 				: (/^\((\S*::[\w`]+)\)$/.exec(name)?.[1] ??
 					/^(?:([\w`.]+)\.)?([\w`]+)$/
@@ -304,6 +310,7 @@ export const untypedValuesMethods = {
 			const target = ex.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(ex) : ex;
 			const decl = target.valueDeclaration;
 			if (!decl || decl.getSourceFile().isDeclarationFile) continue;
+			if (this.isShakenDecl(decl)) continue;
 			const name = () => this.qualifiedDecl(decl, target.name) ?? this.unshadowed(at, decl, ident(this.topName(decl, target.name)));
 			let value: string;
 			if (ts.isFunctionDeclaration(decl) && decl.body && !decl.parameters.some((q) => q.dotDotDotToken || isThisParameter(q))) value = this.untypedFunction(decl, name());

@@ -4,7 +4,7 @@ import { resultSlot, returnCell } from '../semantics/placement.ts';
 import type { ResultSlot } from '../semantics/placement.ts';
 import { assignsTo, branch, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, jsObjectCode, kotlinString, mentions, nullishType, numberLiteral, optionalElementsType, optionalType, refersTo, returnsNull, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { boundNames, thisNodes, takesOwnThis } from '../semantics/ast.ts';
+import { boundNames, hasValueReturn, thisNodes, takesOwnThis } from '../semantics/ast.ts';
 import { isAsync } from '../semantics/throws.ts';
 import { methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -43,16 +43,22 @@ export const functionsMethods = {
 	/** `override`: an override's, which takes a constant default from the method it overrides. */
 	params(this: Translator, fn: ts.SignatureDeclaration, closure: boolean, override = false): string {
 		const implicit = this.implicitThis(fn) ? ['__this: Any?'] : [];
+		const lenientThis = this.lenient || this.pluginFiles.has(fn.getSourceFile().fileName);
 		if (this.readsArguments(fn)) {
-			const explicitThis = fn.parameters.find((p) => isThisParameter(p) && !this.voidThis(p));
-			const selfParam = implicit.length ? implicit : explicitThis ? [`__this: ${this.type(this.checker.getTypeAtLocation(explicitThis.name), explicitThis)}`] : [];
+			const explicitThis = !ts.isMethodDeclaration(fn) ? fn.parameters.find((p) => isThisParameter(p) && !this.voidThis(p)) : undefined;
+			const selfType = explicitThis ? this.type(this.checker.getTypeAtLocation(explicitThis.name), explicitThis) : null;
+			const selfParam = implicit.length ? implicit : selfType ? [`__this: ${lenientThis ? optionalType(selfType) : selfType}`] : [];
 			return [...selfParam, '__arguments: JSArray<Any?>'].join(', ');
 		}
 		return [
 			...implicit,
 			...fn.parameters.map((p, k) => {
 				// `this: void` declares there is none; a `this` the function reads is its first parameter.
-				if (isThisParameter(p)) return this.voidThis(p) || (ts.isFunctionExpression(fn) && thisArgBound(fn, this.checker)) ? '' : `__this: ${this.type(this.checker.getTypeAtLocation(p.name), p)}`;
+				if (isThisParameter(p)) {
+					if (this.voidThis(p) || ts.isMethodDeclaration(fn) || (ts.isFunctionExpression(fn) && thisArgBound(fn, this.checker))) return '';
+					const st = this.type(this.checker.getTypeAtLocation(p.name), p);
+					return `__this: ${lenientThis ? optionalType(st) : st}`;
+				}
 				const name = this.baseParamNames.get(p) ?? (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`);
 				if (p.dotDotDotToken) return `${name}: ${this.typeOf(p.name)}`;
 				if (this.typeTested(p)) return `${name}: Any?`;
@@ -155,7 +161,7 @@ export const functionsMethods = {
 				if (/^\w+$/.test(given) && (ts.isArrayBindingPattern(p.name) || keyText !== 'null')) push(p, `${i}${RT.jsDestructurable}(${given}, ${ts.isArrayBindingPattern(p.name) ? 'null' : keyText})`);
 				else whole = this.asserted(given);
 			}
-			if (!ts.isIdentifier(p.name)) push(p, this.bindTo(p.name, whole, '', !!body && boundNames(p.name).some((b) => assignsTo(body, this.checker.getSymbolAtLocation(b), this.checker))));
+			if (!ts.isIdentifier(p.name)) push(p, this.bindTo(p.name, whole, isUntyped(spelledType(this.paramType(p))) ? 'Any?' : '', !!body && boundNames(p.name).some((b) => assignsTo(body, this.checker.getSymbolAtLocation(b), this.checker))));
 		});
 		return lines;
 	},
@@ -179,7 +185,8 @@ export const functionsMethods = {
 		if (this.states.nullish().held.has(fn) || this.states.fallbackResult(fn) || (methodValues(this, fn) && this.thisValues().returning.has(fn))) return 'Any?';
 		if (this.states.nullishHeld(fn)) return nullishType(this.type(this.states.resultType(fn), fn));
 		if (this.library && this.returnsNullApart(fn)) return 'Any?';
-		const t = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
+		const raw = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
+		const t = raw === 'Nothing' && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
 		if (this.library && this.nullablePrimitiveReturn(fn) && ['String', 'Double', 'Boolean'].includes(t)) return optionalType(t);
 		if (this.states.looseDeclaration(fn) || this.widenedResultType(fn, t) !== t || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && this.unset.returnsElement(fn))) return optionalType(t);
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(String|Double|Boolean)>$/, 'JSPromise<$1?>');
@@ -212,8 +219,8 @@ export const functionsMethods = {
 
 	/** A function's body block (`{ … }`), lowered when the function is async. */
 	functionBody(this: Translator, fn: ts.FunctionLikeDeclaration, ret: string, base: string, lambdaLabel: string | null = null): string {
-		const self = fn.parameters.find((p) => isThisParameter(p) && !this.voidThis(p));
-		if (self && !thisNodes(fn).every((n) => this.subst.has(n))) return this.withThis(fn, '__this', false, () => this.functionBody(fn, ret, base, lambdaLabel));
+		const self = !(ts.isMethodDeclaration(fn) && ts.isClassLike(fn.parent)) ? fn.parameters.find((p) => isThisParameter(p) && !this.voidThis(p)) : undefined;
+		if (self && !thisNodes(fn).every((n) => this.subst.has(n))) return this.withThis(fn, '__this', this.lenient || this.pluginFiles.has(fn.getSourceFile().fileName), () => this.functionBody(fn, ret, base, lambdaLabel));
 		if (this.implicitThis(fn) && !thisNodes(fn).every((n) => this.subst.has(n))) return this.withThis(fn, '__this', true, () => this.functionBody(fn, ret, base, lambdaLabel));
 		return this.inFunction(
 			ret,
@@ -232,7 +239,7 @@ export const functionsMethods = {
 						lines = [...this.paramPrelude(fn), ...this.statements([...fn.body.statements])];
 						// JavaScript returns undefined at the end; Kotlin needs a return where the checker proved one is never reached.
 						if (!['Unit', 'Nothing'].includes(ret) && !this.exits(fn.body)) {
-							lines.push(ret.endsWith('?') ? `${this.indent}${this.returnKeyword()} null` : `${this.indent}${RT.jsThrow}(JSTypeError("no value returned where the declared type needs one"))`);
+							lines.push(isNullable(ret) ? `${this.indent}${this.returnKeyword()} null` : `${this.indent}${RT.jsThrow}(JSTypeError("no value returned where the declared type needs one"))`);
 						}
 					} else {
 						const e = fn.body as ts.Expression;
@@ -333,7 +340,7 @@ export const functionsMethods = {
 			const names = slotParts.params.map((_, k) => `__a${k}`);
 			const inner = this.closure(fn);
 			const call = `__f(${RT.jsArrayOf}<Any?>(${names.join(', ')}))`;
-			return `run { val __f = ${inner}; fun(${names.map((n, k) => `${n}: ${slotParts.params[k]}`).join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
+			return `kotlin.run { val __f = ${inner}; fun(${names.map((n, k) => `${n}: ${slotParts.params[k]}`).join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
 		}
 		// A slot taking the arguments as a rest (`callback: (...args: any[]) => void`) given a function of separate parameters: each read from the rest.
 		const restAt = contextual?.getParameters().findIndex((p) => !!p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken) ?? -1;
@@ -342,7 +349,7 @@ export const functionsMethods = {
 			const args = own.map((t, k) => (k < restAt ? (isUntyped(spelledType(slotParts.params[k])) && !isUntyped(spelledType(t)) ? this.fromAnyCode(`__p${k}`, t, true) : `__p${k}`) : this.fromAnyCode(`__rest.element(${k - restAt}.0)`, t, true)));
 			const params = [...slotParts.params.slice(0, restAt).map((t, k) => `__p${k}: ${t}`), `__rest: ${slotParts.params[restAt]}`];
 			const call = `__f(${args.join(', ')})`;
-			return `run { val __f = ${this.closure(fn)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
+			return `kotlin.run { val __f = ${this.closure(fn)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
 		}
 		// A slot taking an untyped or widened parameter type (`then((result: File) => …)`, a shape method whose slot widened `T` to `T?`): adapt each argument.
 		if (slotParts && fn.parameters.length <= slotParts.params.length && fn.parameters.every((p) => !p.dotDotDotToken && ts.isIdentifier(p.name))) {
@@ -363,14 +370,14 @@ export const functionsMethods = {
 				});
 				const call = `__f(${args.join(', ')})`;
 				const params = slotParts.params.map((t, k) => `__p${k}: ${t}`);
-				return `run { val __f = ${this.closure(fn, `(${own.join(', ')}) -> ${slotParts.ret}`)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
+				return `kotlin.run { val __f = ${this.closure(fn, `(${own.join(', ')}) -> ${slotParts.ret}`)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
 			}
 		}
 		const ret = this.closureResult(fn, slotRet).target;
 		let params = this.params(fn, true);
 		// A slot's function type may take more parameters than the literal declares (JavaScript ignores extras).
 		const slotParams = slotParts?.params ?? [];
-		const given = ts.isFunctionExpression(fn) && thisArgBound(fn, this.checker) ? fn.parameters.filter((q) => !isThisParameter(q)).length : fn.parameters.length;
+		const given = this.readsArguments(fn) ? 1 : ts.isFunctionExpression(fn) && thisArgBound(fn, this.checker) ? fn.parameters.filter((q) => !isThisParameter(q)).length : fn.parameters.length;
 		for (let k = given; k < slotParams.length; k++) params += `${params ? ', ' : ''}__u${k}: ${slotParams[k]}`;
 		if (!ts.isMethodDeclaration(fn) && fn.name && fn.body && refersTo(fn.body, this.checker.getSymbolAtLocation(fn.name), this.checker)) {
 			this.refuseNamedGenerator(fn);
@@ -379,7 +386,7 @@ export const functionsMethods = {
 				.map((p) => p.trim())
 				.filter(Boolean)
 				.map((p) => p.slice(p.indexOf(':') + 1).trim());
-			return `run { lateinit var ${fnName}: (${pTypes.join(', ')}) -> ${ret}; ${fnName} = fun(${params})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(fn, ret, this.indent)}; ${fnName} }`;
+			return `kotlin.run { lateinit var ${fnName}: (${pTypes.join(', ')}) -> ${ret}; ${fnName} = fun(${params})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(fn, ret, this.indent)}; ${fnName} }`;
 		}
 		return this.asLambda(fn, params, ret) ?? `fun(${params})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(fn, ret, this.indent)}`;
 	},
@@ -387,7 +394,7 @@ export const functionsMethods = {
 	/** A function literal's result slot, where `slotRet` is the result of the function type it is given as: nothing where that returns void, else its own type. */
 	closureResult(this: Translator, fn: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration, slotRet: string | undefined): ResultSlot {
 		const contextual = this.checker.getContextualType(fn as ts.Expression)?.getCallSignatures()[0];
-		const voidSlot = (!!contextual && !!(contextual.getReturnType().flags & ts.TypeFlags.Void) && !isAsync(fn)) || slotRet === 'Unit';
+		const voidSlot = slotRet ? slotRet === 'Unit' : !!contextual && !!(contextual.getReturnType().flags & ts.TypeFlags.Void) && !isAsync(fn);
 		let ret = voidSlot ? 'Unit' : (slotRet ?? this.returnTypeOf(fn));
 		// A function giving nothing where a value or nothing is taken (`init: () => (() => void) | void`): of the slot's type,
 		// so the lambda's last statement is not taken for its value; ending without a `return`, it gives null.
@@ -434,7 +441,14 @@ export const functionsMethods = {
 			const [l, k] = end;
 			lines[k] = l.replace(`return@${label} `, '').replace(new RegExp(`return@${label}$`), '');
 			// A lambda value on a line of its own after a call would be that call's trailing lambda.
-			if (k > 0 && /[\w)\]]$/.test(lines[k - 1].trimEnd())) lines[k] = lines[k].replace(/^((?:\/\*@ns:[^*]*\*\/)?\s*)(?=(\w+@)?\{)/, '$1;');
+			let prev = k - 1;
+			while (prev >= 0 && !lines[prev].trim()) prev--;
+			if (prev >= 0 && /[\w)\]]$/.test(lines[prev].trimEnd())) {
+				if (/^(?:\s*\/\*@ns:[^*]*\*\/)*\s*\w+@\{/.test(lines[k])) {
+					lines[k] = lines[k].replace(/^((?:\s*\/\*@ns:[^*]*\*\/)*\s*)(\w+@\{)/, '$1run { $2');
+					lines[lines.length - 1] += ' }';
+				} else if (/^(?:\s*\/\*@ns:[^*]*\*\/)*\s*\{/.test(lines[k])) lines[prev] += ';';
+			}
 			if (!lines[k].trim() || /^\/\*@ns:[^*]*\*\/\s*$/.test(lines[k].trim())) lines.splice(k, 1);
 		} else if (ret !== 'Unit') return null;
 		lines = lines.filter((l, k) => !(k === lines.length - 1 && l.trim() === ''));
@@ -446,7 +460,7 @@ export const functionsMethods = {
 	/** A callback for a timer or microtask: a closure, a function value called with nothing, or a Promise's resolve. */
 	callback(this: Translator, e: ts.Expression): string {
 		// An async function: called for its effects, the promise it gives left alone.
-		if ((ts.isArrowFunction(e) || ts.isFunctionExpression(e)) && isAsync(e)) return `run { val __f = ${this.closure(e)}; { __f(); Unit } }`;
+		if ((ts.isArrowFunction(e) || ts.isFunctionExpression(e)) && isAsync(e)) return `kotlin.run { val __f = ${this.closure(e)}; { __f(); Unit } }`;
 		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return this.closure(e, '() -> Unit');
 		const resolvers = ts.isIdentifier(e) ? this.resolvers.get(this.resolve(e)!) : undefined;
 		if (resolvers) return `{ ${resolvers.name}.resolve(${resolvers.type === 'Unit' ? 'Unit' : (this.zero(resolvers.type) ?? 'null')}) }`;

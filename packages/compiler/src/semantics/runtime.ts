@@ -117,6 +117,7 @@ const SHARED = [
 	'jsExpandoGet',
 	'jsExpandoSet',
 	'jsField',
+	'jsMethodField',
 	'jsFreeze',
 	'jsFromCharCode',
 	'jsFromCharCodeList',

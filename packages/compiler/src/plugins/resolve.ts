@@ -13,10 +13,11 @@ export function packageOf(specifier: string): string {
  * variant before the plain one, then the directory's index; for a package
  * with neither, the ES module its `exports` or `module` names.
  */
-export function runtimeFile(specifier: string, modules: string, platform: 'ios' | 'android', localPackages?: ReadonlyMap<string, string>): { packageDir: string; file: string } | null {
+export function runtimeFile(specifier: string, modules: string, platform: 'ios' | 'android', localPackages?: ReadonlyMap<string, string>, extraModules?: string): { packageDir: string; file: string } | null {
 	const name = packageOf(specifier);
+	const inExtra = extraModules ? join(extraModules, name) : undefined;
 	const inModules = join(modules, name);
-	const packageDir = existsSync(join(inModules, 'package.json')) ? inModules : localPackages?.get(name);
+	const packageDir = inExtra && existsSync(join(inExtra, 'package.json')) ? inExtra : existsSync(join(inModules, 'package.json')) ? inModules : localPackages?.get(name);
 	if (!packageDir || !existsSync(join(packageDir, 'package.json'))) return null;
 	const deep = specifier.slice(name.length).replace(/^\//, '');
 	const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
@@ -26,7 +27,8 @@ export function runtimeFile(specifier: string, modules: string, platform: 'ios' 
 	if (platformSpecific) return { packageDir, file: platformSpecific };
 	// Prefer `exports` (matching browser/import conditions, never node) and `module` (ESM) over CommonJS `main`.
 	const esm = exported(pkg.exports, deep ? `./${deep}` : '.') ?? (!deep && typeof pkg.module === 'string' ? pkg.module : null);
-	const esmTarget = esm ? runtimeCandidate(resolve(packageDir, esm), platform, esm.endsWith('.mjs') ? '.mjs' : '.js') : null;
+	const esmExt = esm?.endsWith('.tsx') ? '.tsx' : esm?.endsWith('.ts') ? '.ts' : esm?.endsWith('.mjs') ? '.mjs' : '.js';
+	const esmTarget = esm ? runtimeCandidate(resolve(packageDir, esm), platform, esmExt) : null;
 	if (esmTarget) return { packageDir, file: esmTarget };
 	const file = (deep ? (asFile(base, platform) ?? entryOf(base, platform)) : null) ?? runtimeCandidate(base, platform);
 	if (file) return { packageDir, file };
@@ -58,26 +60,73 @@ function entryOf(dir: string, platform: 'ios' | 'android'): string | null {
 	return null;
 }
 
-/** The file `exports` maps a subpath to under the conditions a bundler importing it sets; type declarations are not one. */
-function exported(exports: unknown, subpath: string): string | null {
-	if (!exports) return null;
-	const subpaths = typeof exports === 'object' && !Array.isArray(exports) && Object.keys(exports).some((k) => k.startsWith('.'));
-	const entry = subpaths ? (exports as Record<string, unknown>)[subpath] : subpath === '.' ? exports : undefined;
+/** Resolves a `package.json` `"imports"` subpath (`#dev`, `#hot`), preferring release (`production`) conditions. */
+export function resolvePackageImport(specifier: string, fromFile: string, platform: 'ios' | 'android'): { packageDir: string; file: string } | null {
+	if (!specifier.startsWith('#')) return null;
+	for (let dir = dirname(fromFile); ; dir = dirname(dir)) {
+		const pkgPath = join(dir, 'package.json');
+		if (existsSync(pkgPath)) {
+			try {
+				const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+				const target = matchSubpathMap(pkg.imports, specifier, ['production', 'browser', 'import', 'module', 'default', 'require']);
+				if (target) {
+					const ext = target.endsWith('.tsx') ? '.tsx' : target.endsWith('.ts') ? '.ts' : target.endsWith('.mjs') ? '.mjs' : '.js';
+					const file = runtimeCandidate(resolve(dir, target), platform, ext);
+					if (file) return { packageDir: dir, file };
+				}
+			} catch {}
+			return null;
+		}
+		if (dirname(dir) === dir) break;
+	}
+	return null;
+}
+
+/** Matches an exact or `*`-wildcard entry in a `package.json` `exports` or `imports` map. */
+function matchSubpathMap(map: unknown, subpath: string, conditions: readonly string[]): string | null {
+	if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+	const record = map as Record<string, unknown>;
 	const pick = (e: unknown): string | null => {
 		if (typeof e === 'string') return /\.d\.[cm]?ts$/.test(e) ? null : e;
 		if (Array.isArray(e)) return e.map(pick).find((x) => x) ?? null;
 		if (!e || typeof e !== 'object') return null;
-		// Prefer `browser` over generic `default`/`require` (NativeScript is not Node), then standard bundler conditions.
-		const record = e as Record<string, unknown>;
-		for (const cond of ['browser', 'import', 'module', 'default', 'require']) {
-			if (Object.hasOwn(record, cond)) {
-				const f = pick(record[cond]);
+		const r = e as Record<string, unknown>;
+		for (const cond of conditions) {
+			if (Object.hasOwn(r, cond)) {
+				const f = pick(r[cond]);
 				if (f) return f;
 			}
 		}
 		return null;
 	};
-	return pick(entry);
+	if (Object.hasOwn(record, subpath)) return pick(record[subpath]);
+	let bestKey: string | null = null;
+	let bestStar = '';
+	for (const key of Object.keys(record)) {
+		const star = key.indexOf('*');
+		if (star < 0 || key.indexOf('*', star + 1) >= 0) continue;
+		const prefix = key.slice(0, star);
+		const suffix = key.slice(star + 1);
+		if (subpath.length < prefix.length + suffix.length) continue;
+		if (!subpath.startsWith(prefix) || (suffix && !subpath.endsWith(suffix))) continue;
+		if (!bestKey || prefix.length > bestKey.indexOf('*') || (prefix.length === bestKey.indexOf('*') && key.length > bestKey.length)) {
+			bestKey = key;
+			bestStar = subpath.slice(prefix.length, suffix ? subpath.length - suffix.length : undefined);
+		}
+	}
+	if (!bestKey) return null;
+	const target = pick(record[bestKey]);
+	return target ? target.replace(/\*/g, bestStar) : null;
+}
+
+/** The file `exports` maps a subpath to under the conditions a bundler importing it sets; type declarations are not one. */
+function exported(exports: unknown, subpath: string): string | null {
+	if (!exports) return null;
+	const subpaths = typeof exports === 'object' && !Array.isArray(exports) && Object.keys(exports).some((k) => k.startsWith('.'));
+	const conditions = ['production', 'browser', 'import', 'module', 'default', 'require'];
+	if (subpaths) return matchSubpathMap(exports, subpath, conditions);
+	if (subpath !== '.') return null;
+	return matchSubpathMap({ '.': exports }, '.', conditions);
 }
 
 /** `base` as the bundler completes it: `base.ios.js`, `base.js`, `base/index.ios.js`, `base/index.js`. */

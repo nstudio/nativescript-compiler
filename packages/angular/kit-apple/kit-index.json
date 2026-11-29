@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"core": "9.1.5-next.7",
+	"core": "9.2.0-next.2",
 	"types": {
 		"ActivatedRoute": {
 			"kind": "class",
@@ -382,6 +382,14 @@
 				"jsSharedInstance": [{"kind":"var","static":true,"type":"Any?","throws":true}]
 			}
 		},
+		"JSMap": {
+			"kind": "extension",
+			"origin": "runtime",
+			"members": {
+				"fromJS": [{"kind":"func","static":true,"type":"JSMap<Key, Value>","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"key","name":"key","type":"@escaping (Any?) throws -> Key"},{"label":"value","name":"value","type":"@escaping (Any?) throws -> Value"}]}],
+				"fromJSOrNil": [{"kind":"func","static":true,"type":"JSMap<Key, Value>?","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"key","name":"key","type":"@escaping (Any?) throws -> Key"},{"label":"value","name":"value","type":"@escaping (Any?) throws -> Value"}]}]
+			}
+		},
 		"JSNgModuleType": {
 			"kind": "protocol",
 			"origin": "runtime",
@@ -389,6 +397,14 @@
 				"jsNgConstruct": [{"kind":"func","static":true,"type":"Any?","params":[],"throws":true}],
 				"jsNgImports": [{"kind":"var","static":true,"type":"Any?"}],
 				"jsNgProviders": [{"kind":"var","static":true,"type":"Any?"}]
+			}
+		},
+		"JSSet": {
+			"kind": "extension",
+			"origin": "runtime",
+			"members": {
+				"fromJS": [{"kind":"func","static":true,"type":"JSSet<Element>","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"_","name":"element","type":"@escaping (Any?) throws -> Element"}]}],
+				"fromJSOrNil": [{"kind":"func","static":true,"type":"JSSet<Element>?","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"_","name":"element","type":"@escaping (Any?) throws -> Element"}]}]
 			}
 		},
 		"JSTokenKeyed": {
@@ -420,15 +436,6 @@
 				"replaceState": [{"kind":"func","type":"Void","params":[{"label":"_","name":"path","type":"String"},{"label":"_","name":"query","type":"String","default":"\"\""},{"label":"_","name":"state","type":"Any?","default":"nil"}]}],
 				"shared": [{"kind":"var","static":true,"type":"Location"}],
 				"stripTrailingSlash": [{"kind":"func","static":true,"type":"String","params":[{"label":"_","name":"url","type":"String"}]}]
-			}
-		},
-		"Memo": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"jsClassName": [{"kind":"var","type":"String?"}],
-				"jsKeys": [{"kind":"var","type":"[String]"}],
-				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
 			}
 		},
 		"NativeDialogRef": {
@@ -728,15 +735,6 @@
 				"subscribe": [{"kind":"func","type":"TeardownHandle","params":[{"label":"_","name":"next","type":"@escaping (T) -> Void"}]}]
 			},
 			"base": "RxObservable"
-		},
-		"Signal": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"jsClassName": [{"kind":"var","type":"String?"}],
-				"jsKeys": [{"kind":"var","type":"[String]"}],
-				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
-			}
 		},
 		"SimpleChange": {
 			"kind": "class",

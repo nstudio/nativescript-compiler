@@ -68,6 +68,8 @@ object JSPrototypes {
     fun of(cls: Class<*>): JSObject = table[cls] ?: synchronized(writeLock) {
         table[cls] ?: JSObject().also { p ->
             owners[p] = cls
+            val sup = cls.superclass
+            p.jsPrototype = if (sup != null && sup != Any::class.java) of(sup) else objectPrototype
             declared[cls]?.forEach { (key, d) -> try { p.defineProperty(key, d) } catch (_: JSException) {} }
             table[cls] = p
             prototypesMade.incrementAndGet()
@@ -93,8 +95,10 @@ object JSPrototypes {
     private val customPrototypes = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, Any?>())
 
     fun setPrototype(target: Any, proto: Any?) {
-        customPrototypes[target] = proto
+        customPrototypes[(target as? JSFunction)?.original ?: target] = proto
     }
+
+    fun customPrototypeOf(target: Any): Any? = customPrototypes[(target as? JSFunction)?.original ?: target]
 
     /** `Object.getPrototypeOf` of a plain object: a class's prototype leads to its superclass's. */
     fun prototypeOf(o: JSObject): Any? {
@@ -194,6 +198,7 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
     is JSBigInt -> JSPrototypes.builtin("BigInt")
     else -> when {
         jsNumeric(v) != null -> JSPrototypes.builtin("Number")
+        JSPrototypes.customPrototypeOf(v) != null -> JSPrototypes.customPrototypeOf(v)
         jsIsFunction(v) -> JSPrototypes.builtin("Function")
         // An object literal's shape: a plain object.
         v is JSDynamic && v.jsClassName == null -> JSPrototypes.objectPrototype
@@ -323,4 +328,10 @@ fun jsCallValue(function: Any?, receiver: Any?, optional: Boolean, vararg args: 
 fun jsCallFound(method: JSMethod?, receiver: Any?, vararg args: Any?): Any? {
     if (method == null) throw JSException(JSTypeError("method is not a function"))
     return jsBox(method.call(receiver, args))
+}
+
+/** A method field read from [receiver] for a typed shape view: binds any [JSMethod] to [receiver] so unboxing preserves `this`. */
+fun jsMethodField(receiver: Any?, key: String): Any? {
+    val v = jsBox(jsField(receiver, key))
+    return if (v is JSMethod) JSMethod(v.name, v.length) { _, a -> v.call(receiver, a) } else v
 }

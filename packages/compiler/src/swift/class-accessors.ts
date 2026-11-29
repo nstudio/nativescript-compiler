@@ -28,8 +28,10 @@ export const classAccessorsMethods = {
 		const kitVar = kitRoot && !(a.get ?? a.set)!.modifiers?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) ? this.core.kitMember(kitRoot, n) : null;
 		const overKit = kitVar?.kind === 'var' && !inherited.has(n);
 		const t = (a.get && this.narrowedFrom(a.get)) ?? (overKit && kitVar!.type !== ownType ? kitVar!.type : ownType);
+		const errorProp = this.errorBased(cls) && !isStatic((a.get ?? a.set)!) && ['message', 'name', 'stack'].includes(n);
+		const overBaseOpt = !isStatic((a.get ?? a.set)!) && !!this.baseOptionalMember(cls, n);
 		// Library mode: a class's static accessors are `class` ones, which a subclass's can override.
-		const mods = `${a.get && isStatic(a.get) ? (this.library ? 'class ' : 'static ') : ''}${inherited.has(n) || overKit ? 'override ' : ''}`;
+		const mods = `${a.get && isStatic(a.get) ? (this.library ? 'class ' : 'static ') : ''}${inherited.has(n) || overKit || errorProp || overBaseOpt ? 'override ' : ''}`;
 		const declared = a.get && this.inNativeClass(a.get) ? t : this.lenientRef(t);
 		if (!(a.get ?? a.set)!.body) {
 			// An abstract accessor is no property in JavaScript: it reads undefined, and a write sets nothing a subclass reads.
@@ -39,9 +41,10 @@ export const classAccessorsMethods = {
 		}
 		const parts: string[] = [];
 		// A getter over a base's field, which Swift's override must keep writable: writing it does nothing, as it sets no own property.
-		const ignoredSet = !a.set && !!a.get && !isStatic(a.get) && inherited.has(n) && this.baseHasField(cls, n);
+		const ignoredSet = !a.set && !!a.get && !isStatic(a.get) && ((inherited.has(n) && this.baseHasField(cls, n)) || errorProp || overBaseOpt);
+		const overNonThrowingGetter = !a.set && !!a.get && !isStatic(a.get) && inherited.has(n) && this.baseGetterNonThrowing(cls, n);
 		// What an accessor of a pair throws is reported, as the JavaScript runtime reports what nothing catches; Swift's setters cannot throw.
-		const reported = ((!!a.set || ignoredSet) && ((!!a.get && this.throwsInfo.fn(a.get)) || (!!a.set && this.throwsInfo.fn(a.set)))) || (!!a.get && !isStatic(a.get) && k.required.has(n) && this.throwsInfo.fn(a.get));
+		const reported = ((!!a.set || ignoredSet) && ((!!a.get && this.throwsInfo.fn(a.get)) || (!!a.set && this.throwsInfo.fn(a.set)))) || (!!a.get && !isStatic(a.get) && (k.required.has(n) || (overKit && !kitVar!.throws) || overNonThrowingGetter) && this.throwsInfo.fn(a.get));
 		if (a.get && reported && this.throwsInfo.fn(a.get)) {
 			// An implicitly unwrapped property's getter gives nothing where it throws, or where it gives nothing.
 			const got = declared.endsWith('!') ? declared.replace(/!$/, '?') : isOptional(declared) ? declared : t;

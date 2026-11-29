@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { heldOf, isPrimitive, isUntyped, presentOf, spelledType } from './types.ts';
 import type { Form } from './forms/forms.ts';
-import { admitsUndefined, alwaysThrows, containsThis, hasStatic, jsKeyOrder, literalKey, onlyUndefined } from './lang.ts';
+import { admitsUndefined, alwaysThrows, containsThis, hasStatic, intersectionAliasMembers, jsKeyOrder, literalKey, onlyUndefined, protocolMethodName } from './lang.ts';
 import type { ValueStates } from './states/value-states.ts';
 import { programBase } from './classes.ts';
 import { assignsClassFields } from './class-plan.ts';
@@ -13,6 +13,90 @@ export { implementedOptionalMembers, instanceKeysOf, replaceableMethod, expandoR
 export { holdsGenericResult, classOverHeldResult, classOverHeldResultMessage, resultShapesOf, definedField, untypedResultField, untypedResultBinding, resultShapeNamed } from './result-shapes.ts';
 export type { ResultFields } from './result-shapes.ts';
 export { ShapeMap } from './shape-map.ts';
+
+/** Emits code for all used interfaces declared in files outside `files` (e.g. tree-shaken modules). */
+export function emitInterfacesOutside(interfaces: ReadonlyMap<string, { file: string; code: () => string }>, used: ReadonlySet<string>, files: ReadonlySet<string>): string {
+	let out = '';
+	const emitted = new Set<string>();
+	for (let more = true; more;) {
+		more = false;
+		for (const [name, decl] of interfaces) {
+			if (files.has(decl.file) || emitted.has(name) || !used.has(name)) continue;
+			out = decl.code() + '\n\n' + out;
+			emitted.add(name);
+			more = true;
+		}
+	}
+	return out;
+}
+
+/** Registers interface/type-literal/intersection-alias declarations from files outside `files`, then emits the used ones. */
+export function emitExternalInterfaces(
+	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[],
+	files: ReadonlySet<string>,
+	interfaces: ReadonlyMap<string, { file: string; code: () => string }>,
+	used: ReadonlySet<string>,
+	topName: (d: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, name: string) => string,
+	checker: ts.TypeChecker,
+	register: (name: string, file: string, decl: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, members: readonly ts.TypeElement[]) => void,
+): string {
+	for (const d of decls) {
+		const file = d.getSourceFile().fileName;
+		const name = topName(d, d.name.text);
+		if (files.has(file) || interfaces.has(name)) continue;
+		if (ts.isInterfaceDeclaration(d)) register(name, file, d, d.members);
+		else if (ts.isTypeAliasDeclaration(d) && ts.isTypeLiteralNode(d.type)) register(name, file, d, d.type.members);
+		else if (ts.isTypeAliasDeclaration(d)) {
+			const inter = intersectionAliasMembers(d, checker);
+			if (inter) register(name, file, d, inter);
+		}
+	}
+	return emitInterfacesOutside(interfaces, used, files);
+}
+
+/** Identifier or string-literal property signatures of a protocol/interface declaration. */
+export function protocolPropertySignatures(members: readonly ts.TypeElement[]): ts.PropertySignature[] {
+	return members.filter((m): m is ts.PropertySignature => ts.isPropertySignature(m) && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)));
+}
+
+/** Named or well-known-iterator method signatures of a protocol/interface declaration. */
+export function protocolMethodSignatures(members: readonly ts.TypeElement[], checker: ts.TypeChecker, escape: (raw: string) => string): ts.MethodSignature[] {
+	return members.filter((m): m is ts.MethodSignature => ts.isMethodSignature(m) && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) || (ts.isComputedPropertyName(m.name) && ['jsSymbolIterator', 'jsSymbolAsyncIterator'].includes(protocolMethodName(m.name, checker, escape)))));
+}
+
+/** Whether `m` is a method signature overloaded with more than one arity among `members`. */
+export function isMultiArityMethodMember(m: ts.TypeElement, mName: string, members: readonly ts.TypeElement[]): boolean {
+	return ts.isMethodSignature(m) && members.some((x) => ts.isMethodSignature(x) && x.name && (ts.isIdentifier(x.name) || ts.isStringLiteral(x.name)) && (x.name as ts.Identifier | ts.StringLiteral).text === mName && x.parameters.length !== m.parameters.length);
+}
+
+/** Whether object literal `e` is returned directly from a function with a concrete (typed) return type. */
+export function isConcreteObjectReturn(e: ts.ObjectLiteralExpression, returnType: string | null): boolean {
+	const upParen = ts.walkUpParenthesizedExpressions(e.parent);
+	return (ts.isReturnStatement(upParen) || (ts.isArrowFunction(upParen) && ts.skipParentheses(upParen.body as ts.Expression) === e)) && !!returnType && !isUntyped(spelledType(returnType));
+}
+
+/** Effective TS type for an object literal: contextual when concrete, otherwise its own inferred type. */
+export function objectLiteralType(e: ts.ObjectLiteralExpression, contextual: ts.Type | undefined, checker: ts.TypeChecker): ts.Type {
+	return contextual && !(contextual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) ? contextual : checker.getTypeAtLocation(e);
+}
+
+/**
+ * Keys that are no identifiers (a lookup table or branded prototype like `~run` / `~@effect/ui/...`) cannot be
+ * represented as a fixed shape class: an object literal becomes a dynamic `JSObject`, while non-literal or callable
+ * types (branded functions, class instances, interfaces) stay untyped `Any?`.
+ */
+export function nonIdentifierShapeType(t: ts.Type, where?: ts.Node): 'Any?' | 'JSObject' | null {
+	if (!t.getProperties().some((p) => !p.name.startsWith('__@') && !/^[A-Za-z$][\w$]*$|^_[\w$]+$/.test(p.name))) return null;
+	return t.getCallSignatures().length || !where || !ts.isObjectLiteralExpression(where) ? 'Any?' : 'JSObject';
+}
+
+/** Runtime symbol key expressions for well-known symbol shape members shared by Swift and Kotlin kits. */
+export const WELL_KNOWN_SYMBOL_KEYS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
+	jsSymbolIterator: 'JSSymbol.iterator.key',
+	jsSymbolAsyncIterator: 'JSSymbol.asyncIterator.key',
+	jsToPrimitive: 'JSSymbol.toPrimitive.key',
+	jsToStringTag: 'JSSymbol.toStringTag.key',
+});
 
 // One key plan per object shape: which keys an object of a class or an object
 // literal has, in the order JavaScript makes them, and in which state each is. Backends spell a plan; they decide none
@@ -830,6 +914,6 @@ function runsCode(n: ts.Node, deep = true): boolean {
 /** Whether spreading elements of `from` into an array of `to` requires elementwise mapping (untyped source or distinct structural shapes). */
 export function spreadElementNeedsMap(from: string, to: string, isShape: (name: string) => boolean, mapUntyped: boolean): boolean {
 	if (from === to) return false;
-	if (mapUntyped && isUntyped(spelledType(from))) return true;
+	if ((mapUntyped || !isUntyped(spelledType(to))) && isUntyped(spelledType(from))) return true;
 	return !isUntyped(spelledType(to)) && isShape(to.replace(/\?$/, '')) && isShape(from.replace(/\?$/, ''));
 }

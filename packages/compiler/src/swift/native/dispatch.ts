@@ -71,8 +71,13 @@ export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>,
 	for (const { cls } of candidates) named.set(cls.swift, (named.get(cls.swift) ?? 0) + 1);
 	const qualified = (cls: NativeClass) => named.get(cls.swift)! > 1 || (declared(cls.swift) && !declared(cls.module));
 	const typeName = (cls: NativeClass) => (qualified(cls) ? `${cls.module}.${cls.swift}` : cls.swift);
-	// The same names inside the members' types (a block's parameter, an argument's class).
+	// The same names inside the members' types (a block's parameter, an argument's class, or a colliding enum).
 	const hidden = new Map(candidates.filter(({ cls }) => named.get(cls.swift) === 1 && qualified(cls)).map(({ cls }) => [cls.swift, typeName(cls)]));
+	for (const module of modules) {
+		for (const e of Object.values(nativeTable(module).enums)) {
+			if (e.swift && !hidden.has(e.swift) && declared(e.swift) && !declared(module)) hidden.set(e.swift, `${module}.${e.swift}`);
+		}
+	}
 	const typed = (type: SwiftType) => (hidden.size ? type.replace(/(?<![\w.])[A-Z]\w*/g, (n) => hidden.get(n) ?? n) : type);
 	const gets: string[] = [],
 		sets: string[] = [],

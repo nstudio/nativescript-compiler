@@ -11,7 +11,7 @@ import { isLibDeclaration, withoutDefault, isWriteTarget } from '../semantics/as
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isNativePropertyDecorator } from '../program/patterns.ts';
-import { prototypeDecorated, prototypeMethodList } from '../semantics/classes.ts';
+import { baseMethod, prototypeDecorated, prototypeMethodList } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const classesMethods = {
@@ -341,8 +341,11 @@ export const classesMethods = {
 			skip: (m, key) => isAsync(m) || m.parameters.some((p) => p.dotDotDotToken) || this.readsArguments(m) || (plugin && !inherited!.has(key) && !(kitRoot && this.core.kitMember(kitRoot, key)) && !this.facts.isNamed(key)),
 		})) {
 			const sig = this.emittedSignature(m);
-			const args = sig.params.map((p, k) => this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p.type, true, true)));
-			const call = this.marks.tryIf(this.throwsInfo.fn(m), `__o.${ident(key)}(${args.join(', ')})`);
+			const args = sig.params.map((p, k) => this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p.type.replace(/!$/, '?'), true, true)));
+			let methodThrows = this.throwsInfo.fn(m);
+			for (let b = baseMethod(m, this.checker); !methodThrows && b; b = baseMethod(b, this.checker)) if (this.throwsInfo.fn(b)) methodThrows = true;
+			if (!methodThrows && kitRoot && this.core.kitMember(kitRoot, key)?.throws) methodThrows = true;
+			const call = this.marks.tryIf(methodThrows, `__o.${ident(key)}(${args.join(', ')})`);
 			const body = sig.ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, sig.ret, 'Any?')}`;
 			entries.push(`${i}try? JSPrototypes.of(${name}.self).defineProperty(${swiftString(key)}, JSPropertyDescriptor(value: { (__this: Any?, __a: [Any?]) throws -> Any? in guard let __o = __this as? ${name} else { throw JSException(JSTypeError("Illegal invocation")) }; ${body} } as JSMethod, enumerable: false, writable: true, configurable: true))`);
 		}
@@ -462,8 +465,9 @@ export const classesMethods = {
 			// `_ child: View` → `_ __k0: View`; `name: T` → `name __k0: T`; `label name: T` → `label __k0: T`.
 			return { decl: `${names[0]} __k${k}: ${type}`, type: type.replace(/^@escaping\s+/, '') };
 		});
-		const tsRet = this.lenientRef(this.returnTypeOf(m));
+		const rawRet = this.lenientRef(this.returnTypeOf(m));
 		const ret = kit.type === 'Void' ? 'Void' : kit.type;
+		const tsRet = ret === optionalType(rawRet) && this.lenient ? ret : rawRet;
 		const throws = this.throwsInfo.fn(m);
 		// Taking other types than the kit's (`callback: any` over a listener's function type): the method as the program
 		// declares it, for the program's calls, and the kit's override passing the kit's arguments on to it.
@@ -489,7 +493,15 @@ export const classesMethods = {
 		if (!sameParams && (!throws || kit.throws) && !m.parameters.some((p) => p.dotDotDotToken)) {
 			const name = ident(m.name.getText());
 			const declared = this.memberFunc(m, name, overridesProgram ? 'override ' : '');
-			const args = m.parameters.map((p, k) => (parsed[k] ? this.convert(`__k${k}`, parsed[k].type, this.typeOf(p.name)) : (this.zero(this.typeOf(p.name)) ?? 'nil')));
+			const args = m.parameters.map((p, k) => {
+				const target = this.typeOf(p.name);
+				if (!parsed[k]) return this.zero(target) ?? 'nil';
+				if (p.initializer && parsed[k].type === optionalType(target) && this.constantDefault(p)) {
+					return `(__k${k} ?? ${this.storedInit(p.initializer, target, false, p)})`;
+				}
+				const conv = this.convert(`__k${k}`, parsed[k].type, target);
+				return conv === `__k${k}` && target === 'Any?' && parsed[k].type !== 'Any?' ? `(__k${k} as Any?)` : conv;
+			});
 			const call = this.marks.tryIf(throws, `self.${name}(${args.join(', ')})`);
 			const forward = ret === 'Void' ? `        ${tsRet === 'Void' ? call : `_ = ${call}`}` : `        return ${this.convert(call, tsRet, ret)}`;
 			return [`    ${declared}`, `    override func ${name}(${parsed.map((p) => p.decl).join(', ')})${kit.throws ? ' throws' : ''}${ret === 'Void' ? '' : ` -> ${ret}`} {`, forward, '    }'].join('\n');

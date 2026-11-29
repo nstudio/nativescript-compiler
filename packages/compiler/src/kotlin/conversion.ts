@@ -1,9 +1,9 @@
 // Conversions between Kotlin representations: object classes, casts, boxing.
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
-import { accessorKey, cast, EMPTY_READ, functionTypeParts, ident, isNullable, kotlinString, lambda, optionalType, safeCast, splitTopLevel, RT } from './syntax.ts';
+import { accessorKey, cast, EMPTY_READ, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, lambda, optionalType, safeCast, splitTopLevel, RT } from './syntax.ts';
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
-import { UNKEYED, holdsNil, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, spelledOptional, resultShapeNamed } from '../semantics/shapes.ts';
+import { WELL_KNOWN_SYMBOL_KEYS, holdsNil, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, resultShapeNamed } from '../semantics/shapes.ts';
 import type { ShapePlan } from '../semantics/shapes.ts';
 import { codeStoreSlot, placeCode } from '../semantics/placement.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
@@ -13,6 +13,7 @@ import { abstractField, overAbstractOnly } from '../semantics/classes.ts';
 export const conversionMethods = {
 	/** A plain JavaScript object of a known shape: a class with named fields, readable as a dynamic object. */
 	objectClass(this: Translator, name: string, allFields: ShapeField[], className: string | null, implementing?: string, overrides?: Set<string>): string {
+		allFields = allFields.map((f) => (f.type === 'Nothing' || f.type === 'Nothing?' ? { ...f, type: 'Any?' } : f));
 		if (allFields.some((f) => f.accessor)) return this.accessorClass(name, allFields);
 		const fields = allFields.filter((f) => !f.symbol);
 		const protocols = this.shapeProtocols(allFields);
@@ -33,7 +34,9 @@ export const conversionMethods = {
 		const view = !symbolic && !symbols.length && !this.unviewable.has(name) && (this.library ? resultShapeNamed(this, name) : this.viewed.has(name)) && !fields.some(jvmField);
 		this.shapesWritten.add(name);
 		const tracked = new Set(symbolic ? [] : optional.filter((f) => (!overrides?.has(f.name) || !this.library) && !jvmField(f)).map((f) => f.name));
-		const modifiers = (f: ShapeField) => (overrides?.has(f.name) ? 'override ' : jvmField(f) ? '@JvmField ' : '');
+		const protoMethodNames = new Set(fields.filter((x) => x.member === `_${x.name}`).map((x) => x.name));
+		const setterJvm = (f: ShapeField) => (!jvmField(f) && protoMethodNames.has(`set${f.name[0]?.toUpperCase()}${f.name.slice(1)}`) ? `@set:JvmName("__set_${f.name}") ` : '');
+		const modifiers = (f: ShapeField) => `${setterJvm(f)}${overrides?.has(f.name) ? 'override ' : jvmField(f) ? '@JvmField ' : ''}`;
 		// A literal stores what it is given, undefined included (`{ …, view } as ItemEventData` before the view exists). Kotlin
 		// checks a non-null constructor parameter at the call, so such a field is set from a nullable one inside the class.
 		const loose = (f: ShapeField) => !this.library && !tracked.has(f.name) && !holdsNil(heldOf(spelledType(f.type))) && this.zero(f.type) === null && f.type !== 'Unit' && !this.isTypeParameterName(f.type);
@@ -45,8 +48,13 @@ export const conversionMethods = {
 		const writes = (f: ShapeField) => (through.has(f.name) ? `; jsWriteThrough(${kotlinString(f.name)})` : '');
 		// Library mode: a class-typed field a caller fills with another class's object (core's application as an event's `object`): none.
 		// A string, number or boolean the object lacks (parsed JSON missing a field) reads as its zero, as on iOS.
-		const zero: Record<string, string> = { String: '""', Double: 'Double.NaN', Boolean: 'false' };
-		const field = (f: ShapeField, o = 'o') => (this.library && /^[A-Z]\w*\?$/.test(f.type) && !f.type.startsWith('JS') && this.isObjectType(f.type) ? `(${RT.jsField}(${o}, ${f.key ?? kotlinString(f.name)}) as? ${f.type.slice(0, -1)})` : !this.library && zero[f.type] ? (heldLoss('shapeFieldRead', zero[f.type]), this.fromAny(`(${RT.jsField}(${o}, ${f.key ?? kotlinString(f.name)}) ?: ${zero[f.type]})`, f.type, f.name)) : this.fromAny(`${RT.jsField}(${o}, ${f.key ?? kotlinString(f.name)})`, f.type, f.name));
+		const zero: Record<string, string> = { String: '""', Double: 'Double.NaN', Boolean: 'false', JSSymbol: `${RT.jsSymbol}("")` };
+		const field = (f: ShapeField, o = 'o', opt = false) => {
+			const k = f.key ?? WELL_KNOWN_SYMBOL_KEYS[f.name] ?? kotlinString(f.name);
+			const ft = opt && !zero[f.type] ? optionalType(f.type) : f.type;
+			const reader = isFunctionType(f.type.replace(/^\((.*)\)\?$/, '$1')) ? RT.jsMethodField : RT.jsField;
+			return this.library && /^[A-Z]\w*\?$/.test(ft) && !ft.startsWith('JS') && this.isObjectType(ft) ? `(${RT.jsField}(${o}, ${k}) as? ${ft.slice(0, -1)})` : !this.library && zero[ft] ? (heldLoss('shapeFieldRead', zero[ft]), this.fromAny(`(${RT.jsField}(${o}, ${k}) ?: ${zero[ft]})`, ft, f.name)) : this.fromAny(`${reader}(${o}, ${k})`, ft, f.name);
+		};
 		if (view) {
 			lines.push('    private var jsRoot: JSDynamic? = null', '    override val jsViewRoot: JSDynamic? get() = jsRoot');
 			for (const f of fields) {
@@ -63,7 +71,17 @@ export const conversionMethods = {
 		} else for (const f of [...fields, ...allFields.filter((f) => f.symbol)]) if (loose(f)) lines.push(`    ${modifiers(f)}var ${ident(memberOf(f))}: ${f.type} = ${RT.jsUnchecked}(${ident(memberOf(f))})`, ...(through.has(f.name) ? [`        set(value) { field = value${writes(f)} }`] : []));
 		for (const x of protocols) lines.push(...x.lines);
 		if (symbolic) {
-			lines.push(...this.dynamicMembers(UNKEYED, { fields, className, symbols }), '}');
+			lines.push('    private var jsExtra: Any? = null');
+			lines.push('    companion object {');
+			lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.symbol)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*>) o else null }`);
+			if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
+			lines.push('    }');
+			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
+			if (symMembers[0]?.startsWith('    override val jsKeys: List<String> get() = ')) {
+				const baseKeys = symMembers[0].slice('    override val jsKeys: List<String> get() = '.length);
+				symMembers[0] = `    override val jsKeys: List<String> get() = (${baseKeys}).let { base -> base + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in base } }`;
+			}
+			lines.push(...symMembers, '}');
 			return lines.join('\n');
 		}
 		const declared = `listOf(${fields.map((f) => kotlinString(f.name)).join(', ')})`;
@@ -79,17 +97,18 @@ export const conversionMethods = {
 		// The optional fields holding undefined as an own key (`o.a = undefined`), which a missing one doesn't.
 		if (optional.length) lines.push('    var jsUnset: MutableSet<String>? = null');
 		// Read from an untyped object (a cast of JSON.parse): the keys it has beyond the type's stay readable, in its order.
-		lines.push('    private var jsExtra: JSDynamic? = null');
-		if (through.size) lines.push('    private var jsSourced = false', `    private fun jsWriteThrough(key: String) { if (jsSourced) jsExtra?.jsSet(key, ${RT.jsGet}(key)) }`);
+		lines.push('    private var jsExtra: Any? = null');
+		if (through.size) lines.push('    private var jsSourced = false', `    private fun jsWriteThrough(key: String) { if (jsSourced) jsExtra?.let { ${RT.jsSet}(it, key, ${RT.jsGet}(key)) } }`);
 		// Kotlin's null is undefined: the optional fields holding JavaScript's null are noted by key.
 		if (optional.length) lines.push('    var jsNulls: MutableSet<String>? = null');
 		lines.push('    companion object {');
-		lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f)}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = o as? JSDynamic${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')})); it.jsUnset = ${RT.jsUnsetKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')}))` : ''} }`);
+		lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')})); it.jsUnset = ${RT.jsUnsetKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')}))` : ''} }`);
 		if (view) lines.push(`        fun jsView(o: Any?): ${name} { val root = ${RT.jsViewRootOf}(o) ?: return fromJS(o); return ${RT.jsViewOf}(root, ${name}::class.java) { r -> ${name}().also { it.jsRoot = r } } }`);
+		else if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
 		lines.push('    }');
 		if (optional.length) lines.push(`    private fun jsHas(key: String): Boolean = when (key) { ${optional.map((f) => `${kotlinString(f.name)} -> this.${ident(memberOf(f))} != null || jsNulls?.contains(${kotlinString(f.name)}) == true || jsUnset?.contains(${kotlinString(f.name)}) == true`).join('; ')}; else -> true }`);
 		lines.push(`    override val jsKeys: List<String>`);
-		lines.push(`        get() = ${view ? 'jsRoot?.jsKeys ?: ' : ''}(jsOrder ?: ${declared}).let { order -> order + (jsExtra?.jsKeys ?: listOf()).filter { it !in order } }${optional.length ? '.filter(::jsHas)' : ''}`);
+		lines.push(`        get() = ${view ? 'jsRoot?.jsKeys ?: ' : ''}(jsOrder ?: ${declared}).let { order -> order + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in order } }${optional.length ? '.filter(::jsHas)' : ''}`);
 		// Keys set beyond the type's (`Object.assign(shape, more)`) are kept with the extra ones.
 		const members = this.dynamicMembers(
 			shapePlanOfShape(
@@ -137,7 +156,7 @@ export const conversionMethods = {
 			const n = ident(f.name);
 			const a = f.accessor;
 			if (!a) {
-				params.push(`var ${n}: ${f.type}${spelledOptional(heldOf(spelledType(f.type))) ? ' = null' : ''}`);
+				params.push(`var ${n}: ${f.type}${holdsNil(heldOf(spelledType(f.type))) ? ' = null' : ''}`);
 				continue;
 			}
 			const ak = n.replace(/`/g, '');
@@ -178,7 +197,7 @@ export const conversionMethods = {
 		const toPrimitive = fn('jsToPrimitive');
 		if (toPrimitive && toPrimitive.params <= 1) {
 			const call = `this.jsToPrimitive.invoke(${toPrimitive.params ? 'hint' : ''})`;
-			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${toPrimitive.ret === 'Unit' ? `run { ${call}; null }` : call}`] });
+			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${toPrimitive.ret === 'Unit' ? `kotlin.run { ${call}; null }` : call}`] });
 		} else if ((toStr && !toStr.params) || (valueOf && !valueOf.params)) {
 			const own = (m: typeof toStr) => (m && !m.params ? `{ this.${m.member}.invoke() }` : 'null');
 			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${RT.jsOrdinaryToPrimitive}(hint, ${own(valueOf)}, ${own(toStr)})`] });
@@ -187,7 +206,7 @@ export const conversionMethods = {
 		const symbolIter = fields.find((x) => x.name === 'jsSymbolIterator');
 		if (symbolIter) {
 			const ret = functionTypeParts(symbolIter.type.replace(/^\((.*)\)\?$/, '$1'))?.ret ?? 'Any?';
-			const rawExpr = ret === 'Unit' ? 'run { jsSymbolIterator(); null }' : 'jsSymbolIterator()';
+			const rawExpr = ret === 'Unit' ? 'kotlin.run { jsSymbolIterator(); null }' : 'jsSymbolIterator()';
 			const anyExpr = /^JS(?:Iterator|Generator)<.*>$/.test(ret) || ret === 'JSIteratorProtocol' ? 'jsSymbolIterator()' : `${RT.jsIteratorResult}(${rawExpr})`;
 			out.push({
 				conformance: 'JSIterableValue',
@@ -202,10 +221,10 @@ export const conversionMethods = {
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
 		const { fields, className, inherits = false, symbols = [], methods = [], superclass, receiver, keyIndex = false } = members;
 		const { keyed, appBase, expando, expandoAbove, extra, defined, rewritten, noted, nilNull, made } = memberKeysOf(plan);
-		const fallbackGet = expando ? `${RT.jsExpandoGet}(this, key)` : extra ? 'jsExtra?.jsGet(key)' : 'null';
+		const fallbackGet = expando ? `${RT.jsExpandoGet}(this, key)` : extra ? `jsExtra?.let { ${RT.jsField}(it, key) }` : 'null';
 		// A class's noted string, number or boolean field stores its zero; the notes tell null and undefined.
 		const zeroNoted = (f: { name: string; type: string }) => plan.kind === 'class' && noted(f.name) && ['Double', 'String', 'Boolean'].includes(f.type);
-		const fallbackSet = expando ? `${RT.jsExpandoSet}(this, key, value)` : extra ? '(jsExtra ?: JSObject().also { jsExtra = it }).jsSet(key, value)' : '';
+		const fallbackSet = expando ? `${RT.jsExpandoSet}(this, key, value)` : extra ? `${RT.jsSet}((jsExtra ?: JSObject().also { jsExtra = it }), key, value)` : '';
 		const accessors = (members.accessors ?? []).filter((a) => !fields.some((f) => f.name === a.name) && !methods.some((m) => m.name === a.name));
 		// A made field the prototype gives a value is in the object (`key in o`) before it is a key of its own.
 		const hasMembers = [...new Set([...accessors.map((a) => accessorKey(a.name)), ...methods.filter((m) => !m.key).map((m) => m.name), ...fields.filter((f) => f.made === 'inherited').map((f) => f.name)])];
@@ -260,12 +279,18 @@ export const conversionMethods = {
 		};
 		const ownNames = new Set([...this.instanceKeys()].map((d) => d.name.getText()));
 		// A method read by name is a script function calling it with the arguments it is given.
-		const method = (m: { name: string; key?: string; params: string[]; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }) => {
-			const args = m.params.map((t, k) => {
-				if (m.unread?.[k] && this.zero(t)) return this.zero(t)!;
-				const read = this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${k})`), t, true);
-				return m.defaults?.[k] ? `(if (__a.getOrNull(${k}) == null) ${m.defaults[k]} else ${read})` : read;
-			});
+		const method = (m: { name: string; key?: string; params: string[]; rest?: boolean; readsArguments?: boolean; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }) => {
+			const args = m.readsArguments
+				? ['JSArray(__a.toMutableList())']
+				: m.params.map((t, k) => {
+						if (m.rest && k === m.params.length - 1) {
+							const el = t.replace(/^JSArray<(.*)>\??$/, '$1');
+							return isUntyped(spelledType(el)) ? `JSArray(__a.drop(${k}).toMutableList())` : `JSArray(__a.drop(${k}).map { ${this.fromAnyCode('it', el, true)} }.toMutableList())`;
+						}
+						if (m.unread?.[k] && this.zero(t)) return this.zero(t)!;
+						const read = this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${k})`), t, true);
+						return m.defaults?.[k] ? `(if (__a.getOrNull(${k}) == null) ${m.defaults[k]} else ${read})` : read;
+					});
 			// An app class's method sees the object it is called on as `this` when that is one of the class's (`obj[k].call(other)`).
 			const call = `${receiver && !m.key ? `${RT.jsMethodReceiver}(__s, this, ${receiver}::class.java)` : 'this'}.${this.methodIdent(m.name)}(${args.join(', ')})`;
 			const fn = receiver && !m.key ? `JSMethod(${m.params.length}) ${lambda(['__s', '__a'], m.ret === 'Unit' ? `${call}; null` : call)}` : `${RT.jsFunction} ${lambda(['__a'], m.ret === 'Unit' ? `${call}; null` : call)}`;
@@ -281,7 +306,7 @@ export const conversionMethods = {
 							.join(', ')})${symbols
 							.filter((f) => f.optional)
 							.map((f) => ` + listOfNotNull(${f.key}.takeIf { this.${f.member} != null })`)
-							.join('')}`,
+							.join('')}${extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?: listOf())' : ''}`,
 					]
 				: []),
 			`    override val jsClassName: String? get() = ${className ? kotlinString(className) : 'null'}`,
@@ -330,8 +355,16 @@ export const conversionMethods = {
 			`            else -> ${inherits ? 'super.jsSet(key, value)' : fallbackSet || '{}'}`,
 			'        }',
 			'    }',
-			// `key in object` of a member its class declares (an accessor, a method), not only of its own keys.
-			...(hasMembers.length ? [`    override fun jsHasMember(key: String): Boolean = when (key) { ${hasMembers.map(kotlinString).join(', ')} -> true; else -> ${inherits && superclass ? `super<${superclass}>.jsHasMember(key)` : 'false'} }`] : []),
+			// `key in object` of a member its class declares (an accessor, a method), or an inherited key on `jsExtra`'s prototype.
+			...(hasMembers.length || extra
+				? [
+						`    override fun jsHasMember(key: String): Boolean = ${
+							hasMembers.length
+								? `when (key) { ${hasMembers.map(kotlinString).join(', ')} -> true; else -> ${inherits && superclass ? `super<${superclass}>.jsHasMember(key)` : extra ? `(jsExtra?.let { ${RT.jsHasKey}(it, key) } == true)` : 'false'} }`
+								: `(jsExtra?.let { ${RT.jsHasKey}(it, key) } == true)`
+						}`,
+					]
+				: []),
 		];
 	},
 
@@ -378,6 +411,7 @@ export const conversionMethods = {
 		if (orZero && this.library && type === 'Boolean') return `${RT.jsConvertedBooleanOrFalse}(${code})`;
 		// App code: an untyped string or boolean is converted as JavaScript converts it where it is used, never refused.
 		if (orZero && (type === 'String' || type === 'Boolean')) return this.fromAny(code, type);
+		if (orZero && zero && zero !== 'null' && !type.endsWith('?') && (isKit(spelledType(type), 'JSRecord') || isKit(spelledType(type), 'JSArray'))) return `(${this.fromAny(code, `${type}?`)} ?: ${zero})`;
 		if (orZero && zero && zero !== 'null' && !type.endsWith('?') && !isKit(spelledType(type), 'JSNullish')) return `(${safeCast(code, type)} ?: ${zero})`;
 		return this.fromAny(code, type);
 	},
@@ -390,7 +424,7 @@ export const conversionMethods = {
 		// An Error held untyped (a caught or rejected value): the error, or a view of what was thrown instead.
 		if (type === 'JSError' && !this.lenient) return `${RT.jsErrorOf}(${code})`;
 		// A call's value read as nothing: the call still runs.
-		if (type === 'Unit') return this.marks.isPure(code) ? this.marks.pureCode('Unit') : this.marks.marked(`run { ${code}; Unit }`, { op: 'discarded', of: this.marks.valueOf(code) });
+		if (type === 'Unit') return this.marks.isPure(code) ? this.marks.pureCode('Unit') : this.marks.marked(`kotlin.run { ${code}; Unit }`, { op: 'discarded', of: this.marks.valueOf(code) });
 		if (code === 'null' && type.endsWith('?')) return 'null';
 		const unbox = this.unboxStep(type);
 		const m = unbox.composite === 'array' ? /^JSArray<(.*)>(\??)$/.exec(type) : null;
@@ -398,6 +432,12 @@ export const conversionMethods = {
 			observers.keep?.('kotlin', 'untyped-read', 'Any?', type, this.currentFile, !!this.library);
 			const read = (x: string) => `${RT.jsArrayFrom}(${x}) { ${this.fromAny('it', m[1])} }`;
 			if (!m[2]) return read(code);
+			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
+		}
+		const iter = /^JSIterable<(.*)>(\??)$/.exec(type);
+		if (iter) {
+			const read = (x: string) => `${RT.jsIterable}<${iter[1]}>(${x}, "value is not iterable")`;
+			if (!iter[2]) return read(code);
 			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
 		}
 		const record = unbox.composite === 'record' ? /^JSRecord<(.*)>(\??)$/.exec(type) : null;
@@ -412,7 +452,7 @@ export const conversionMethods = {
 		const pair = /^(Pair|Triple)<(.*)>$/.exec(type);
 		if (pair) {
 			const parts = splitTopLevel(pair[2]);
-			return `run { val __a = ${code}; ${pair[1]}(${parts.map((t, k) => this.fromAny(`${RT.jsField}(__a, "${k}")`, t)).join(', ')}) }`;
+			return `kotlin.run { val __a = ${code}; ${pair[1]}(${parts.map((t, k) => this.fromAny(`${RT.jsField}(__a, "${k}")`, t)).join(', ')}) }`;
 		}
 		const base = type.replace(/\?$/, '');
 		if (this.isShapeType(base)) {
@@ -435,11 +475,23 @@ export const conversionMethods = {
 			// Where the signatures do not settle it, a wrapper is read back as its own function (`, false`).
 			const kind = /^JSArray</.test(fn.params.at(-1) ?? '') && fn.params.length <= 3 ? (this.restFunctionTypes.get(type.replace(/^\((.*)\)\?$/, '$1')) ?? 'both') : 'array';
 			const promiseRet = !this.library ? /^JSPromise<(.+)>$/.exec(fn.ret) : null;
-			if (promiseRet && !isUntyped(spelledType(promiseRet[1]))) {
+			const retBase = fn.ret.replace(/\?$/, '');
+			const convertsRet =
+				!this.library &&
+				!isUntyped(spelledType(fn.ret)) &&
+				fn.ret !== 'Unit' &&
+				((!!promiseRet && !isUntyped(spelledType(promiseRet[1]))) ||
+					isFunctionType(retBase.replace(/^\((.*)\)$/, '$1')) ||
+					isKit(spelledType(retBase), 'JSRecord') ||
+					isKit(spelledType(retBase), 'JSArray') ||
+					this.isShapeType(retBase) ||
+					this.appInterfaceList().some((i) => i.name === retBase) ||
+					this.protocols.has(retBase));
+			if (convertsRet) {
 				const rawTyped = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, 'Any?'].join(', ')}>`;
 				const names = fn.params.map((_, k) => this.marks.pureCode(`__p${k}`));
 				const invoke = `${rawTyped}(__f${kind === 'both' ? ', false' : ''})(${names.join(', ')})`;
-				const wrap = (x: string) => `${x}.let { __f -> { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${this.fromAny(invoke, fn.ret)} } }`;
+				const wrap = (x: string) => `(${x}.let { __f -> { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${this.fromAny(invoke, fn.ret)} } })`;
 				return /\)\?$/.test(type) ? `${RT.jsUnlessNullish}(${code}) { ${wrap('it')} }` : wrap(code);
 			}
 			const typed = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, fn.ret].join(', ')}>`;

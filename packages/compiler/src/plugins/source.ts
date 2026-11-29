@@ -66,10 +66,27 @@ const DEFAULT_CACHE = cacheDir('plugins');
 export class PluginSources {
 	private packages = new Map<string, PluginSource>();
 	private byFile = new Map<string, string>();
+	private shippedCache = new Map<string, boolean>();
 	readonly options: SourceOptions;
 
 	constructor(options: SourceOptions) {
 		this.options = options;
+	}
+
+	/** Whether `dir` ships its own TypeScript source (not a git-cloned plugin whose `.d.ts` declarations differ from its `.ts` source). */
+	hasOrShipsSource(dir: string): boolean {
+		const key = resolve(dir);
+		let cached = this.shippedCache.get(key);
+		if (cached === undefined) {
+			try {
+				const pkg = JSON.parse(readFileSync(join(key, 'package.json'), 'utf8'));
+				cached = shipsSource(key, pkg);
+			} catch {
+				cached = false;
+			}
+			this.shippedCache.set(key, cached);
+		}
+		return cached;
 	}
 
 	/** Every package acquired so far. */
@@ -92,6 +109,7 @@ export class PluginSources {
 	/** The source file an installed JavaScript file was compiled from; null for a file of no acquired package. */
 	sourceOf(jsFile: string): string | null {
 		const js = resolve(jsFile);
+		if (/\.tsx?$/.test(js) && !js.endsWith('.d.ts') && existsSync(js)) return js;
 		const owner = this.byFile.get(js);
 		if (!owner) return null;
 		const source = this.packages.get(owner)!;

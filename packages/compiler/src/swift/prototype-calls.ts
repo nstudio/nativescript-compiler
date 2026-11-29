@@ -1,7 +1,7 @@
 // Calls of prototype methods as Swift: a program's, a built-in's and the kit's, and a function's own methods (`call`, `apply`, `bind`).
 import ts from 'typescript';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { functionParts, ident, isFunctionType, isOptional, swiftString, RT } from './syntax.ts';
+import { functionParts, ident, isFunctionType, isOptional, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { nonVirtualName, thisNodes } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -176,7 +176,8 @@ export const prototypeCallsMethods = {
 		// Implicitly unwrapped in a signature, optional in a function type.
 		const plainOpt = (t: string) => t.replace(/^\((.*)\)!$/, '($1)?').replace(/!$/, '?');
 		const type = own ? `(${own.params.map((p) => (isFunctionType(p.type) && !p.type.startsWith('@escaping') ? `@escaping ${p.type}` : plainOpt(p.type))).join(', ')}) throws -> ${plainOpt(own.ret)}` : this.typeOf(target);
-		const fn = functionParts(type.replace(/^\((.*)\)[?!]$/, '$1'))!;
+		const fn = functionParts(unwrapFunction(type));
+		if (!fn) return dynamicReceiverCall();
 		const optional = !own && (isOptional(type) || type.endsWith('!'));
 		let items: readonly ts.Expression[] = rest;
 		// A rest parameter (`(...args) => …`) takes the rest of the arguments, as an array.

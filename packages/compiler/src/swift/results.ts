@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { isFunctionType, isNullish, isOptional, nullishType, optionalElementsType, optionalType, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { awaitSlot, type AwaitSlot } from '../semantics/placement.ts';
-import { isLibDeclaration, implementationOf } from '../semantics/ast.ts';
+import { hasValueReturn, isLibDeclaration, implementationOf } from '../semantics/ast.ts';
 import { classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
@@ -26,7 +26,8 @@ export const resultsMethods = {
 		if (this.states.nullishHeld(fn)) return nullishType(this.type(this.states.resultType(fn), fn));
 		if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) && this.returnsMethod(fn)) return 'Any?';
 		if (this.heldReturn(fn)) return 'Any?';
-		const t = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
+		const raw = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
+		const t = raw === 'Never' && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(.*)>$/, (_, v: string) => `JSPromise<${optionalType(v)}>`);
 		return this.mayReturnUndefined(fn) && t !== 'Void' && !isUntyped(spelledType(t)) && !t.endsWith('?') && !t.endsWith('!') && !isFunctionType(t) ? optionalType(t) : t;
 	},

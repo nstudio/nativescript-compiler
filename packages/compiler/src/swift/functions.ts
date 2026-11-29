@@ -111,7 +111,7 @@ export const functionsMethods = {
 			this.indent = base + '    ';
 			try {
 				let lines: string[];
-				if (fn.asteriskToken) lines = this.lowering.generatorBody(fn, ret.replace(/^JS\w+<(.*)>$/, '$1'), isAsync(fn));
+				if (fn.asteriskToken) lines = this.lowering.generatorBody(fn, ret.replace(/^JS\w+<(.*)>[?!]?$/, '$1'), isAsync(fn));
 				else if (isAsync(fn)) lines = this.lowering.body(fn, ret.replace(/^JSPromise<(.*)>[?!]?$/, '$1'));
 				else if (fn.body && ts.isBlock(fn.body)) {
 					lines = [...(this.selfRecursive(fn) ? [`${this.indent}try ${RT.jsCheckStack}()`] : []), ...this.paramPrelude(fn), ...this.statements([...fn.body.statements])];
@@ -470,8 +470,10 @@ export const functionsMethods = {
 		const appSlot = !!slot?.getDeclaration() && !slot.getDeclaration().getSourceFile().isDeclarationFile;
 		if (!((coreSlot && !fn.parameters.length) || appSlot)) return [];
 		// As the slot's Swift function type has them (an object parameter optional).
-		const whole = appSlot ? functionParts(this.type(this.checker.getNonNullableType(this.checker.getContextualType(fn)!), fn)) : null;
-		if (whole && whole.rest < 0 && whole.params.length === slot!.getParameters().length) return whole.params.slice(fn.parameters.length).map((p) => p.replace(/^@escaping /, ''));
+		const wholeCtx = appSlot ? functionParts(this.type(this.checker.getNonNullableType(this.checker.getContextualType(fn)!), fn).replace(/^\((.*)\)[?!]$/, '$1')) : null;
+		const wholeRet = !wholeCtx && ts.isReturnStatement(ts.walkUpParenthesizedExpressions(fn.parent)) && this.returnType ? functionParts(this.returnType.replace(/^\((.*)\)[?!]$/, '$1')) : null;
+		const whole = wholeCtx ?? wholeRet;
+		if (whole && whole.rest < 0) return whole.params.slice(fn.parameters.length).map((p) => p.replace(/^@escaping /, ''));
 		return slot!
 			.getParameters()
 			.filter((p) => !(p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken))

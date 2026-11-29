@@ -8,6 +8,7 @@ import { forwardedSetter } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import { getterOnlyOverride, isStatic } from '../semantics/throws.ts';
 import { programBase } from '../semantics/classes.ts';
+import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { isKit, spelledType } from '../semantics/types.ts';
 
 export const classAccessorsMethods = {
@@ -59,8 +60,19 @@ export const classAccessorsMethods = {
 		// App mode: a getter over a base class's field (`get _childrenCount()` for `_childrenCount: number`): the field's Kotlin
 		// property, overridden; a write with no setter here changes nothing, as the getter-only accessor on the prototype takes none.
 		const baseField = this.fieldUnderGetter(a);
-		if (baseField && ts.isPropertyDeclaration(baseField) && baseField.parent !== cls) {
-			const ft = this.declaredTypeOf(baseField.name as ts.Expression) ?? this.typeOf(baseField.name);
+		const overBaseOpt =
+			!this.library &&
+			!!a.get &&
+			!isStatic(a.get) &&
+			(() => {
+				for (let b = programBase(cls, this.checker); b; b = programBase(b, this.checker)) {
+					if (implementedOptionalMembers(b, this.checker).some((m) => m.name.text === n)) return true;
+				}
+				return false;
+			})();
+		const overError = k.isError && !isStatic((a.get ?? a.set)!) && ['name', 'message', 'stack'].includes(n);
+		if ((baseField && ts.isPropertyDeclaration(baseField) && baseField.parent !== cls) || overBaseOpt || overError) {
+			const ft = baseField && ts.isPropertyDeclaration(baseField) ? (this.declaredTypeOf(baseField.name as ts.Expression) ?? this.typeOf(baseField.name)) : overError ? 'String' : t;
 			const body = this.functionBody(a.get!, ft, '        ');
 			const setter = a.set ? `        set(${ident((a.set.parameters[0].name as ts.Identifier).text)}) ${this.functionBody(a.set, 'Unit', '        ')}` : '        set(@Suppress("UNUSED_PARAMETER") value) {}';
 			lines.push(`    override var ${ident(n)}: ${ft}`, `        get() ${body}`, setter);
@@ -87,7 +99,8 @@ export const classAccessorsMethods = {
 		target.push(`${pad}${this.accessorJvmNames(cls, n, !!a.set || getterOnly, mod)}${mod}${a.set || getterOnly ? 'var' : 'val'} ${ident(n)}: ${t}`, ...parts);
 		// Library mode: read and set by name as well (`node.cssType` of an untyped node), as the prototype's accessor is.
 		const own = (a.get ?? a.set)!;
-		if ((this.library || byName || k.droppedProtocolMembers.has(n) || this.membersByName(cls) || this.states.downcastClass(cls) || this.states.byNameClass(cls)) && !isStatic(own) && !ts.isPrivateIdentifier(own.name) && !this.symbolMember(own.name) && (k.droppedProtocolMembers.has(n) || this.memberByName(cls, n) || this.states.byNameMember(cls, n))) {
+		const pluginClass = this.pluginFiles.has(cls.getSourceFile().fileName);
+		if ((this.library || pluginClass || byName || k.droppedProtocolMembers.has(n) || this.membersByName(cls) || this.states.downcastClass(cls) || this.states.byNameClass(cls)) && !isStatic(own) && !ts.isPrivateIdentifier(own.name) && !this.symbolMember(own.name) && (pluginClass || k.droppedProtocolMembers.has(n) || this.memberByName(cls, n) || this.states.byNameMember(cls, n))) {
 			// A write by name gives the setter what script gave (`style="color: red"` and `color="red"` from the Builder); one
 			// passing it to another object's member (`this.style.color = value`) passes it on by name, as that member converts it.
 			const forwarded = a.set && !takes ? forwardedSetter(a.set) : null;
@@ -114,8 +127,11 @@ export const classAccessorsMethods = {
 		const p = set.parameters[0].name;
 		const name = ts.isIdentifier(p) ? ident(p.text) : '__p0';
 		const body = this.functionBody(set, 'Unit', pad + '    ');
+		const shadow = new RegExp(`^\\{\\n${pad}        var ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:: [^=]+)? = ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`);
+		const reassigned = !hasGet && shadow.test(body);
+		const trimmed = reassigned ? `{\n${body.replace(shadow, '')}` : body;
 		// The setter's parameter is the declared one: a body assigning it declares a variable of its own.
-		parts.push(hasGet ? `${pad}    set(${name}) ${body}` : `${pad}    set(__value) {\n${pad}        val ${name} = ${['String', 'Double', 'Boolean'].includes(t.replace(/\?$/, '')) ? this.checkedCast('__value', t.replace(/\?$/, ''), n) : this.asserted('__value')}${body.slice(1)}`);
+		parts.push(hasGet ? `${pad}    set(${name}) ${body}` : `${pad}    set(__value) {\n${pad}        ${reassigned ? 'var' : 'val'} ${name} = ${['String', 'Double', 'Boolean'].includes(t.replace(/\?$/, '')) ? this.checkedCast('__value', t.replace(/\?$/, ''), n) : this.asserted('__value')}${trimmed.slice(1)}`);
 		// A base's setter method is what writes through its type and by name call: here, this class's setter.
 		if (!isStatic(set) && this.baseSetterMethod(cls, n)) target.push(`${pad}override fun ${setterMethod(n)}(value: Any?) { this.${ident(n)} = ${t === 'Boolean' ? `${RT.jsTruthy}(value)` : t === 'Double' ? `${RT.jsToNumber}(value)` : this.fromAnyCode('value', t, true)} }`);
 	},

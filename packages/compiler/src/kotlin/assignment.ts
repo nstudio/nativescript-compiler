@@ -47,7 +47,7 @@ export const assignmentMethods = {
 				const held = this.heldNumberStep(e);
 				if (held) return held;
 				const t = this.lvalue(e.operand);
-				return `run { ${t} ${sign}= ${this.one(e.operand)}; ${t} }`;
+				return `kotlin.run { ${t} ${sign}= ${this.one(e.operand)}; ${t} }`;
 			}
 		}
 		throw this.error(e, 'prefix operator');
@@ -65,7 +65,7 @@ export const assignmentMethods = {
 			const body = rw.value ? this.readWriteValue(e) : this.exprStatement(e);
 			const lost = names.find((n) => !new RegExp(`\\b${n}\\b`).test(body));
 			if (lost) throw this.error(e, `a compound assignment whose target the translation evaluates apart from its parts (${lost})`);
-			return binds.length ? `run { ${[...binds, body].join('; ')} }` : body;
+			return binds.length ? `kotlin.run { ${[...binds, body].join('; ')} }` : body;
 		} finally {
 			rw.held.forEach((h) => {
 				this.subst.delete(h);
@@ -100,7 +100,7 @@ export const assignmentMethods = {
 			const kept = isNullable(target) && !isUntyped(spelledType(t)) ? this.undefinedAs(read, t) : this.recordEntry(e.left) ? this.asserted(read) : read;
 			this.subst.set(e.right, value);
 			try {
-				return `run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${assigned}; ${this.assignment(e.left, e.right)}; ${value} } else ${kept} }`;
+				return `kotlin.run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${assigned}; ${this.assignment(e.left, e.right)}; ${value} } else ${kept} }`;
 			} finally {
 				this.subst.delete(e.right);
 			}
@@ -120,7 +120,7 @@ export const assignmentMethods = {
 		const left = ts.isBinaryExpression(e) ? e.left : (e as ts.PrefixUnaryExpression).operand;
 		this.subst.set(e, value);
 		try {
-			return `run { ${old}val ${value} = ${computed}; ${this.assignment(left, e)}; ${given} }`;
+			return `kotlin.run { ${old}val ${value} = ${computed}; ${this.assignment(left, e)}; ${given} }`;
 		} finally {
 			this.subst.delete(e);
 		}
@@ -129,7 +129,7 @@ export const assignmentMethods = {
 	/** `++`/`--` of a member read and written by key, as a value: the old number (postfix) or the new one. */
 	keyedStep(this: Translator, place: { obj: string; key: string }, sign: string, postfix: boolean): string {
 		const o = this.fresh('__o');
-		return `run { val ${o} = ${place.obj}; val __old = ${RT.jsToNumber}(${RT.jsGet}(${o}, ${place.key})); ${RT.jsSet}(${o}, ${place.key}, __old ${sign} 1.0); ${postfix ? '__old' : `__old ${sign} 1.0`} }`;
+		return `kotlin.run { val ${o} = ${place.obj}; val __old = ${RT.jsToNumber}(${RT.jsGet}(${o}, ${place.key})); ${RT.jsSet}(${o}, ${place.key}, __old ${sign} 1.0); ${postfix ? '__old' : `__old ${sign} 1.0`} }`;
 	},
 
 	/** `left = right` (also the assignment `??=` and `||=` make). */
@@ -162,6 +162,9 @@ export const assignmentMethods = {
 			const member = `.${ident(left.name.text)}`;
 			if (place.endsWith(member)) return `${place.slice(0, -member.length)}.${setterMethod(left.name.text)}(${this.stored(right, left, takes, checks)})`;
 		}
+		if (ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && this.isObjectRef(left.expression)) {
+			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
 		// An object Kotlin holds untyped, or none this platform's code can reach (the iOS half of `__APPLE__ ? x : undefined`, narrowed to never), is set by name.
 		// `this.x = …` in a static block or method, of a static field the class declares: the companion's.
 		const staticOwn = ts.isPropertyAccessExpression(left) && left.expression.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(left.name)?.declarations?.some((d) => ts.isPropertyDeclaration(d) && isStatic(d));
@@ -183,7 +186,7 @@ export const assignmentMethods = {
 			if (parts?.params.length) {
 				const key = ts.isPropertyAccessExpression(left) ? kotlinString(left.name.text) : this.propertyKey(left.argumentExpression);
 				const args = parts.params.map((p, k) => this.fromAnyCode(k === 0 ? '__t' : this.marks.pureCode(`__a.getOrNull(${k - 1})`), p, true));
-				return `${RT.jsSet}(${this.expr(left.expression)}, ${key}, run { val __f = ${this.stored(right, left, this.typeOf(right), checks)}; JSMethod ${lambda(['__t', '__a'], `__f(${args.join(', ')})`)} })`;
+				return `${RT.jsSet}(${this.expr(left.expression)}, ${key}, kotlin.run { val __f = ${this.stored(right, left, this.typeOf(right), checks)}; JSMethod ${lambda(['__t', '__a'], `__f(${args.join(', ')})`)} })`;
 			}
 		}
 		const eventData =
@@ -215,6 +218,19 @@ export const assignmentMethods = {
 		if (ts.isElementAccessExpression(left) && !element && !left.questionDotToken && !(left.flags & ts.NodeFlags.OptionalChain) && this.typeOf(left.expression) === 'JSArray<Double>' && !this.states.heldOptional(left.expression) && !unsafeReceiver(left.expression, this.checker)) {
 			return `${this.expr(left.expression)}.setDouble(${this.toNumber(left.argumentExpression)}, ${this.stored(right, left, 'Double', checks)})`;
 		}
-		return `${this.lvalue(left)} = ${this.stored(right, left, element ?? this.declaredTypeOf(left) ?? this.typeOf(left), checks)}`;
+		const lv = this.lvalue(left);
+		if (ts.isElementAccessExpression(left) && lv.startsWith(`${RT.jsGet}(`)) {
+			return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
+		let targetType = element ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		if (!this.library && ts.isPropertyAccessExpression(left)) {
+			const ownerT = this.typeOf(left.expression).replace(/\?$/, '');
+			if (ownerT === 'JSError' && left.name.text === 'stack') targetType = 'String';
+			else {
+				const km = this.core?.kitMember(ownerT, left.name.text);
+				if (km && km.kind === 'var' && km.type.trim() !== targetType) targetType = km.type.trim();
+			}
+		}
+		return `${lv} = ${this.stored(right, left, targetType, checks)}`;
 	},
 };

@@ -47,6 +47,10 @@ export interface KotlinNative {
 	extensionClass(d: ts.VariableDeclaration): string | null;
 	/** The nearest class `from` extends that is also a `to`, when `from` is not one itself. */
 	sharedClass(from: string, to: string): string | null;
+	/** Whether a Java class on the classpath declares or inherits a method of this name. */
+	hasMethod?(className: string, method: string): boolean;
+	/** Whether Java class `sub` extends or implements `sup`. */
+	isSubtype?(sub: string, sup: string): boolean;
 	toNumber(e: ts.Expression, t: string): string | null;
 	/** A value where a Java parameter of descriptor `desc` takes it. */
 	toJava(e: ts.Expression, desc: string, nullableParam?: boolean, nonNullParam?: boolean, signature?: string, typeVar?: (name: string) => string): string;
@@ -129,7 +133,7 @@ export interface DynamicMembers {
 	inherits?: boolean;
 	/** Optional ones (an object type's `[K]?: T`) are own keys while they hold a value; `fixed`: the front's `fixedKey`. */
 	symbols?: { key: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; member: string; type: string; optional?: boolean }[];
-	methods?: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];
+	methods?: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; readsArguments?: boolean; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];
 	accessors?: { name: string; type: string; readable: boolean; settable: boolean; set?: string }[];
 	/** The base whose `jsHasMember` takes the rest. */
 	superclass?: string;

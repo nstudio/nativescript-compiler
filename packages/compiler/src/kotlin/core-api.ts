@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { heldLoss } from '../semantics/losses.ts';
 import { join } from 'node:path';
 import { addedDeclarations, augmentedProperty, inheritedCoreOwner, isCoreDeclaration, ownPropertyOnly } from '../program/core-facts.ts';
-import { KitTypes, coreClass, kitExtends, kitMember, type KitMember, type KitType } from '../kit/kit-index.ts';
+import { KitTypes, kitExtends, kitMember, platformClass, type KitMember, type KitType } from '../kit/kit-index.ts';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { functionTypeParts, kotlinString, numberLiteral, safeCast, splitTopLevel, RT } from './syntax.ts';
 import type { KotlinCore, Translator } from './translator.ts';
@@ -12,6 +12,7 @@ import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { isMixinOwnMember } from '../semantics/classes.ts';
 import { nullableTypeNode } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isGlobalThisSymbol } from '../semantics/globals.ts';
 import { kotlinKitIndex, TOP_LEVEL, NATIVE_MEMBERS, SCRIPT_OBJECTS, KIT } from './core-index.ts';
 
 /** The native class a core view's `android` is. */
@@ -76,9 +77,21 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		const sym = this.t.resolve(e);
 		const decl = sym?.declarations?.[0];
 		if (!sym || !(sym.flags & ts.SymbolFlags.Variable) || !isCoreDeclaration(decl) || kitMember(this.index, TOP_LEVEL, sym.name)) return null;
-		const module = this.moduleObject(decl!);
-		const m = module ? kitMember(this.index, module, sym.name) : null;
-		if (m?.kind !== 'var') return null;
+		let module = this.moduleObject(decl!);
+		let m = module ? kitMember(this.index, module, sym.name) : null;
+		if (m?.kind !== 'var') {
+			const file = decl!.getSourceFile().fileName.replace(/\\/g, '/');
+			const rel = /[\/]@nativescript[\/]core[\/](.*)$/.exec(file)?.[1] ?? /[\/]packages[\/]core[\/](.*)$/.exec(file)?.[1];
+			if (rel && /\/index(\.(ios|android))?(\.d)?\.ts$/.test(rel)) {
+				const prefix = 'Core_' + rel.replace(/\/index(\.(ios|android))?(\.d)?\.ts$/, '').replace(/[^A-Za-z0-9]+/g, '_') + '_';
+				const found = [...this.index.keys()].filter((k) => k.startsWith(prefix) && kitMember(this.index, k, sym.name)?.kind === 'var');
+				if (found.length === 1) {
+					module = found[0];
+					m = kitMember(this.index, module, sym.name);
+				}
+			}
+		}
+		if (m?.kind !== 'var' || !module) return null;
 		const code = `${module}.${sym.name}`;
 		const p = e.parent;
 		const written = (ts.isBinaryExpression(p) && p.left === e && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) || ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken));
@@ -120,10 +133,10 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		return !!this.index.get(name)?.outer;
 	}
 
-	/** The kit's class of core's class `name` (`ViewBase` is `View`; see `coreClass`). */
+	/** The kit's class of core's class `name` (`ViewBase` is `View`, `Font` is `Font__font_android`; see `platformClass`). */
 	kitClass(name: string): string {
 		if (Object.hasOwn(KIT_NAMES_ANDROID, name)) return KIT_NAMES_ANDROID[name];
-		return coreClass(this.index, name);
+		return platformClass(this.index, name, 'android');
 	}
 
 	kitExtends(name: string, base: string): boolean {
@@ -145,7 +158,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 	owner(e: ts.Expression): { name: string; isStatic: boolean } | null {
 		const found = this.declaredOwner(e);
 		if (!found) return found;
-		const name = coreClass(this.index, found.name);
+		const name = platformClass(this.index, found.name, 'android');
 		return name === found.name ? found : { ...found, name };
 	}
 
@@ -174,6 +187,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		}
 		if (ts.isIdentifier(e)) {
 			const sym = this.t.resolve(e);
+			// `globalThis`: the program's global object, which core's global-types.d.ts augments with a namespace declaration.
+			if (isGlobalThisSymbol(sym)) return null;
 			const decl = sym?.declarations?.[0];
 			if (sym && isCoreDeclaration(decl) && sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.ValueModule | ts.SymbolFlags.Variable)) {
 				if (sym.flags & ts.SymbolFlags.ValueModule) {
@@ -211,6 +226,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// `View & { extra?: … }`: the core class.
 		if (type.isIntersection()) type = type.types.find((u) => (u.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class && isCoreDeclaration(u.getSymbol()?.declarations?.[0])) ?? type;
 		const sym = type.getSymbol();
+		// `global`, typed as `typeof globalThis`: the program's global object, which core's typings only augment.
+		if (isGlobalThisSymbol(sym)) return null;
 		const mixin = this.t.mixinOf(sym);
 		if (mixin) return { name: mixin, isStatic: false };
 		// An interface extending a core class (`interface MenuView extends View`): that class.
@@ -222,7 +239,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			if (base) return { name: KIT_NAMES_ANDROID[base.name] ?? base.name, isStatic: false };
 		}
 		if (!sym || !isCoreDeclaration(sym.declarations?.[0])) return null;
-		if (this.t.type(type, e) === 'EventData') return null;
+		const resolvedT = this.t.type(type, e);
+		if (resolvedT === 'EventData' || isUntyped(spelledType(resolvedT))) return null;
 		// A module's default export class (`AbortSignal`): its declared name.
 		const decl = sym.valueDeclaration;
 		const name = sym.name === 'default' && decl && ts.isClassDeclaration(decl) && decl.name ? decl.name.text : sym.name;
@@ -422,7 +440,9 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (unset && m.type.trim().endsWith('?') && !isUntyped(spelledType(m.type.trim()))) return `${recv}.${name} = null`;
 		// A kit member typed `Any?` holds what core reads as a plain script object (`TouchManager.animations`).
 		if (isUntyped(spelledType(m.type.trim()))) return `${recv}.${name} = ${this.scriptValue(value)}`;
-		return `${recv}.${name} = ${this.toKit(t.coerce(value, t.typeOf(left)), m.type)}`;
+		const kitType = m.type.trim();
+		const target = /__\w+$/.test(kitType.replace(/\?$/, '')) ? kitType : t.typeOf(left);
+		return `${recv}.${name} = ${this.toKit(t.coerce(value, target), m.type)}`;
 	}
 
 	call(e: ts.CallExpression): string | null {
@@ -446,7 +466,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// An optional call of a method the kit's class has not (`container?.stabilizeLayout?.()`, an iOS API): undefined, as script finds none.
 		if (!kitMember(this.index, owner.name, name) && e.questionDotToken) {
 			const key = kotlinString(e.expression.name.text);
-			return `run { val __o: Any? = ${t.coerce(e.expression.expression, 'Any?')}; if (${RT.jsIsNullish}(__o) || ${RT.jsIsNullish}(${RT.jsGet}(__o, ${key}))) null else ${RT.jsCallMethod}(__o, ${key}${e.arguments.map((a) => `, ${t.coerce(a, 'Any?')}`).join('')}) }`;
+			return `kotlin.run { val __o: Any? = ${t.coerce(e.expression.expression, 'Any?')}; if (${RT.jsIsNullish}(__o) || ${RT.jsIsNullish}(${RT.jsGet}(__o, ${key}))) null else ${RT.jsCallMethod}(__o, ${key}${e.arguments.map((a) => `, ${t.coerce(a, 'Any?')}`).join('')}) }`;
 		}
 		const m = this.member(owner.name, name, e.expression);
 		// A static method called through a class held as a value (`Utils.Source.get`, a namespace's class): the class's.
@@ -553,8 +573,9 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 	 * takes another of them converted as script converts it (core's code takes what script passes).
 	 */
 	private kitArgs(e: ts.CallExpression | ts.NewExpression, m: KitMember, args: string[]): string[] {
-		if (!m.params?.trim()) return args;
-		const types = splitTopLevel(m.params).map((p) => /^\s*(?:vararg\s+)?[\w`]+\s*:\s*(.+?)(?:\s+=\s+.+)?$/.exec(p)?.[1]?.trim());
+		const varParams = m.kind === 'var' ? functionTypeParts(m.type.trim().replace(/^\((.*)\)\?$/, '$1'))?.params : undefined;
+		if (!m.params?.trim() && !varParams?.length) return args;
+		const types = varParams ?? splitTopLevel(m.params!).map((p) => /^\s*(?:vararg\s+)?[\w`]+\s*:\s*(.+?)(?:\s+=\s+.+)?$/.exec(p)?.[1]?.trim());
 		const PRIMITIVES = ['String', 'Double', 'Boolean'];
 		return args.map((code, k) => {
 			const a = e.arguments?.[k],
@@ -566,6 +587,10 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			if (held) return held;
 			const fn = (x: string) => functionTypeParts(x.replace(/^\((.*)\)\?$/, '$1'));
 			const [f, g] = [fn(have), fn(want)];
+			if (want === '(EventData) -> Unit' && f && f.params.length === 1 && /^EventData\??$/.test(f.params[0])) {
+				const opt = f.params[0].endsWith('?');
+				return `kotlin.run { val __cb = ${code}; { __e: Any? -> __cb(${opt ? 'if (__e == null || __e is EventData) __e else EventData.fromJS(__e)' : 'if (__e is EventData) __e else EventData.fromJS(__e)'}) } }`;
+			}
 			if (f && g && f.params.length <= g.params.length && (f.params.length < g.params.length || f.params.some((p, i) => p !== g.params[i]))) return this.t.coerce(a, want);
 			const bare = want.replace(/\?$/, '');
 			// Core's declarations may type a parameter `any` that its implementation, and so the kit, types (`new ImageAsset(asset: any)`).
@@ -658,7 +683,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// An untyped result where TypeScript names a function (`profile(name, fn)`): callable as that function.
 		if (kb === 'Any' && isFn(tsType)) return this.t.fromAnyCode(code, tsType, true);
 		// One array of the kit's where TypeScript names another element class (`Frame._stack()`, FrameBase's).
-		if (/^JSArray<.*>$/.test(kb) && /^JSArray<.*>$/.test(tb) && kb !== tb) return this.t.unchecked(tsType, code);
+		if (/^JS(Array|WeakRef)<.*>$/.test(kb) && /^JS(Array|WeakRef)<.*>$/.test(tb) && kb.slice(0, kb.indexOf('<')) === tb.slice(0, tb.indexOf('<')) && kb !== tb) return this.t.unchecked(tsType, code);
 		if (kb !== tb && this.index.has(tb) && (kb === 'Any' || kitExtends(this.index, tb, kb))) return k.endsWith('?') && (tsType.endsWith('?') || keepNull) ? safeCast(code, tb) : `(${code} as ${tb})`;
 		if (k.endsWith('?') && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) {
 			const zero = tsType === 'String' ? '""' : tsType === 'Double' ? '0.0' : tsType === 'Boolean' ? 'false' : null;

@@ -3,9 +3,9 @@ import ts from 'typescript';
 import { branch, functionTypeParts, isCompared, isFunctionType, isNullable, isThisParameter, nullishType, optionalType, scriptPrimitive, splitTopLevel, RT, adaptOf } from './syntax.ts';
 import type { CallParams, Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
-import { isLibDeclaration, implementationOf } from '../semantics/ast.ts';
+import { isLibDeclaration } from '../semantics/ast.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
-import { constructorOf } from '../semantics/classes.ts';
+import { constructorOf, resolvedCallImplementation } from '../semantics/classes.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -18,28 +18,44 @@ export const argumentsMethods = {
 		const at = { call: e, k, a };
 		if (decl && this.states.nullishHeld(decl)) return argumentSlot(this.placement, nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)), decl, at, { nullish: true });
 		let pt = decl && this.states.nullish().held.has(decl) ? 'Any?' : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
-		// An overloaded declared function held as a Kotlin function value (`cancelAnimationFrame`) takes its Kotlin type's parameter.
-		const calleeParam = !appDeclared && ts.isCallExpression(e) ? functionTypeParts(this.typeOf(e.expression).replace(/^\((.*)\)\?$/, '$1'))?.params[k] : undefined;
-		if (calleeParam && !calleeParam.startsWith('JSArray<')) pt = calleeParam;
+		// An overloaded or held function value (`cancelAnimationFrame`, `invalidates?.(args)`, `this[setVal](x)`) takes its Kotlin function type's parameter.
+		const heldFnType = ts.isCallExpression(e) && (!appDeclared || this.isHeldFunctionValue(e.expression) || ts.isElementAccessExpression(e.expression)) ? (this.declaredTypeOf(e.expression) ?? this.typeOf(e.expression)).replace(/^\((.*)\)\?$/, '$1') : '';
+		const calleeParam = heldFnType ? functionTypeParts(heldFnType)?.params[k] : undefined;
+		const pinnedByCallee = !!calleeParam && !calleeParam.startsWith('JSArray<') && (!appDeclared || isUntyped(spelledType(pt)) || isFunctionType(heldFnType));
+		if (pinnedByCallee) pt = calleeParam!;
 		// A generic implementation's parameter is not instantiated by an overload's call: the overload's, as this call instantiates it.
 		const implTypes = impl && impl !== sig?.getDeclaration() ? (impl.typeParameters?.map((t) => t.name.text) ?? []) : [];
 		const resolved = sig?.getParameters()[k];
-		if (resolved && implTypes.some((t) => new RegExp(`\\b${t}\\b`).test(pt))) pt = this.type(this.checker.getTypeOfSymbolAtLocation(resolved, e), e);
+		if (!pinnedByCallee && resolved && implTypes.some((t) => new RegExp(`\\b${t}\\b`).test(pt))) pt = this.type(this.checker.getTypeOfSymbolAtLocation(resolved, e), e);
 		// Library mode: a generic function's parameter is its declaration's Kotlin type, the type parameters erased.
 		// So is any parameter whose type reads otherwise here (an alias of a union resolving apart at the call).
 		const generic = this.library && appDeclared && decl && ts.isParameter(decl) && (!!(decl.parent as ts.SignatureDeclaration).typeParameters?.length || (ts.isClassLike(decl.parent.parent) && !!decl.parent.parent.typeParameters?.length) || isUntyped(spelledType(pt)));
 		// So is a parameter of a package's source called from outside it (`new FormArray(controls)`), its class's type parameters erased.
 		const packageParam = !this.library && !!decl && ts.isParameter(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && !this.pluginFiles.has(e.getSourceFile().fileName);
 		// So is a generic parameter of a package's source called from it, which Kotlin declares with the type parameters erased.
-		const packageGeneric = !this.library && appDeclared && !!decl && ts.isParameter(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && !!(decl.parent as ts.SignatureDeclaration).typeParameters?.length;
-		if (generic || packageParam || packageGeneric) pt = this.typeOf((decl as ts.ParameterDeclaration).name);
+		const packageGeneric = !this.library && appDeclared && !!decl && ts.isParameter(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && (!!(decl.parent as ts.SignatureDeclaration).typeParameters?.length || (ts.isClassLike(decl.parent.parent) && !!decl.parent.parent.typeParameters?.length));
+		if (!pinnedByCallee && (generic || packageParam || packageGeneric)) pt = this.typeOf((decl as ts.ParameterDeclaration).name);
 		// A parameter typed from type parameters (`handler: Delegate[K]`, core's too) is untyped in Kotlin, whatever this call instantiates.
-		else if (decl && ts.isParameter(decl) && decl.type && !isUntyped(spelledType(pt)) && untypedGeneric(this, decl.type)) pt = 'Any?';
+		else if (!pinnedByCallee && decl && ts.isParameter(decl) && decl.type && !isUntyped(spelledType(pt)) && untypedGeneric(this, decl.type)) pt = 'Any?';
+		// A plugin/app method overriding a kit-android method uses the kit's Kotlin signature (`kitOverride`).
+		let pinnedByKit = false;
+		if (!this.library && !pinnedByCallee && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) && ts.isClassLike(decl.parent.parent) && ts.isIdentifier(decl.parent.name)) {
+			const kitRoot = this.kitRootOf(decl.parent.parent);
+			const km = kitRoot ? this.core?.kitMember(kitRoot, decl.parent.name.text) : null;
+			if (km && km.kind === 'func' && !km.static && km.params?.trim()) {
+				const kp = splitTopLevel(km.params)[k];
+				const kt = kp ? kp.slice(kp.indexOf(':') + 1).replace(/\s*=[\s\S]*$/, '').trim() : '';
+				if (kt) {
+					pt = kt;
+					pinnedByKit = true;
+				}
+			}
+		}
 		// Library mode: an override's parameter is the topmost declaration's, which Kotlin's signature has (`appOverride`).
 		const root = this.library && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) ? this.rootMethod(decl.parent) : null;
 		if (root && root !== decl!.parent && root.parameters[k] && !root.parameters[k].dotDotDotToken) pt = this.paramType(root.parameters[k]);
 		// A plugin's object parameter is nullable in Kotlin: what is passed needs no unwrap.
-		if (decl && ts.isParameter(decl) && appDeclared && ((!!(decl.parent as ts.FunctionLikeDeclaration).body && this.states.mayBeNull(decl)) || this.states.widened(decl))) pt = optionalType(pt);
+		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && appDeclared && ((!!(decl.parent as ts.FunctionLikeDeclaration).body && this.states.mayBeNull(decl)) || this.states.widened(decl))) pt = optionalType(pt);
 		// Library mode: a parameter the method declares nullable in Kotlin takes what may be missing as it is.
 		else if (this.library && !isNullable(pt) && !isUntyped(spelledType(pt)) && !!a && this.nullableArgument(a)) pt = optionalType(pt);
 		// So does a local function's parameter its body tests (`params`).
@@ -47,8 +63,9 @@ export const argumentsMethods = {
 		// So does one the compiled function declares nullable (`toString(settings: …[] | null)`), whatever the checker strips.
 		else if (this.library && appDeclared && !isNullable(pt) && this.isObjectType(pt) && !['String', 'Double', 'Boolean'].includes(pt) && decl && ts.isParameter(decl) && ts.isIdentifier(decl.name) && !decl.questionToken && !decl.initializer && ts.isFunctionDeclaration(decl.parent) && !decl.getSourceFile().isDeclarationFile && isNullable(this.paramType(decl)) && ts.isCallExpression(e) && (ts.isIdentifier(e.expression) || (ts.isPropertyAccessExpression(e.expression) && !!this.namespaceMember(e.expression)))) pt = optionalType(pt);
 		const constantDefault = !!decl && ts.isParameter(decl) && this.constantDefault(decl) && appDeclared && !this.templateParams;
-		if (decl && ts.isParameter(decl) && ['String', 'Double', 'Boolean'].includes(pt) && this.states.undefinedParameter(decl)) pt = optionalType(pt);
-		if (decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer) && appDeclared && !constantDefault) pt = optionalType(pt);
+		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ['String', 'Double', 'Boolean'].includes(pt) && this.states.undefinedParameter(decl)) pt = optionalType(pt);
+		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer) && appDeclared && !constantDefault) pt = optionalType(pt);
+		if (pt === 'Nothing') pt = 'Any?';
 		return argumentSlot(this.placement, pt, decl, at, { constantDefault, packaged: packageParam });
 	},
 
@@ -74,9 +91,10 @@ export const argumentsMethods = {
 		if (slot.constantDefault && this.typeOf(a) === optionalType(pt)) return `(${this.coerce(a, optionalType(pt))} ?: ${this.coerce((decl as ts.ParameterDeclaration).initializer!, pt)})`;
 		// Library mode: a value a library collection holds (`cache.set(key, result)` with a null result), as script stores it.
 		if (this.library && decl && isLibDeclaration(decl) && this.isObjectType(pt) && !isNullable(pt) && !['String', 'Double', 'Boolean'].includes(pt) && !isFunctionType(pt) && (isNullable(this.declaredTypeOf(a) ?? this.typeOf(a)) || this.maybeUndefined(a))) return this.unchecked(pt, this.coerce(a, optionalType(pt)));
-		// An object or a record of other values where a package's parameter takes a record of any: as script passes it.
-		const record = slot.packaged ? /^JSRecord<(.*)>(\??)$/.exec(pt) : null;
-		if (record && this.typeOf(a).replace(/\?$/, '') !== pt.replace(/\?$/, '')) return `${record[2] ? RT.jsRecordOrNull : RT.jsRecord}<${record[1]}>(${this.expr(a)})`;
+		// An object or a record of other values where a parameter takes a record of any: as script passes it.
+		const record = /^JSRecord<(.*)>(\??)$/.exec(pt);
+		const actualArg = this.declaredTypeOf(a) ?? this.typeOf(a);
+		if (record && (slot.packaged || isUntyped(spelledType(actualArg))) && actualArg.replace(/\?$/, '') !== pt.replace(/\?$/, '')) return `${record[2] ? RT.jsRecordOrNull : RT.jsRecord}<${record[1]}>(${this.expr(a)})`;
 		return (isUntyped(spelledType(pt)) && this.untypedArrow(a)) || null;
 	},
 
@@ -84,7 +102,7 @@ export const argumentsMethods = {
 	isHeldFunctionValue(this: Translator, callee: ts.Expression): boolean {
 		const name = ts.isPropertyAccessExpression(callee) ? callee.name : ts.isIdentifier(callee) ? callee : null;
 		const d = name && this.checker.getSymbolAtLocation(name)?.valueDeclaration;
-		return !!d && !d.getSourceFile().isDeclarationFile && (ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isPropertyDeclaration(d));
+		return !!d && !d.getSourceFile().isDeclarationFile && (ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isPropertyDeclaration(d) || ts.isBindingElement(d));
 	},
 
 	args(this: Translator, e: ts.CallExpression | ts.NewExpression, count?: number): string[] {
@@ -92,7 +110,7 @@ export const argumentsMethods = {
 		const list = count === undefined ? all : all.slice(0, count);
 		const sig = this.checker.getResolvedSignature(e);
 		// An overload's call is the implementation's in Kotlin: its parameters take the arguments.
-		let impl = sig?.getDeclaration() && implementationOf(sig.getDeclaration());
+		let impl = resolvedCallImplementation(sig);
 		// Library mode: `new Font(…)` the checker resolves no constructor for (a base's protected one): the compiled class's.
 		if (!impl && this.library && ts.isNewExpression(e) && !sig?.getDeclaration() && e.arguments?.length) {
 			const made = this.checker.getTypeAtLocation(e.expression).getSymbol()?.valueDeclaration;
@@ -116,6 +134,13 @@ export const argumentsMethods = {
 				const erasedRest = this.library && !!restDecl && ts.isParameter(restDecl) && (!!(restDecl.parent as ts.SignatureDeclaration).typeParameters?.length || (ts.isClassLike(restDecl.parent.parent) && !!restDecl.parent.parent.typeParameters?.length));
 				const overloadedRest = !!impl && impl !== sig?.getDeclaration();
 				const calleeParam = ts.isCallExpression(e) && !erasedRest && !overloadedRest ? functionTypeParts(this.typeOf(e.expression).replace(/^\((.*)\)\?$/, '$1'))?.params[restAt] : undefined;
+				if (calleeParam && /^(Pair|Triple)<(.*)>$/.test(calleeParam) && !list.slice(k).some(ts.isSpreadElement)) {
+					const kinds = splitTopLevel(calleeParam.replace(/^(Pair|Triple)<(.*)>$/, '$2'));
+					const ctor = calleeParam.startsWith('Triple<') ? 'Triple' : 'Pair';
+					const items = list.slice(k);
+					out.push(`${ctor}(${kinds.map((kt, idx) => (idx < items.length ? this.coerce(items[idx], kt) : 'null')).join(', ')})`);
+					break;
+				}
 				const rest = calleeParam?.startsWith('JSArray<') && calleeParam.endsWith('>') ? calleeParam : this.restType(params[restAt]);
 				out.push(this.packed(list.slice(k), rest, this.restSlot(e, rest.replace(/^JSArray<(.*)>$/, '$1'), restDecl)));
 				break;
@@ -176,13 +201,17 @@ export const argumentsMethods = {
 		const types = bare.parameters.map((q) => (ts.isIdentifier(q.name) ? this.paramType(q) : this.typeOf(q.name)));
 		if (!types.some((t) => !scriptPrimitive(t) || (t.endsWith('?') && !isUntyped(spelledType(t))))) return null;
 		const ret = this.returnTypeOf(bare);
-		return `run<Any?> { val __f = ${this.closure(bare, `(${types.join(', ')}) -> ${ret}`)}; ${this.scriptArguments(types, ret)} }`;
+		return `kotlin.run<Any?> { val __f = ${this.closure(bare, `(${types.join(', ')}) -> ${ret}`)}; ${this.scriptArguments(types, ret)} }`;
 	},
 
 	/** `__f`, a function of `types`, as one taking script's arguments as it holds them: equal to `__f`. */
 	scriptArguments(this: Translator, types: string[], ret: string): string {
 		// A string, number or boolean arrives as the type it has, but null as script's.
 		const read = (t: string, x: string) => (isUntyped(spelledType(t)) ? x : !scriptPrimitive(t) ? this.fromAny(x, t) : t.endsWith('?') ? `(if (${RT.jsIsNullish}(${x})) null else ${RT.jsUnchecked}<${t}>(${x}))` : this.unchecked(t, x));
+		if (types.length > 4) {
+			const call = `__f(${types.map((t, k) => read(t, this.marks.pureCode(`__a.getOrNull(${k})`))).join(', ')})`;
+			return `${RT.jsFunction}(${types.length}, __f, true) { __a -> ${ret === 'Unit' ? `${call}; null` : call} }`;
+		}
 		const names = types.map((_, k) => this.marks.pureCode(`__u${k}`));
 		const call = `__f(${types.map((t, k) => read(t, names[k])).join(', ')})`;
 		return `${adaptOf(types.length)}<${[...types.map(() => 'Any?'), ret].join(', ')}>(__f) { ${names.map((n) => `${n}: Any?`).join(', ')} -> ${call} }`;
@@ -193,21 +222,26 @@ export const argumentsMethods = {
 	 * null and undefined included), read as the parameters' types; null when it needs no reading.
 	 */
 	untypedFunctionValue(this: Translator, e: ts.Expression): string | null {
-		// Compared, the function is itself already (an adapter is equal to it); packaged code keeps its own signatures.
-		if (this.library || isCompared(e) || this.states.packaged(e)) return null;
+		// Compared, the function is itself already (an adapter is equal to it); packaged code keeps its own signatures
+		// except when a parameter is `JSRecord<...>`, which cannot accept a plain `JSObject` on the JVM without `jsRecord`.
+		if (this.library || isCompared(e)) return null;
+		const packaged = this.states.packaged(e);
 		let bare = e;
 		while (ts.isParenthesizedExpression(bare)) bare = bare.expression;
 		// Each branch placed untyped by itself: Kotlin types the two branches' functions apart.
-		if (ts.isConditionalExpression(bare)) {
+		if (!packaged && ts.isConditionalExpression(bare)) {
 			if (![bare.whenTrue, bare.whenFalse].some((x) => this.typedFunctionValue(x))) return null;
 			return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, 'Any?'))} else ${branch(this.coerce(bare.whenFalse, 'Any?'))})`;
 		}
-		const rest = this.restFunctionValue(bare);
-		if (rest) return rest;
+		if (!packaged) {
+			const rest = this.restFunctionValue(bare);
+			if (rest) return rest;
+		}
 		const value = this.typedFunctionValue(e);
 		if (!value) return null;
+		if (packaged && !value.parts.params.some((t) => isKit(spelledType(t.replace(/\?$/, '')), 'JSRecord'))) return null;
 		const { literal, source, parts } = value;
-		if (literal && !keepsIdentity('function', literal)) return `run<Any?> { val __f = ${this.closure(literal, source)}; ${this.scriptArguments(parts.params, parts.ret)} }`;
+		if (literal && !keepsIdentity('function', literal)) return `kotlin.run<Any?> { val __f = ${this.closure(literal, source)}; ${this.scriptArguments(parts.params, parts.ret)} }`;
 		const fn = this.expr(e);
 		const held = this.declaredTypeOf(bare);
 		return `${fn.includes('::') ? `(${fn})` : fn}${source.endsWith('?') || held?.endsWith('?') ? '?' : ''}.let { __f -> ${this.scriptArguments(parts.params, parts.ret)} }`;
@@ -220,7 +254,7 @@ export const argumentsMethods = {
 		const args = e.parameters.map((q, k) => (q.dotDotDotToken ? `JSArray(__a.drop(${k}).map { ${this.fromAnyCode('it', this.typeOf(q.name).replace(/^JSArray<(.*)>$/, '$1'), true)} }.toMutableList())` : this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${k})`), this.paramType(q), true)));
 		const arity = e.parameters.findIndex((q) => !!q.questionToken || !!q.initializer || !!q.dotDotDotToken);
 		const call = `__f(${args.join(', ')})`;
-		return `run<Any?> { val __f = ${this.closure(e, this.typeOf(e))}; ${RT.jsFunction}(${arity}, __f, true) { __a -> ${this.returnTypeOf(e) === 'Unit' ? `${call}; null` : call} } }`;
+		return `kotlin.run<Any?> { val __f = ${this.closure(e, this.typeOf(e))}; ${RT.jsFunction}(${arity}, __f, true) { __a -> ${this.returnTypeOf(e) === 'Unit' ? `${call}; null` : call} } }`;
 	},
 
 	/**
@@ -248,7 +282,7 @@ export const argumentsMethods = {
 	/** The parameters and result of a function type `scriptArguments` reads for, or null where script's values need no reading. */
 	scriptReadParts(this: Translator, type: string): { params: string[]; ret: string } | null {
 		const parts = functionTypeParts(/^\(.*\)\?$/.test(type) ? type.slice(1, -2) : type);
-		if (!parts || parts.params.length > 4 || [...parts.params, parts.ret].some((t) => t.includes('JSNullish<') || this.isTypeParameterName(t.replace(/\?$/, '')))) return null;
+		if (!parts || parts.params.length > 7 || [...parts.params, parts.ret].some((t) => t.includes('JSNullish<') || this.isTypeParameterName(t.replace(/\?$/, '')))) return null;
 		return parts.params.some((t) => !scriptPrimitive(t) || (t.endsWith('?') && !isUntyped(spelledType(t)))) ? parts : null;
 	},
 

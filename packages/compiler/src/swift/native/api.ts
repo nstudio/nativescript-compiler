@@ -34,10 +34,14 @@ export class NativeAPI {
 		// in a .d.ts of its own): the SDK module whose table has a type of that name (only when the Apple SDK is present).
 		if (process.platform !== 'darwin') return null;
 		const file = decl.getSourceFile();
-		if (!file.isDeclarationFile || /[\\/]node_modules[\\/]/.test(file.fileName)) return null;
-		const named = (ts.isClassDeclaration(decl) || ts.isInterfaceDeclaration(decl) || ts.isEnumDeclaration(decl)) && decl.name ? decl.name.text : null;
+		const ambientStmt = ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) ? decl.parent.parent : decl;
+		const isAmbient = file.isDeclarationFile || (ts.canHaveModifiers(ambientStmt) && !!ts.getModifiers(ambientStmt)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword));
+		if (!isAmbient) return null;
+		const named = (ts.isClassDeclaration(decl) || ts.isInterfaceDeclaration(decl) || ts.isEnumDeclaration(decl)) && decl.name ? decl.name.text : ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : null;
 		if (!named) return null;
-		for (const m of new Set(['UIKit', 'Foundation', ...this.modules])) {
+		const inNodeModulesDts = file.isDeclarationFile && /[\\/]node_modules[\\/]/.test(file.fileName);
+		const candidates = inNodeModulesDts ? this.t.pluginModules : ['UIKit', 'Foundation', ...this.modules, ...this.t.pluginModules];
+		for (const m of new Set(candidates)) {
 			if (lookupClass(m, named) || lookupEnum(m, named)) return m;
 		}
 		return null;
@@ -69,6 +73,19 @@ export class NativeAPI {
 		const category = m && categoryModule(m);
 		if (category) this.uses(category);
 		return m;
+	}
+
+	/** Whether native class `sub` is a subclass of native class `base` (by their Swift names). */
+	isNativeSubclass(sub: string, base: string): boolean {
+		if (sub === base) return false;
+		for (const m of new Set(['UIKit', 'Foundation', ...this.modules, ...this.t.pluginModules])) {
+			let cur = lookupClass(m, sub);
+			while (cur?.base) {
+				if (cur.base === base) return true;
+				cur = lookupClass(cur.module, cur.base) ?? lookupClass(m, cur.base);
+			}
+		}
+		return false;
 	}
 
 	/** Modules the program's native declarations come from: where enum types are looked up by their Swift name. */

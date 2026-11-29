@@ -4,9 +4,9 @@ import { LIB_FUNCTION_VALUES } from './library.ts';
 import { ident, identPath, scriptLength, swiftString, RT, SWIFT_NATIVE_TYPES } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { runtimeTypeName, isArguments, canReadArguments, objectMethod } from '../semantics/lang.ts';
-import { boundNames, hasModifier, isAppDeclarationFile, isLibDeclaration, isWriteTarget, declaresThis } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isLibDeclaration, isWriteTarget, declaresThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType } from '../semantics/top-names.ts';
+import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
 import { moduleOfDeclaration, nativeTable, swiftTypeNames } from './native/sdk.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -40,6 +40,7 @@ export const namesMethods = {
 		if (name === 'undefined') return 'nil';
 		if (name === 'NaN') return this.marks.pureCode('Double.nan');
 		if (name === 'Infinity') return 'Double.infinity';
+		if (isBuildFlagGlobal(name, this.resolve(e))) return 'false';
 		if (name === 'Intl' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) {
 			this.refuseIntl(e);
 			return 'jsIntl';
@@ -200,14 +201,10 @@ export const namesMethods = {
 	topNames(this: Translator): Map<ts.Node, string> {
 		if (this.renamedTop) return this.renamedTop;
 		const byName = new Map<string, { decl: ts.Node; file: ts.SourceFile }[]>();
+		const sameFileTypes: { name: string; decl: ts.Node; file: ts.SourceFile }[] = [];
 		for (const sf of this.sourceFiles) {
 			if (sf.isDeclarationFile) continue;
-			const add = (name: string, decl: ts.Node) => {
-				const list = byName.get(name) ?? [];
-				if (!list.some((x) => x.file === sf)) list.push({ decl, file: sf });
-				else if (ts.isFunctionDeclaration(decl)) list.find((x) => x.file === sf)!.decl = decl.body ? decl : list.find((x) => x.file === sf)!.decl;
-				byName.set(name, list);
-			};
+			const add = (name: string, decl: ts.Node) => recordTopDecl(byName, sameFileTypes, name, decl, sf);
 			const library = !!this.library?.moduleName(sf.fileName);
 			for (const st of sf.statements) {
 				if ((ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name) add(st.name.text, st);
@@ -222,6 +219,7 @@ export const namesMethods = {
 		}
 		this.renamedTop = new Map();
 		for (const name of byName.keys()) this.topTaken.add(name);
+		for (const x of sameFileTypes) this.renamedTop.set(x.decl, this.uniqueTopName(`${x.name}Interface`, x.file.fileName));
 		for (const [name, list] of byName) {
 			// A plugin's or the app's type named as a NativeScriptKit type takes its module's name too: a class (one extending core's
 			// `Observable`), and outside the kit a namespace, enum, interface or object type (ui-chart's `Utils`), since a declaration
@@ -233,7 +231,7 @@ export const namesMethods = {
 			if (kitClash && list.some((x) => this.library?.moduleName(x.file.fileName))) this.kitClashes.push(name);
 			// A type the hand-written kit declares for itself (Signals' `Source`), or an app's type named as one Swift has already
 			// (`Result`): the generated one takes its module's name.
-			const internalClash = !!this.library?.internalTypes?.has(name) || (list.some((x) => typeLike(x.decl) || ts.isInterfaceDeclaration(x.decl)) && this.swiftTypeClash(name));
+			const internalClash = !!this.library?.internalTypes?.has(name) || (!this.library && this.swiftTypeClash(name));
 			if (list.length < 2 && !kitClash && !internalClash) continue;
 			// The app's first declaration keeps its name; the others take their module's.
 			// A class keeps its name over an interface of the same name, as it is the public API.
@@ -289,8 +287,9 @@ export const namesMethods = {
 		if (!this.globalAliases.has(alias)) {
 			const t = this.typeOf(decl.name);
 			const constant = (decl.parent.flags & ts.NodeFlags.Const) !== 0;
+			const tdz = this.facts.tdzBindings().has(decl);
 			this.globalAliasTypes.set(alias, t);
-			this.globalAliases.set(alias, `var ${alias}: ${t} {${constant ? ` ${ident(e.text)} ` : ` get { ${ident(e.text)} } set { ${ident(e.text)} = newValue } `}}`);
+			this.globalAliases.set(alias, tdz ? `var ${alias}: ${t} { get throws { try ${ident(e.text)} } }` : `var ${alias}: ${t} {${constant ? ` ${ident(e.text)} ` : ` get { ${ident(e.text)} } set { ${ident(e.text)} = newValue } `}}`);
 		}
 		return alias;
 	},

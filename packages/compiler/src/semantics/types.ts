@@ -7,6 +7,18 @@ import { BUFFER_TYPES, ERRORS, UNSUPPORTED_LIB_GLOBALS } from './globals.ts';
 import type { Ledger } from './ledger.ts';
 import { rethrowUnlessRefused } from './refusals.ts';
 
+/** If `t` is an intersection of a primitive with type/index parameters (`T & string`, `keyof T & string`), returns that primitive. */
+export function primitiveConstrainedIntersection(t: ts.IntersectionType): ts.Type | undefined {
+	const F = ts.TypeFlags;
+	const primitive = t.types.find((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike));
+	return primitive && t.types.every((u) => u === primitive || u.flags & (F.TypeParameter | F.Index)) ? primitive : undefined;
+}
+
+/** Matches a `JSIterable<T>` or `JSAsyncIterable<T>` (optional or not) slot type. */
+export function iterableSlotMatch(target: string): RegExpExecArray | null {
+	return /^JS(Async)?Iterable<(.+)>\??$/.exec(target);
+}
+
 /** Classifies a `ValueModule` object type: an ES module namespace (`typeof import('...')`), a program `namespace`, or null. */
 export function valueModuleKind(t: ts.Type): 'module' | ts.ModuleDeclaration | null {
 	const sym = t.flags & ts.TypeFlags.Object ? t.getSymbol() : undefined;
@@ -99,6 +111,17 @@ export interface Spelling {
 /** A type the front builds, named by the backend. */
 export function nativeType(s: Spelling, kind: NativeKind, head?: string, args: NativeType[] = [], optional = false): NativeType {
 	return { kind, name: s.name(kind, head, args), args, optional, implicit: false, head };
+}
+
+/** Whether `sym` is a DOM-only `lib.dom.*.d.ts` interface (e.g. `Navigator`, `Document`, `MediaQueryListEvent`) with no native type. */
+export function isLibDomInterface(sym: ts.Symbol | undefined): boolean {
+	return !!sym && !!(sym.flags & ts.SymbolFlags.Interface) && !(sym.flags & ts.SymbolFlags.Class) && !!sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && /lib\.dom/.test(d.getSourceFile().fileName));
+}
+
+/** Erases a signature's own generic type parameters from a spelled native function type. */
+export function eraseSignatureTypeParams(s: ts.Signature, text: string): string {
+	const generic = (s.typeParameters ?? []).map((p) => p.symbol.name);
+	return generic.length ? generic.reduce((acc, n) => acc.replace(new RegExp(`\\b${n}\\b`, 'g'), 'Any?'), text).replace(/\?\?/g, '?') : text;
 }
 
 /** A value the type says nothing of: any value, undefined included. */
@@ -242,7 +265,27 @@ function unionType(t: ts.UnionType, where: ts.Node | undefined, v: TypeView): Na
 	});
 	if (!held.length) return v.of(parts[0], where);
 	const one = new Map(held.map((h) => [v.spelling.spell(h), h]));
-	const base = one.size === 1 ? held[0] : (v.commonType(t) ?? untyped(v.spelling));
+	const extendsClass = (sub: ts.Type, sup: ts.Type): boolean => {
+		const targetSym = sup.getSymbol();
+		if (!targetSym) return false;
+		const seen = new Set<ts.Type>();
+		const stack: ts.Type[] = [sub];
+		while (stack.length) {
+			const cur = stack.pop()!;
+			if (seen.has(cur)) continue;
+			seen.add(cur);
+			if (cur.getSymbol() === targetSym) return true;
+			if (cur.isClassOrInterface()) {
+				for (const b of c.getBaseTypes(cur)) stack.push(b);
+			}
+		}
+		return false;
+	};
+	const superClass =
+		one.size > 1
+			? parts.find((cand) => !!(cand.getSymbol()?.flags && cand.getSymbol()!.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)) && parts.every((u) => extendsClass(u, cand)))
+			: undefined;
+	const base = one.size === 1 ? held[0] : (v.commonType(t) ?? (superClass ? v.of(superClass, where) : null) ?? untyped(v.spelling));
 	return optional ? optionalOf(base) : base;
 }
 
@@ -304,11 +347,13 @@ export const LIBRARY_TYPES: Readonly<Record<string, LibraryType>> = Object.assig
 	ArrayBufferView: lib(kit('JSArrayBufferView', 'object')),
 	// An array, a typed array or any object with a length: read by index and length, untyped.
 	ArrayLike: lib(UNTYPED),
+	ConcatArray: lib(UNTYPED),
 	IArguments: lib({ array: 'untyped' }),
 	NumberFormat: lib(kit('JSNumberFormat', 'object')),
 	DateTimeFormat: lib(kit('JSDateTimeFormat', 'object')),
 	Collator: lib(kit('JSCollator', 'object')),
 	NumberFormatOptions: lib(UNTYPED),
+	BigIntToLocaleStringOptions: lib(UNTYPED),
 	DateTimeFormatOptions: lib(UNTYPED),
 	CollatorOptions: lib(UNTYPED),
 	ResolvedNumberFormatOptions: lib(UNTYPED),

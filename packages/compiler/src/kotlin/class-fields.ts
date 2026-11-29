@@ -6,7 +6,7 @@ import type { ClassParts } from './class-declaration.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { hasModifier, thisNodes } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { prototypeDecorated } from '../semantics/classes.ts';
+import { inheritsPropertyDecl, programBase, prototypeDecorated } from '../semantics/classes.ts';
 import { literalKey } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { writtenFlag } from '../semantics/states/lenient.ts';
@@ -45,8 +45,9 @@ export const classFieldsMethods = {
 
 	propertyFieldCode(this: Translator, k: ClassParts, m: ts.PropertyDeclaration): void {
 		k.fieldStarts.push([k.lines.length, m]);
-		// `declare width: number` in an app class: the base's field, typed anew.
-		if (!this.library && hasModifier(m, ts.SyntaxKind.DeclareKeyword)) return;
+		// `declare width: number` in a subclass: the base's field, typed anew (on a root class with `useDefineForClassFields`, it declares this class's own field).
+		const declName = literalKey(m.name, this.checker) ?? m.name.getText();
+		if (!this.library && hasModifier(m, ts.SyntaxKind.DeclareKeyword) && k.base && (!k.appBase || !!this.redeclaredField(m) || inheritsPropertyDecl(m, declName, k.layout.inherited, k.appBase, this.checker))) return;
 		const keyed = this.symbolMember(m.name);
 		if (this.symbolKeyedFieldCode(k, m, keyed)) return;
 		if (keyed) throw this.error(m.name, 'a field named by this symbol');
@@ -80,7 +81,7 @@ export const classFieldsMethods = {
 			const t = this.typeOf(m.name);
 			const key = keyed.fixed ? keyed.key : this.capturedSymbolKey(k, keyed.key);
 			symbolFields.push({ key, fixed: keyed.fixed, either: keyed.either, maybeUndefined: keyed.key.includes('?: "undefined"'), member: keyed.member, type: t });
-			lines.push(`    var ${keyed.member}: ${t} = ${m.initializer ? this.stored(m.initializer, m, t) : (this.zero(t) ?? 'null')}`);
+			lines.push(`    var ${keyed.member}: ${t} = ${m.initializer ? this.stored(m.initializer, m, t) : (this.zero(t) ?? (isNullable(t) ? 'null' : `${RT.jsUncheckedNull}<${t}>()`))}`);
 			return true;
 		}
 		// `[Symbol.toStringTag] = 'TextDecoder'`: what Object.prototype.toString reports.
@@ -209,6 +210,14 @@ export const classFieldsMethods = {
 		// The generated kit: a field only typed again (`nativeViewProtected: NativeButton`) is the kit class's, read as this one's type.
 		if (this.kitRedeclared(m)) return true;
 		// Library mode: a field a base class declares already (`nativeViewProtected: Toolbar` over `any`) is the base's, read as this one's type.
+		if (k.isError && !isStatic(m) && ['name', 'message', 'stack'].includes(n)) {
+			if (m.initializer) {
+				this.indent = '        ';
+				lines.push('    init {', `        this.${ident(n)} = ${this.stored(m.initializer, m, 'String')}`, '    }');
+				this.indent = '    ';
+			}
+			return true;
+		}
 		const root = this.library || plugin ? this.redeclaredField(m) : null;
 		if (root) {
 			if (sym) this.nullableDecls.add(sym);
@@ -282,7 +291,17 @@ export const classFieldsMethods = {
 		// A made field the prototype gives a value (`prototypeDefaults`) starts with it as its declared value, which notes no key.
 		const protoDefault = this.madeField(cls, n) ? (this.prototypeDefaults().get(cls) ?? []).find((d) => d.field === m) : undefined;
 		const made = this.madeField(cls, n) ? { made: protoDefault ? ('inherited' as const) : ('unset' as const) } : {};
-		if ((plugin || readEarly || lateSetter || (!m.initializer && chainedThrough(cls, n))) && (nullInit || !m.initializer) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit') {
+		const baseWidensField =
+			overridden.has(n) &&
+			(() => {
+				for (let b = k.appBase; b; b = programBase(b, this.checker)) {
+					const bm = b.members.find((x): x is ts.PropertyDeclaration => ts.isPropertyDeclaration(x) && (literalKey(x.name, this.checker) ?? x.name.getText()) === n);
+					if (bm) return (!bm.initializer && !isNullable(this.typeOf(bm.name))) || !!bm.questionToken || isNullable(this.typeOf(bm.name));
+					if (implementedOptionalMembers(b, this.checker).some((om) => om.name.text === n)) return true;
+				}
+				return false;
+			})();
+		if ((plugin || readEarly || lateSetter || (!m.initializer && chainedThrough(cls, n))) && (nullInit || !m.initializer) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit' && (!overridden.has(n) || baseWidensField)) {
 			// Unset (or `null`) in code checked without strictNullChecks: nullable, unwrapped where it is read.
 			if (sym) this.nullableDecls.add(sym);
 			fields.push({ name: n, type: optionalType(t), at: m, ...made });

@@ -40,7 +40,17 @@ export function translateKotlinModules(translator: Translator, program: ts.Progr
 
 /** Interfaces become classes once everything that might use them is translated. */
 export function addKotlinInterfaces(translator: Translator, modules: KotlinModule[]) {
-	for (const m of modules) m.code = (translator.interfacesOf(m.file) + m.code).trim() + '\n';
+	const emitted = new Set<string>();
+	for (let more = true; more;) {
+		more = false;
+		for (const m of modules) {
+			const added = translator.interfacesOf(m.file, emitted);
+			if (added) {
+				m.code = (added + m.code).trim() + '\n';
+				more = true;
+			}
+		}
+	}
 }
 
 /**

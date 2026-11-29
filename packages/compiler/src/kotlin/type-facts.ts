@@ -6,7 +6,7 @@ import { accessedDeclaration, evolvingArrayType, wellKnownMember, methodValues }
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { shapePlanOfLiteral } from '../semantics/shapes.ts';
+import { nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
 
 export const typeFactsMethods = {
@@ -44,8 +44,13 @@ export const typeFactsMethods = {
 		if (this.lenient && (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) && decl.questionToken) t = optionalType(t);
 		// A parameter with a default is nullable in its signature only; the body sees it filled in,
 		// except when held as `JSNullish<T>` (where `.optional` is nullable until narrowed/unwrapped).
-		if (ts.isParameter(decl) && (decl.questionToken || this.states.nullishHeld(decl))) t = optionalType(t);
-		if ((this.nullableDecls.has(sym) || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
+		if (ts.isParameter(decl) && (decl.questionToken || this.states.nullishHeld(decl) || (ts.isParameterPropertyDeclaration(decl, decl.parent) && this.states.mayBeNull(decl)))) t = optionalType(t);
+		const pluginUninitField = ts.isPropertyDeclaration(decl) && !isStatic(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && (!decl.initializer || decl.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(decl.initializer) && decl.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
+		const ifaceSym = ts.isPropertySignature(decl) && ts.isInterfaceDeclaration(decl.parent) && this.pluginFiles.has(decl.getSourceFile().fileName) ? this.checker.getSymbolAtLocation(decl.parent.name) : undefined;
+		const classExprDecl = ifaceSym?.valueDeclaration && (ts.isClassDeclaration(ifaceSym.valueDeclaration) ? ifaceSym.valueDeclaration : ts.isVariableDeclaration(ifaceSym.valueDeclaration) && ifaceSym.valueDeclaration.initializer && ts.isClassExpression(ifaceSym.valueDeclaration.initializer) ? ifaceSym.valueDeclaration.initializer : undefined);
+		const classProp = classExprDecl?.members.find((cm): cm is ts.PropertyDeclaration => ts.isPropertyDeclaration(cm) && !isStatic(cm) && cm.name.getText() === decl.name.getText());
+		const pluginUninitClassExprField = !!classProp && (!classProp.initializer || classProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(classProp.initializer) && classProp.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
+		if ((this.nullableDecls.has(sym) || pluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
 		if (this.holdingNull(t, e)) t = t.replace(/>$/, '?>');
 		if (this.overUntypedField(decl)) return 'Any?';
 		return this.heldSignal(e) ?? t;
@@ -108,6 +113,8 @@ export const typeFactsMethods = {
 			this.used.add(conforming);
 			return conforming;
 		}
+		const nonIdent = nonIdentifierShapeType(t, where);
+		if (nonIdent) return nonIdent;
 		// A plugin's (`bytes` narrowed by `Array.isArray` to a typed array that is also an array): read untyped.
 		this.shaping.add(t);
 		try {
@@ -359,7 +366,7 @@ export const typeFactsMethods = {
 	/** `var name: type` holding a value assigned later. */
 	deferredDeclaration(this: Translator, name: string, t: string): string {
 		const z = this.zero(t);
-		if (z) return `var ${name}: ${t} = ${z}`;
+		if (z) return z === 'null' && !isNullable(t) ? `var ${name}: ${optionalType(t)} = null` : `var ${name}: ${t} = ${z}`;
 		if (t === 'Unit') return `var ${name}: Unit = Unit`;
 		if (this.isTypeParameterName(t) || t === 'Nothing') return `var ${name}: ${optionalType(t)} = null`;
 		return `lateinit var ${name}: ${t}`;

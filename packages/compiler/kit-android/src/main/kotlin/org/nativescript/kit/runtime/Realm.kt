@@ -15,7 +15,16 @@ import java.util.concurrent.CountDownLatch
  * import, and `@AnyThread` on guarded overrides, whose code past the guard is `@UiThread`.
  */
 class JSRealm internal constructor() {
-    val global: JSObject = JSObject().also { it["DOMException"] = JSDOMException::class.java; it["performance"] = jsDateBuiltin }
+    val global: JSObject = JSObject().also {
+        it["DOMException"] = JSDOMException::class.java
+        it["performance"] = jsDateBuiltin
+        it["Array"] = jsArrayBuiltin
+        it["Object"] = jsObjectBuiltin
+        it["String"] = jsStringConstructor
+        it["Number"] = jsNumberConstructor
+        it["Boolean"] = jsBooleanConstructor
+        it["Date"] = jsDateBuiltin
+    }
     val loop = JSEventLoopState()
     val microtasks = JSMicrotasks()
     /** Runs a job on this realm's thread, from any thread: the host installs it for the app's realm (its main looper). */

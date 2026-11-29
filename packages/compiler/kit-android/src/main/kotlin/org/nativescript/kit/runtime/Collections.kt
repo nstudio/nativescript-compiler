@@ -385,7 +385,7 @@ class JSRecord<V>(val obj: JSObject) : JSDynamic, JSReactiveConvertible {
     }
 
     @Suppress("UNCHECKED_CAST")
-    operator fun get(key: String): V? = if (obj.has(key)) obj[key] as V? else backing?.jsGet(key) as V?
+    operator fun get(key: String): V? = if (obj.has(key) || backing == null) obj.jsGet(key) as V? else backing?.jsGet(key) as V?
 
     operator fun set(key: String, value: V?) {
         obj[key] = value
@@ -401,7 +401,7 @@ class JSRecord<V>(val obj: JSObject) : JSDynamic, JSReactiveConvertible {
     @Suppress("UNCHECKED_CAST")
     val entries: JSArray<Pair<String, V>> get() = JSArray(obj.jsKeys.map { Pair(it, obj[it] as V) })
 
-    override fun jsGet(key: String): Any? = if (obj.has(key)) obj.jsGet(key) else backing?.jsGet(key)
+    override fun jsGet(key: String): Any? = if (obj.has(key) || backing == null) obj.jsGet(key) else backing?.jsGet(key)
     override fun jsSet(key: String, value: Any?) {
         obj.jsSet(key, value)
         backing?.jsSet(key, value)

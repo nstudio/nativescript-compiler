@@ -188,7 +188,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 			case 'slot': {
 				const host = regionHost(s.host);
 				if (s.fallback) {
-					say(depth, `this.__slots[${kotlinString(s.name)}]?.invoke(${host}) ?: run {`);
+					say(depth, `this.__slots[${kotlinString(s.name)}]?.invoke(${host}) ?: kotlin.run {`);
 					say(depth + 1, `val ${s.fallback.fragment} = RegionFragment(${host})`);
 					steps(s.fallback.steps, depth + 1);
 					say(depth + 1, `${s.fallback.fragment}.fill()`);

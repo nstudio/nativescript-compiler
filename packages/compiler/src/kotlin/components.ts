@@ -255,7 +255,7 @@ export const componentMethods = {
 			if (this.library && t.getSymbol()?.declarations?.some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return;
 			// Library mode: an interface only a declaration file has is no Kotlin interface (`implementedInterfaces` leaves it out).
 			if (this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return;
-			for (const p of t.getProperties()) out.add(p.name);
+			for (const p of t.getProperties()) if (/^[A-Za-z_$][\w$]*$/.test(p.name)) out.add(p.name);
 		};
 		for (const n of this.classPlan(cls).inherited) out.add(n);
 		const col = collectionBaseInfo(cls, c);
@@ -281,6 +281,10 @@ export const componentMethods = {
 	implementedProtocols(this: Translator, cls: ts.ClassLikeDeclaration, witnesses: string[], notOverrides: Set<string>): string[] {
 		const implemented: string[] = implementedInterfaces(this.checker, cls)
 			.filter((i) => isEmittedInterface(this.checker.getTypeAtLocation(i)))
+			.filter((i) => {
+				const sym = this.checker.getTypeAtLocation(i).getSymbol();
+				return !sym || !this.isDynamicShape(sym);
+			})
 			.filter((i) => !isLibDeclaration(this.checker.getTypeAtLocation(i).getSymbol()?.declarations?.[0]))
 			// An interface of a module that is not translated (a package's `types.ts`, which declares only types) is no Kotlin interface.
 			.filter((i) => !this.untranslatedInterface(i))

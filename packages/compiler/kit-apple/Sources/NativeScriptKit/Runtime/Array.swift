@@ -226,10 +226,14 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         // the view and out-of-range paths out of line. Other element types are never views and keep one inline path:
         // splitting theirs out changes what the -Osize outliner does to the loops around them.
         if JSArray.viewable {
-            if let k = Int(exactly: i), k >= 0, k < held.count { return jsTracker == nil ? held[k] : jsReactive(held[k]) }
+            if let k = Int(exactly: i), k >= 0, k < held.count {
+                if jsHoles?.contains(k) == true { return nil }
+                return jsTracker == nil ? held[k] : jsReactive(held[k])
+            }
             return elementOther(i)
         }
         guard let k = Int(exactly: i), k >= 0, k < held.count else { return index(i) == nil ? nonIndexed(i) : nil }
+        if jsHoles?.contains(k) == true { return nil }
         let e = jsTracker == nil ? held[k] : jsReactive(held[k])
         return JSArray.isHole(e) ? nil : e
     }
@@ -280,10 +284,11 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
                 held.append(newValue)
             } else if i >= 4_294_967_295 {
                 return setNonIndexed(Double(i), newValue)
-            } else if i > held.count, let hole = JSArray.hole {
+            } else if i > held.count {
                 let start = held.count
-                held.append(contentsOf: repeatElement(hole, count: i - start))
-                if !JSArray.holdsNumbers && !JSArray.holdsStrings {
+                let hole = JSArray.hole
+                held.append(contentsOf: repeatElement(hole ?? newValue, count: i - start))
+                if hole == nil || (!JSArray.holdsNumbers && !JSArray.holdsStrings) {
                     var holes = jsHoles ?? Set<Int>()
                     for idx in start..<i { holes.insert(idx) }
                     jsHoles = holes
@@ -323,10 +328,11 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
             held.append(newValue)
         } else if i >= 4_294_967_295 {
             return setNonIndexed(Double(i), newValue)
-        } else if i > held.count, let hole = JSArray.hole {
+        } else if i > held.count {
             let start = held.count
-            held.append(contentsOf: repeatElement(hole, count: i - start))
-            if !JSArray.holdsNumbers && !JSArray.holdsStrings {
+            let hole = JSArray.hole
+            held.append(contentsOf: repeatElement(hole ?? newValue, count: i - start))
+            if hole == nil || (!JSArray.holdsNumbers && !JSArray.holdsStrings) {
                 var holes = jsHoles ?? Set<Int>()
                 for idx in start..<i { holes.insert(idx) }
                 jsHoles = holes

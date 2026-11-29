@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { implicitType, isFunctionType, isNullish, isOptional, nullishType, optionalType, shapeName } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
-import { shapePlanOfLiteral } from '../semantics/shapes.ts';
+import { implementedOptionalMembers, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { accessedDeclaration, assignedValues, wellKnownMember } from '../semantics/lang.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
@@ -278,6 +278,11 @@ export const typeFactsMethods = {
 		if (erased) return erased;
 		const root = ts.isPropertyDeclaration(decl) || (ts.isParameter(decl) && ts.isPropertyAccessExpression(e)) ? this.redeclaredField(decl) : null;
 		if (root) return this.redeclaredType(root);
+		if (ts.isPropertyDeclaration(decl) && ts.isClassLike(decl.parent) && !isStatic(decl) && ts.isIdentifier(decl.name)) {
+			for (let b = this.sourceBase(decl.parent); b; b = this.sourceBase(b)) {
+				if (implementedOptionalMembers(b, this.checker).some((m) => m.name.text === decl.name.getText())) return optionalType(this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl));
+			}
+		}
 		const kitOver = ts.isPropertyDeclaration(decl) ? this.kitRedeclared(decl) : null;
 		if (kitOver?.same) return kitOver.type;
 		// An accessor over a kit property (`get width()` over core's `width`): Swift's property has the kit's type.
@@ -288,11 +293,14 @@ export const typeFactsMethods = {
 		}
 		if (!(ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl) || ts.isBindingElement(decl) || ts.isGetAccessorDeclaration(decl))) return null;
 		const t = this.holdingNull(this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl), e);
-		if (this.states.unsetMember(decl)) return optionalType(t);
+		const cls = ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword ? ts.findAncestor(e, ts.isClassLike) : undefined;
+		const ownProp = ts.isPropertyDeclaration(decl) ? decl : cls?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && !isStatic(m) && ts.isIdentifier(m.name) && m.name.text === (e as ts.PropertyAccessExpression).name.text);
+		const nonOptProp = !!ownProp && !isStatic(ownProp) && !isOptional(t) && !this.states.nullishHeld(ownProp) && !/[?!]$/.test(this.fieldType(t).split(' = ')[0]);
+		if (this.states.unsetMember(decl) && !nonOptProp) return optionalType(t);
 		if ((t === 'Bool' || t === 'String' || t === 'Double') && (this.holdsUndefined(e) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && this.states.shapeFieldOptional(sym)))) return `${t}?`;
 		if (isFunctionType(t) && this.widenedFunctionField(decl)) return optionalType(t);
 		if (ts.isParameter(decl) && this.states.nullishHeld(decl)) return optionalType(t);
-		return isWriteTarget(e) && (this.looseObjectDeclaration(decl, t) || (ts.isParameter(decl) && this.states.mayBeNull(decl))) ? optionalType(t) : t;
+		return isWriteTarget(e) && !nonOptProp && (this.looseObjectDeclaration(decl, t) || (ts.isParameter(decl) && this.states.mayBeNull(decl))) ? optionalType(t) : t;
 	},
 
 	/**
@@ -319,8 +327,8 @@ export const typeFactsMethods = {
 			this.used.add(conforming);
 			return conforming;
 		}
-		// Keys that are no names (a lookup table: `{ '\\alpha': 'α', '0': '₀' }`) make a dynamic object.
-		if (t.getProperties().some((p) => !p.name.startsWith('__@') && !/^[A-Za-z$][\w$]*$|^_[\w$]+$/.test(p.name))) return 'JSObject';
+		const nonIdent = nonIdentifierShapeType(t, where);
+		if (nonIdent) return nonIdent;
 		// Library mode: `{}` is an object script adds keys to (`symbolPropertyMap[key] = property`).
 		if (this.library && !t.getProperties().length && !t.getCallSignatures().length) return 'JSObject';
 		// `{}` (what `unknown` narrows to once tested truthy) is any value but null and undefined, a native object included.
@@ -463,7 +471,7 @@ export const typeFactsMethods = {
 	},
 	deferred(this: Translator, t: string): string {
 		const z = this.zero(t);
-		if (z) return `${t} = ${z}`;
+		if (z) return z === 'nil' && !isOptional(t) && !t.endsWith('!') ? `${implicitType(t)} = nil` : `${t} = ${z}`;
 		if (this.lenient && this.nullableRef(t) !== t) return this.nullableRef(t);
 		return implicitType(t);
 	},

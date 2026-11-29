@@ -5,7 +5,7 @@ import { ERRORS } from '../semantics/globals.ts';
 import { IOS_TYPINGS, ident, isThisParameter, kotlinString, lambda, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { accessedDeclaration, builtinConstructorSlot, canReadArguments, isArguments, objectMethod } from '../semantics/lang.ts';
-import { hasModifier, isAppDeclarationFile, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
+import { hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -117,6 +117,7 @@ export const namesMethods = {
 			const code = `${RT.jsGetIfPresent}(jsGlobalThis, ${kotlinString(name)})`;
 			return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t, true);
 		}
+		if (isBuildFlagGlobal(name, this.resolve(e))) return 'false';
 		if (!this.library) {
 			const declared = this.resolve(e)?.declarations?.[0];
 			// The bundled app's module is in the app's folder.
@@ -170,7 +171,8 @@ export const namesMethods = {
 			const self = fnDecl.parameters.find((q) => isThisParameter(q) && !this.voidThis(q));
 			// A function taking `this` as a value (a property descriptor's `set`): the receiver is the caller's.
 			if (self || this.implicitThis(fnDecl)) {
-				const thisType = self ? this.type(this.checker.getTypeAtLocation(self.name), self) : 'Any?';
+				const rawThis = self ? this.type(this.checker.getTypeAtLocation(self.name), self) : 'Any?';
+				const thisType = self && (this.lenient || this.pluginFiles.has(fnDecl.getSourceFile().fileName)) ? optionalType(rawThis) : rawThis;
 				const params = fnDecl.parameters.filter((q) => !isThisParameter(q));
 				const arity = params.findIndex((q) => !!q.questionToken || !!q.initializer || !!q.dotDotDotToken);
 				const len = arity < 0 ? params.length : arity;
@@ -201,7 +203,7 @@ export const namesMethods = {
 			const component = decl && ts.isClassDeclaration(decl) && this.framework.componentClass(decl, true) ? this.framework.hooks.componentAsValue?.(this, decl, ident(this.declaredName(e))) : undefined;
 			if (component !== undefined) return component;
 			const kit = decl && isCoreDeclaration(decl) && !this.library ? (this.core?.kitClass(sym.name) ?? KIT_NAMES_ANDROID[sym.name] ?? sym.name) : null;
-			return `${kit ?? this.declaredName(e).split('.').map(ident).join('.')}::class.java`;
+			return `${kit ? `org.nativescript.kit.${kit}` : this.declaredName(e).split('.').map(ident).join('.')}::class.java`;
 		}
 		const ref = this.globalAlias(e) ?? this.refName(e);
 		if (sym && this.stringBuilders.has(sym)) return `${ref}.toString()`;

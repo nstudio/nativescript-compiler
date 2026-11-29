@@ -5,7 +5,7 @@ import { buildOf, configFields, type ConfigFields } from '../semantics/config.ts
 import { ProgramFacts } from '../semantics/facts.ts';
 import { AsyncLowering, type AsyncCtx, type AsyncSyntax, type AsyncTranslator } from '../semantics/async.ts';
 import { functionValueCall, typedButHeldUntyped, untypedContext, type AwaitSlot, type ConditionBackend, type PlacementBackend, type ReceiverBackend, type ReturnBackend } from '../semantics/placement.ts';
-import { SPELLING, PRIMITIVE_CLASSES, SWIFT_SYNTAX, blockNamesUnique, declaresUndefined, escapingParam, functionParts, ident, isOptional, optionalType, postfixChain, postfixOnly, swiftString, type CellStatic, RT } from './syntax.ts';
+import { SPELLING, PRIMITIVE_CLASSES, SWIFT_SYNTAX, blockNamesUnique, declaresUndefined, escapingParam, functionParts, ident, isFunctionType, isOptional, optionalType, postfixChain, postfixOnly, swiftString, type CellStatic, RT } from './syntax.ts';
 import { isKit, isNamed, isUntyped, parseNativeType, spelledType, type TypeView } from '../semantics/types.ts';
 import { CoreAPI } from './core-api.ts';
 import { Framework } from '../adapters/hooks.ts';
@@ -15,13 +15,13 @@ import { recognizePatterns, type Patterns } from '../program/patterns.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { ShapeMap, type ShapeFacts } from '../semantics/shapes.ts';
 import type { SwiftTranslatorView } from '../api/adapter-api.ts';
-import { Throws, isStatic } from '../semantics/throws.ts';
+import { Throws, isAsync, isStatic } from '../semantics/throws.ts';
 import { assertedOperand, implementedInterfaces, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
 import { unsetGroupTyping, type UnsetGroupTyping } from '../semantics/regexp.ts';
 import { strictFile, type TrustScope } from '../semantics/trust.ts';
 import { ValueStates } from '../semantics/states/value-states.ts';
 import { hasModifier, thisNodes, isWriteTarget } from '../semantics/ast.ts';
-import { ClassExprRegistry, constClassExpr, programBase } from '../semantics/classes.ts';
+import { ClassExprRegistry, programBase } from '../semantics/classes.ts';
 import { SwiftMarks } from './marks.ts';
 import { LIB_CONSTANT_PATHS } from './library.ts';
 import { observers } from '../semantics/observers.ts';
@@ -54,6 +54,8 @@ export class Translator implements AsyncTranslator {
 	signalFields = new Set<string>();
 	/** Variables initialized from an element read (`const r = xs[i]`): Swift optionals, unwrapped where they are used. */
 	undefinedVars = new Map<ts.Symbol, string>();
+	/** Native override parameters bound as non-optional locals (`let url: NSURL = ...`). */
+	nativeBoundNonOptional = new Set<ts.ParameterDeclaration>();
 	/** Optional chain reads whose undefined the context tests rather than converts (`a?.b || x`). */
 	optionalReads = new Map<ts.Node, boolean>();
 	/** Whether `e` is read as the optional it may be (an operand only tested); records that it was. */
@@ -225,25 +227,7 @@ export class Translator implements AsyncTranslator {
 			(st) => !this.reach || this.reach.keeps(st),
 			() => this.framework,
 		);
-		for (const f of files) {
-			const visit = (n: ts.Node) => {
-				if (ts.isClassLike(n)) {
-					const base = n.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
-					if (base && ts.isIdentifier(base.expression)) {
-						this.extended.add(base.expression.text);
-						const d = this.resolve(base.expression)?.valueDeclaration;
-						if (d) this.extendedDecls.add(d);
-						const ce = constClassExpr(base.expression, this.checker);
-						if (ce) this.extendedDecls.add(ce);
-					}
-					for (const i of implementedInterfaces(this.checker, n)) this.protocols.add(this.heritageName(i));
-				}
-				const given = ts.isCallExpression(n) || ts.isNewExpression(n) ? (n.arguments ?? []) : ts.isVariableDeclaration(n) && n.type && n.initializer ? [n.initializer] : ts.isReturnStatement(n) && n.expression ? [n.expression] : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? [n.right] : [];
-				if (!this.library) for (const x of given) this.noteStructural(x);
-				ts.forEachChild(n, visit);
-			};
-			visit(f);
-		}
+		this.scanProgramHeritage(files, (i) => this.heritageName(i));
 	}
 
 	/**
@@ -702,7 +686,8 @@ export class Translator implements AsyncTranslator {
 				return null;
 			},
 			shortcut: (e, target) => {
-				if (target === 'JSArray<String?>' && /^JSMatch[?!]?$/.test(this.typeOf(e))) return this.convert(this.expr(e), this.typeOf(e), target);
+				const bareMatch = ts.skipOuterExpressions(e);
+				if (target === 'JSArray<String?>' && /^JSMatch[?!]?$/.test(this.typeOf(e)) && !(ts.isBinaryExpression(bareMatch) && (bareMatch.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || bareMatch.operatorToken.kind === ts.SyntaxKind.BarBarToken))) return this.convert(this.expr(e), this.typeOf(e), target);
 				const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
 				if (ts.isVoidExpression(bare) && !isUntyped(spelledType(target)) && isOptional(target)) {
 					const tp = this.throwsInfo.expr(bare.expression) ? 'try ' : '';
@@ -910,12 +895,23 @@ export class Translator implements AsyncTranslator {
 
 	/** A method of an untyped object literal: a function value, or one taking `this` when its body reads it. */
 	untypedMethod(p: ts.MethodDeclaration): string {
-		const ret = this.returnTypeOf(p);
+		const rawRet = this.returnTypeOf(p);
+		const ret = !p.type && !isAsync(p) && !p.asteriskToken && rawRet !== 'Void' ? 'Any?' : rawRet;
 		// A `this` parameter is no argument.
 		const own = p.parameters.filter((q) => !(ts.isIdentifier(q.name) && q.name.text === 'this'));
 		const type = `(${own.map((q) => escapingParam(this.paramType(q))).join(', ')}) throws -> ${ret}`;
-		const cparams = this.readsArguments(p) ? '__arguments: JSArray<Any?>' : own.map((q, k) => `${ts.isIdentifier(q.name) ? ident(q.name.text) : `__p${k}`}: ${escapingParam(this.paramType(q))}`).join(', ');
-		if (!thisNodes(p).length)
+		const cparams = this.readsArguments(p)
+			? '__arguments: JSArray<Any?>'
+			: own
+					.map((q, k) => {
+						const rawT = escapingParam(this.paramType(q));
+						const t = rawT.replace(/^@escaping /, '');
+						const declaredT = this.typeOf(q.name);
+						const bindT = t.endsWith('?') && !declaredT.endsWith('?') && !isUntyped(spelledType(t)) && !isFunctionType(t.slice(0, -1).replace(/^\((.*)\)$/, '$1')) ? `${t.slice(0, -1)}!` : rawT;
+						return `${ts.isIdentifier(q.name) ? ident(q.name.text) : `__p${k}`}: ${bindT}`;
+					})
+					.join(', ');
+		if (!thisNodes(p).length && !this.readsArguments(p))
 			return this.boxFunction(
 				`{ (${cparams}) throws -> ${ret} in${this.functionBody(p, ret, this.indent).slice(1)}`,
 				type,
@@ -924,7 +920,16 @@ export class Translator implements AsyncTranslator {
 		const forwarding = this.forwardingSetter(p);
 		if (forwarding) return forwarding;
 		const fn = functionParts(type)!;
-		const binds = fn.params.map((t, k) => `let ${ident((own[k].name as ts.Identifier).text)}: ${t} = ${own[k].dotDotDotToken ? `${t}(__a.dropFirst(${k}).map { ${this.fromAnyCode('$0', t.replace(/^JSArray<(.*)>$/, '$1'), true)} })` : this.fromAnyCode(`${RT.jsArg}(__a, ${k})`, t, true)}`);
+		const argBind = this.readsArguments(p) ? ['let __arguments = JSArray<Any?>(__a)'] : [];
+		const binds = [
+			...argBind,
+			...fn.params.map((rawT, k) => {
+				const t = rawT.replace(/^@escaping /, '');
+				const declaredT = own[k]?.name ? this.typeOf(own[k].name) : t;
+				const bindT = t.endsWith('?') && !declaredT.endsWith('?') && !isUntyped(spelledType(t)) && !isFunctionType(t.slice(0, -1).replace(/^\((.*)\)$/, '$1')) ? `${t.slice(0, -1)}!` : t;
+				return `let ${ident((own[k].name as ts.Identifier).text)}: ${bindT} = ${own[k].dotDotDotToken ? `${t}(__a.dropFirst(${k}).map { ${this.fromAnyCode('$0', t.replace(/^JSArray<(.*)>$/, '$1'), true)} })` : this.fromAnyCode(`${RT.jsArg}(__a, ${k})`, t, true)}`;
+			}),
+		];
 		const body = this.withThis(p, '__this', true, () => this.functionBody(p, ret, this.indent + '    '));
 		const call = this.marks.tryCode(`{ () throws -> ${ret} in${body.slice(1)}()`);
 		const result = ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, ret, 'Any?')}`;

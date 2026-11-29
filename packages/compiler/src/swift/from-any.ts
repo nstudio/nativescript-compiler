@@ -31,7 +31,8 @@ export const fromAnyMethods = {
 		if (cast.throws) return `${RT.jsStoring} { try ${lhs} = ${code} }`;
 		const forced = value.mark?.op === 'cast' && value.mark.of.code === 'newValue' && !value.mark.optional && !value.mark.implicit;
 		if (!forced || CF_CLASSES.has(type)) return `${lhs} = ${code}`;
-		return `if let __v = ${RT.jsConverted}(newValue, to: ${metatype(type)}) { ${lhs} = __v } else { ${RT.jsRefuseSet}(newValue, ${swiftString(key)}, ${swiftString(type)}) }`;
+		const mt = this.core.has(type) && !this.shapes.named(type) && !this.classNamed(type) ? `NativeScriptKit.${metatype(type)}` : metatype(type);
+		return `if let __v = ${RT.jsConverted}(newValue, to: ${mt}) { ${lhs} = __v } else { ${RT.jsRefuseSet}(newValue, ${swiftString(key)}, ${swiftString(type)}) }`;
 	},
 
 	/** An untyped value read as `type`; with `orZero`, a missing value is the type's zero rather than a trap. */
@@ -199,6 +200,7 @@ export const fromAnyMethods = {
 		const appChecked = checked && !this.library;
 		// `void` (an array of results nothing reads): any value read is none.
 		if (type === 'Void' || type === '()') return `(_ = ${code})`;
+		if (type === 'Void?') return `(${RT.jsIsNullish}(${code}) ? nil : ())`;
 		// An Error held untyped (a caught or rejected value): the error, or a view of what was thrown instead.
 		if (type === 'JSError' && !this.lenient) return `${RT.jsErrorOf}(${code})`;
 		// `globalThis as unknown as Worker`: wraps a worker realm's global object as a JSWorker.
@@ -221,6 +223,16 @@ export const fromAnyMethods = {
 			const made = this.lenient ? this.marks.helper('jsArrayOrNil', code, `${typedElement('JSArray', m[1])}, { ${el.code} }`) : `${RT.jsArrayFrom}(${code}${typedElement('JSArray', m[1])}, { ${el.code} })`;
 			return el.mark?.op === 'try' ? this.marks.tried(made) : made;
 		}
+		const iter = /^JSIterable<(.*)>(\??)$/.exec(type);
+		if (iter) {
+			const read = (x: string) => `(${RT.jsIterable}(${x}, "value is not iterable") as JSIterable<${iter[1]}>)`;
+			return iter[2] ? `${RT.jsUnlessNullish}(${code}, { ${read('$0')} })` : read(code);
+		}
+		const iterator = /^JSIterator<(.*)>(\??)$/.exec(type);
+		if (iterator) {
+			const read = (x: string) => this.marks.tryCode(`JSIteratorAdapter<${iterator[1]}>(try ${RT.jsIteratorOf}(${x}))`);
+			return iterator[2] ? this.marks.tryCode(`${RT.jsUnlessNullish}(${code}, { try JSIteratorAdapter<${iterator[1]}>(${RT.jsIteratorOf}($0)) })`) : read(code);
+		}
 		// A promise held untyped (core's `animate()` gives its AnimationPromise as `any`): itself, or one adopting it.
 		const pm = unbox.composite === 'promise' ? /^JSPromise<(.*)>$/.exec(type) : null;
 		if (pm) return `${RT.jsPromiseOf}(${code}) { ${pm[1] === 'Void' ? '_ in ()' : this.presentFromAny('$0', pm[1])} }`;
@@ -228,16 +240,30 @@ export const fromAnyMethods = {
 		if (type === 'JSDate?') return `${RT.jsDateOrNil}(${code})`;
 		const om = unbox.composite === 'array' ? /^JSArray<(.*)>\?$/.exec(type) : null;
 		if (om) {
-			const el = this.arrayElementFromAny(om[1]);
+			const el = om[1] === 'Never' ? this.marks.valued('_ in fatalError()') : this.arrayElementFromAny(om[1]);
 			const made = this.marks.helper('jsArrayOrNil', code, `${typedElement('JSArray', om[1])}, { ${el.code} }`);
 			return el.mark?.op === 'try' ? this.marks.tried(made) : made;
 		}
 		const r = unbox.composite === 'record' ? /^JSRecord<(.*)>\??$/.exec(type) : null;
 		// A record's values are read as its type says where they have it (a gesture's extraData holds arrays beside its numbers).
 		if (r) {
-			const el = this.presentFromAnyValue('$0', r[1], true);
+			const el = r[1] === 'Never' ? this.marks.valued('_ in fatalError()') : this.presentFromAnyValue('$0', r[1], true);
 			const made = type.endsWith('?') ? `${RT.jsRecordOrNil}(${code}, as: JSRecord<${r[1]}>.self, { ${el.code} })` : `${RT.jsRecordOf}(${code}${typedElement('JSRecord', r[1])}) { ${el.code} }`;
 			return el.mark?.op === 'try' ? this.marks.tried(made) : made;
+		}
+		const mapM = /^JSMap<(.*)>(\??)$/.exec(type);
+		if (mapM) {
+			const [k, v] = splitTopLevel(mapM[1]);
+			if (k && v) {
+				const kf = k === 'Never' ? '_ in fatalError()' : this.presentFromAnyValue('$0', k, true).code;
+				const vf = v === 'Never' ? '_ in fatalError()' : this.presentFromAnyValue('$0', v, true).code;
+				return `JSMap<${k}, ${v}>.${mapM[2] ? 'fromJSOrNil' : 'fromJS'}(${code}, key: { ${kf} }, value: { ${vf} })`;
+			}
+		}
+		const setM = /^JSSet<(.*)>(\??)$/.exec(type);
+		if (setM) {
+			const ef = setM[1] === 'Never' ? '_ in fatalError()' : this.presentFromAnyValue('$0', setM[1], true).code;
+			return `JSSet<${setM[1]}>.${setM[2] ? 'fromJSOrNil' : 'fromJS'}(${code}, { ${ef} })`;
 		}
 		const parts = /^\((.*)\)$/.exec(type) && splitTopLevel(type.slice(1, -1));
 		if (parts && parts.length > 1 && !type.includes('->')) {
@@ -255,7 +281,7 @@ export const fromAnyMethods = {
 			// An interface classes implement: an object conforming to it as it is, any other read by its keys.
 			return type.endsWith('?') ? `${RT.jsUnlessNullish}(${code}, { (${RT.jsFlat}($0) as? ${base}) ?? ${base}Object(jsObject: $0) })` : `{ (__o: Any?) -> ${base} in (${RT.jsFlat}(__o) as? ${base}) ?? ${base}Object(jsObject: __o) }(${code})`;
 		}
-		if ((!this.classNamed(base) && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), base) || !!this.shapes.named(base))) || (!this.library && this.core.viewable(base))) {
+		if ((!this.classNamed(base) && !(!this.library && this.core.has(base) && !this.core.viewable(base)) && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), base) || !!this.shapes.named(base))) || (!this.library && this.core.viewable(base))) {
 			this.used.add(base);
 			// An object of the interface's class already is the object read (a receiver `call` passes); any other is read by its keys.
 			return type.endsWith('?') ? `${RT.jsUnlessNullish}(${code}, { (${RT.jsFlat}($0) as? ${base}) ?? ${this.viewOf(base, '$0')} })` : `{ (__o: Any?) -> ${base} in (${RT.jsFlat}(__o) as? ${base}) ?? ${this.viewOf(base, '__o')} }(${code})`;

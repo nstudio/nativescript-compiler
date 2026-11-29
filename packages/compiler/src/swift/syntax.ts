@@ -41,8 +41,10 @@ export function ident(name: string): string {
 	const n = name
 		.replace(/^#/, '_p_')
 		.replace(/\$/g, '_')
+		.replace(/^-/, '_neg_')
 		.replace(/^(?=\d)/, '_')
 		.replace(/[^\w]/g, '_');
+	if (n === '_') return '__underscore';
 	return KEYWORDS.has(n) ? `\`${n}\`` : n;
 }
 
@@ -373,7 +375,7 @@ export const SWIFT_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	voidType: 'Void',
 	untypedType: 'Any?',
 	fnType: (params, ret) => (params.length === 0 && ret === 'Void' ? '@MainActor () -> Void' : `(${params.map((p) => (p === '@MainActor () -> Void' ? `@escaping ${p}` : p)).join(', ')}) -> ${ret}`),
-	constant: (name, type, value) => `let ${name}${type ? `: ${type}` : ''} = ${value}`,
+	constant: (name, type, value) => `let ${name}${type && type !== '@MainActor () -> Void' ? `: ${type}` : ''} = ${value}`,
 	closure: (params, body, onError, i) => {
 		const list = `(${params.map(([n, t]) => `${n}: ${t === '@MainActor () -> Void' ? '@escaping ' : ''}${t}`).join(', ')})`;
 		if (!throwsOutside(body.join('\n'))) return `{ ${list} -> Void in\n${body.join('\n')}\n${i}}`;
@@ -393,7 +395,7 @@ export const SWIFT_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	asyncBody: (cap) => [`${cap}.body {`, '}'],
 	// Undefined where the result has no undefined (a tuple, after branches that each return): reached only where the types are wrong.
 	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Void' ? '()' : /^\(.*\)$/.test(result) && !/->/.test(result) ? `{ fatalError("undefined for ${result}") }()` : 'nil'})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
-	asyncError: (cap) => `${cap}.throwValue`,
+	asyncError: (cap) => `{ ${cap}.throwValue($0) }`,
 	loopRun: (iteration) => `JSAsyncLoop().run ${iteration}`,
 	undefinedValue: 'nil',
 	generatorBody: (cap, element, isAsync) => [`return ${isAsync ? 'JSAsyncGenerator' : 'JSGenerator'}<${element}> { (${cap}: ${isAsync ? 'JSAsyncGeneratorContext' : 'JSGeneratorContext'}) throws -> Void in`, '}'],

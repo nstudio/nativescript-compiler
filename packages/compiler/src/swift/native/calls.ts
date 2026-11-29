@@ -79,7 +79,11 @@ export const nativeCallsMethods = {
 		}
 		if (!ts.isPropertyAccessExpression(callee)) return null;
 		const requirement = appMember(callee.name, this.t.checker) ? this.protocolRequirement(callee.name) : null;
-		if (appMember(callee.name, this.t.checker) && callee.name.text !== 'new' && !this.nativeOverride(callee.name) && !requirement) return null;
+		const augmentedNative = appMember(callee.name, this.t.checker) && (() => {
+			const r = this.receiver(callee.expression);
+			return !!r && !!lookupMember(r.module, r.name, callee.name.text, r.isStatic);
+		})();
+		if (appMember(callee.name, this.t.checker) && callee.name.text !== 'new' && !this.nativeOverride(callee.name) && !requirement && !augmentedNative) return null;
 		const name = callee.name.text;
 		// `X.alloc().initWithFrame(r)`, `X.alloc().init()`
 		if (ts.isCallExpression(callee.expression) && ts.isPropertyAccessExpression(callee.expression.expression) && callee.expression.expression.name.text === 'alloc') {
@@ -119,7 +123,8 @@ export const nativeCallsMethods = {
 		if (!r) return null;
 		// `Cls.class()`: the class itself, which Swift names `Cls.self`.
 		if (r.isStatic && name === 'class' && !e.arguments.length) {
-			const cls = this.t.expr(callee.expression);
+			const clsObj = lookupClass(r.module, r.name);
+			const cls = clsObj ? this.className(clsObj) : this.t.expr(callee.expression);
 			return cls.endsWith('.self') ? cls : `${cls}.self`;
 		}
 		const collection = !r.isStatic ? this.collectionMember(callee.expression, name, e.arguments, e) : null;
@@ -148,7 +153,8 @@ export const nativeCallsMethods = {
 		// Foundation's own methods (`enumerateKeysAndObjectsUsingBlock`) on what Swift imports as its collection.
 		const st = this.t.typeOf(callee.expression);
 		const bridged = !r.isStatic && !chained && ((r.name === 'NSDictionary' && /^\[.*:.*\][?!]?$/.test(st)) || (r.name === 'NSArray' && /^\[[^:]*\][?!]?$/.test(st)));
-		const recv = r.isStatic ? '' : bridged ? `(${this.unwrapped(callee.expression)} as ${r.name})` : !chained ? this.unwrapped(callee.expression) : this.t.typeOf(callee.expression).endsWith('?') ? `${this.t.expr(callee.expression)}?` : this.chainHead(callee.expression).slice(0, -1);
+		const untypedNative = !r.isStatic && !chained && isUntyped(spelledType(st)) && cls;
+		const recv = r.isStatic ? '' : bridged ? `(${this.unwrapped(callee.expression)} as ${r.name})` : untypedNative ? `${RT.jsNativeObject}(${this.t.expr(callee.expression)}, ${this.className(cls)}.self)` : !chained ? this.unwrapped(callee.expression) : this.t.typeOf(callee.expression).endsWith('?') ? `${this.t.expr(callee.expression)}?` : this.chainHead(callee.expression).slice(0, -1);
 		if (m.kind === 'property') return this.fromSwift(`${r.isStatic ? this.className(lookupClass(r.module, r.name)!) : recv}.${m.swift}`, m.type, e);
 		const args = [...e.arguments];
 		if (m.errorParam !== undefined) args.splice(m.errorParam, 1);
@@ -207,12 +213,13 @@ export const nativeCallsMethods = {
 	 */
 	either(this: NativeAPI, t: ts.Type): { module: string; name: string; cls: NativeClass }[] | null {
 		const type = this.t.checker.getNonNullableType(t);
-		if (!type.isIntersection()) return null;
-		const found = type.types.map((u) => this.symbolModule(u.getSymbol())).map((n) => n && { ...n, cls: lookupClass(n.module, n.name)! });
+		if (!type.isUnionOrIntersection()) return null;
+		const members = type.types;
+		const found = members.map((u) => this.symbolModule(u.getSymbol())).map((n) => n && { ...n, cls: lookupClass(n.module, n.name)! });
 		if (found.length < 2 || found.some((f) => !f || f.cls?.kind !== 'class')) return null;
 		const classes = found as { module: string; name: string; cls: NativeClass }[];
 		if (classes.some((a) => classes.some((b) => a !== b && conformsTo(a.module, a.name, b.name)))) return null;
-		return type.types.some((u) => /^\[/.test(this.type(u) ?? '')) ? classes : null;
+		return type.isUnion() || members.some((u) => /^\[/.test(this.type(u) ?? '')) ? classes : null;
 	},
 
 	/** `data.writeToFileAtomically(path, true)` on an `either` value: the member of the class the object is, as the runtime finds it. */
@@ -239,7 +246,7 @@ export const nativeCallsMethods = {
 		});
 		if (!cases.length) throw this.t.error(e, `${classes.map((c) => c.name).join(' & ')}.${name}() (no Swift method of these classes)`, 'native');
 		const recv = this.t.expr(callee.expression);
-		return `({ () throws -> ${ret} in let __either: AnyObject? = ${recv}; ${cases.join(' ')}; throw JSException(JSTypeError(${JSON.stringify(`${name} is not a function`)})) }())`;
+		return `({ () throws -> ${ret} in let __either: Any? = ${recv}; ${cases.join(' ')}; throw JSException(JSTypeError(${JSON.stringify(`${name} is not a function`)})) }())`;
 	},
 
 	/** `data.length` on an `either` value: the property of the class the object is. */
@@ -257,7 +264,7 @@ export const nativeCallsMethods = {
 		});
 		if (!cases.length) return null;
 		const none = optional(ret) ? 'return nil' : `throw JSException(JSTypeError(${JSON.stringify(`no ${name} on this object`)}))`;
-		return `({ () throws -> ${ret} in let __either: AnyObject? = ${this.t.expr(e.expression)}; ${cases.join(' ')}; ${none} }())`;
+		return `({ () throws -> ${ret} in let __either: Any? = ${this.t.expr(e.expression)}; ${cases.join(' ')}; ${none} }())`;
 	},
 
 	/** `NSNumber.numberWithLong(n)`, a factory Swift imports only as its initializer (`initWithLong:`, `NSNumber(value:)`). */
@@ -459,6 +466,13 @@ export const nativeCallsMethods = {
 		const sym = this.t.resolve(e);
 		const native = this.symbolModule(sym);
 		if (native && sym!.flags & ts.SymbolFlags.Function) return this.functionValue(e, native);
+		if (native && (sym!.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) {
+			const cls = lookupClass(native.module, native.name);
+			const p = e.parent;
+			if (cls && cls.swift !== native.name && !(ts.isPropertyAccessExpression(p) && p.expression === e) && !(ts.isNewExpression(p) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isHeritageClause(p.parent ?? p)) {
+				return `${this.className(cls)}.self`;
+			}
+		}
 		if (!native || !(sym!.flags & ts.SymbolFlags.Variable)) return null;
 		const k = lookupConstant(native.module, native.name);
 		if (!k) throw this.t.error(e, `${native.name} (${this.noCounterpart(native.module, native.name)})`, 'native');

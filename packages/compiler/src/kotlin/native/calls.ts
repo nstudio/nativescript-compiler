@@ -224,8 +224,8 @@ export const nativeCallsMethods = {
 		if (!r.isStatic && chosen.m.owner === 'java/lang/String' && ['getBytes', 'getChars', 'intern', 'codePointAt'].includes(name)) {
 			return { code: `(${this.t.expr(callee.expression)} as java.lang.String).${ident(name)}(${args})`, desc: chosen.ret, nullable: chosen.m.nullable };
 		}
-		const property = r.isStatic ? null : this.kotlinProperty(chosen);
-		if (property) return { code: e.arguments.length ? `run { ${target}.${ident(property)} = ${args} }` : `${target}.${ident(property)}`, desc: e.arguments.length ? 'V' : chosen.ret, optional: target.endsWith('?'), nullable: chosen.m.nullable, recentlyNullable: chosen.m.recentlyNullable };
+		const property = this.kotlinProperty(chosen);
+		if (property) return { code: e.arguments.length ? `kotlin.run { ${target}.${ident(property)} = ${args} }` : `${target}.${ident(property)}`, desc: e.arguments.length ? 'V' : chosen.ret, optional: target.endsWith('?'), nullable: chosen.m.nullable, recentlyNullable: chosen.m.recentlyNullable };
 		const mapped = r.isStatic ? null : this.mapped(classes, name, chosen.m.descriptor);
 		// A generic Java method whose return type parameter is unconstrained by its arguments (e.g. `Intent.getParcelableExtra`,
 		// `View.findViewById`) would otherwise infer `Nothing` (`java.lang.Void`) under an unsafe `as` cast.
@@ -343,6 +343,8 @@ export const nativeCallsMethods = {
 		const has = (n: string) => owner.fields.some((f) => f.name === n || f.name === `${n}$delegate`) || (n.startsWith('is') ? owner.methods.some((x) => x.name === n) && owner.methods.some((x) => x.name === `set${m[2]}`) : owner.methods.some((x) => x.name === `set${m[2]}`) && owner.methods.some((x) => x.name === `get${m[2]}`));
 		// An abstract getter of a Kotlin class (`Lifecycle.getCurrentState`) is an abstract property's, which has no field.
 		if (m[1] === 'get' && c.m.access & ACC_ABSTRACT) return base;
+		// A computed `val` property of a Kotlin class (`Input.placeholderTextColors`, `Style.writableValue`): no field or setter, named in `kotlin.Metadata.d2`.
+		if (m[1] === 'get' && owner.kotlinStrings?.has(base) && !owner.methods.some((x) => x.name === base)) return base;
 		return names.find(has) ?? null;
 	},
 

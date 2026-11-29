@@ -5,6 +5,7 @@ import { assignsTo, balanced, heldType, ident, isOptional, swiftString, withoutA
 import type { Translator } from './translator.ts';
 import { place, returnCell, type ResultSlot, type ReturnCell } from '../semantics/placement.ts';
 import { deadZoneBinding, leadingNeverRead } from '../semantics/lang.ts';
+import { shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { readEarly } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -130,7 +131,7 @@ export const statementsMethods = {
 			};
 			if (!ts.isVariableStatement(st) && !ts.isFunctionDeclaration(st) && !ts.isClassDeclaration(st)) ts.forEachChild(st, collect);
 			for (const { d, nested: inner } of [...own, ...nested.map((d) => ({ d, nested: true }))]) {
-				if (!ts.isIdentifier(d.name) || (!d.initializer && !inner) || this.forwardDeclared.has(d)) continue;
+				if (!ts.isIdentifier(d.name) || this.forwardDeclared.has(d)) continue;
 				if (inner && (!d.initializer || !ts.isVariableDeclarationList(d.parent) || ts.isForInStatement(d.parent.parent) || ts.isForOfStatement(d.parent.parent))) continue;
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				// A `var` declared again (`var total = n; var total = total * 2`) is declared where it first is.
@@ -139,9 +140,11 @@ export const statementsMethods = {
 				let early = false;
 				const visit = (n: ts.Node, inFn: boolean) => {
 					if (early) return;
-					if ((inFn || hoisted) && ts.isIdentifier(n) && n !== d.name && this.checker.getSymbolAtLocation(n) === sym) {
-						early = true;
-						return;
+					if ((inFn || hoisted) && ts.isIdentifier(n) && n !== d.name) {
+						if (shorthandOrLocalSymbol(n, this.checker) === sym) {
+							early = true;
+							return;
+						}
 					}
 					ts.forEachChild(n, (c) => visit(c, inFn || ts.isFunctionLike(c)));
 				};
@@ -151,7 +154,7 @@ export const statementsMethods = {
 				if (!early) continue;
 				this.forwardDeclared.add(d);
 				const t = this.typeOf(d.name);
-				forward.push(`${this.indent}var ${ident(d.name.text)}: ${deadZoneBinding(d) ? this.setBeforeRead(t) : this.deferred(t)}`);
+				forward.push(`${this.indent}var ${ident(d.name.text)}: ${d.initializer && deadZoneBinding(d) ? this.setBeforeRead(t) : this.deferred(t)}`);
 			}
 		});
 		return forward;
@@ -200,10 +203,12 @@ export const statementsMethods = {
 		const pending = this.pendingReturn;
 		if (pending && ts.isReturnStatement(s) && !this.asyncCtx) {
 			const lines = code.split('\n');
-			const m = /^(\s*)return(?: (.*))?$/.exec(lines.at(-1)!);
-			if (!m) throw this.error(s, 'a return in a try whose finally block throws', 'finally-jump');
-			lines[lines.length - 1] = `${m[1]}${m[2] !== undefined && pending.value ? `${pending.value} = ${m[2]}; ` : ''}${pending.flag ? `${pending.flag} = true; ` : ''}break ${pending.label}`;
-			code = lines.join('\n');
+			const idx = lines.findLastIndex((l) => l.startsWith(`${this.indent}return`) && (l.length === this.indent.length + 6 || l[this.indent.length + 6] === ' '));
+			if (idx < 0) throw this.error(s, 'a return in a try whose finally block throws', 'finally-jump');
+			const tail = lines.slice(idx).join('\n');
+			const expr = tail.length > this.indent.length + 6 ? tail.slice(this.indent.length + 7) : undefined;
+			const rewritten = `${this.indent}${expr !== undefined && pending.value ? `${pending.value} = ${expr}; ` : ''}${pending.flag ? `${pending.flag} = true; ` : ''}break ${pending.label}`;
+			code = [...lines.slice(0, idx), rewritten].join('\n');
 		}
 		if (needs && code) {
 			const fn = ts.findAncestor(s.parent, ts.isFunctionLike);

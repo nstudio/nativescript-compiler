@@ -39,6 +39,16 @@ export class AndroidNativeAPI implements KotlinNative {
 		return ANDROID_TYPINGS.test(file) || this.pluginTypings.has(file);
 	}
 
+	hasMethod(className: string, method: string): boolean {
+		const internal = className.replace(/\./g, '/');
+		if (!this.classpath.supertypes(internal).length) return true;
+		return this.methods([internal], method, false).length > 0 || this.methods([internal], method, true).length > 0;
+	}
+
+	isSubtype(sub: string, sup: string): boolean {
+		return this.classpath.distance(sub.replace(/\./g, '/'), sup.replace(/\./g, '/')) !== null;
+	}
+
 	/**
 	 * Whether a typings declaration's Java binding holds null: a field's value, a method's result, a parameter's argument.
 	 * Java's reference types are platform types, null unless annotated `@NonNull`; its primitives never are.

@@ -1,6 +1,37 @@
 // Syntax-tree questions both backends ask, answered the same way for each.
 import ts from 'typescript';
 
+/** The local symbol an identifier names, resolving `{ x }` shorthand properties to their value symbol. */
+export function shorthandOrLocalSymbol(e: ts.Identifier, checker: ts.TypeChecker): ts.Symbol | undefined {
+	return ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? checker.getShorthandAssignmentValueSymbol(e.parent) : checker.getSymbolAtLocation(e);
+}
+
+/** The parameter declaration an identifier names (either as the parameter's own name or a reference to it), or undefined. */
+export function parameterDeclOf(n: ts.Identifier, checker: ts.TypeChecker): ts.ParameterDeclaration | undefined {
+	const pd = ts.isParameter(n.parent) && n.parent.name === n ? n.parent : checker.getSymbolAtLocation(n)?.valueDeclaration;
+	return pd && ts.isParameter(pd) ? pd : undefined;
+}
+
+/** Whether `name` is an ambient NativeScript bundler build flag (`__UI_USE_XML_PARSER__`, `__UI_USE_EXTERNAL_RENDERER__`) with no source declaration. */
+export function isBuildFlagGlobal(name: string, resolved: ts.Symbol | undefined): boolean {
+	return (name === '__UI_USE_XML_PARSER__' || name === '__UI_USE_EXTERNAL_RENDERER__') && !resolved?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile);
+}
+
+/** Whether a block contains a `return <expr>` statement (excluding nested functions). */
+export function hasValueReturn(body: ts.Block): boolean {
+	let found = false;
+	const visit = (n: ts.Node) => {
+		if (found || ts.isFunctionLike(n)) return;
+		if (ts.isReturnStatement(n) && n.expression) {
+			found = true;
+			return;
+		}
+		ts.forEachChild(n, visit);
+	};
+	ts.forEachChild(body, visit);
+	return found;
+}
+
 /** A constructor body's statements excluding any bare `super(...)` call expression statement. */
 export function nonSuperStatements(ctor: ts.ConstructorDeclaration | undefined): ts.Statement[] {
 	return (ctor?.body?.statements ?? []).filter((s) => !(ts.isExpressionStatement(s) && ts.isCallExpression(s.expression) && s.expression.expression.kind === ts.SyntaxKind.SuperKeyword));
