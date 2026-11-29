@@ -246,7 +246,7 @@ export const nativeCallsMethods = {
 		});
 		if (!cases.length) throw this.t.error(e, `${classes.map((c) => c.name).join(' & ')}.${name}() (no Swift method of these classes)`, 'native');
 		const recv = this.t.expr(callee.expression);
-		return `({ () throws -> ${ret} in let __either: Any? = ${recv}; ${cases.join(' ')}; throw JSException(JSTypeError(${JSON.stringify(`${name} is not a function`)})) }())`;
+		return `({ () throws -> ${ret} in let __either: Any? = ${recv}; ${cases.join('; ')}; throw JSException(JSTypeError(${JSON.stringify(`${name} is not a function`)})) }())`;
 	},
 
 	/** `data.length` on an `either` value: the property of the class the object is. */
@@ -264,7 +264,7 @@ export const nativeCallsMethods = {
 		});
 		if (!cases.length) return null;
 		const none = optional(ret) ? 'return nil' : `throw JSException(JSTypeError(${JSON.stringify(`no ${name} on this object`)}))`;
-		return `({ () throws -> ${ret} in let __either: Any? = ${this.t.expr(e.expression)}; ${cases.join(' ')}; ${none} }())`;
+		return `({ () throws -> ${ret} in let __either: Any? = ${this.t.expr(e.expression)}; ${cases.join('; ')}; ${none} }())`;
 	},
 
 	/** `NSNumber.numberWithLong(n)`, a factory Swift imports only as its initializer (`initWithLong:`, `NSNumber(value:)`). */
