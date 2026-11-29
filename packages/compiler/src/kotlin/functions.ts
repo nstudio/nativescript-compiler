@@ -186,7 +186,8 @@ export const functionsMethods = {
 		if (this.states.nullishHeld(fn)) return nullishType(this.type(this.states.resultType(fn), fn));
 		if (this.library && this.returnsNullApart(fn)) return 'Any?';
 		const raw = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
-		const t = raw === 'Nothing' && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
+		// An inferred `never` with value returns holds a value; one declared `never` (`unexpected(): never { return this.raise(…) }`) stays Kotlin's Nothing.
+		const t = raw === 'Nothing' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
 		if (this.library && this.nullablePrimitiveReturn(fn) && ['String', 'Double', 'Boolean'].includes(t)) return optionalType(t);
 		if (this.states.looseDeclaration(fn) || this.widenedResultType(fn, t) !== t || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && this.unset.returnsElement(fn))) return optionalType(t);
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(String|Double|Boolean)>$/, 'JSPromise<$1?>');

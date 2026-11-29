@@ -103,7 +103,8 @@ export const callsMethods = {
 		const declaredMethod = ts.isPropertyAccessExpression(callee) && !!this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) && !!d.body);
 		// `iterator.next?.()`: a method the library declares on a typed value is always there too.
 		const libMethod = !this.library && ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.length && this.resolve(callee.name)!.declarations!.every((d) => isLibDeclaration(d) && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)));
-		const nativeMethod = ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.some((d) => d.getSourceFile().isDeclarationFile && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)));
+		// A method a declaration file declares, not as optional (`androidFragmentTransactionCallback?(…)` may be missing).
+		const nativeMethod = !this.library && ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.some((d) => d.getSourceFile().isDeclarationFile && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)) && !d.questionToken);
 		if (e.questionDotToken && !declaredMethod && !libMethod && !nativeMethod && !isKitInstanceMethod(this.core, callee) && !declaredFunction(callee) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
 			const fn = this.expr(callee);
 			// A Java method read untyped (`window.getInsetsController?.()`): called as script calls it.
