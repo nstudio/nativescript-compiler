@@ -218,23 +218,9 @@ npm run typecheck
 npm run test:compiler
 ```
 
-### Publishing `@nstudio/nativescript-compiler-effect-ui`
-
-Preview the built package and tarball contents (no npm publish):
-
-```sh
-npm run publish:effect-ui -- --dry-run
-```
-
-Sync version + peerDependency and publish to npm:
-
-```sh
-npm run publish:effect-ui -- --version <ver> --tag alpha
-```
-
 ### Generating Swift & Kotlin Kits from `@nativescript/core`
 
-Point `NS_CORE_REPO` at a built checkout of `NativeScript/NativeScript` (or keep it side-by-side at `../../NativeScript/NativeScript`):
+Point `NS_CORE_REPO` at a built checkout of `NativeScript/NativeScript`:
 
 ```sh
 NS_CORE_REPO=/path/to/NativeScript npm run kit
