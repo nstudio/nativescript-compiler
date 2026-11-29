@@ -24,6 +24,7 @@ export function sdk() {
 }
 /** A framework the SDK ships only for its umbrella to re-export (`UIUtilities` by UIKit): imported, it auto-links nothing. */
 export function isSubframework(module: string): boolean {
+	if (process.platform !== 'darwin') return false;
 	return existsSync(join(sdk().path, 'System', 'Library', 'SubFrameworks', `${module}.framework`));
 }
 
@@ -51,6 +52,7 @@ export interface TableOptions {
 export function nativeTable(module: string, options: TableOptions = {}): NativeTable {
 	let table = tables.get(module);
 	if (table && (!options.key || tableKeys.get(module) === options.key)) return table;
+	if (process.platform !== 'darwin') return { module, sdk: '', format: TABLE_FORMAT, classes: {}, enums: {}, functions: {}, constants: {}, structs: {} };
 	table = undefined;
 	const file = options.key ? join(moduleCache(), `${module}-${options.key}.json`) : join(tableCache(), `${module}.json`);
 	if (existsSync(file)) table = JSON.parse(readFileSync(file, 'utf8')) as NativeTable;
