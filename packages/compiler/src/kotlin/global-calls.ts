@@ -6,7 +6,7 @@ import type { Translator } from './translator.ts';
 import type { Store } from '../semantics/placement.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
-import { classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
+import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
@@ -208,7 +208,7 @@ export const globalCallsMethods = {
 		return [`    private val ${memo}: Memo<${t}> = ${this.memo(fn, t, '    ')}`, `    val ${ident(name)}: ${t}`, `        get() = ${memo}.value`];
 	},
 
-	/** A generic function compiled with its type parameters erased (`loadCache<T>`): its result as this call instantiates it. */
+	/** A generic function compiled with its type parameters erased (`loadCache<T>`): its result as this call instantiates it; kept, a number result bound by its value alone as a number (`bindsByResult`). */
 	erasedResult(this: Translator, e: ts.CallExpression, code: string): string {
 		if (this.library) return code;
 		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
@@ -221,7 +221,12 @@ export const globalCallsMethods = {
 			return actual === 'Unit' || isUntyped(spelledType(actual)) ? code : isNullable(actual) ? this.fromAny(code, actual) : this.fromAnyCode(code, actual, true);
 		}
 		const packageGeneric = !!decl && this.pluginFiles.has(decl.getSourceFile().fileName) && !!decl.typeParameters?.length;
-		if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile || !(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || holdsGenericResult(decl, this.checker))) return code;
+		if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile) return code;
+		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || holdsGenericResult(decl, this.checker))) {
+			const fn = implementationOf(decl) ?? decl;
+			const t = this.typeOf(e);
+			return t.replace(/\?$/, '') === 'Double' && bindsByResult(fn, (p) => !this.erasesTypeParameter(p), (p) => this.paramType(p), this.checker) ? `(${code} as ${t})` : code;
+		}
 		const cls = classOverHeldResult(e, this.checker);
 		if (cls) throw this.error(e, classOverHeldResultMessage(cls));
 		const declared = this.returnTypeOf(decl as ts.SignatureDeclaration),

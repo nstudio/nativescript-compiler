@@ -5,7 +5,7 @@ import { isFunctionType, isNullish, isOptional, nullishType, optionalElementsTyp
 import type { Translator } from './translator.ts';
 import { awaitSlot, type AwaitSlot } from '../semantics/placement.ts';
 import { hasValueReturn, isLibDeclaration, implementationOf } from '../semantics/ast.ts';
-import { classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
+import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
 import { baseMethod } from '../semantics/classes.ts';
@@ -191,7 +191,7 @@ export const resultsMethods = {
 		return [root, ...(this.library ? this.overridesOf(root) : [])];
 	},
 
-	/** A generic function compiled with its type parameters erased (`makeParser<T>`): its result as this call instantiates it. */
+	/** A generic function compiled with its type parameters erased (`makeParser<T>`): its result as this call instantiates it; kept, a number result bound by its value alone as a number (`bindsByResult`). */
 	erasedResult(this: Translator, e: ts.CallExpression, code: string): string {
 		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 		// `deref()` or `get()` of a weak reference read as held: the kit's `T?` of the held element.
@@ -226,7 +226,11 @@ export const resultsMethods = {
 			return declared === actual || actual === 'Void' || declared === 'Void' ? code : this.convert(code, declared, actual);
 		}
 		const erased = this.erasedGeneric(e);
-		if (!erased) return code;
+		if (!erased) {
+			const fn = decl && !ts.isJSDocSignature(decl) ? (implementationOf(decl) ?? decl) : null;
+			const bound = !!fn && !this.erasesGenerics(fn) && bindsByResult(fn, (p) => !this.erasesTypeParameter(p), (p) => this.inFile(fn.getSourceFile().fileName, () => this.paramType(p)), this.checker);
+			return bound ? this.numberTyped(code, this.typeOf(e)) : code;
+		}
 		const { declared, actual } = erased;
 		const cls = classOverHeldResult(e, this.checker);
 		if (cls) throw this.error(e, classOverHeldResultMessage(cls));

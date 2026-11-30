@@ -580,7 +580,7 @@ export const placementMethods = {
 				const held = optionalType((this.declaredTypeOf(bare) ?? source).replace(/[?!]$/, ''));
 				return functionParts(held.replace(/^\((.*)\)\?$/, '$1')) ? this.convert(maybe, held, 'Any?') : this.marks.castCode(maybe, 'Any', 'as');
 			}
-			if (source === 'Double' && numericLiteralOnly(e)) return `Double(${this.expr(e)})`;
+			if (source === 'Double' && numericLiteralOnly(e)) return `(${this.expr(e)} as Double)`;
 			// A method value or `arguments`-reading function expression placed untyped is a JSMethod.
 			if (ts.isFunctionExpression(bare) && this.carriesMethod(bare)) return this.expr(e);
 			if (ts.isFunctionExpression(bare) && this.readsArguments(bare)) return this.library ? this.expr(e) : this.methodValue(bare);

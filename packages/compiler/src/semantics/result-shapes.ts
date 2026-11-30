@@ -16,6 +16,24 @@ export function holdsGenericResult(fn: ts.SignatureDeclaration, checker: ts.Type
 	return !!sig && membersOverTypeParameter(checker.getReturnTypeOfSignature(sig), checker);
 }
 
+/** Whether the type `node`, in `fn`'s signature, names a type parameter of `fn`'s own that the backend keeps (`kept`). */
+export function namesKeptTypeParameter(fn: ts.SignatureDeclaration, node: ts.TypeNode, kept: (p: ts.TypeParameterDeclaration) => boolean, checker: ts.TypeChecker): boolean {
+	const own = new Set((fn.typeParameters ?? []).filter(kept).map((p) => checker.getSymbolAtLocation(p.name)));
+	const names = (n: ts.Node): boolean => (ts.isTypeReferenceNode(n) && own.has(checker.getSymbolAtLocation(n.typeName))) || !!ts.forEachChild(n, names);
+	return own.size > 0 && names(node);
+}
+
+/**
+ * Whether a call of `fn`, a function of the program's, binds a type parameter the backend keeps (`kept`) only from where
+ * its value goes: the result names it, and no parameter as the backend spells it (`paramType`) does. Such a call giving a
+ * number states the number type: beside an integer literal Swift binds the parameter to `Int`, and beside an overloaded
+ * operator Kotlin binds it to nothing.
+ */
+export function bindsByResult(fn: ts.SignatureDeclaration, kept: (p: ts.TypeParameterDeclaration) => boolean, paramType: (p: ts.ParameterDeclaration) => string, checker: ts.TypeChecker): boolean {
+	if (!fn.type || fn.getSourceFile().isDeclarationFile) return false;
+	return (fn.typeParameters ?? []).some((tp) => kept(tp) && namesKeptTypeParameter(fn, fn.type!, (p) => p === tp, checker) && !fn.parameters.some((p) => new RegExp(`\\b${tp.name.text}\\b`).test(paramType(p))));
+}
+
 /**
  * A call of such a function instantiating its type parameter with a class (`stamp(new Pos(1, 2))`) whose every return
  * is an object literal: the class's name. The call's type is the class, which a literal's copy is no instance of; a

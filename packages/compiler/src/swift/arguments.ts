@@ -1,12 +1,13 @@
 // A call's arguments as Swift: the slot each parameter takes, missing and spread arguments, rest and packed arguments.
 import ts from 'typescript';
-import { functionParts, heldType, isOptional, nullishType, optionalType, RT } from './syntax.ts';
+import { functionParts, heldType, isOptional, nullishType, numberLiteralBranch, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { baseMethod, resolvedCallImplementation } from '../semantics/classes.ts';
+import { namesKeptTypeParameter } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 
 export const argumentsMethods = {
@@ -72,6 +73,25 @@ export const argumentsMethods = {
 		const widened = !emitted && !erased && !!decl && ts.isParameter(decl) && this.states.widened(decl) && !isOptional(at) && !isUntyped(spelledType(at));
 		const to = emitted ?? (omissible || widened || this.filledDefault(decl) ? optionalType(at) : erased ? this.inFile(decl!.getSourceFile().fileName, () => this.paramType(decl as ts.ParameterDeclaration)) : at === 'Never' ? this.type(this.checker.getTypeOfSymbol(p), e) : at);
 		return slot(to, { asIs });
+	},
+
+	/**
+	 * `code`, argument `a` placed in `slot`, as a number where it is one made of literals alone and Swift infers one of the
+	 * callee's own type parameters from it: from an integer literal Swift infers `Int`, which no number script holds is.
+	 */
+	inferredNumber(this: Translator, a: ts.Expression, slot: ParamSlot, code: string): string {
+		const decl = slot.decl;
+		if (!decl || !ts.isParameter(decl) || !decl.type || decl.getSourceFile().isDeclarationFile || !numberLiteralBranch(a)) return code;
+		const fn = decl.parent;
+		return !this.erasesGenerics(fn) && namesKeptTypeParameter(fn, decl.type, (p) => !this.erasesTypeParameter(p), this.checker) ? this.numberTyped(code, slot.target) : code;
+	},
+
+	/** `code`, of the Swift type `type`, as that type where it is a number (`(3 as Double)`); any other code as it is. */
+	numberTyped(this: Translator, code: string, type: string): string {
+		const target = type.replace(/!$/, '?');
+		if (target.replace(/\?$/, '') !== 'Double') return code;
+		const typed = `(${code} as ${target})`;
+		return this.marks.isPure(code) ? this.marks.pureCode(typed) : this.marks.leading(typed, code);
 	},
 
 	/** The slot of the `k`th parameter, `p`, that call `e` leaves out (`ParamSlot.missing`); null where its own default applies. */
@@ -183,7 +203,8 @@ export const argumentsMethods = {
 				out.push(place(this.placement, a, this.restSlot(e, pt, decl)(a)));
 				continue;
 			}
-			out.push(place(this.placement, a, this.paramSlot(e, p, k, a)));
+			const slot = this.paramSlot(e, p, k, a);
+			out.push(this.inferredNumber(a, slot, place(this.placement, a, slot)));
 		}
 		if (restAt >= 0 && appDeclared && out.length <= restAt) out.push(`${this.restType(params[restAt])}()`);
 		// A function declaring `this`, called plainly: its `this` is undefined; called as a namespace's member, the namespace.
