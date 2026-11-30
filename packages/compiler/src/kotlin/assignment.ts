@@ -226,7 +226,9 @@ export const assignmentMethods = {
 		if (ts.isElementAccessExpression(left) && lv.startsWith(`${RT.jsGet}(`)) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
-		let targetType = element ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
+		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left, false) === 'erased' ? 'Any?' : undefined;
+		let targetType = element ?? erasedField ?? this.declaredTypeOf(left) ?? this.typeOf(left);
 		if (!this.library && ts.isPropertyAccessExpression(left)) {
 			const ownerT = this.typeOf(left.expression).replace(/\?$/, '');
 			if (ownerT === 'JSError' && left.name.text === 'stack') targetType = 'String';

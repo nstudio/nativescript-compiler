@@ -509,6 +509,8 @@ export const expressionsMethods = {
 		if (inner.kind === ts.SyntaxKind.NullKeyword) return '"null"';
 		if (inner !== e && /\?$/.test(this.typeOf(inner)) && this.typeOf(e) === 'String') return `${RT.jsToString}(${this.expr(inner)} as Any?)`;
 		if (notedField(this.states, e)) return `${RT.jsToString}(${this.coerce(e, 'Any?')})`;
+		const erased = this.erasedString(e);
+		if (erased) return erased;
 		const maybe = this.maybeUndefined(e);
 		if (maybe) return `${RT.jsToString}(${this.states.nilIsNull(e) ? `${RT.jsNulled}(${maybe} as Any?)` : `${maybe} as Any?`})`;
 		const chain = this.chainRead(e);

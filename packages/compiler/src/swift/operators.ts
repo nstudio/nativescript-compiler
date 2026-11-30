@@ -446,6 +446,8 @@ export const operatorsMethods = {
 			const result = negate !== equal;
 			return this.pure(nothing) ? String(result) : `${RT.jsUndefined}(${this.expr(nothing)}) ${result ? '==' : '!='} nil`;
 		}
+		const erased = this.erasedEquality(e);
+		if (erased) return erased;
 		// A `T | null` value compared strictly with undefined, or a `T | undefined` one with null: never the same.
 		const empty = emptyComparison(this.placement, e);
 		if (empty?.cell === 'stored') return `${negate ? '!' : ''}${empty.strict ? `${RT.jsStrictEquals}(${this.expr(empty.x)}, ${empty.isNull ? 'jsNull' : 'nil'})` : `${RT.jsIsNullish}(${this.expr(empty.x)})`}`;

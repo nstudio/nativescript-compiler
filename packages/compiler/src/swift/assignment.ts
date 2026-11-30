@@ -279,7 +279,9 @@ export const assignmentMethods = {
 		// `record.k = v` writes the record's entry, of the type the record holds (a function held untyped, as `record['k']` holds it).
 		const entry = ts.isPropertyAccessExpression(left) && byKey(this, left) ? /^JSRecord<(.*)>\??$/.exec(this.typeOf(left.expression))?.[1] : undefined;
 		const place = this.place(left);
-		let targetType = element ?? entry ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
+		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left)?.arm === 'param' ? 'Any?' : undefined;
+		let targetType = element ?? entry ?? erasedField ?? this.declaredTypeOf(left) ?? this.typeOf(left);
 		if (!this.library && ts.isPropertyAccessExpression(left) && left.name.text === 'stack' && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSError') targetType = 'String';
 		// A lenient class's function field is held optional (`fieldType`): a function that may be missing is stored as it is.
 		const fnField = ts.isPropertyAccessExpression(left) && isFunctionType(targetType) ? this.checker.getSymbolAtLocation(left.name)?.valueDeclaration : undefined;

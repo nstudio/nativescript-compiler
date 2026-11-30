@@ -2,7 +2,9 @@
 // installed on each prototype as `frontMethods` are. Not traced: they answer nothing.
 import ts from 'typescript';
 import type { AsyncCtx, AsyncLowering, AsyncSyntax } from './async.ts';
-import { thisNodes } from './ast.ts';
+import { isWriteTarget, thisNodes } from './ast.ts';
+import { planEquality } from './lower.ts';
+import type { RuntimeColumn, SharedOp } from './runtime.ts';
 import { isConstant } from './lang.ts';
 import { argumentSlot, observerSlot, place, resultSlot, storeSlot, type AwaitSlot, type ElementStore, type ParamSlot, type PlacementBackend, type ResultSlot, type Store, type StoreSlot } from './placement.ts';
 import { located, type Refusal, type RefusalId } from './refusals.ts';
@@ -34,6 +36,7 @@ interface SharedTranslatorHost extends PlacementHost {
 	readonly framework: { readonly hooks: { wrapRootView?: (t: never, cls: ts.ClassDeclaration, type: string, make: string) => string } };
 	readonly optionalDefaults?: Set<ts.ParameterDeclaration>;
 	readonly states: { defaultTakesUndefined(p: ts.ParameterDeclaration): boolean };
+	readonly syntax: { readonly runtime: RuntimeColumn<SharedOp> };
 	indent: string;
 	statements(stmts: readonly ts.Statement[]): string[];
 	expr(e: ts.Expression): string;
@@ -57,6 +60,12 @@ interface RefusalHost {
 		};
 	};
 	error(n: ts.Node | undefined, what: string, id?: RefusalId): Refusal;
+}
+
+/** `x`, a read of a field held erased by its type parameter, as the backend holds it (`PlacementBackend.erasedFieldRead`). */
+function erasedFieldHeld(b: PlacementBackend, x: ts.Expression): string | null {
+	const e = ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses);
+	return ts.isPropertyAccessExpression(e) && !isWriteTarget(e) ? (b.erasedFieldRead?.(e) ?? null) : null;
 }
 
 export const loweringMethods = {
@@ -229,6 +238,28 @@ export const loweringMethods = {
 	/** `x` read by an equality or `typeof` (`ObserverSlot`). */
 	observe(this: PlacementHost, x: ts.Expression, read: 'untyped' | 'asIs' = 'untyped'): string {
 		return place(this.placement, x, observerSlot(this.placement, read));
+	},
+
+	/**
+	 * `e`, an equality of a field held erased by its type parameter (`PlacementBackend.erasedFieldRead`) with null or
+	 * undefined, testing the field as held: its instantiation's optional holds both as one empty value. Null for any other.
+	 */
+	erasedEquality(this: SharedTranslatorHost, e: ts.BinaryExpression): string | null {
+		const empty = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === 'undefined');
+		const n = empty(e.right) ? e.right : empty(e.left) ? e.left : null;
+		const held = n && erasedFieldHeld(this.placement, n === e.right ? e.left : e.right);
+		const eq = planEquality(e.operatorToken.kind, false, false, false, false);
+		if (!n || !held || !eq) return null;
+		const rt = this.syntax.runtime;
+		return `${eq.negated ? '!' : ''}${eq.kind === 'strict' ? `${rt.jsStrictEquals}(${held}, ${place(this.placement, n, observerSlot(this.placement))})` : `${rt.jsIsNullish}(${held})`}`;
+	},
+
+	/** `x` as a string where it is a field `erasedEquality` tests as held and its type has null or undefined; null for any other. */
+	erasedString(this: SharedTranslatorHost, x: ts.Expression): string | null {
+		const t = this.checker.getTypeAtLocation(x);
+		if (!t.isUnion() || !t.types.some((u) => u.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) return null;
+		const held = erasedFieldHeld(this.placement, x);
+		return held && `${this.syntax.runtime.jsToString}(${held})`;
 	},
 
 	/** A component created as a root view (bootstrap, route, dialog): made and rendered as the framework makes it. */

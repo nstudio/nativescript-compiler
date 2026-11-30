@@ -546,6 +546,7 @@ export class Translator implements AsyncTranslator {
 				return inner && this.isKotlinComputedProperty(e) ? `Signal.computing { ${this.coerce(e, inner)} }` : null;
 			},
 			readHeld: (e) => this.readHeld(e),
+			erasedFieldRead: (e) => this.rawErasedField(e),
 			untypedRead: (code, target) => this.fromAnyCode(code, target, this.lenient),
 			untypedRoot: (e, code) => (!this.library && (this.isShapeType(this.typeOf(e).replace(/\?$/, '')) || functionValueCall(e, (n) => this.resolve(n)) || typedButHeldUntyped(this.checker, e, this.typeOf(e))) && untypedContext(this.checker, e) && !code.startsWith(`${RT.jsIdentity}(`) ? `${RT.jsIdentity}(${code})` : code),
 			cells: {

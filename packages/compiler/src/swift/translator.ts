@@ -644,6 +644,7 @@ export class Translator implements AsyncTranslator {
 				return t.states;
 			},
 			readHeld: (e) => this.readHeld(e),
+			erasedFieldRead: (e) => this.paramFieldHeld(e),
 			untypedRead: (code, target, e) => this.throwingConverts(() => this.convert(code, 'Any?', target), this.libraryThrowsHere(e), e),
 			cells: {
 				jsAny: (name) => `${name}.jsAny`,

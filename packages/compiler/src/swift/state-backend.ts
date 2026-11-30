@@ -7,7 +7,7 @@ import type { StateBackend } from '../semantics/states/value-states.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
 import { isWriteTarget } from '../semantics/ast.ts';
-import { heldAs } from '../semantics/conversion.ts';
+import { erasedField, heldAs } from '../semantics/conversion.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { keyedClass } from '../semantics/shapes.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
@@ -116,8 +116,7 @@ export const stateBackendMethods = {
 	convertingMember(this: Translator, e: ts.PropertyAccessExpression): { arm: 'param' } | { arm: 'member'; held: string } | { arm: 'root'; root: string } | null {
 		const write = isWriteTarget(e);
 		const decl = accessedDeclaration(this.checker.getSymbolAtLocation(e.name), write);
-		const declared = decl && (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) && decl.type && ts.isTypeReferenceNode(decl.type) ? this.checker.getSymbolAtLocation(decl.type.typeName)?.declarations?.[0] : undefined;
-		if (declared && ts.isTypeParameterDeclaration(declared) && this.erasesTypeParameter(declared)) return { arm: 'param' };
+		if (erasedField(decl, this)) return { arm: 'param' };
 		const held = decl && !write && !this.isAny(e.expression) ? this.erasedMemberType(decl) : null;
 		if (held) return { arm: 'member', held };
 		const root = decl && !write ? this.narrowedFrom(decl) : null;

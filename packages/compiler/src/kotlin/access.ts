@@ -19,6 +19,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, declaredClassName } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
 import { definedField } from '../semantics/shapes.ts';
+import { erasedField } from '../semantics/conversion.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { byKey, symbolField } from '../semantics/spelled.ts';
 
@@ -31,6 +32,17 @@ export const accessMethods = {
 	/** `this.x` in a static method, of a static field the class declares: the companion's. */
 	staticOwnRead(this: Translator, e: ts.PropertyAccessExpression): boolean {
 		return e.expression.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(e.name)?.declarations?.some((d) => ts.isPropertyDeclaration(d) && isStatic(d));
+	},
+
+	/** `property`'s `erased` arm's read of a field its type parameter types, before it converts (`PlacementBackend.erasedFieldRead`); null for any other. */
+	rawErasedField(this: Translator, e: ts.PropertyAccessExpression): string | null {
+		if (this.library || this.erasedReads.has(e) || !erasedField(accessedDeclaration(this.checker.getSymbolAtLocation(e.name), false), this)) return null;
+		this.erasedReads.add(e);
+		try {
+			return this.expr(e);
+		} finally {
+			this.erasedReads.delete(e);
+		}
 	},
 
 	property(this: Translator, e: ts.PropertyAccessExpression): string {
@@ -188,7 +200,7 @@ export const accessMethods = {
 		}
 		if (this.structuralTypeParam(target)) {
 			const t = this.typeOf(e);
-			const code = `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			const code = `${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 		}
 		const base = this.typeOf(target);

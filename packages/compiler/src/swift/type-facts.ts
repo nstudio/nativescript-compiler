@@ -392,9 +392,12 @@ export const typeFactsMethods = {
 	isBool(this: Translator, n: ts.Node) {
 		return this.typeOf(n) === 'Bool';
 	},
-	/** A value of a type parameter any value binds (`T extends … | any`): Swift knows nothing to compare it by. */
+	/** A value of a type parameter any value binds (`T extends … | any`), maybe null or undefined: Swift knows nothing to compare it by. */
 	unboundGeneric(this: Translator, n: ts.Node): boolean {
-		const own = this.checker.getTypeAtLocation(n);
+		// Not `getNonNullableType`, which makes `T | null` the intersection `T & {}`.
+		const at = this.checker.getTypeAtLocation(n);
+		const present = at.isUnion() ? at.types.filter((u) => !(u.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) : [at];
+		const own = present.length === 1 ? present[0] : at;
 		if (!(own.flags & ts.TypeFlags.TypeParameter)) return false;
 		const c = this.checker.getBaseConstraintOfType(own);
 		return !c || !((c.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class);

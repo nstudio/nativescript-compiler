@@ -80,6 +80,11 @@ export interface PlacementBackend {
 	optionalType(t: string): string;
 	/** The carrier a read's emitted code holds (`readHeld`): what `placement` converts from. */
 	readHeld(e: ts.Expression): Held;
+	/**
+	 * A read of a field whose declared type names a type parameter its class holds erased (`value: V | null`), as held,
+	 * untyped, telling null from undefined; null for any other read.
+	 */
+	erasedFieldRead?(e: ts.PropertyAccessExpression): string | null;
 	/** `code`, a read held untyped where the checker types it, converted into `target` (`placement`'s `untyped` rule). */
 	untypedRead(code: string, target: string, e: ts.Expression): string;
 	/** The placement past the shared front: the type step, and the cells not decided here yet. */

@@ -6,6 +6,7 @@ import type { Ledger } from './ledger.ts';
 import { TRACING, traced } from './decision-trace.ts';
 import { lossOf, type LossReason } from './losses.ts';
 import { declaresThis } from './ast.ts';
+import { outerTypeParameterOfFunctionType } from './top-names.ts';
 
 // One conversion between slots: which of the 5×5 representation cells a placement is, decided
 // from the two slots' forms and how the value enters, for both translators. It decides; the backends spell.
@@ -377,6 +378,29 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 		const ftn = functionTypeNode(q.type);
 		return !!ftn && !declaresThis(ftn) && !keepsIdentity('function', q);
 	});
+}
+
+/**
+ * Whether a field's declared type names a type parameter, whole (`value: V`) or with null or undefined (`value: V | null`),
+ * that its object type's class holds erased: the type's own (`erasesTypeParameter`), or in app code one of a function or
+ * class around a function-declared type (`outerTypeParameterOfFunctionType`).
+ */
+export function erasedField(decl: ts.Declaration | undefined, host: { readonly checker: ts.TypeChecker; readonly ledger: Pick<Ledger, 'structuralGenericsErased'>; readonly library: unknown }): boolean {
+	const p = fieldTypeParameter(decl, host.checker);
+	return !!p && (erasesTypeParameter(p, host.ledger) || (!host.library && outerTypeParameterOfFunctionType(p, decl, host.checker)));
+}
+
+function fieldTypeParameter(decl: ts.Declaration | undefined, checker: ts.TypeChecker): ts.TypeParameterDeclaration | undefined {
+	if (!decl || !(ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) || !decl.type) return undefined;
+	let t = decl.type;
+	while (ts.isParenthesizedTypeNode(t)) t = t.type;
+	if (ts.isUnionTypeNode(t)) {
+		const present = t.types.filter((u) => u.kind !== ts.SyntaxKind.UndefinedKeyword && !(ts.isLiteralTypeNode(u) && u.literal.kind === ts.SyntaxKind.NullKeyword));
+		if (present.length !== 1) return undefined;
+		t = present[0];
+	}
+	const d = ts.isTypeReferenceNode(t) && !t.typeArguments ? checker.getSymbolAtLocation(t.typeName)?.declarations?.[0] : undefined;
+	return d && ts.isTypeParameterDeclaration(d) ? d : undefined;
 }
 
 /** A function type, with null or undefined. */

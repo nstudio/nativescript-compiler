@@ -5,7 +5,7 @@ import type { Translator } from './translator.ts';
 import type { StateBackend } from '../semantics/states/value-states.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
 import { isWriteTarget } from '../semantics/ast.ts';
-import { heldAs } from '../semantics/conversion.ts';
+import { erasedField, heldAs } from '../semantics/conversion.ts';
 import { isNamed, spelledType } from '../semantics/types.ts';
 import { keyedClass } from '../semantics/shapes.ts';
 import { heldTypes } from '../semantics/spelled.ts';
@@ -109,7 +109,7 @@ export const stateBackendMethods = {
 		if (!rawErased) {
 			const decl = accessedDeclaration(this.checker.getSymbolAtLocation(e.name), write);
 			const param = decl && (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) && decl.type && ts.isTypeReferenceNode(decl.type) ? this.checker.getSymbolAtLocation(decl.type.typeName)?.declarations?.[0] : undefined;
-			const erasedParam = !!param && ts.isTypeParameterDeclaration(param) && this.erasesTypeParameter(param);
+			const erasedParam = erasedField(decl, this);
 			const erasedMember = (!param || ts.isTypeParameterDeclaration(param)) && !erasedParam && !write ? this.erasedMemberType(decl) : null;
 			if (erasedParam || (erasedMember && erasedMember !== this.typeOf(e))) return 'erased';
 		}

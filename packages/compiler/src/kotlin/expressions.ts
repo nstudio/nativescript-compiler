@@ -412,6 +412,8 @@ export const expressionsMethods = {
 	/** A value as JavaScript converts it to a string (`String(x)`, `${x}`, `'' + x`). */
 	str(this: Translator, e: ts.Expression): string {
 		if (notedField(this.states, e) || this.states.nullDistinct(e)) return `${RT.jsToString}(${this.coerce(e, 'Any?')})`;
+		const erased = this.erasedString(e);
+		if (erased) return erased;
 		const maybe = this.maybeUndefined(e);
 		if (maybe) return `${RT.jsToString}(${maybe})`;
 		// An app's `a?.b` typed present: Kotlin's chain gives a nullable, undefined where it stops.

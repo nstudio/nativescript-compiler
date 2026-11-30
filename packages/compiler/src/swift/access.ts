@@ -705,6 +705,12 @@ export const accessMethods = {
 		return null;
 	},
 
+	/** `property`'s `param` arm's read before it converts (`PlacementBackend.erasedFieldRead`); null for any other read and for a signal's value, held typed. */
+	paramFieldHeld(this: Translator, e: ts.PropertyAccessExpression): string | null {
+		if (this.convertingMember(e)?.arm !== 'param' || /^Signal<.*>[?!]?$/.test(this.typeOf(e.expression))) return null;
+		return this.propertyRead(e);
+	},
+
 	property(this: Translator, e: ts.PropertyAccessExpression): string {
 		const arm = this.convertingMember(e);
 		// A field of an erased type parameter (`Cached<T>.data`) holds any value: read as this instantiation types it.

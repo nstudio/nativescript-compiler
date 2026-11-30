@@ -727,8 +727,11 @@ fun jsNativePropertySet(native: Any?, setter: String, value: Any?) {
     JavaMethodRef(native, native.javaClass, setter, methods).call(listOf(value))
 }
 
-/** An untyped value read as a type parameter a call instantiates with an object class: the class's object for it (its `fromJS`). */
-inline fun <reified T> jsCastTo(value: Any?): T = if (value is T) value else jsConvertTo(value, T::class.java) as T
+/**
+ * An untyped value read as a type parameter a call instantiates with an object class: the class's object for it (its `fromJS`).
+ * Read as a nullable one (`T?`), script's null is Kotlin's.
+ */
+inline fun <reified T> jsCastTo(value: Any?): T = if (value is T) value else if (value === JSNull && null is T) null as T else jsConvertTo(value, T::class.java) as T
 
 fun jsConvertTo(value: Any?, cls: Class<*>): Any? {
     if (value == null || cls.isInstance(value)) return value
