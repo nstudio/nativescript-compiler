@@ -9,7 +9,7 @@ import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, evolvingArray
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { isMultiArityCallable, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
+import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
 import { coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, primitiveConstrainedIntersection, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
@@ -72,7 +72,7 @@ export const typesMethods = {
 		const constraint = (t as ts.TypeParameter & { isThisType?: boolean }).isThisType ? t.getConstraint() : undefined;
 		if (constraint) return this.type(constraint, where);
 		const decl = t.symbol?.declarations?.[0];
-		if (decl && ts.isTypeParameterDeclaration(decl) && (this.erasesGenerics(decl.parent) || this.erasesTypeParameter(decl))) return 'Any?';
+		if (decl && ts.isTypeParameterDeclaration(decl) && (this.erasesGenerics(decl.parent) || this.erasesTypeParameter(decl) || (!this.library && outerTypeParameterOfFunctionType(decl, where, this.checker)))) return 'Any?';
 		if (decl && this.pluginFiles.has(decl.getSourceFile().fileName) && !(ts.isTypeParameterDeclaration(decl) && this.keepsGenerics(decl.parent))) return 'Any?';
 		// A library's generic signature (`ClassDecorator`'s `TFunction`) in library mode: erased as the program's own are.
 		if (decl && this.library && decl.getSourceFile().isDeclarationFile) return 'Any?';

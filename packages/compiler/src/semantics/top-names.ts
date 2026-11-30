@@ -26,6 +26,20 @@ export function functionObjectTypes(sf: ts.SourceFile, checker: ts.TypeChecker):
 }
 
 /**
+ * App mode: whether `where`, in a function-declared object type (`functionObjectTypes`), names `p`, a type parameter of
+ * a function or class enclosing that type. The module's type is one class for every call, as an object type of type
+ * parameters of its own is one for every instantiation: such a parameter is erased in it.
+ */
+export function outerTypeParameterOfFunctionType(p: ts.TypeParameterDeclaration, where: ts.Node | undefined, checker: ts.TypeChecker): boolean {
+	const owner = p.parent;
+	if (!ts.isFunctionLike(owner) && !ts.isClassLike(owner)) return false;
+	for (let n = where; n && n !== owner; n = n.parent) {
+		if ((ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) && namedObjectType(n, checker)) return !!ts.findAncestor(n.parent, (a) => a === owner);
+	}
+	return false;
+}
+
+/**
  * App mode: the function-declared object types (`functionObjectTypes`) whose name another function's has, or one `taken`
  * says the app's namespace has already, grouped by symbol (declarations merge): each takes its module's name.
  */

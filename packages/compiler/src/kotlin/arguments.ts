@@ -178,11 +178,21 @@ export const argumentsMethods = {
 		}
 		// A required parameter the call's types make `void` (`next()` of a `Subject<void>`), which TypeScript lets it leave out.
 		if (!missing && restAt < 0 && list.length === all.length && sig && out.length === list.length) {
+			// A declared class's parameter of its own type parameter takes the receiver's Kotlin type argument (`RxSubject<Unit>`),
+			// whatever the method's value type erases it to.
+			const receiverUnit = (d: ts.ParameterDeclaration) => {
+				const tp = d.type && ts.isTypeReferenceNode(d.type) && !d.type.typeArguments ? this.checker.getSymbolAtLocation(d.type.typeName)?.declarations?.find(ts.isTypeParameterDeclaration) : undefined;
+				const cls = tp?.parent;
+				if (!tp || !cls || !ts.isClassDeclaration(cls) || cls !== d.parent.parent || !d.getSourceFile().isDeclarationFile || !ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression)) return false;
+				const receiver = spelledType(this.typeOf(e.expression.expression));
+				const arg = receiver.args.length === cls.typeParameters!.length ? receiver.args[cls.typeParameters!.indexOf(tp)] : undefined;
+				return !!arg && arg.head === 'Unit' && !arg.optional;
+			};
 			for (let k = list.length; k < params.length; k++) {
 				const d = params[k].valueDeclaration;
 				const given = sig.getParameters()[k];
 				if (!d || !ts.isParameter(d) || d.questionToken || d.initializer || !given || !(this.checker.getTypeOfSymbol(given).flags & ts.TypeFlags.Void)) break;
-				out.push(slot(k).target === 'Unit' ? 'Unit' : 'null');
+				out.push(slot(k).target === 'Unit' || receiverUnit(d) ? 'Unit' : 'null');
 			}
 		}
 		return out;

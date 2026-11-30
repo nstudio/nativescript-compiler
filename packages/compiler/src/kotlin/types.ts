@@ -8,7 +8,7 @@ import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRe
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { isMultiArityCallable, renamedTypeOf } from '../semantics/top-names.ts';
+import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf } from '../semantics/top-names.ts';
 import { coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, primitiveConstrainedIntersection, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
@@ -60,8 +60,9 @@ export const typesMethods = {
 		}
 		const decl = t.symbol?.declarations?.[0];
 		if (decl && this.pluginFiles.has(decl.getSourceFile().fileName)) return 'Any?';
-		// A parameter of a lambda (Kotlin's take none) or of an interface the translation erases: its constraint.
-		if (decl && !this.library && (ts.isArrowFunction(decl.parent) || ts.isFunctionExpression(decl.parent) || ts.isInterfaceDeclaration(decl.parent) || ts.isTypeAliasDeclaration(decl.parent))) {
+		// A parameter of a lambda (Kotlin's take none), or of an interface the translation erases, a function's own object types'
+		// included: its constraint.
+		if (decl && !this.library && (ts.isArrowFunction(decl.parent) || ts.isFunctionExpression(decl.parent) || ts.isInterfaceDeclaration(decl.parent) || ts.isTypeAliasDeclaration(decl.parent) || (ts.isTypeParameterDeclaration(decl) && outerTypeParameterOfFunctionType(decl, where, this.checker)))) {
 			const base = this.checker.getBaseConstraintOfType(t);
 			return base && base !== t && !(base.flags & F.Unknown) ? optionalType(this.type(base, where)) : 'Any?';
 		}
@@ -160,7 +161,8 @@ export const typesMethods = {
 			const a = args()[k];
 			return a ? this.type(a, where) : 'Any?';
 		};
-		if (name && sym?.declarations?.length && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile)) {
+		// Not a Java class of a web class's name (`java.net.URL`).
+		if (name && sym?.declarations?.length && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile && !this.native?.isNativeDeclaration(d))) {
 			const web = webClassName(this.ledger, name);
 			if (web) return web;
 			if (WEB_DICTIONARIES.includes(name) && (sym.declarations[0].getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(sym.declarations[0]))) return 'Any?';
@@ -311,7 +313,8 @@ export const typesMethods = {
 		if (mixin) return mixin;
 		// An object rest's type (`const { a, ...rest } = x`) is named by the binding: a shape like a literal's.
 		const restType = !!sym?.declarations?.length && sym.declarations.every((d) => ts.isBindingElement(d) || ts.isVariableDeclaration(d) || ts.isParameter(d));
-		if (name && !name.startsWith('__') && !restType) {
+		// `__type`, `__object` and the like are the checker's names for what has none; a class may be named so (`__mixin_Tagged_Widget`).
+		if (name && (!name.startsWith('__') || !!sym?.declarations?.some((d) => ts.isClassDeclaration(d) && d.name?.text === name)) && !restType) {
 			if (isLibDomInterface(sym)) return 'Any?';
 			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
 				this.used.add(name);

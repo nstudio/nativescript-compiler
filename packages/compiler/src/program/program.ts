@@ -479,7 +479,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 				// Node builtins, scheme-prefixed and `#subpath` specifiers name no installed package.
 				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containing.endsWith('.d.ts') && !containing.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containing}\0${m}`, { file: normPath(containing), specifier: m });
 				const allowTypeOnly = sharedRxjs || (!!js && plugins.hasOrShipsSource(js.packageDir));
-				if (js && (!containing.endsWith('.d.ts') || allowTypeOnly) && (!typeOnly || allowTypeOnly)) {
+				if (js && (!containing.endsWith('.d.ts') || allowTypeOnly || augments) && (!typeOnly || allowTypeOnly)) {
 					plugins.get(js.packageDir);
 					const source = plugins.sourceOf(js.file);
 					// An entry whose components the front end compiles from their source keeps its declarations: claiming it
