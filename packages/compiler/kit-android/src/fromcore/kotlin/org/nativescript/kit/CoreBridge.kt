@@ -236,11 +236,24 @@ fun ViewBase.kitOn(eventName: String, handler: (EventData) -> Unit) {
 /** What an event carries beyond its name and sender (`value`, `index`…), read by name. */
 val EventData.value: Any? get() = jsGet(this, "value")
 
+private val pageShownKey = jsSymbol("NativeScriptKit:pageShown")
+private val frameSweepsKey = jsSymbol("NativeScriptKit:frameSweeps")
+
+/** The pages `$navigateTo` made: a page's effects end once its frame has shown it and then let it go (back, clearHistory, replaced). */
+internal val navigatedPages = DetachedRoots<View> { page -> jsGet(page, pageShownKey.key) == true && page.parent == null }
+
 /** `$navigateTo(Component)`: the topmost frame shows the view the template makes. */
 fun kitNavigate(animated: Boolean = true, create: () -> View) {
     jsReport {
         val frame = FrameBase.topmost() ?: return@jsReport
-        frame.navigate(JSObject("create" to jsFunction { create() }, "animated" to animated))
+        // A frame's navigatedTo follows its backstack's update, when the pages it let go have no parent.
+        if (jsGet(frame, frameSweepsKey.key) != true) {
+            jsSet(frame, frameSweepsKey.key, true)
+            frame.on(FrameBase.navigatedToEvent, { _ -> navigatedPages.sweep() })
+        }
+        frame.navigate(JSObject("create" to jsFunction {
+            navigatedPages.make(create).also { page -> page.on(PageBase.navigatedToEvent, { _ -> jsSet(page, pageShownKey.key, true) }) }
+        }, "animated" to animated))
     }
 }
 

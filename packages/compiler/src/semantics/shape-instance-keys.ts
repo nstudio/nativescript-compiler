@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { classesHeldUntyped, hasStatic, literalKey, literalMethod, mergedInterfaceMemberOf, undeclaredMemberOf } from './lang.ts';
 import { downcast } from './nullish.ts';
 import { programBase } from './classes.ts';
+import { definedKeysOf } from './shape-defined-keys.ts';
 
 /** An optional interface property named by an identifier. */
 type NamedSignature = ts.PropertySignature & { name: ts.Identifier };
@@ -121,6 +122,15 @@ export function expandoRootsOf(files: readonly ts.SourceFile[], checker: ts.Type
 	};
 	for (const sf of files) if (!sf.isDeclarationFile) visit(sf);
 	for (const d of instanceKeys) if (ts.isClassLike(d.parent)) roots.add(sourceRootOf(d.parent, checker));
+	// A class whose accessor an untyped `Object.defineProperty(obj, 'key', …)` may define over: its objects are held untyped there.
+	const untyped = definedKeysOf(files, checker).untyped;
+	if (untyped.size) {
+		const classes = (n: ts.Node): void => {
+			if (ts.isClassLike(n) && n.members.some((m) => ts.isAccessor(m) && !hasStatic(m) && ts.isIdentifier(m.name) && untyped.has(m.name.text))) roots.add(sourceRootOf(n, checker));
+			ts.forEachChild(n, classes);
+		};
+		for (const sf of files) if (!sf.isDeclarationFile) classes(sf);
+	}
 	return roots;
 }
 

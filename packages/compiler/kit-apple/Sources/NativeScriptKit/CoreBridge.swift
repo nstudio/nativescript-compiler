@@ -214,11 +214,26 @@ extension EventData {
     public var value: Any? { self[jsKey: "value"] }
 }
 
+private let pageShownKey = JSSymbol("NativeScriptKit:pageShown")
+private let frameSweepsKey = JSSymbol("NativeScriptKit:frameSweeps")
+
+/// The pages `$navigateTo` made: a page's effects end once its frame has shown it and then let it go (back, clearHistory, replaced).
+private let navigatedPages = DetachedRoots<View> { page in page[jsKey: pageShownKey.key] as? Bool == true && page.parent == nil }
+
 /// `$navigateTo(Component)`: the topmost frame shows the view the template makes.
 public func kitNavigate(animated: Bool = true, _ create: @escaping () throws -> View) {
     jsReport {
         guard let frame = try Frame.topmost() else { return }
-        try frame.navigate(JSObject([("create", { (_: [Any?]) throws -> Any? in try create() } as JSFunction), ("animated", animated)]))
+        // A frame's navigatedTo follows its backstack's update, when the pages it let go have no parent.
+        if frame[jsKey: frameSweepsKey.key] as? Bool != true {
+            frame[jsKey: frameSweepsKey.key] = true
+            try frame.on(FrameBase.navigatedToEvent, { _ in navigatedPages.sweep() })
+        }
+        try frame.navigate(JSObject([("create", { (_: [Any?]) throws -> Any? in
+            let page = try navigatedPages.make(create)
+            try page.on(PageBase.navigatedToEvent, { [weak page] _ in page?[jsKey: pageShownKey.key] = true })
+            return page
+        } as JSFunction), ("animated", animated)]))
     }
 }
 

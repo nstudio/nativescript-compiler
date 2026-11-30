@@ -220,7 +220,7 @@ export const assignmentMethods = {
 		}
 		const throwing = this.throwingWrite(left) && this.throwingWriteCode(left, this.stored(right, left, this.declaredTypeOf(left) ?? this.typeOf(left), checks));
 		if (throwing) return throwing;
-		if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && this.isObjectRef(left.expression)) {
+		if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && !byKey(this, left) && this.isObjectRef(left.expression)) {
 			return this.marks.ownTried(`${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
 		}
 		if (ts.isArrayLiteralExpression(left) || ts.isObjectLiteralExpression(left)) {

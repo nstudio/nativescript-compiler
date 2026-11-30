@@ -1235,6 +1235,45 @@ fun main() {
   if (got !== expected) console.log(`    got: ${got.slice(0, 1500)}`);
 })();
 
+// ---- An app's object shapes named apart from the kit's (`Object_x_y`), as its interfaces are ----
+(() => {
+  if (!existsSync(join(KIT_ANDROID, 'generated/kotlin/org/nativescript/kit/__Objects.kt'))) {
+    check(false, "the kit generated from core has its object shapes (__Objects.kt): generate the kits first");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'ns-release-checks-app-shapes-'));
+  const file = join(dir, 'series.ts');
+  // Two interfaces of the literal's keys: the mapped literal keeps a shape of its own, which the field's array converts.
+  writeFileSync(file, `
+interface Vec { x: number; y: number; }
+interface Point { x: number; y: number; }
+interface Series { values: Point[]; }
+function render(series: Series): number { let sum = 0; for (const pt of series.values) sum += pt.y; return sum; }
+const origin: Vec = { x: 0, y: 0 };
+const inputs = [{ y: 1 }, { y: 2 }, { y: 3 }];
+const series: Series = { values: inputs.map((item, index) => ({ x: index, y: item.y })) };
+const values: Point[] = inputs.map((item) => ({ x: origin.x, y: item.y * 2 }));
+console.log(render(series), render({ values }), JSON.stringify(series.values[2]));
+`);
+  let got: string;
+  let code = '';
+  try {
+    const out = join(dir, 'kotlin');
+    const modules = translateKotlin([file], out, 'org.example.app', { generatedKit: true });
+    code = readdirSync(out).map((f) => readFileSync(join(out, f), 'utf8')).join('\n');
+    writeFileSync(join(out, '__Main.kt'), `package org.example.app\nimport org.nativescript.kit.*\nfun main() {\n${modules.map((m) => (m.init ? `    ${m.init}()\n` : '')).join('')}}\n`);
+    const runtime = buildKotlinRuntime(nativeBuild);
+    const errors = kotlinc(readdirSync(out).filter((f) => f.endsWith('.kt')).map((f) => join(out, f)), join(dir, 'classes'), [runtime]);
+    got = errors ? errors[0] : spawnSync('java', ['-cp', [join(dir, 'classes'), runtime, kotlinStdlib()].join(':'), 'org.example.app.__MainKt'], { encoding: 'utf8' }).stdout.trim();
+  } catch (e) {
+    got = (e as Error).message.split('\n')[0];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const expected = '6 12 {"x":2,"y":3}';
+  check(got === expected && !/^class Object_x_y\(/m.test(code), `an app's object shape takes a name the kit's shapes have not, so an array of it placed as an interface's array converts its elements (Kotlin)${got === expected ? '' : `: ${got.slice(0, 300)}`}`);
+})();
+
 // ---- The kit's Gradle path from an output folder under a symlink ----
 (() => {
   // The link sits at a different depth from its target, as $TMPDIR's /var does from /private/var.
@@ -1394,6 +1433,80 @@ fun main() {
     rmSync(dir, { recursive: true, force: true });
   }
   check(got === expected, "a value whose read throws is its type's neutral value (undefined, zero, false, empty), and a type with none lets the error through (Kotlin)");
+  if (got !== expected) console.log(`    got: ${got.slice(0, 500)}`);
+})();
+
+// ---- A page navigated to from a watcher: its effects outlive the watcher's run, until its frame lets it go ----
+(() => {
+  // `kitNavigate` makes each page through `DetachedRoots` (core's frames do not run on a host). `direct` is an effect
+  // made in the watcher's run itself, which its next run disposes: what a page made under the current owner would do.
+  const dir = mkdtempSync(join(nativeBuild, 'release-checks-detached-roots-'));
+  const expected = 'page 0,direct 0,direct 1,page 1,page 2';
+  let got: string;
+  try {
+    buildSwiftRuntime(nativeBuild, '-Onone');
+    writeFileSync(join(dir, 'main.swift'), `import Foundation
+import NativeScriptKit
+final class Page { var gone = false }
+let key = Signal("")
+let counter = Signal(0.0)
+var log: [String] = []
+let pages = DetachedRoots<Page> { $0.gone }
+var page: Page?
+Watch(immediate: false, { key.value }) { k, _ in
+    guard !k.isEmpty else { return }
+    page = pages.make { Effect { log.append("page \\(Int(counter.value))") }; return Page() }
+    Effect { log.append("direct \\(Int(counter.value))") }
+}
+batch { key.value = "item" }
+batch { counter.value = 1 }
+batch { key.value = "" }
+batch { counter.value = 2 }
+page?.gone = true
+pages.sweep()
+batch { counter.value = 3 }
+print(log.joined(separator: ","))
+`);
+    const errors = swiftc([join(dir, 'main.swift')], join(dir, 'main'), nativeBuild, '-Onone');
+    got = errors ? errors[0] : spawnSync(join(dir, 'main'), { encoding: 'utf8' }).stdout.trim();
+  } catch (e) {
+    got = (e as Error).message.split('\n')[0];
+  }
+  check(got === expected, "a page made from a watcher's callback keeps its effects when the watcher runs again, and loses them once swept (Swift)");
+  if (got !== expected) console.log(`    got: ${got.slice(0, 500)}`);
+  try {
+    writeFileSync(join(dir, 'Main.kt'), `import org.nativescript.kit.*
+class Page { var gone = false }
+fun main() {
+    val key = Signal("")
+    val counter = Signal(0.0)
+    val log = ArrayList<String>()
+    val pages = DetachedRoots<Page> { it.gone }
+    var page: Page? = null
+    Watch(false, { key.value }) { k, _ ->
+        if (k.isEmpty()) return@Watch
+        page = pages.make { Effect { log.add("page \${counter.value.toInt()}") }; Page() }
+        Effect { log.add("direct \${counter.value.toInt()}") }
+    }
+    batch { key.value = "item" }
+    batch { counter.value = 1.0 }
+    batch { key.value = "" }
+    batch { counter.value = 2.0 }
+    page?.gone = true
+    pages.sweep()
+    batch { counter.value = 3.0 }
+    println(log.joinToString(","))
+}
+`);
+    const runtime = buildKotlinRuntime(nativeBuild);
+    const errors = kotlinc([join(dir, 'Main.kt')], join(dir, 'classes'), [runtime]);
+    got = errors ? errors[0] : spawnSync('java', ['-cp', [join(dir, 'classes'), runtime, kotlinStdlib()].join(':'), 'MainKt'], { encoding: 'utf8' }).stdout.trim();
+  } catch (e) {
+    got = (e as Error).message.split('\n')[0];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  check(got === expected, "a page made from a watcher's callback keeps its effects when the watcher runs again, and loses them once swept (Kotlin)");
   if (got !== expected) console.log(`    got: ${got.slice(0, 500)}`);
 })();
 

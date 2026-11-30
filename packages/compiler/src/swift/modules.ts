@@ -144,6 +144,7 @@ export const modulesMethods = {
 							this.staticInits = null;
 						}
 						if ((library || this.appMembersByName) && st.members.some((m) => ts.isAccessor(m) && !isStatic(m))) later(() => this.prototypeAccessors(st));
+						else if (this.facts.describedAccessors(st).size) later(() => this.prototypeAccessors(st, this.facts.describedAccessors(st)));
 						if (!library && this.facts.prototypeClasses().has(st)) later(() => this.prototypeMethods(st));
 						for (const line of inits) later(() => line);
 						// Library mode: its statics and decorators run once it is defined.
@@ -355,6 +356,7 @@ export const modulesMethods = {
 			if (ts.isClassDeclaration(st)) {
 				lines.push(this.classDecl(st));
 				if ((this.library || this.appMembersByName) && st.members.some((m) => ts.isAccessor(m) && !isStatic(m))) later(() => this.prototypeAccessors(st));
+				else if (this.facts.describedAccessors(st).size) later(() => this.prototypeAccessors(st, this.facts.describedAccessors(st)));
 				// As a module's class: its statics and decorators run once it is defined.
 				if ((this.library || this.appMembersByName) && (ts.getDecorators(st)?.length || this.heldAsValue(st))) later(() => this.classDefinition(st));
 				else if (!this.library && !this.appMembersByName && this.states.byNameStatics(st)) later(() => this.staticsDeclaration(st) ?? '');
@@ -546,9 +548,14 @@ export const modulesMethods = {
 		return { shape: (n) => this.isObjectShape(n), extends: (a, b) => !!this.classNamed(a) && this.sourceExtends(a, b) };
 	},
 
+	/** App code's name for a kit type: an app's shape class of the same name (`Object_name`, core has one too) is its own. */
+	namesKitType(this: Translator, name: string): boolean {
+		return !this.library && this.core.has(name) && !this.shapes.named(name);
+	},
+
 	isObjectShape(this: Translator, name: string): boolean {
 		if (name === 'Any') return false;
-		if (!this.library && this.core.has(name) && (!this.core.viewable(name) || this.core.isKitView(name))) return false;
+		if (this.namesKitType(name) && (!this.core.viewable(name) || this.core.isKitView(name))) return false;
 		return (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) && !this.protocols.has(name)) || !!this.shapes.named(name) || (!this.library && this.core.viewable(name));
 	},
 

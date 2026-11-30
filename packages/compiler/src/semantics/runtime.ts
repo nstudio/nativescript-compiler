@@ -378,6 +378,7 @@ const SWIFT_ONLY = [
 	'jsStoring',
 	'jsStringEquals',
 	'jsStructPointer',
+	'jsSuperGet',
 	'jsToNative',
 	'jsToNativeArray',
 	'jsToNativeDictionary',

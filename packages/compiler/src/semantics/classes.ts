@@ -63,6 +63,17 @@ export function prototypeClassSymbol(target: ts.Expression, name: string, b: Pic
 }
 
 /** The class `cls` extends where the program's own source declares it; undefined for a library's class or none. */
+/**
+ * `super[key]` read by a key only known when the program runs (`super[prop.setNative]`, a symbol or an untyped value):
+ * the base class's member under it, which a backend finds by key on the base, not through the receiver's own class.
+ */
+export function superReadByKey(e: ts.ElementAccessExpression, checker: ts.TypeChecker): boolean {
+	const key = ts.skipParentheses(e.argumentExpression);
+	if (e.expression.kind !== ts.SyntaxKind.SuperKeyword || isWriteTarget(e) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) return false;
+	const t = checker.getTypeAtLocation(key);
+	return !(t.flags & ts.TypeFlags.UniqueESSymbol) && !!(t.flags & (ts.TypeFlags.ESSymbol | ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+}
+
 export function programBase(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecker): ts.ClassLikeDeclaration | undefined {
 	const h = cls.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
 	const d = h && checker.getTypeAtLocation(h.expression).getSymbol()?.valueDeclaration;

@@ -111,6 +111,9 @@ export const optionalChainsMethods = {
 				if (this.typeOf(r.expression) === 'JSRecord<Any?>') {
 					const recCode = `${this.expr(r.expression)}[entry: ${key}]`;
 					const narrowed = this.typeOf(r).replace(/[?!]$/, '');
+					// A variable holding the value as script put it (`heldUndefined`) takes it unnarrowed.
+					const holder = ts.walkUpParenthesizedExpressions(r.parent);
+					if (ts.isVariableDeclaration(holder) && isUntyped(spelledType(this.heldUndefined(holder)))) return recCode;
 					return narrowed !== 'Any' && (this.isObjectRef(r) || ['Double', 'String', 'Bool'].includes(narrowed)) ? `(${recCode} as? ${narrowed})` : recCode;
 				}
 				return `${this.expr(r.expression)}[${key}]`;

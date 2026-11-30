@@ -8,7 +8,7 @@ import { hookedDynamicImport, intlConstructor, isObjectToStringCall, literalKey,
 import { callableSignal } from '../semantics/signals.ts';
 import { isLibDeclaration, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { constClassExpr, programBase } from '../semantics/classes.ts';
+import { constClassExpr, programBase, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isKitInstanceMethod } from '../program/core-facts.ts';
 import { globalOp, type NamedGlobal } from '../semantics/apis/globals.ts';
@@ -93,7 +93,7 @@ export const callsMethods = {
 		// `getWindow<UIWindow>?.()`: the type arguments are only TypeScript's, and a function declaration is always there.
 		const declaredFunction = (x: ts.Expression) => ts.isIdentifier(x) && !!this.resolve(x)?.declarations?.some(ts.isFunctionDeclaration);
 		if (ts.isExpressionWithTypeArguments(callee) && (!e.questionDotToken || declaredFunction(callee.expression))) return this.call(ts.factory.updateCallExpression(e, callee.expression, callee.typeArguments, e.arguments));
-		if (e.questionDotToken && this.isAny(callee)) {
+		if (e.questionDotToken && (this.isAny(callee) || (ts.isElementAccessExpression(callee) && superReadByKey(callee, this.checker)))) {
 			if (ts.isElementAccessExpression(callee) && callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
 				return `${RT.jsCallOptional}(super.jsGet(${this.propertyKey(callee.argumentExpression)})${this.untypedArgs(e)})`;
 			}

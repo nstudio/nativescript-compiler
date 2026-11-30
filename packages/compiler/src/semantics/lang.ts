@@ -100,7 +100,8 @@ export function forwardedSetter(set: ts.FunctionLikeDeclaration): ts.PropertyAcc
 	const only = set.body && ts.isBlock(set.body) && set.body.statements.length === 1 ? set.body.statements[0] : undefined;
 	if (!p || !ts.isIdentifier(p.name) || !only || !ts.isExpressionStatement(only)) return null;
 	const e = only.expression;
-	if (!ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !ts.isIdentifier(e.right) || e.right.text !== p.name.text || !ts.isPropertyAccessExpression(e.left)) return null;
+	// A private name (`this.#data = v`) is no key a write by name reaches.
+	if (!ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !ts.isIdentifier(e.right) || e.right.text !== p.name.text || !ts.isPropertyAccessExpression(e.left) || ts.isPrivateIdentifier(e.left.name)) return null;
 	let base: ts.Expression = e.left.expression;
 	while (ts.isPropertyAccessExpression(base) || ts.isParenthesizedExpression(base) || ts.isAsExpression(base)) base = base.expression;
 	return base.kind === ts.SyntaxKind.ThisKeyword ? e.left : null;

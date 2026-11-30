@@ -230,7 +230,8 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
     case let o as JSObject: try o.defineProperty(key, d)
     case let definable as JSDefinable where definable.jsDefinable(key):
         let own = jsSideProperties(definable, create: true)!
-        if !own.has(key) { own[key] = definable[jsKey: key] }
+        // A declared field is an own property already; an accessor's key becomes one only now.
+        if !own.has(key) && !definable.jsDefinableAccessor(key) { own[key] = definable[jsKey: key] }
         try own.defineProperty(key, d)
     case let expando as JSExpando where expando.jsExpando?.has(key) == true || jsIsSymbolKey(key) || !expando.jsKeys.contains(key):
         if expando.jsExpando == nil { expando.jsExpando = JSObject() }
@@ -262,6 +263,8 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
 @MainActor
 public protocol JSDefinable: JSDynamic {
     func jsDefinable(_ key: String) -> Bool
+    /// Whether the definable key is one of the class's accessors, which no object has as its own until it is defined.
+    func jsDefinableAccessor(_ key: String) -> Bool
 }
 
 /// A definable field's value where it was given a descriptor (its getter's, run with the object as `this`), else nil.

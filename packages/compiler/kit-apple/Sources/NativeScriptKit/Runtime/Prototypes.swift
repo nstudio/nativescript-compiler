@@ -351,6 +351,7 @@ public func jsHasOwn(_ object: Any?, _ key: String) -> Bool {
     let flat = jsFlat(object)
     if flat is AnyClass { return false }
     if let error = flat as? JSError, jsErrorOwns(error, key) { return true }
+    if let definable = flat as? JSDefinable, jsSideProperties(definable, create: false)?.has(key) == true { return true }
     switch flat {
     case let o as JSObject: return o.has(key)
     case let f as JSFunctionObject: return f.hasOwn(key)
@@ -512,6 +513,14 @@ public func jsCallValue(_ function: Any?, this: Any?, optional: Bool, _ argument
     if let fn = jsFlat(function) as? JSFunctionObject { return try fn.call(this, arguments) }
     if let method = jsFlat(function) as? JSMethod { return try method(this, arguments) }
     return try jsCall(function, spread: arguments)
+}
+
+/// `super[key]` by a key known when the program runs: the method the base class declares under it (`method`, from
+/// `super.jsSymbolMethod(key)`), else what the base's prototype chain holds. Never a member of the receiver's own class
+/// or one of its own properties, which a dynamic read of the receiver would find first.
+public func jsSuperGet(_ method: JSMethod?, _ base: AnyClass, _ key: String, _ receiver: Any?) -> Any? {
+    if let method { return method }
+    return JSPrototypes.value(base, key, receiver)
 }
 
 /// A method found on a prototype (`super[key]`), called with `this`; a TypeError where there is none.

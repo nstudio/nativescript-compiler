@@ -160,7 +160,11 @@ export const globalCallsMethods = {
 		const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
 		const rt = this.typeOf(e);
 		const calleeRet = functionParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)[?!]$/, '$1'))?.result;
-		const result = ((impl && isUntyped(spelledType(this.returnTypeOf(impl)))) || (calleeRet && isUntyped(spelledType(calleeRet)))) && rt !== 'Void' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
+		// An erased generic's result is converted by `erasedResult`, checked; one Swift keeps generic gives the call's type,
+		// though its value's type spells the type parameters untyped.
+		const erased = this.erasedGeneric(e);
+		const keptGeneric = !!declared && !ts.isJSDocSignature(declared) && !!declared.typeParameters?.length && !erased;
+		const result = ((impl && isUntyped(spelledType(this.returnTypeOf(impl)))) || (calleeRet && !keptGeneric && isUntyped(spelledType(calleeRet)))) && rt !== 'Void' && !isUntyped(spelledType(rt)) && !erased ? this.fromAnyCode(call, rt, true) : call;
 		return !this.library && decl ? this.core.moduleCall(decl, result, rt, e) : result;
 	},
 

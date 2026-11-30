@@ -65,7 +65,7 @@ export const namesMethods = {
 			if (w && !this.checker.getPropertyOfType(w.base, e.parent.name.text)) return `(${ident(e.text)} as ${w.own})`;
 		}
 		// `parseInt`, `parseFloat` as values: functions taking the parameters their slot gives (`map` passes an index, parseInt's radix).
-		if ((e.text === 'parseInt' || e.text === 'parseFloat') && !(ts.isCallExpression(e.parent) && e.parent.expression === e) && this.resolve(e)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) {
+		if (this.slotShapedParse(e)) {
 			const context = this.checker.getContextualType(e);
 			const slot = (context && this.checker.getNonNullableType(context).getCallSignatures()[0]) ?? this.checker.getTypeAtLocation(e).getCallSignatures()[0];
 			const types = (slot?.getParameters() ?? []).map((p) => {
@@ -211,6 +211,11 @@ export const namesMethods = {
 		// Library mode: a class named where a member of that name is in scope (ApplicationCommon's `AndroidApplication` getter) by its package.
 		if (this.library && this.appModule && sym && sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Enum) && !ref.includes('.') && this.memberInScope(e, name)) return `${this.appModule}.${ref}`;
 		return this.narrowed(e, ref);
+	},
+
+	/** `parseInt` or `parseFloat` as a value, made as a function of its slot's parameters. */
+	slotShapedParse(this: Translator, e: ts.Expression): boolean {
+		return ts.isIdentifier(e) && (e.text === 'parseInt' || e.text === 'parseFloat') && !(ts.isCallExpression(e.parent) && e.parent.expression === e) && !!this.resolve(e)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile);
 	},
 
 	/** Whether a class enclosing `at`, or one it extends, has a member of this name. */

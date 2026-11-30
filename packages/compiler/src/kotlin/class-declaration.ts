@@ -48,7 +48,7 @@ export interface ClassParts {
 	symKeyCount: number;
 	/** Where each field's lines start, for its doc comment. */
 	readonly fieldStarts: [number, ts.PropertyDeclaration][];
-	readonly dynAccessors: { name: string; type: string; readable: boolean; settable: boolean; set?: string }[];
+	readonly dynAccessors: { name: string; type: string; readable: boolean; settable: boolean; set?: string; defined?: boolean }[];
 	readonly dynMethods: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; rest?: boolean; readsArguments?: boolean; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];
 }
 
@@ -106,6 +106,7 @@ export const classDeclMethods = {
 		this.classDecoratorsCode(k);
 		this.staticsByNameCode(k);
 		this.prototypeMethodsCode(k);
+		this.prototypeAccessorsCode(k);
 		this.computedMethodsCode(k);
 		this.methodMembersCode(k);
 		this.ownPropertiesCode(k);
@@ -287,6 +288,25 @@ export const classDeclMethods = {
 		}
 	},
 
+	/** The accessors `Object.getOwnPropertyDescriptor` may read off the class's prototype, put on it as it is defined. */
+	prototypeAccessorsCode(this: Translator, k: ClassParts): void {
+		const { cls, name } = k;
+		if (this.library || !this.staticInits || !ts.isClassDeclaration(cls) || cls.typeParameters?.length) return;
+		const keys = this.facts.describedAccessors(cls);
+		if (!keys.size) return;
+		const owner = name.replace(/<.*$/, '');
+		const self = `val __o = ${RT.jsBox}(__this) as? ${owner} ?: throw JSException(JSTypeError("Illegal invocation"))`;
+		for (const [n, a] of this.accessorPairs(cls)) {
+			const own = (a.get ?? a.set)!;
+			// Kotlin keeps a private or protected property from the code that defines the class.
+			if (!keys.has(n) || isStatic(own) || hasModifier(own, ts.SyntaxKind.PrivateKeyword) || hasModifier(own, ts.SyntaxKind.ProtectedKeyword)) continue;
+			const t = a.get ? this.returnTypeOf(a.get) : optionalType(this.typeOf(a.set!.parameters[0].name));
+			const get = a.get ? `{ __this -> ${self}; __o.${ident(n)} }` : 'null';
+			const set = a.set ? `{ __this, __v -> ${self}; __o.${ident(n)} = ${this.fromAnyCode('__v', t, true)} }` : 'null';
+			this.staticInits.push(`    JSPrototypes.declare(${owner}::class.java, ${kotlinString(n)}, ${get}, ${set})`);
+		}
+	},
+
 	ownPropertiesCode(this: Translator, k: ClassParts): void {
 		if (k.isView && !this.generatedKit) {
 			const own = k.fields.filter(isPropertyField).map((f) => f.name);
@@ -338,24 +358,42 @@ export const classDeclMethods = {
 			lines.push(`    var jsNulls: MutableSet<String>? = ${initial.length ? `mutableSetOf(${initial.map((m) => kotlinString(m.name.getText())).join(', ')})` : 'null'}`);
 		}
 		if (!isError && this.states.declaresUnset(cls)) lines.push('    var jsUnset: MutableSet<String>? = null');
-		const definable = isError ? [] : definedNamesOf(cls, this.states, this.shapeFacts()).filter((n) => fields.some((f) => f.name === n));
+		const definable = isError ? [] : definedNamesOf(cls, this.states, this.shapeFacts()).filter((n) => fields.some((f) => f.name === n) || dynAccessors.some((a) => a.defined && a.name === n));
 		if (!isError) {
-			lines.push(...this.dynamicMembers(memberPlanOf(cls, this.states, this.shapeFacts()), { fields, className: ts.isClassExpression(cls) ? classExprScriptName(cls) : (this.scriptClassName(cls) ?? name), inherits: !!appBase || !!kitRoot, symbols: symbolFields, methods: dynMethods, accessors: dynAccessors, superclass: base?.replace(/<.*$/, ''), receiver: this.states.byNameClass(cls) ? name.replace(/<.*$/, '') : undefined, keyIndex: ts.isSourceFile(cls.parent) || ts.isModuleBlock(cls.parent) }));
+			lines.push(...this.dynamicMembers(memberPlanOf(cls, this.states, this.shapeFacts()), { fields, className: ts.isClassExpression(cls) ? classExprScriptName(cls) : (this.scriptClassName(cls) ?? name), inherits: !!appBase || !!kitRoot, symbols: symbolFields, methods: dynMethods, accessors: dynAccessors, superclass: base?.replace(/<.*$/, ''), receiver: this.states.byNameClass(cls) ? name.replace(/<.*$/, '') : undefined, keyIndex: ts.isSourceFile(cls.parent) || ts.isModuleBlock(cls.parent), symbolBase: this.symbolKeyedBase(cls, kitRoot) }));
 		}
-		// An error's own fields by name, after JSError's `name`/`message`/`stack`; what script adds to it comes after the fields, and it prints as an error, not as `Name { … }`.
+		// An error's own fields by name, after JSError's `name`/`message`/`stack` and a program base's fields; what script adds to it comes after the fields, and it prints as an error, not as `Name { … }`.
 		else
 			lines.push(
 				...this.dynamicMembers(UNKEYED, { fields, className: name, inherits: true, symbols: symbolFields, methods: dynMethods, accessors: dynAccessors, superclass: base!.replace(/<.*$/, '') })
 					.filter((l) => !l.startsWith('    override val jsClassName'))
-					.map((l) => (l.startsWith('    override val jsKeys') && l.includes('super.jsKeys + ') ? l.replace('super.jsKeys + ', '') + ' + super.jsKeys' : l)),
+					.map((l) => (!appBase && l.startsWith('    override val jsKeys') && l.includes('super.jsKeys + ') ? l.replace('super.jsKeys + ', '') + ' + super.jsKeys' : l)),
 			);
 		if (definable.length) {
 			let inherited = false;
 			for (let b = programBase(cls, this.checker); b && !inherited; b = programBase(b, this.checker)) inherited = definedNamesOf(b, this.states, this.shapeFacts()).length > 0;
 			if (!inherited) supertypes.push('JSDefinable');
 			lines.push(...(inherited ? [] : ['    override var jsDefined: JSObject? = null']), `    override fun jsDefinable(key: String): Boolean = when (key) { ${definable.map(kotlinString).join(', ')} -> true; else -> ${inherited ? 'super.jsDefinable(key)' : 'false'} }`);
+			const accessors = definable.filter((n) => dynAccessors.some((a) => a.defined && a.name === n));
+			const otherwise = inherited ? 'super.jsDefinableAccessor(key)' : 'false';
+			lines.push(`    override fun jsDefinableAccessor(key: String): Boolean = ${accessors.length ? `when (key) { ${accessors.map(kotlinString).join(', ')} -> true; else -> ${otherwise} }` : otherwise}`);
 		}
 		if (symbolFields.length) supertypes.push('JSSymbolKeyed');
+	},
+
+	/**
+	 * Whether the class's base lists symbol keys (`JSSymbolKeyed`): a program class above it declares a symbol-keyed field,
+	 * or keeps what script adds (`JSExpando`, as every class of the kit below `Observable` does), whose keys come last.
+	 */
+	symbolKeyedBase(this: Translator, cls: ts.ClassLikeDeclaration, kitRoot: string | null): { keyed: boolean; expando: boolean } {
+		let keyed = false;
+		for (let b = programBase(cls, this.checker); b; b = programBase(b, this.checker)) {
+			const root = !b.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword);
+			if (root && (!!this.library || this.keepsAdded(b))) return { keyed: true, expando: true };
+			keyed ||= b.members.some((m) => ts.isPropertyDeclaration(m) && !isStatic(m) && !!this.symbolMemberOf(m.name)?.key);
+		}
+		if (kitRoot && this.core?.kitExtends?.(kitRoot, 'Observable')) return { keyed: true, expando: true };
+		return { keyed, expando: false };
 	},
 
 	mergedStaticsCode(this: Translator, k: ClassParts): void {

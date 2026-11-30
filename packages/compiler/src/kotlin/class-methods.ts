@@ -30,7 +30,8 @@ export const classMethodsMethods = {
 			if (!property) {
 				if (this.symbolMember(m.name)) continue;
 				if (this.library || k.kitRoot || k.expando || this.generatedKit || k.plugin) {
-					const method = `__computed_${computedIdx++}`;
+					// A subclass's are named apart from its base's, which they would hide without overriding.
+					const method = programBase(cls, this.checker) ? `__computed_${k.name.replace(/\W/g, '_')}_${computedIdx++}` : `__computed_${computedIdx++}`;
 					lines.push('    ' + this.func(m, method, open ? 'open ' : ''));
 					if (!isStatic(m) && !m.parameters.some((p) => p.dotDotDotToken) && !this.generics(m) && !this.readsArguments(m)) {
 						k.dynMethods.push({ name: method, key: this.propertyKey(m.name.expression), params: m.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(m) });

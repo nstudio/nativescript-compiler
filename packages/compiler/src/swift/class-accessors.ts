@@ -6,6 +6,7 @@ import type { ClassParts } from './class-declaration.ts';
 import type { AccessorPair } from '../semantics/class-plan.ts';
 import { getterOnlyOverride, isStatic } from '../semantics/throws.ts';
 import { isKit, spelledType } from '../semantics/types.ts';
+import { accessorDefinable } from '../semantics/shapes.ts';
 
 export const classAccessorsMethods = {
 	accessorMembers(this: Translator, k: ClassParts): void {
@@ -76,12 +77,13 @@ export const classAccessorsMethods = {
 		this.declare(n, { kind: 'var', mods, type: declared, throws: !!a.get && !reported && this.throwsInfo.fn(a.get) });
 		// A plugin's objects are read untyped too (`navigator.gpu.native`): their accessors by name.
 		const own = (a.get ?? a.set)!;
-		if ((this.byNameAccessor(cls, own) || k.droppedProtocolMembers.has(n)) && !ts.isPrivateIdentifier(own.name)) {
+		const defined = accessorDefinable(cls, own, this.states, this.shapeFacts());
+		if ((this.byNameAccessor(cls, own) || k.droppedProtocolMembers.has(n) || defined) && !ts.isPrivateIdentifier(own.name)) {
 			const getThrows = !!a.get && this.throwsInfo.fn(a.get) && !reported;
 			const read = getThrows ? this.marks.orNil(`${RT.jsReported} { try self.${ident(n)} }`) : `self.${ident(n)}`;
 			const stored = () => (declared.endsWith('!') ? this.fromAny('newValue', declared.replace(/!$/, '?')) : isKit(spelledType(declared), 'JSNullish') ? `(${RT.jsConverted}(newValue, to: ${declared}.self) ?? nil)` : this.fromAnyCode('newValue', declared, true));
 			const set = getterOnly ? `${RT.jsWriting} { ${refused} }` : anySetter ? `self.__set_${n.replace(/\W/g, '_')}(newValue)` : a.set && this.throwingBodyOf(a.set) ? `${RT.jsWriting} { try self.${throwingSetter(n)}(${stored()}) }` : a.set ? `self.${ident(n)} = ${stored()}` : null;
-			k.dynAccessors.push({ name: n, get: a.get ? this.convert(read, getThrows ? optionalType(declared.replace(/!$/, '?')) : declared, 'Any?') : null, set });
+			k.dynAccessors.push({ name: n, get: a.get ? this.convert(read, getThrows ? optionalType(declared.replace(/!$/, '?')) : declared, 'Any?') : null, set, defined });
 		}
 	},
 

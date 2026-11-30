@@ -1,6 +1,7 @@
 // The keys an object or class defines: declared and defined fields, keys read by name, and what construction defines.
 import ts from 'typescript';
 import { hasStatic, literalKey } from './lang.ts';
+import { programBase } from './classes.ts';
 import type { ValueStates } from './states/value-states.ts';
 import type { ShapeFacts } from './shapes.ts';
 
@@ -10,8 +11,16 @@ export interface DefinedKeys {
 	readonly untyped: ReadonlySet<string>;
 	/** Declared fields a literal key names on an object of a program class. */
 	readonly fields: ReadonlySet<ts.Node>;
+	/** Instance accessors a literal key names on an object of a program class: any descriptor replaces them. */
+	readonly accessors: ReadonlySet<ts.Node>;
 	/** Every key either names. */
 	readonly names: ReadonlySet<string>;
+}
+
+/** The program class's instance accessor (a getter or setter) the key names on an object of the type, if any. */
+export function declaredAccessorOf(type: ts.Type, key: string): ts.AccessorDeclaration | undefined {
+	const decls = type.getProperty(key)?.declarations ?? [];
+	return decls.find((d): d is ts.AccessorDeclaration => ts.isAccessor(d) && !hasStatic(d) && ts.isClassLike(d.parent) && !d.getSourceFile().isDeclarationFile);
 }
 
 /** The program class's own field (or parameter property) the key names on an object of the type, if any. */
@@ -25,6 +34,7 @@ export function declaredFieldOf(type: ts.Type, key: string): ts.PropertyDeclarat
 export function definedKeysOf(files: readonly ts.SourceFile[], checker: ts.TypeChecker): DefinedKeys {
 	const untyped = new Set<string>(),
 		fields = new Set<ts.Node>(),
+		accessors = new Set<ts.Node>(),
 		names = new Set<string>();
 	const open = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.TypeParameter));
 	const add = (target: ts.Expression, t: ts.Type, key: string, descriptor: ts.Node | undefined) => {
@@ -33,11 +43,16 @@ export function definedKeysOf(files: readonly ts.SourceFile[], checker: ts.TypeC
 			names.add(key);
 			return;
 		}
-		if (!descriptor || !restrictsField(descriptor)) return;
 		// `X.prototype`'s accessors are the class's own (`prototypeDefined`), no object's descriptor.
-		if (ts.isPropertyAccessExpression(target) && target.name.text === 'prototype') return;
+		if (!descriptor || (ts.isPropertyAccessExpression(target) && target.name.text === 'prototype')) return;
 		const nonNull = checker.getNonNullableType(t);
 		for (const part of nonNull.isUnion() ? nonNull.types : [nonNull]) {
+			const accessor = declaredAccessorOf(part, key);
+			if (accessor) {
+				for (const d of (accessor.parent as ts.ClassLikeDeclaration).members) if (ts.isAccessor(d) && !hasStatic(d) && d.name.getText() === key) accessors.add(d);
+				names.add(key);
+			}
+			if (!restrictsField(descriptor)) continue;
 			const field = declaredFieldOf(part, key);
 			if (field) {
 				fields.add(field);
@@ -62,7 +77,7 @@ export function definedKeysOf(files: readonly ts.SourceFile[], checker: ts.TypeC
 		ts.forEachChild(n, visit);
 	};
 	for (const sf of files) if (!sf.isDeclarationFile) visit(sf);
-	return { untyped, fields, names };
+	return { untyped, fields, accessors, names };
 }
 
 /** A descriptor that may leave a field other than a writable, enumerable, configurable value: an accessor, read-only, hidden or fixed. */
@@ -83,7 +98,7 @@ export function restrictsField(descriptor: ts.Node): boolean {
 export function definedFieldOf(object: ts.Node, key: string, checker: ts.TypeChecker, defined: DefinedKeys, definable: (cls: ts.ClassLikeDeclaration) => string[]): ts.NamedDeclaration | undefined {
 	if (!defined.names.has(key)) return undefined;
 	const d = checker.getNonNullableType(checker.getTypeAtLocation(object)).getProperty(key)?.valueDeclaration;
-	const cls = d && (ts.isPropertyDeclaration(d) ? d.parent : ts.isParameter(d) && ts.isConstructorDeclaration(d.parent) ? d.parent.parent : undefined);
+	const cls = d && (ts.isPropertyDeclaration(d) || ts.isAccessor(d) ? d.parent : ts.isParameter(d) && ts.isConstructorDeclaration(d.parent) ? d.parent.parent : undefined);
 	return cls && ts.isClassLike(cls) && definable(cls).includes(key) ? (d as ts.NamedDeclaration) : undefined;
 }
 
@@ -106,17 +121,35 @@ const definedTables = new WeakMap<ValueStates, DefinedKeys>();
 /** App mode: the fields `Object.defineProperty` may give a descriptor; none in a library. */
 export function definedKeysIn(states: ValueStates): DefinedKeys {
 	let t = definedTables.get(states);
-	if (!t) definedTables.set(states, (t = states.backend.library ? { untyped: new Set(), fields: new Set(), names: new Set() } : definedKeysOf(states.backend.sourceFiles, states.backend.checker)));
+	if (!t) definedTables.set(states, (t = states.backend.library ? { untyped: new Set(), fields: new Set(), accessors: new Set(), names: new Set() } : definedKeysOf(states.backend.sourceFiles, states.backend.checker)));
 	return t;
 }
 
-/** The class's own fields whose objects `Object.defineProperty` may give a descriptor (`JSDefinable`). */
+/**
+ * The class's own fields and instance accessors whose objects `Object.defineProperty` may give a descriptor
+ * (`JSDefinable`). A plugin's class has its accessors only, and only where no class outside the program is its base.
+ */
 export function definedNamesOf(cls: ts.ClassLikeDeclaration, states: ValueStates, facts: ShapeFacts): string[] {
 	const b = states.backend,
 		file = cls.getSourceFile(),
 		defined = definedKeysIn(states);
-	if (b.library || !defined.names.size || file.isDeclarationFile || b.pluginFiles.has(file.fileName) || !facts.descriptors(cls)) return [];
-	return definedFieldNames(cls, defined);
+	if (b.library || !defined.names.size || file.isDeclarationFile || !facts.descriptors(cls)) return [];
+	if (!b.pluginFiles.has(file.fileName)) return [...definedFieldNames(cls, defined), ...definedAccessorNames(cls, defined)];
+	let root = cls;
+	for (let base = programBase(root, b.checker); base; base = programBase(base, b.checker)) root = base;
+	return root.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) ? [] : definedAccessorNames(cls, defined);
+}
+
+/** Whether `Object.defineProperty` may give the class's objects their own property over its instance accessor `own`. */
+export function accessorDefinable(cls: ts.ClassLikeDeclaration, own: ts.AccessorDeclaration, states: ValueStates, facts: ShapeFacts): boolean {
+	return !hasStatic(own) && ts.isIdentifier(own.name) && definedNamesOf(cls, states, facts).includes(own.name.text);
+}
+
+/** The class's own instance accessors `defined` lists, by key. */
+export function definedAccessorNames(cls: ts.ClassLikeDeclaration, defined: DefinedKeys): string[] {
+	if (!defined.names.size) return [];
+	const names = cls.members.filter((m): m is ts.AccessorDeclaration => ts.isAccessor(m) && !hasStatic(m) && ts.isIdentifier(m.name) && (defined.accessors.has(m) || defined.untyped.has(m.name.text))).map((m) => (m.name as ts.Identifier).text);
+	return [...new Set(names)];
 }
 
 export function definedFieldNames(cls: ts.ClassLikeDeclaration, defined: DefinedKeys): string[] {

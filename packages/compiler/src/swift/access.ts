@@ -423,6 +423,11 @@ export const accessMethods = {
 	elementAccess(this: Translator, e: ts.ElementAccessExpression): string {
 		this.refuseProto(e);
 		this.refuseIntlMember(e);
+		const superBase = this.superKeyedBase(e);
+		if (superBase) {
+			const rt = this.typeOf(e);
+			return isUntyped(spelledType(rt)) ? this.superGet(e, superBase) : this.fromAny(this.superGet(e, superBase), rt);
+		}
 		const target = this.expr(e.expression);
 		const key = e.argumentExpression;
 		const t = this.typeOf(e.expression).replace(/\?$/, '');

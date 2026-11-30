@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { propSignal } from '../semantics/signals.ts';
 import { KIT_NAMES_ANDROID, LIB_CONSTANTS, MATH } from './library.ts';
-import { prototypeClassSymbol } from '../semantics/classes.ts';
+import { prototypeClassSymbol, superReadByKey } from '../semantics/classes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { mathFunctionValue } from '../semantics/apis/math.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
@@ -459,6 +459,12 @@ export const accessMethods = {
 		this.refuseProto(e);
 		this.refuseIntlMember(e);
 		const key = e.argumentExpression;
+		// `super[prop.setNative]`: each class's `jsGet` holds its own keyed members, so the base's answers for the base.
+		if (superReadByKey(e, this.checker)) {
+			const rt = this.typeOf(e);
+			const code = `super.jsGet(${this.propertyKey(key)})`;
+			return isUntyped(spelledType(rt)) ? code : this.fromAny(code, rt);
+		}
 		// `Enum[name]`, `Enum[value]`: the object JavaScript makes of the enum, by key.
 		const enumDecl = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
 		if (((enumDecl && ts.isEnumDeclaration(enumDecl) && !enumDecl.getSourceFile().isDeclarationFile) || isEnumObject(this.placement, e.expression)) && !ts.isStringLiteral(key) && !isWriteTarget(e)) {

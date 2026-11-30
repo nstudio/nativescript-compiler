@@ -110,14 +110,15 @@ export const staticCallsMethods = {
 					const el = T().replace(/^JSArray<(.*)>$/, '$1');
 					const a0 = arg(0);
 					let srcEl = /^JS(?:Iterator|Iterable|Generator|Array|Set)<(.+)>[?!]?$/.exec(this.typeOf(a0))?.[1];
-					const mapTarget = ts.isCallExpression(a0) && ts.isPropertyAccessExpression(a0.expression) && a0.expression.name.text === 'entries' ? a0.expression.expression : a0;
-					const mapDecl = this.declaredTypeOf(mapTarget) ?? this.typeOf(mapTarget);
+					const iterated = ts.isCallExpression(a0) && ts.isPropertyAccessExpression(a0.expression) && ['entries', 'keys', 'values'].includes(a0.expression.name.text) ? a0.expression.name.text : null;
+					const mapOwner = iterated ? ((a0 as ts.CallExpression).expression as ts.PropertyAccessExpression).expression : a0;
+					const mapDecl = this.declaredTypeOf(mapOwner) ?? this.typeOf(mapOwner);
 					const mapMatch = /^JSMap<(.+)>[?!]?$/.exec(mapDecl);
 					if (mapMatch) {
 						const [mk, mv] = splitTopLevel(mapMatch[1]);
-						const heldK = heldType(this.heldElements(mapTarget, mk));
-						const heldV = heldType(this.heldElements(mapTarget, mv));
-						srcEl = `(${heldK}, ${heldV})`;
+						const heldK = heldType(this.heldElements(mapOwner, mk));
+						const heldV = heldType(this.heldElements(mapOwner, mv));
+						srcEl = iterated === 'keys' ? heldK : iterated === 'values' ? heldV : `(${heldK}, ${heldV})`;
 					}
 					if (srcEl && srcEl !== el) {
 						const mapped = this.convert('__e', srcEl, el);

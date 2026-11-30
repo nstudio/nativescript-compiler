@@ -46,7 +46,8 @@ public func jsViewRootOf(_ value: Any?) -> JSDynamic? {
     let flat = jsFlat(value)
     guard !(flat is AnyClass), let d = flat as? JSDynamic else {
         switch flat {
-        case nil, is JSNull, is Bool, is Double, is String, is JSSymbol, is JSBigInt: return JSPrimitiveRoot(flat)
+        // A class (`f(Widget)` where `{ name: string }` is wanted) is read by key as a value, its statics and name.
+        case nil, is JSNull, is Bool, is Double, is String, is JSSymbol, is JSBigInt, is AnyClass: return JSPrimitiveRoot(flat)
         default: return nil
         }
     }

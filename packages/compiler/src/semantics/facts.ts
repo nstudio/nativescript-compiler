@@ -48,6 +48,7 @@ export class ProgramFacts {
 	private familyMap: Map<ts.MethodDeclaration, ts.MethodDeclaration[]> | null = null;
 	private protoKeys: { data: Set<string>; accessors: Set<string> } | null = null;
 	private protoClasses: Set<ts.ClassDeclaration> | null = null;
+	private describedKeys: ReadonlySet<string> | 'any' | null = null;
 	private tdzSet: ReadonlySet<ts.VariableDeclaration> | null = null;
 	private ifaceDecls: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | null = null;
 	private classDeclsList: ts.ClassDeclaration[] | null = null;
@@ -471,6 +472,42 @@ export class ProgramFacts {
 			for (const c of this.classes()) if (ts.isClassDeclaration(c)) out.add(c);
 		}
 		return (this.protoClasses = out);
+	}
+
+	/** The keys `Object.getOwnPropertyDescriptor` (or `Reflect`'s) may read, `'any'` where one is known only at run time. */
+	descriptorReadKeys(): ReadonlySet<string> | 'any' {
+		if (this.describedKeys) return this.describedKeys;
+		let keys: Set<string> | 'any' = new Set<string>();
+		const visit = (n: ts.Node): void => {
+			if (keys === 'any') return;
+			if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && ['Object', 'Reflect'].includes(n.expression.expression.text)) {
+				const name = n.expression.name.text;
+				if (name === 'getOwnPropertyDescriptors') keys = 'any';
+				else if (name === 'getOwnPropertyDescriptor' && n.arguments.length >= 2) {
+					const k = this.checker.getTypeAtLocation(n.arguments[1]);
+					const parts = k.isUnion() ? k.types : [k];
+					if (parts.every((x) => x.isStringLiteral())) for (const x of parts) (keys as Set<string>).add((x as ts.StringLiteralType).value);
+					else keys = 'any';
+				}
+			}
+			ts.forEachChild(n, visit);
+		};
+		for (const sf of this.files) if (!sf.isDeclarationFile) visit(sf);
+		return (this.describedKeys = keys);
+	}
+
+	/**
+	 * App mode: the instance accessors of a class whose prototype the program observes (`prototypeClasses`) that
+	 * `Object.getOwnPropertyDescriptor` may read off that prototype: they are put on it as accessor properties.
+	 */
+	describedAccessors(cls: ts.ClassLikeDeclaration): ReadonlySet<string> {
+		const out = new Set<string>();
+		if (this.scope.library || !ts.isClassDeclaration(cls) || !this.prototypeClasses().has(cls)) return out;
+		const read = this.descriptorReadKeys();
+		for (const m of cls.members) {
+			if ((ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && !isStatic(m) && ts.isIdentifier(m.name) && (read === 'any' || read.has(m.name.text))) out.add(m.name.text);
+		}
+		return out;
 	}
 
 	/** App-mode module `let`/`const` bindings that may be read before their initializer runs. */

@@ -378,8 +378,9 @@ export const statementsMethods = {
 							this.indent = saved2;
 						}
 						const parts: string[] = [];
-						if ((this.library || this.appMembersByName) && s.members.some((m) => ts.isAccessor(m) && !isStatic(m))) {
-							const acc = this.prototypeAccessors(s);
+						const described = this.facts.describedAccessors(s);
+						if (((this.library || this.appMembersByName) && s.members.some((m) => ts.isAccessor(m) && !isStatic(m))) || described.size) {
+							const acc = this.prototypeAccessors(s, this.library || this.appMembersByName ? undefined : described);
 							if (acc) parts.push(acc);
 						}
 						for (const line of inits) parts.push(line.replace(/^ {4}/gm, this.indent));

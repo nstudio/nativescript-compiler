@@ -11,6 +11,8 @@ import { memberName, programSymbolKey } from '../program/stable-names.ts';
 
 export const typeFactsMethods = {
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
+		// `super`'s symbol is the base class's, which a library class declares as its constructor variable (`var Map: MapConstructor`).
+		if (e.kind === ts.SyntaxKind.SuperKeyword) return null;
 		if (this.holdsFunctionObject(e) || this.states.heldNullish(e)) return 'Any?';
 		// A shorthand property (`{ positions }`) names the variable it reads.
 		let sym = ts.isIdentifier(e) && ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
@@ -161,10 +163,16 @@ export const typeFactsMethods = {
 			let base = 'Object_' + (fields.map((f) => f.name.replace(/\W/g, '')).join('_') || 'empty');
 			// A class file's name has to fit the file system's limit.
 			if (base.length > 80) base = `${base.slice(0, 64)}_${fields.length}`;
-			return this.shapes.require(key, base, (name) => {
-				if (fields.some((f) => f.symbol || f.key)) this.unviewable.add(name);
-				return { name, fields };
-			}).name;
+			// A class of the app's package hides the kit's of its name (its own shapes too) from every file of the app.
+			return this.shapes.require(
+				key,
+				base,
+				(name) => {
+					if (fields.some((f) => f.symbol || f.key)) this.unviewable.add(name);
+					return { name, fields };
+				},
+				this.library ? undefined : (name) => !!this.core?.has(name),
+			).name;
 		} finally {
 			this.shaping.delete(t);
 		}

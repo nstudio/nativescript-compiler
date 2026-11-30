@@ -289,13 +289,16 @@ export const placementMethods = {
 		return unwrap?.op !== 'unwrap' || !postfixChain(unwrap.of.code) ? code : c?.op === 'try' ? this.marks.tryCode(unwrap.of.code) : unwrap.of.code;
 	},
 
-	/** `e` given to a call's optional or defaulted parameter (`cb?: …`, `cb = null`), which takes undefined as it is. */
-	optionalParameterArgument(this: Translator, e: ts.Expression): boolean {
+	/**
+	 * `e` given to a call's optional or defaulted parameter (`cb?: …`, `cb = null`), which takes undefined as it is;
+	 * with `nullable`, also to a program parameter that may be null (`cb: F | undefined`), which Swift holds optional.
+	 */
+	optionalParameterArgument(this: Translator, e: ts.Expression, nullable = false): boolean {
 		const call = ts.isCallExpression(e.parent) || ts.isNewExpression(e.parent) ? e.parent : undefined;
 		const at = call?.arguments?.indexOf(e) ?? -1;
 		const sig = at >= 0 ? this.checker.getResolvedSignature(call!)?.getDeclaration() : undefined;
 		const param = sig && !ts.isJSDocSignature(sig) ? sig.parameters[at] : undefined;
-		return !!param && !param.dotDotDotToken && !!(param.questionToken || param.initializer);
+		return !!param && !param.dotDotDotToken && (!!(param.questionToken || param.initializer) || (nullable && !param.getSourceFile().isDeclarationFile && this.states.mayBeNull(param)));
 	},
 
 	coerced(this: Translator, e: ts.Expression, target: string): string {
@@ -479,7 +482,9 @@ export const placementMethods = {
 			if (have && have.params.length <= want.params.length) {
 				const p = (t: string) => t.replace(/^@escaping /, '');
 				const differs = (t: string, k: number) => p(t) !== p(want.params[k]) && (this.library || isUntyped(spelledType(p(want.params[k]))) || (isOptional(p(want.params[k])) && !isOptional(p(t))) || (isOptional(p(t)) && !isOptional(p(want.params[k]))) || (!!functionParts(unwrapFunction(p(t), false)) && !!functionParts(unwrapFunction(p(want.params[k]), false))) || (/^JSArray<Any\?>$/.test(p(want.params[k])) && /^JSArray</.test(p(t))) || (/^\(.*\)$/.test(p(want.params[k])) && !functionParts(p(want.params[k])) && /^JSArray</.test(p(t))));
-				const resDiffers = have.result !== want.result && ((this.pluginFiles.has(e.getSourceFile().fileName) && isUntyped(spelledType(want.result)) && !isUntyped(spelledType(have.result))) || (/^JSPromise<Any\?>[?!]?$/.test(want.result) && /^JSPromise<.+>[?!]?$/.test(have.result)) || (want.result === 'Any?' && !isUntyped(spelledType(have.result))));
+				// Where any result is taken, Swift converts the function itself; adapting one (a throwing closure) would make a `rethrows` callee need a `try`.
+				// Only a result JavaScript would see otherwise is adapted: undefined, an enum's number, a callable function.
+				const resDiffers = have.result !== want.result && ((this.pluginFiles.has(e.getSourceFile().fileName) && isUntyped(spelledType(want.result)) && !isUntyped(spelledType(have.result))) || (/^JSPromise<Any\?>[?!]?$/.test(want.result) && /^JSPromise<.+>[?!]?$/.test(have.result)) || (want.result === 'Any?' && ['void', 'enum', 'function'].includes(this.boxStep(have.result).composite)));
 				if (have.params.some(differs) || resDiffers) return this.convert(this.expr(e), own, targetFn);
 			}
 		}
@@ -623,7 +628,7 @@ export const placementMethods = {
 		const propFnDecl = ts.isPropertyAccessExpression(bare) ? this.checker.getSymbolAtLocation(bare.name)?.valueDeclaration : undefined;
 		const lenientFnField = !this.library && this.lenient && isFunctionType(target) && source === target && !!propFnDecl && (ts.isPropertyDeclaration(propFnDecl) || ts.isParameter(propFnDecl));
 		const optionalFnDecl = !this.library && isFunctionType(target) && source === target && (this.declaredTypeOf(e) === optionalType(target) || lenientFnField);
-		const passedOn = isFunctionType(target) && this.optionalParameterArgument(e);
+		const passedOn = isFunctionType(target) && this.optionalParameterArgument(e, true);
 		if ((source === optionalType(target) || ((optionalParam || optionalFnDecl) && source === target && !passedOn)) && !isUntyped(spelledType(target)) && !target.endsWith('?')) {
 			const field = this.states.placedField(e);
 			const code = this.expr(e),
@@ -636,6 +641,9 @@ export const placementMethods = {
 				return canThrow ? this.marks.tryCode(`${RT.jsObjectRequired}(${code})`) : this.marks.unwrappedCode(code);
 			}
 			if (optionalParam && /^JS(Array|Map|Set)</.test(target)) return `(${code} ?? ${target}())`;
+			// The throws analysis (`requiredField`) counts only values Swift holds optional, which this parameter is not.
+			const enclosingFn = ts.findAncestor(e, ts.isFunctionLike);
+			if (field && source === target && enclosingFn && !this.throwsInfo.fn(enclosingFn)) return code;
 			return field ? this.marks.tryCode(`${RT.jsRequired}(${m?.op === 'unwrap' ? m.of.code : code}, ${swiftString(field.name)})`) : this.undefinedAs(code, target, optionalType(target));
 		}
 		// Lenient code: a library call Swift gives as optional (`map.get(k)`), which the checker reads as its value type.

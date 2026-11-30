@@ -41,7 +41,7 @@ export interface ClassParts {
 	symbolMethods: SymbolMethod[];
 	keyInits: string[];
 	symKeyCount: number;
-	dynAccessors: { name: string; get: string | null; set: string | null }[];
+	dynAccessors: { name: string; get: string | null; set: string | null; defined?: boolean }[];
 	dynMethods: { name: string; type: string; available?: number; length?: number; trailingFrom?: number }[];
 }
 
@@ -232,7 +232,8 @@ export const classDeclMethods = {
 			k.keyInits.push(`    ${globalSlot} = ${initExpr}`);
 			return globalSlot;
 		}
-		const slot = `__symKey_${idx}`;
+		// A subclass's slot is named apart from its base's: a static stored property cannot be redeclared over one.
+		const slot = programBase(k.cls, this.checker) ? `__symKey_${ident(k.name).replace(/`/g, '')}_${idx}` : `__symKey_${idx}`;
 		k.lines.push(`    static var ${slot}: String = ""`);
 		this.declare(slot, { kind: 'var', mods: 'static ', type: 'String' });
 		const ref = `${this.className(k.cls)}.${slot}`;
@@ -276,7 +277,7 @@ export const classDeclMethods = {
 				lines.push(`    var jsNulls: Set<String>?${initial.length ? ` = [${initial.map((m) => swiftString(m.name.getText())).join(', ')}]` : ''}`);
 			}
 			if (this.states.declaresUnset(cls)) lines.push('    var jsUnset: Set<String>?');
-			const definable = definedNamesOf(cls, this.states, this.shapeFacts()).filter((n) => fields.some((f) => f.name === n));
+			const definable = definedNamesOf(cls, this.states, this.shapeFacts()).filter((n) => fields.some((f) => f.name === n) || k.dynAccessors.some((a) => a.defined && a.name === n));
 			this.keyedMembers(cls, !!appBase, lines, conformances);
 			lines.push(...this.dynamicMembers(memberPlanOf(cls, this.states, this.shapeFacts()), { fields, className: ts.isClassExpression(cls) ? classExprScriptName(cls) : (cls.name?.text ?? name), override: !!appBase || !!kitRoot, methods: k.dynMethods, symbols: k.symbolFields, symbolMethods: k.symbolMethods, raw, accessors: k.dynAccessors, symbolKeyedBase, byName, hasMember }));
 			if (definable.length) {
@@ -286,6 +287,10 @@ export const classDeclMethods = {
 				const mods = inherited ? 'override ' : '';
 				lines.push(`    ${mods}func jsDefinable(_ key: String) -> Bool {`, `        switch key { case ${definable.map(swiftString).join(', ')}: return true; default: return ${inherited ? 'super.jsDefinable(key)' : 'false'} }`, '    }');
 				this.declare('jsDefinable', { kind: 'func', mods, params: '_ key: String', type: 'Bool' });
+				const accessors = definable.filter((n) => k.dynAccessors.some((a) => a.defined && a.name === n));
+				const rest = inherited ? 'super.jsDefinableAccessor(key)' : 'false';
+				lines.push(`    ${mods}func jsDefinableAccessor(_ key: String) -> Bool { ${accessors.length ? `switch key { case ${accessors.map(swiftString).join(', ')}: return true; default: return ${rest} }` : `${inherited ? 'return ' : ''}${rest}`} }`);
+				this.declare('jsDefinableAccessor', { kind: 'func', mods, params: '_ key: String', type: 'Bool' });
 			}
 		}
 		if (k.symbolFields.length && !symbolKeyedBase) conformances.push('JSSymbolKeyed');

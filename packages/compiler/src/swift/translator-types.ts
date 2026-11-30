@@ -105,7 +105,8 @@ export interface DynamicMembers {
 	symbolMethods?: SymbolMethod[];
 	/** Library mode: registered properties, read and written through the expando. */
 	raw?: ReadonlySet<string>;
-	accessors?: { name: string; get: string | null; set: string | null }[];
+	/** `defined`: `Object.defineProperty` may give the object its own property of the accessor's key (`JSDefinable`). */
+	accessors?: { name: string; get: string | null; set: string | null; defined?: boolean }[];
 	symbolKeyedBase?: boolean;
 	/** Declares `jsClassName` (an error keeps JSError's). */
 	classNameMember?: boolean;

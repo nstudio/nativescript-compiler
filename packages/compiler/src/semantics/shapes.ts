@@ -7,7 +7,7 @@ import { programBase } from './classes.ts';
 import { assignsClassFields } from './class-plan.ts';
 import { definedNamesOf } from './shape-defined-keys.ts';
 import { implementedOptionalMembers } from './shape-instance-keys.ts';
-export { declaredFieldOf, definedKeysOf, restrictsField, definedFieldOf, readByKey, definedKeysIn, definedNamesOf, definedFieldNames, definesDuringConstruction, assignsArrayIntoObject, literalOverArray } from './shape-defined-keys.ts';
+export { accessorDefinable, declaredFieldOf, definedKeysOf, restrictsField, definedFieldOf, readByKey, definedKeysIn, definedNamesOf, definedFieldNames, definesDuringConstruction, assignsArrayIntoObject, literalOverArray } from './shape-defined-keys.ts';
 export type { DefinedKeys } from './shape-defined-keys.ts';
 export { implementedOptionalMembers, instanceKeysOf, replaceableMethod, expandoRootsOf, definesRunTimeKey, classesGivenUndeclaredMembers, membersOverTypeParameter } from './shape-instance-keys.ts';
 export { holdsGenericResult, classOverHeldResult, classOverHeldResultMessage, resultShapesOf, definedField, untypedResultField, untypedResultBinding, resultShapeNamed } from './result-shapes.ts';

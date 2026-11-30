@@ -80,7 +80,7 @@ export const conversionMethods = {
 			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
 			if (symMembers[0]?.startsWith('    override val jsKeys: List<String> get() = ')) {
 				const baseKeys = symMembers[0].slice('    override val jsKeys: List<String> get() = '.length);
-				symMembers[0] = `    override val jsKeys: List<String> get() = (${baseKeys}).let { base -> base + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in base } }`;
+				symMembers[0] = `    override val jsKeys: List<String> get() = run { val base: List<String> = ${baseKeys}; base + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in base } }`;
 			}
 			lines.push(...symMembers, '}');
 			return lines.join('\n');
@@ -220,7 +220,7 @@ export const conversionMethods = {
 
 	/** `JSDynamic`: the object's keys (`plan`, its plan's state) and members by name, for printing, JSON and untyped access. */
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
-		const { fields, className, inherits = false, symbols = [], methods = [], superclass, receiver, keyIndex = false } = members;
+		const { fields, className, inherits = false, symbols = [], methods = [], superclass, receiver, keyIndex = false, symbolBase } = members;
 		const { keyed, appBase, expando, expandoAbove, extra, defined, rewritten, noted, nilNull, made } = memberKeysOf(plan);
 		const fallbackGet = expando ? `${RT.jsExpandoGet}(this, key)` : extra ? `jsExtra?.let { ${RT.jsField}(it, key) }` : 'null';
 		// A class's noted string, number or boolean field stores its zero; the notes tell null and undefined.
@@ -249,6 +249,8 @@ export const conversionMethods = {
 				return present ? `(if (${present}) listOf(${kotlinString(f.name)}) else listOf())` : `listOf(${kotlinString(f.name)})`;
 			})
 			.map((k, i) => (defined(sorted[i].name) ? `${RT.jsDefinedKeys}(this, ${kotlinString(sorted[i].name)}, ${k})` : k));
+		// An accessor's key is the object's own once `Object.defineProperty` gives it one.
+		fieldKeys.push(...accessors.filter((a) => a.defined).map((a) => `${RT.jsDefinedKeys}(this, ${kotlinString(accessorKey(a.name))}, listOf())`));
 		const expandoKeys = expando ? ['(jsExpando?.jsKeys ?: listOf())'] : [];
 		const keys = [...fieldKeys, ...expandoKeys];
 		const keyLines = made
@@ -265,9 +267,9 @@ export const conversionMethods = {
 						? [`    override val jsFieldKeys: List<String> get() = ${['super.jsFieldKeys', ...fieldKeys].join(' + ')}`]
 						: []
 					: [`    override val jsFieldKeys: List<String> get() = ${[inherits ? 'super.jsKeys' : '', ...fieldKeys].filter(Boolean).join(' + ') || 'listOf()'}`, `    override val jsKeys: List<String> get() = ${RT.jsOrderedKeys}(jsOrder, jsFieldKeys${expandoKeys.length ? ' + jsAddedKeys' : ''})`];
-		const definedGet = (f: { name: string }, read: string) => (defined(f.name) ? `${RT.jsDefinedGet}(this, ${kotlinString(f.name)}).let { if (it != null) it.value else ${read} }` : read);
-		const definedSet = (f: { name: string }, write: string) => (defined(f.name) ? `{ if (!${RT.jsDefinedSet}(this, ${kotlinString(f.name)}, value)) ${write.startsWith('{') ? write : `{ ${write} }`} }` : write);
-		const withDefined = (f: { name: string }, line: string, wrap: (f: { name: string }, code: string) => string) => {
+		const definedGet = (f: { name: string; defined?: boolean }, read: string) => (f.defined || defined(f.name) ? `${RT.jsDefinedGet}(this, ${kotlinString(f.name)}).let { if (it != null) it.value else ${read} }` : read);
+		const definedSet = (f: { name: string; defined?: boolean }, write: string) => (f.defined || defined(f.name) ? `{ if (!${RT.jsDefinedSet}(this, ${kotlinString(f.name)}, value)) ${write.startsWith('{') ? write : `{ ${write} }`} }` : write);
+		const withDefined = (f: { name: string; defined?: boolean }, line: string, wrap: (f: { name: string; defined?: boolean }, code: string) => string) => {
 			const at = line.indexOf(' -> ');
 			return line.slice(0, at + 4) + wrap(f, line.slice(at + 4));
 		};
@@ -301,13 +303,17 @@ export const conversionMethods = {
 			...keyLines,
 			...(symbols.length
 				? [
-						`    override val jsSymbolKeys: List<String> get() = listOf${symbols.every((f) => f.optional) ? '<String>' : ''}(${symbols
-							.filter((f) => !f.optional)
-							.map((f) => f.key)
-							.join(', ')})${symbols
-							.filter((f) => f.optional)
-							.map((f) => ` + listOfNotNull(${f.key}.takeIf { this.${f.member} != null })`)
-							.join('')}${extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?: listOf())' : ''}`,
+						`    override val jsSymbolKeys: List<String> get() = ${symbolKeysOf(
+							`listOf${symbols.every((f) => f.optional) ? '<String>' : ''}(${symbols
+								.filter((f) => !f.optional)
+								.map((f) => f.key)
+								.join(', ')})${symbols
+								.filter((f) => f.optional)
+								.map((f) => ` + listOfNotNull(${f.key}.takeIf { this.${f.member} != null })`)
+								.join('')}${extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?: listOf())' : ''}`,
+							symbolBase,
+							expando,
+						)}`,
 					]
 				: []),
 			`    override val jsClassName: String? get() = ${className ? kotlinString(className) : 'null'}`,
@@ -331,7 +337,7 @@ export const conversionMethods = {
 							definedGet,
 						),
 					})),
-					...accessors.filter((a) => a.readable).map((a) => ({ name: accessorKey(a.name), line: `        ${kotlinString(accessorKey(a.name))} -> this.${ident(a.name)}` })),
+					...accessors.filter((a) => a.readable || a.defined).map((a) => ({ name: accessorKey(a.name), line: withDefined({ name: accessorKey(a.name), defined: a.defined }, `        ${kotlinString(accessorKey(a.name))} -> ${a.readable ? `this.${ident(a.name)}` : 'null'}`, definedGet) })),
 					...symbols.map((f) => ({ key: f.key, fixed: !!f.fixed, either: !!f.either, maybeUndefined: !!f.maybeUndefined, line: `        ${f.key} -> this.${f.member}` })),
 					...methods.filter((m) => !fields.some((f) => f.name === m.name)).map((m) => (m.key ? { key: m.key, fixed: !!m.fixed, either: !!m.either, maybeUndefined: !!m.maybeUndefined, line: method(m) } : { name: m.name, line: method(m) })),
 				],
@@ -351,7 +357,7 @@ export const conversionMethods = {
 				),
 			),
 			// A setter takes what script gives it (`textWrap = "true"`): as JavaScript reads it as the setter's type.
-			...accessors.filter((a) => a.settable).map((a) => `            ${kotlinString(accessorKey(a.name))} -> ${a.set ?? `this.${ident(a.name)} = ${a.type === 'Boolean' ? `${RT.jsTruthy}(value)` : a.type === 'Double' ? `${RT.jsToNumber}(value)` : this.fromAnyCode('value', a.type, true)}`}`),
+			...accessors.filter((a) => a.settable || a.defined).map((a) => withDefined({ name: accessorKey(a.name), defined: a.defined }, `            ${kotlinString(accessorKey(a.name))} -> ${!a.settable ? '{}' : (a.set ?? `this.${ident(a.name)} = ${a.type === 'Boolean' ? `${RT.jsTruthy}(value)` : a.type === 'Double' ? `${RT.jsToNumber}(value)` : this.fromAnyCode('value', a.type, true)}`)}`, definedSet)),
 			...symbols.map((f) => `            ${f.key} -> this.${f.member} = ${this.fromAny('value', f.type)}`),
 			`            else -> ${inherits ? 'super.jsSet(key, value)' : fallbackSet || '{}'}`,
 			'        }',
@@ -521,11 +527,12 @@ export const conversionMethods = {
 		if (this.library && /^(String|Double|Boolean)\?$/.test(type)) return `${({ 'String?': RT.jsConvertedStringOrNil, 'Double?': RT.jsConvertedNumberOrNil, 'Boolean?': RT.jsConvertedBoolOrNil } as Record<string, string>)[type]}(${code}${name ? `, ${kotlinString(name)}` : ''})`;
 		// App code: an untyped string, number or boolean is converted as JavaScript converts it where it is used; undefined and null stay null.
 		if (/^(String|Double|Boolean)\?$/.test(type)) return `${({ 'String?': RT.jsAssertedStringOrNull, 'Double?': RT.jsAssertedNumberOrNull, 'Boolean?': RT.jsAssertedBooleanOrNull } as Record<string, string>)[type]}(${code})`;
+		// A Date its type promises that JSON gave as text (`createdAt: Date` of a parsed payload): the date the text names, as `new Date(text)` reads it.
+		const textual = !this.library ? ({ JSDate: RT.jsDateOf, JSRegExp: RT.jsRegExpFrom } as Record<string, string>)[base] : undefined;
+		if (textual && type === base) return `${textual}(${code})`;
+		if (textual) return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${textual}(${code}))` : `${RT.jsUnlessNullish}(${code}) { ${textual}(it) }`;
 		// JavaScript's null (JSNull in an untyped object) where a nullable slot goes is Kotlin's.
 		if (isNullable(type)) return this.checkedCast(code, type);
-		// A Date its type promises that JSON gave as text (`createdAt: Date` of a parsed payload): the date the text names, as `new Date(text)` reads it.
-		if (!this.library && type === 'JSDate') return `${RT.jsDateOf}(${code})`;
-		if (!this.library && type === 'JSRegExp') return `${RT.jsRegExpFrom}(${code})`;
 		// An object slot its declarations call non-null may still get null (`getAncestor` finding none), which JavaScript passes on.
 		// Core's own code: null is carried so, and an instance of another class is a TypeError.
 		if (this.isObjectType(type) && !/^(String|Double|Boolean)$/.test(type)) {
@@ -567,3 +574,13 @@ export const conversionMethods = {
 		return ['Double', 'Boolean', 'Int', 'Long', 'Float', 'Short', 'Byte', 'Char'].includes(base) ? `${base}::class.javaObjectType` : `${this.native?.expressionName?.(base, this.translating) ?? base}::class.java`;
 	},
 };
+
+/**
+ * A class's symbol keys: its base's, then its own fields', then what script added (the expando's), the order the object
+ * was given them in.
+ */
+function symbolKeysOf(own: string, base: { keyed: boolean; expando: boolean } | undefined, ownExpando: boolean): string {
+	const added = '(jsExpando?.jsSymbolKeys ?: listOf())';
+	if (base?.keyed) return base.expando ? `kotlin.run { val added = ${added}; super.jsSymbolKeys.dropLast(added.size) + ${own} + added }` : `super.jsSymbolKeys + ${own}`;
+	return ownExpando ? `${own} + ${added}` : own;
+}

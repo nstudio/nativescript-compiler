@@ -353,6 +353,8 @@ export const objectClassesMethods = {
 				return present ? `(${present} ? [${swiftString(f.name)}] : [])` : `[${swiftString(f.name)}]`;
 			})
 			.map((k, i) => (defined(sorted[i].name) ? `${RT.jsDefinedKeys}(self, ${swiftString(sorted[i].name)}, ${k})` : k));
+		// An accessor's key is the object's own once `Object.defineProperty` gives it one.
+		keys.push(...accessors.filter((a) => a.defined).map((a) => `${RT.jsDefinedKeys}(self, ${swiftString(a.name)}, [])`));
 		const expandoKeys = expando ? '(jsExpando?.jsKeys ?? [])' : '';
 		const keyLines = made
 			? !made.declares && !keys.length
@@ -367,22 +369,24 @@ export const objectClassesMethods = {
 			const present = keyed && this.keyPresent(keyed, f.name);
 			return present ? `if !(${present}) { return nil }; ` : '';
 		};
-		const definedGet = (f: { name: string }) => (defined(f.name) ? `if let __d = ${RT.jsDefinedGet}(self, ${swiftString(f.name)}) { return __d }; ` : '');
-		const definedSet = (f: { name: string }) => (defined(f.name) ? `if ${RT.jsDefinedSet}(self, ${swiftString(f.name)}, newValue) { return }; ` : '');
+		const definedGet = (f: { name: string; defined?: boolean }) => (f.defined || defined(f.name) ? `if let __d = ${RT.jsDefinedGet}(self, ${swiftString(f.name)}) { return __d }; ` : '');
+		const definedSet = (f: { name: string; defined?: boolean }) => (f.defined || defined(f.name) ? `if ${RT.jsDefinedSet}(self, ${swiftString(f.name)}, newValue) { return }; ` : '');
 		const safeSymKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
+		const ownSymbolKeys = `[${symbols
+			.filter((f) => !f.optional)
+			.map((f) => safeSymKey(f.key))
+			.join(', ')}]${symbols
+			.filter((f) => f.optional)
+			.map((f) => ` + (${f.member} == nil ? [] : [${safeSymKey(f.key)}])`)
+			.join('')}`;
+		// A base keeping what script adds ends its keys with them: this class's fields, made by its constructor, come before.
+		const symbolKeysBody =
+			symbolKeyedBase && expandoAbove
+				? `let added = jsExpando?.jsSymbolKeys ?? []; return Array(super.jsSymbolKeys.dropLast(added.count)) + ${ownSymbolKeys} + added`
+				: `${symbolKeyedBase ? 'super.jsSymbolKeys + ' : ''}${ownSymbolKeys}${expando ? ' + (jsExpando?.jsSymbolKeys ?? [])' : extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?? [])' : ''}`;
 		const lines = [
 			...keyLines,
-			...(symbols.length
-				? [
-						`    ${symbolKeyedBase ? 'override ' : ''}var jsSymbolKeys: [String] { ${symbolKeyedBase ? 'super.jsSymbolKeys + ' : ''}[${symbols
-							.filter((f) => !f.optional)
-							.map((f) => safeSymKey(f.key))
-							.join(', ')}]${symbols
-							.filter((f) => f.optional)
-							.map((f) => ` + (${f.member} == nil ? [] : [${safeSymKey(f.key)}])`)
-							.join('')}${expando ? ' + (jsExpando?.jsSymbolKeys ?? [])' : extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?? [])' : ''} }`,
-					]
-				: []),
+			...(symbols.length ? [`    ${symbolKeyedBase ? 'override ' : ''}var jsSymbolKeys: [String] { ${symbolKeysBody} }`] : []),
 			`    ${o}var jsClassName: String? { ${className ? swiftString(className) : 'nil'} }`,
 			`    ${o}subscript(jsKey key: String) -> Any? {`,
 			'        get {',
@@ -392,7 +396,7 @@ export const objectClassesMethods = {
 						name: f.name,
 						code: `${definedGet(f)}${absentNil(f)}return ${raw.has(f.name) ? `${RT.jsExpandoGet}(self, ${swiftString(f.name)})` : isFunctionType(f.type.replace(/^\((.*)\)[?!]$/, '$1')) ? (nilNull(f.name) ? `${RT.jsNulled}(${this.boxedField(`self.${ident(memberOf(f))}`, f.type)})` : this.boxedField(`self.${ident(memberOf(f))}`, f.type)) : zeroNoted(f) ? `${RT.jsNotedNullish}(self.${ident(memberOf(f))}, jsNulls, jsUnset, ${swiftString(f.name)})` : noted(f.name) ? `${RT.jsNullable}(${this.untypedEnum(`self.${ident(memberOf(f))}`, f.type)}, jsNulls, ${swiftString(f.name)})` : nilNull(f.name) ? `${RT.jsNulled}(${this.untypedEnum(`self.${ident(memberOf(f))}`, f.type)})` : this.untypedEnum(`self.${ident(memberOf(f))}`, f.type)}`,
 					})),
-					...accessors.map((a) => ({ name: a.name, code: `return ${a.get ?? 'nil'}` })),
+					...accessors.map((a) => ({ name: a.name, code: `${definedGet(a)}return ${a.get ?? 'nil'}` })),
 					...methods
 						.filter((m) => !fields.some((f) => f.name === m.name))
 						.map((m) => {
@@ -427,7 +431,7 @@ export const objectClassesMethods = {
 						const write = nullable ? `if ${RT.jsIsNullish}(newValue) { self.${ident(memberOf(f))} = nil } else { ${store} }` : store;
 						return { name: f.name, code: `${definedSet(f)}${write}${noted(f.name) ? `; ${zeroNoted(f) ? `${RT.jsNoteNullish}(&jsNulls, &jsUnset, ` : `${RT.jsNoteNull}(&jsNulls, `}${swiftString(f.name)}, newValue)${rewritten(f.name) ? `; jsWriteThrough(${swiftString(f.name)})` : ''}` : ''}; return` };
 					}),
-					...accessors.filter((a) => a.set).map((a) => ({ name: a.name, code: `${a.set}; return` })),
+					...accessors.filter((a) => a.set || a.defined).map((a) => ({ name: a.name, code: `${definedSet(a)}${a.set ? `${a.set}; ` : ''}return` })),
 				],
 				symbols.map((f) => `            if key == ${safeSymKey(f.key)} { ${this.storeFromAny(f.member, f.type, f.member, true)}; return }`),
 				override ? 'super[jsKey: key] = newValue' : expando ? `${RT.jsExpandoSet}(self, key, newValue)` : extra ? 'if jsExtra == nil { jsExtra = JSObject() }; jsExtra?[jsKey: key] = newValue' : 'break',

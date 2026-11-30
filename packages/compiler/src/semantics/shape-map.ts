@@ -30,10 +30,10 @@ export class ShapeMap<S extends { readonly name: string }> extends Map<string, S
 		return this.byName.get(name);
 	}
 
-	/** `name` itself, or with as many `_` after it as no shape's class has it already. */
-	freeName(name: string): string {
+	/** `name` itself, or with as many `_` after it as no shape's class, nor a name `taken` holds, has it already. */
+	freeName(name: string, taken?: (name: string) => boolean): string {
 		let free = name;
-		while (this.byName.has(free)) free += '_';
+		while (this.byName.has(free) || taken?.(free)) free += '_';
 		return free;
 	}
 
@@ -41,9 +41,9 @@ export class ShapeMap<S extends { readonly name: string }> extends Map<string, S
 	 * The shape of `key`: the one made already, else `make`'s, made now under the first free name from `name`. The one
 	 * step that makes a shape: spelling a type requires its shape, inside a `question` only until the question ends.
 	 */
-	require(key: string, name: string, make: (name: string) => S): S {
+	require(key: string, name: string, make: (name: string) => S, taken?: (name: string) => boolean): S {
 		let s = this.get(key);
-		if (!s) this.set(key, (s = make(this.freeName(name))));
+		if (!s) this.set(key, (s = make(this.freeName(name, taken))));
 		return s;
 	}
 

@@ -45,7 +45,7 @@ export function symbolField(b: TypeReader & { resolve(n: ts.Node): ts.Symbol | u
 				.getProperties()
 				.find((p) => {
 					const d = p.valueDeclaration;
-					const n = d && !d.getSourceFile().isDeclarationFile && !hasModifier(d, ts.SyntaxKind.DeclareKeyword) && (ts.isPropertyDeclaration(d) || (ts.isPropertySignature(d) && ts.isInterfaceDeclaration(d.parent))) && (d as ts.NamedDeclaration).name;
+					const n = d && !d.getSourceFile().isDeclarationFile && !hasModifier(d, ts.SyntaxKind.DeclareKeyword) && (ts.isPropertyDeclaration(d) || ts.isPropertyAssignment(d) || (ts.isPropertySignature(d) && ts.isInterfaceDeclaration(d.parent))) && (d as ts.NamedDeclaration).name;
 					return !!n && ts.isComputedPropertyName(n) && b.resolve(n.expression) === b.resolve(key);
 				})
 		: undefined;

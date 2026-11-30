@@ -819,6 +819,36 @@ fun <T> createRoot(body: (Owner) -> T): T {
     return owner.run { body(owner) }
 }
 
+/**
+ * Roots that outlive the code making them (navigated pages): each is made under an owner of its own, never the current
+ * one, which may be a watcher's run that disposes what it owns when it runs again. A [sweep] disposes those [ended].
+ */
+class DetachedRoots<T : Any>(private val ended: (T) -> Boolean) {
+    private class Root<T>(val made: T, val owner: Owner)
+
+    private val live = ArrayList<Root<T>>()
+
+    fun make(body: () -> T): T {
+        val owner = Owner(null)
+        val made = try { owner.run { EffectOrder.detached(body) } } catch (e: Throwable) { owner.dispose(); throw e }
+        live.add(Root(made, owner))
+        return made
+    }
+
+    fun sweep() {
+        val gone = live.filter { ended(it.made) }
+        if (gone.isEmpty()) return
+        live.removeAll { root -> gone.any { it === root } }
+        for (root in gone) root.owner.dispose()
+    }
+
+    fun disposeAll() {
+        val all = live.toList()
+        live.clear()
+        for (root in all) root.owner.dispose()
+    }
+}
+
 /** What a `subscribe` returns: [unsubscribe] runs its teardown once, and [closed] says whether it has. */
 class TeardownHandle(private var teardown: (() -> Unit)? = null) {
     var closed = false

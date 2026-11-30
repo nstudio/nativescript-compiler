@@ -8,7 +8,7 @@ import { forwardedSetter } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import { getterOnlyOverride, isStatic } from '../semantics/throws.ts';
 import { programBase } from '../semantics/classes.ts';
-import { implementedOptionalMembers } from '../semantics/shapes.ts';
+import { accessorDefinable, implementedOptionalMembers } from '../semantics/shapes.ts';
 import { isKit, spelledType } from '../semantics/types.ts';
 
 export const classAccessorsMethods = {
@@ -100,14 +100,15 @@ export const classAccessorsMethods = {
 		// Library mode: read and set by name as well (`node.cssType` of an untyped node), as the prototype's accessor is.
 		const own = (a.get ?? a.set)!;
 		const pluginClass = this.pluginFiles.has(cls.getSourceFile().fileName);
-		if ((this.library || pluginClass || byName || k.droppedProtocolMembers.has(n) || this.membersByName(cls) || this.states.downcastClass(cls) || this.states.byNameClass(cls)) && !isStatic(own) && !ts.isPrivateIdentifier(own.name) && !this.symbolMember(own.name) && (pluginClass || k.droppedProtocolMembers.has(n) || this.memberByName(cls, n) || this.states.byNameMember(cls, n))) {
+		const definable = accessorDefinable(cls, own, this.states, this.shapeFacts());
+		if ((this.library || pluginClass || byName || definable || k.droppedProtocolMembers.has(n) || this.membersByName(cls) || this.states.downcastClass(cls) || this.states.byNameClass(cls)) && !isStatic(own) && !ts.isPrivateIdentifier(own.name) && !this.symbolMember(own.name) && (pluginClass || definable || k.droppedProtocolMembers.has(n) || this.memberByName(cls, n) || this.states.byNameMember(cls, n))) {
 			// A write by name gives the setter what script gave (`style="color: red"` and `color="red"` from the Builder); one
 			// passing it to another object's member (`this.style.color = value`) passes it on by name, as that member converts it.
 			const forwarded = a.set && !takes ? forwardedSetter(a.set) : null;
 			const forward = forwarded && forwarded.expression.kind !== ts.SyntaxKind.ThisKeyword ? forwarded : null;
 			const held = a.set && isKit(spelledType(t), 'JSNullish') ? `this.${ident(n)} = ${this.nullishOfAny('value', t.slice('JSNullish<'.length, -1))}` : undefined;
 			const set = getterOnly ? refused : takes ? `this.${setterMethod(n)}(${this.fromAnyCode('value', takes, true)})` : forward ? `${RT.jsSet}(${this.expr(forward.expression)}, ${kotlinString(forward.name.text)}, value)` : held;
-			k.dynAccessors.push({ name: n, type: t, readable: !!a.get, settable: !!set || (!!a.set && optionalType(this.typeOf(a.set.parameters[0].name)) === optionalType(t)), set });
+			k.dynAccessors.push({ name: n, type: t, readable: !!a.get, settable: !!set || (!!a.set && optionalType(this.typeOf(a.set.parameters[0].name)) === optionalType(t)), set, defined: definable });
 		}
 	},
 

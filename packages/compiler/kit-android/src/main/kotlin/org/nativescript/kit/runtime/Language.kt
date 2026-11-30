@@ -436,7 +436,8 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
     val definable = jsBox(target) as? JSDefinable
     if (definable != null && definable.jsDefinable(key)) {
         val own = definable.jsDefined ?: JSObject().also { definable.jsDefined = it }
-        if (!own.has(key)) own[key] = definable.jsGet(key)
+        // A declared field is an own property already; an accessor's key becomes one only now.
+        if (!own.has(key) && !definable.jsDefinableAccessor(key)) own[key] = definable.jsGet(key)
         own.defineProperty(key, d)
         return target
     }

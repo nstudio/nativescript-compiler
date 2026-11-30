@@ -96,6 +96,13 @@ export const functionsMethods = {
 		return !p.type || p.type.kind === ts.SyntaxKind.VoidKeyword;
 	},
 
+	/** A `void` parameter, which app code takes untyped (`typeOf`). */
+	voidParam(this: Translator, p: ts.ParameterDeclaration): boolean {
+		if (this.library || !ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer || isThisParameter(p)) return false;
+		const declared = this.type(this.checker.getTypeAtLocation(p.name), p.name);
+		return declared === 'Unit' || declared === 'Unit?';
+	},
+
 	/**
 	 * A parameter Kotlin gives its constant default itself. Not where another method of its override family declares the
 	 * parameter otherwise: Kotlin overrides take the root's default, where JavaScript applies the default of the method that runs.
@@ -143,6 +150,9 @@ export const functionsMethods = {
 				// Library mode: NaN is how a number slot carries undefined (`return index` of an unset `index?: number`), which the default fills in for.
 				const value = this.library && t === 'Double' ? `${given}.let { if (it == null || it.isNaN()) ${this.stored(p.initializer, p, t)} else it }` : `${given} ?: ${this.patternDefault(p.initializer, p, t) ?? this.stored(p.initializer, p, t)}`;
 				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${t} = ${value}`);
+			} else if (this.voidParam(p) && (fn as ts.FunctionLikeDeclaration).body && refersTo((fn as ts.FunctionLikeDeclaration).body!, this.checker.getSymbolAtLocation(p.name), this.checker)) {
+				// Typed Kotlin passes `Unit` for a void value (a `JSPromise<Unit>`'s callback), which untyped code reads as undefined.
+				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: Any? = ${RT.jsBox}(${given})`);
 			} else if (assigned) {
 				const sym = this.checker.getSymbolAtLocation(p.name);
 				const pt = this.lenient ? this.paramType(p) : this.typeOf(p.name);

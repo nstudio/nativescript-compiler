@@ -138,13 +138,16 @@ export interface DynamicMembers {
 	/** Optional ones (an object type's `[K]?: T`) are own keys while they hold a value; `fixed`: the front's `fixedKey`. */
 	symbols?: { key: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; member: string; type: string; optional?: boolean }[];
 	methods?: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; readsArguments?: boolean; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];
-	accessors?: { name: string; type: string; readable: boolean; settable: boolean; set?: string }[];
+	/** `defined`: `Object.defineProperty` may give the object its own property of the accessor's key (`JSDefinable`). */
+	accessors?: { name: string; type: string; readable: boolean; settable: boolean; set?: string; defined?: boolean }[];
 	/** The base whose `jsHasMember` takes the rest. */
 	superclass?: string;
 	/** An app class's methods see the object they are called on as `this` when it is one of this class's. */
 	receiver?: string;
 	/** Declared at the top level, so it may keep its fixed symbol keys' `JSKeyIndex` (Kotlin has no object in a local class). */
 	keyIndex?: boolean;
+	/** What the base gives the symbol keys: its own (`keyed`), the last of them the expando's (`expando`). */
+	symbolBase?: { keyed: boolean; expando: boolean };
 }
 /** A field of an object literal's class; an accessor runs functions the literal gives. */
 export interface ShapeField {

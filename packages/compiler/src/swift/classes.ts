@@ -11,7 +11,7 @@ import { isLibDeclaration, withoutDefault, isWriteTarget } from '../semantics/as
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isNativePropertyDecorator } from '../program/patterns.ts';
-import { baseMethod, prototypeDecorated, prototypeMethodList } from '../semantics/classes.ts';
+import { baseMethod, programBase, prototypeDecorated, prototypeMethodList, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const classesMethods = {
@@ -291,8 +291,8 @@ export const classesMethods = {
 		return [`    var ${ident(key)}: ${optionalType(t)} {`, `        get { ${fromNative ? `(try? ${converted}).flatMap { ${this.fromAnyCode('$0', optionalType(t))} } ?? nil` : this.fromAnyCode(converted, optionalType(t))} }`, '        set {', `            let value: Any? = ${this.convert('newValue', optionalType(t), 'Any?')}`, `            ${RT.jsReport} { try ${RT.jsSet}(self.options, ${swiftString(key)}, value) }`, `            ${RT.jsReport} { ${RT.jsNativePropertySet}(self.native, ${swiftString(setterName)}, try ${write}) }`, '        }', '    }'].join('\n');
 	},
 
-	/** A class's instance accessors on its prototype, registered before static initializers run. */
-	prototypeAccessors(this: Translator, cls: ts.ClassDeclaration): string {
+	/** A class's instance accessors on its prototype (those `only` names, where given), registered before static initializers run. */
+	prototypeAccessors(this: Translator, cls: ts.ClassDeclaration, only?: ReadonlySet<string>): string {
 		const i = this.indent;
 		const name = this.className(cls);
 		const accessors = new Map<string, { member: string; get?: ts.GetAccessorDeclaration; set?: ts.SetAccessorDeclaration }>();
@@ -300,7 +300,7 @@ export const classesMethods = {
 			if (!(ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) || isStatic(m)) continue;
 			// `get ['class']()` is the property `class`.
 			const key = !ts.isComputedPropertyName(m.name) ? m.name.getText() : ts.isStringLiteral(m.name.expression) ? m.name.expression.text : null;
-			if (key === null) continue;
+			if (key === null || (only && !only.has(key))) continue;
 			const a = accessors.get(key) ?? { member: m.name.getText() };
 			if (ts.isGetAccessorDeclaration(m)) a.get = m;
 			else a.set = m;
@@ -449,6 +449,37 @@ export const classesMethods = {
 		const t = this.checker.getNonNullableType(this.checker.getTypeAtLocation(target));
 		const cls = (t.isTypeParameter() ? (t.getConstraint() ?? t) : t).getSymbol()?.valueDeclaration;
 		return !!cls && ts.isClassLike(cls) && !!this.kitRootOf(cls);
+	},
+
+	/**
+	 * `super[key]` in an instance member, by a key only known when the program runs (`super[prop.setNative]`), where the
+	 * base class answers keys through `jsSymbolMethod` (core's classes, a plugin's): the base's Swift type. Swift's
+	 * `super[jsKey:]` falls back to the receiver's own `jsSymbolMethod`, which finds the calling override itself.
+	 */
+	superKeyedBase(this: Translator, e: ts.ElementAccessExpression): string | null {
+		if (!superReadByKey(e, this.checker)) return null;
+		const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
+		if (!member || ts.isClassLike(member) || isStatic(member) || !ts.isClassLike(member.parent)) return null;
+		const cls = member.parent;
+		const heritage = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+		if (!heritage) return null;
+		const appBase = programBase(cls, this.checker);
+		const kitRoot = this.kitRootOf(cls);
+		if (kitRoot) {
+			if (this.library || !this.core.kitMember(kitRoot, 'jsSymbolMethod')) return null;
+		} else {
+			let root: ts.ClassLikeDeclaration | undefined = appBase;
+			for (let b = root && programBase(root, this.checker); b; b = programBase(b, this.checker)) root = b;
+			if (!root || root.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword)) return null;
+			if (!this.library && !this.pluginFiles.has(root.getSourceFile().fileName) && !this.givenUndeclared().has(root)) return null;
+		}
+		return appBase ? this.className(appBase) + this.typeArguments(heritage, appBase) : kitRoot;
+	},
+
+	/** `superKeyedBase`'s read: the base's method under the key, else its prototype chain's value. */
+	superGet(this: Translator, e: ts.ElementAccessExpression, base: string): string {
+		const key = this.propertyKey(e.argumentExpression);
+		return `${RT.jsSuperGet}(super.jsSymbolMethod(${key}), ${base}.self, ${key}, self)`;
 	},
 
 	/**

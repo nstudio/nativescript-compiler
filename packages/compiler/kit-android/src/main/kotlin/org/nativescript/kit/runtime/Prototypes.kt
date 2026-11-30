@@ -210,6 +210,7 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
 fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) {
     is JSError -> jsErrorOwns(v, key) || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys
     is JSObject -> v.has(key)
+    is JSDefinable -> v.jsDefined?.has(key) == true || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys
     is JSExpando -> v.jsExpando?.has(key) == true || key in v.jsKeys
     is JSDynamic -> key in v.jsKeys
     is JSArray<*> -> key == "length" || (jsArrayIndex(key)?.let { it < v.storage.size && v.jsHoles?.get(it.toInt()) != true } ?: (v.jsProperties?.has(key) == true))
@@ -260,6 +261,8 @@ fun jsKeysBeforeExpando(inherited: List<String>, own: List<String>, expando: JSO
 interface JSDefinable : JSDynamic {
     var jsDefined: JSObject?
     fun jsDefinable(key: String): Boolean
+    /** Whether the definable key is one of the class's accessors, which no object has as its own until it is defined. */
+    fun jsDefinableAccessor(key: String): Boolean
 }
 
 /** A definable field's value where it was given a descriptor (its getter's, run with the object as `this`), else null. */

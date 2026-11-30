@@ -55,3 +55,27 @@ test('transformEffectSource types NSObject.mason_addEventListener in masonkit co
 	assert.ok(out.includes('(this._view as NSObject).mason_addEventListener('));
 	assert.ok(out.includes('(this._view as NSObject).mason_removeEventListenerId('));
 });
+
+test('transformEffectSource gives each block tag of nativescript-effect-ui its own @CSSType class', () => {
+	const src = [
+		"import { CSSType, type View as NSView } from '@nativescript/core';",
+		"import { Div } from '@triniwiz/nativescript-masonkit';",
+		'function makeBlockElement(tag: string): ElementConstructor {',
+		'  class MasonBlockElement extends Div {}',
+		'  CSSType(tag)(MasonBlockElement);',
+		'  return MasonBlockElement as unknown as ElementConstructor;',
+		'}',
+		'const BLOCK_OVERRIDE_TAGS = [',
+		"  'button',",
+		"  'h1',",
+		'] as const;',
+		'export const marker = 1;',
+	].join('\n');
+	const out = transformEffectSource(src, '/node_modules/@nstudio/nativescript-effect-ui/src/mason/elements.ts');
+	assert.ok(!out.includes('CSSType(tag)'), 'the run-time decoration is gone');
+	assert.ok(out.includes("@CSSType('button')\nclass MasonBlockElement_button extends Div {}"));
+	assert.ok(out.includes("@CSSType('h1')\nclass MasonBlockElement_h1 extends Div {}"));
+	assert.ok(out.includes('button: MasonBlockElement_button as unknown as ElementConstructor, h1: MasonBlockElement_h1 as unknown as ElementConstructor'));
+	assert.ok(out.includes('return (masonBlockElements[tag] ?? Div) as unknown as ElementConstructor;'), 'an unlisted tag is a plain Div');
+	assert.equal(out.split('\n').indexOf('export const marker = 1;'), src.split('\n').indexOf('export const marker = 1;'), 'source lines keep their numbers');
+});

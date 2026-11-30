@@ -889,6 +889,31 @@ public func createRoot<T>(_ body: (Owner) throws -> T) rethrows -> T {
     return try owner.run { try body(owner) }
 }
 
+/// Roots that outlive the code making them (navigated pages): each is made under an owner of its own, never the current
+/// one, which may be a watcher's run that disposes what it owns when it runs again. A `sweep()` disposes those `ended`.
+public final class DetachedRoots<T: AnyObject> {
+    nonisolated deinit {}
+    private let ended: (T) -> Bool
+    private var live: [(made: T, owner: Owner)] = []
+
+    public init(ended: @escaping (T) -> Bool) { self.ended = ended }
+
+    public func make(_ body: () throws -> T) rethrows -> T {
+        let owner = Owner(parent: nil)
+        let made: T
+        do { made = try owner.run { try EffectOrder.detached(body) } } catch { owner.dispose(); throw error }
+        live.append((made, owner))
+        return made
+    }
+
+    public func sweep() {
+        let gone = live.filter { ended($0.made) }
+        guard !gone.isEmpty else { return }
+        live.removeAll { root in gone.contains { $0.owner === root.owner } }
+        for root in gone { root.owner.dispose() }
+    }
+}
+
 /// What a `subscribe` returns: `unsubscribe()` runs its teardown once, and `closed` says whether it has.
 public final class TeardownHandle {
     nonisolated deinit {}

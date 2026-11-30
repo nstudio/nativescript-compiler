@@ -274,7 +274,11 @@ function unionType(t: ts.UnionType, where: ts.Node | undefined, v: TypeView): Na
 			const cur = stack.pop()!;
 			if (seen.has(cur)) continue;
 			seen.add(cur);
-			if (cur.getSymbol() === targetSym) return true;
+			// One generic declaration is not one type: `Promise<number>` is no `Promise<boolean>`.
+			if (cur.getSymbol() === targetSym) {
+				if (cur === sup || c.isTypeAssignableTo(cur, sup)) return true;
+				continue;
+			}
 			if (cur.isClassOrInterface()) {
 				for (const b of c.getBaseTypes(cur)) stack.push(b);
 			}

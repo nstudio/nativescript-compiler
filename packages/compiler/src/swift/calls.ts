@@ -80,6 +80,14 @@ export const callsMethods = {
 		// Reading a callable signal (`count()`, an input, a computed field).
 		if (!e.arguments.length && callableSignal(this.framework.signalKind(this.symbolName(callee)))) return this.signalRead(callee, (code) => (this.nullSignalRead(e) ? this.marks.implicitOf(code) : code));
 		if (callee.kind === ts.SyntaxKind.SuperKeyword) throw this.error(e, 'super() outside the start of a constructor');
+		// `super[prop.setNative]?.(value)`: the base's member under the key, called with this object as `this`.
+		if (ts.isElementAccessExpression(callee) && (e.questionDotToken || !(this.setNativeOf(callee.argumentExpression) && this.keyedSetNative(callee.expression))) && this.superKeyedBase(callee)) {
+			const read = this.superGet(callee, this.superKeyedBase(callee)!);
+			const args = e.arguments.some(ts.isSpreadElement) ? `${this.packed(e.arguments, 'JSArray<Any?>', this.restSlot(e, 'Any?'))}.storage` : `[${e.arguments.map((a) => this.restArgument(e, a, 'Any?')).join(', ')}]`;
+			const call = this.marks.tryCode(`${RT.jsCallValue}(${read}, this: self, optional: ${!!e.questionDotToken}, ${args})`);
+			const t = this.typeOf(e);
+			return t === 'Void' || isUntyped(spelledType(t)) ? call : this.fromAnyCode(call, t, true);
+		}
 		const dynImport = hookedDynamicImport(e, this.framework.hooks);
 		if (dynImport) return dynImport;
 		// `getWindow<UIWindow>?.()`: the type arguments are only TypeScript's, and a function declaration is always there.

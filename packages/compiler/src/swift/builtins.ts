@@ -434,7 +434,10 @@ export const builtinMethods = {
 
 	stringMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression): string {
 		const rawT = this.expr(target);
-		const t = isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') ? `(${rawT} ?? "")` : rawT;
+		// A receiver already checked present (`jsUnwrap(x, "trim")`, a chain's `__v`) takes no `?? ""`: it would infer
+		// `jsUnwrap`'s result optional, letting nil through. Other substitutions (a closure's `String?` parameter) still need it.
+		const present = this.subst.has(target) && (rawT.startsWith(`${RT.jsUnwrap}(`) || this.marks.isUnwrap(rawT) || /^__v\w*$/.test(rawT));
+		const t = isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') && !present ? `(${rawT} ?? "")` : rawT;
 		return this.marks.leading(this.stringMethodOf(name, e, t), rawT);
 	},
 
@@ -768,7 +771,8 @@ export const builtinMethods = {
 				const key = arg(0, k),
 					read = this.marks.marked(`${t}.get(${key})`, { op: 'entry', of: this.marks.valueOf(t), key: this.marks.valueOf(key) });
 				// An optional value's entry reads back doubly optional: one nil for a missing key and a stored undefined alike.
-				if (!isUntyped(spelledType(v)) && (isOptional(v) || this.states.elementNilIsUndefined(target))) return `(${read} ?? nil)`;
+				// A `T | null` value's entry stays doubly optional: `nulledEntry` tells its stored null from a missing key.
+				if (!isUntyped(spelledType(v)) && ((isOptional(v) && !this.states.nulledRead(e)) || this.states.elementNilIsUndefined(target))) return `(${read} ?? nil)`;
 				return isUntyped(spelledType(v)) && !q ? this.marks.orNil(read) : read;
 			}
 			case 'has':

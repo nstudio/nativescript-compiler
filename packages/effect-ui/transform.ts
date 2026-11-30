@@ -125,8 +125,15 @@ export function transformEffectSource(code: string, fileName: string): string {
         )
         .replace(
           /function makeBlockElement\(tag: string\): ElementConstructor \{\s*class MasonBlockElement extends Div \{\}\s*CSSType\(tag\)\(MasonBlockElement\);\s*return MasonBlockElement as unknown as ElementConstructor;\s*\}/,
-          `function makeBlockElement(_tag: string): ElementConstructor {\n  return Div as unknown as ElementConstructor;\n}`,
+          (fn) => preserveLines(fn, `function makeBlockElement(tag: string): ElementConstructor {\n  return (masonBlockElements[tag] ?? Div) as unknown as ElementConstructor;\n}`),
         );
+      // A class made per tag at run time is one class per listed tag, each its tag's CSS type (`button { … }` rules).
+      const tags = /const BLOCK_OVERRIDE_TAGS = \[([^\]]*)\]/.exec(out)?.[1].match(/'[a-z][a-z0-9]*'/g)?.map((t) => t.slice(1, -1)) ?? [];
+      if (out.includes('masonBlockElements[tag]')) {
+        out +=
+          `\n${tags.map((t) => `@CSSType('${t}')\nclass MasonBlockElement_${t} extends Div {}`).join('\n')}\n` +
+          `const masonBlockElements: Record<string, ElementConstructor> = { ${tags.map((t) => `${t}: MasonBlockElement_${t} as unknown as ElementConstructor`).join(', ')} };\n`;
+      }
     }
     if (norm.endsWith('/mason/input-native.ts')) {
       return `import type { View as NSView } from '@nativescript/core';\nexport interface NativeInputHooks { readonly onEdit: () => void; readonly onReturn: () => void; }\nexport function syncNativeInput(_view: NSView, _tag: string): void {}\nexport function setNativeInputHooks(_view: NSView, _tag: string, _hooks: NativeInputHooks): void {}\nexport function dismissKeyboard(): void {}\nexport function installTapToDismissKeyboard(_view: NSView): () => void { return () => {}; }\n`;

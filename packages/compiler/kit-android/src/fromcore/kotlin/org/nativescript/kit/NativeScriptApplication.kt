@@ -188,6 +188,7 @@ object NativeScriptApplication {
 
     private fun destroyApp() {
         for (teardown in beforeExit) jsReport { teardown() }
+        jsReport { navigatedPages.disposeAll() }
         jsReport { appOwner?.dispose() }
         appOwner = null
         for (teardown in afterExit) jsReport { teardown() }

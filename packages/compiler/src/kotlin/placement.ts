@@ -465,8 +465,8 @@ export const placementMethods = {
 			return this.closure(e, slot);
 		}
 		{
-			// A function value taking fewer parameters than the slot passes (JavaScript ignores the rest).
-			const f = functionTypeParts(source.replace(/^\((.*)\)\?$/, '$1'));
+			// A function value taking fewer parameters than the slot passes (JavaScript ignores the rest); `parseInt` as a value is made at the slot's.
+			const f = this.slotShapedParse(e) ? null : functionTypeParts(source.replace(/^\((.*)\)\?$/, '$1'));
 			const g = functionTypeParts(target.replace(/^\((.*)\)\?$/, '$1'));
 			// A function asserted to take fewer parameters (`fn as () => R`) is still the function it was, which script calls
 			// with every argument: placed as its operand.
@@ -650,8 +650,10 @@ export const placementMethods = {
 		const selfType = thisParam ? this.type(this.checker.getTypeAtLocation(thisParam.name), thisParam) : 'Any?';
 		const lenientThis = this.lenient || this.pluginFiles.has(decl.getSourceFile().fileName);
 		const self = !takesThis ? [] : receiver ? [this.convert(names[0], g.params[0], thisParam && lenientThis ? optionalType(selfType) : selfType)] : ['null'];
+		// A slot's `Unit` is undefined where the function takes it untyped.
+		const pass = (n: string, from: string, to: string) => ((from === 'Unit' || from === 'Unit?') && isUntyped(spelledType(to)) ? `${RT.jsBox}(${n})` : this.convert(n, from, to));
 		if (this.readsArguments(decl)) {
-			const arr = `${RT.jsArrayOf}<Any?>(${valueNames.map((n, k) => this.convert(n, values[k], 'Any?')).join(', ')})`;
+			const arr = `${RT.jsArrayOf}<Any?>(${valueNames.map((n, k) => pass(n, values[k], 'Any?')).join(', ')})`;
 			const call = `${callee}(${[...self, arr].join(', ')})`;
 			const ret = this.returnTypeOf(decl);
 			const result = g.ret === 'Unit' ? `${call}; Unit` : this.convert(call, ret, g.ret);
@@ -659,17 +661,20 @@ export const placementMethods = {
 		}
 		const params = ownParams.map((p) => (p.dotDotDotToken ? this.typeOf(p.name) : this.paramType(p)));
 		const ret = this.returnTypeOf(decl);
-		if (!takesThis && !receiver && rest < 0 && params.every((p, k) => p === g.params[k]) && params.length === g.params.length && (ret === g.ret || g.ret === 'Unit')) return null;
+		// A slot typed as the function itself (an object of a module's functions, no contextual type) passes a rest parameter's array packed.
+		const slotDecl = this.checker.getContextualType(e)?.getCallSignatures()[0]?.getDeclaration();
+		const packed = rest < 0 || !slotDecl || (!ts.isJSDocSignature(slotDecl) && !!slotDecl.parameters[rest]?.dotDotDotToken);
+		if (!takesThis && !receiver && packed && params.every((p, k) => p === g.params[k]) && params.length === g.params.length && (ret === g.ret || g.ret === 'Unit')) return null;
 		// A rest parameter takes what the slot passes from its position on.
 		const el = rest >= 0 ? params[rest].replace(/^JSArray<(.*)>$/, '$1') : '';
 		const valueArgs =
 			rest < 0
-				? params.map((p, k) => this.convert(valueNames[k], values[k], p))
+				? params.map((p, k) => pass(valueNames[k], values[k], p))
 				: [
-						...params.slice(0, rest).map((p, k) => this.convert(valueNames[k], values[k], p)),
+						...params.slice(0, rest).map((p, k) => pass(valueNames[k], values[k], p)),
 						`${RT.jsArrayOf}<${el}>(${valueNames
 							.slice(rest)
-							.map((n, k) => this.convert(n, values[rest + k], el))
+							.map((n, k) => pass(n, values[rest + k], el))
 							.join(', ')})`,
 					];
 		const call = `${callee}(${[...self, ...valueArgs].join(', ')})`;
