@@ -7,7 +7,7 @@ import { NONISOLATED_DEINIT, ident, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { SymbolMethod } from './translator-types.ts';
 import { UNKEYED, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../semantics/shapes.ts';
-import { droppedProtocolMemberNames, initializedNull } from '../semantics/lang.ts';
+import { droppedProtocolMemberNames, initializedNull, membersReadThroughInterfaces } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { classExprCaptures, classExprScriptName, programBase, rootErrorBase } from '../semantics/classes.ts';
@@ -90,7 +90,8 @@ export const classDeclMethods = {
 		const name = explicitName ?? (ts.isModuleBlock(cls.parent) ? cls.name!.text : this.topName(cls, cls.name!.text));
 		// Before any member: the function cells their code makes are generic in the type parameters they name.
 		this.generics(cls);
-		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service') return this.framework.hooks.serviceClass(this, cls, name);
+		// A service's translation reads nothing by name: one whose objects script reads through an interface is a class like any other.
+		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.readThroughUnconformed(cls, (i) => this.protocols.has(i)).size) return this.framework.hooks.serviceClass(this, cls, name);
 		const k = this.classParts(cls, name);
 		this.conversionMembers(k);
 		this.parameterPropertyFields(k);
@@ -108,6 +109,19 @@ export const classDeclMethods = {
 		this.staticKeysMember(k);
 		if (this.staticInits && k.keyInits.length) this.staticInits.unshift(...k.keyInits);
 		return this.closeClass(k);
+	},
+
+	/**
+	 * App mode: the members the program reads through interfaces `cls` implements that it has no Swift conformance to
+	 * (`conforms` false, and no protocol of the kit's): a value of such an interface is held untyped.
+	 */
+	readThroughUnconformed(this: Translator, cls: ts.ClassLikeDeclaration, conforms: (name: string) => boolean): Set<string> {
+		if (this.library) return new Set();
+		const native = (i: ts.ExpressionWithTypeArguments, t: ts.Type) => {
+			const n = this.heritageName(i);
+			return conforms(n) || ((t.getSymbol()?.declarations ?? []).some(isCoreDeclaration) && this.core.has(n));
+		};
+		return membersReadThroughInterfaces(this.checker, cls, this.facts.propertyAccesses(), native);
 	},
 
 	classParts(this: Translator, cls: ts.ClassLikeDeclaration, name: string): ClassParts {
@@ -138,6 +152,7 @@ export const classDeclMethods = {
 		const witnesses: string[] = [];
 		const { named, met, implemented } = this.implementedProtocols(cls, kitRoot, witnesses);
 		const droppedProtocolMembers = droppedProtocolMemberNames(c, cls, this.protocols, implemented, (i) => this.heritageName(i), (_, t, n) => this.uncompiledType(t) || (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile && (this.library || !isCoreDeclaration(d) || !this.core.has(n))) || this.conformsToProtocol(cls, n));
+		for (const n of this.readThroughUnconformed(cls, (i) => implemented.includes(i) || this.conformsToProtocol(cls, i))) droppedProtocolMembers.add(n);
 		// What a protocol requires the class reads without throwing: a getter that throws reports instead.
 		const required = new Set([...named, ...met].filter((i) => implemented.includes(i.name)).flatMap((i) => i.type.getProperties().map((p) => p.name)));
 		const conformances = [...(base ? [base] : []), ...(collection && !appBase && !implemented.length ? ['JSDynamic'] : []), ...implemented];

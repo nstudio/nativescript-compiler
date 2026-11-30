@@ -52,7 +52,24 @@ export class ProgramFacts {
 	private tdzSet: ReadonlySet<ts.VariableDeclaration> | null = null;
 	private ifaceDecls: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | null = null;
 	private classDeclsList: ts.ClassDeclaration[] | null = null;
+	private accessesByName: Map<string, ts.PropertyAccessExpression[]> | null = null;
 	private readonly ifaceNamesByTop = new WeakMap<object, Set<string>>();
+
+	/** The program's property accesses (`a.b`) outside declaration files, by the member name. */
+	propertyAccesses(): ReadonlyMap<string, readonly ts.PropertyAccessExpression[]> {
+		if (this.accessesByName) return this.accessesByName;
+		const out = new Map<string, ts.PropertyAccessExpression[]>();
+		const visit = (n: ts.Node) => {
+			if (ts.isPropertyAccessExpression(n) && !ts.isPrivateIdentifier(n.name)) {
+				const list = out.get(n.name.text);
+				if (list) list.push(n);
+				else out.set(n.name.text, [n]);
+			}
+			ts.forEachChild(n, visit);
+		};
+		for (const f of this.files) if (!f.isDeclarationFile) visit(f);
+		return (this.accessesByName = out);
+	}
 
 	/** All interface / object-shape type alias declarations across the program's source files. */
 	interfaceDecls(): readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] {

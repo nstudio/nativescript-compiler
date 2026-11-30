@@ -328,7 +328,8 @@ export const swiftHooks: TranslatorHooks<Translator> = {
     const supertypes: string[] = [];
     const members: string[] = [];
     const role = injectableRole(cls, t.pluginFiles);
-    if (role === 'root' || (role === 'based' && injectableBase(t, cls))) {
+    // A service reaches here when it is translated as a class (see serviceClass), and is made by the injector as one.
+    if (role === 'root' || role === 'service' || (role === 'based' && injectableBase(t, cls))) {
       const overrides = injectableBase(t, cls);
       if (!overrides) supertypes.push('JSInjectableType');
       members.push(...injectableStatics(t, cls, code, overrides ? 'override' : 'class'));

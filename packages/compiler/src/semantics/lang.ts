@@ -295,6 +295,42 @@ export function droppedProtocolMemberNames(
 	return out;
 }
 
+/**
+ * Member names the program reads through an interface a class implements without a native conformance to it (`native`
+ * false): a value typed as that interface is held untyped, so script reads these on the class's objects by name, as
+ * `interceptor.intercept` reads an `HttpInterceptor` class that dependency injection made.
+ */
+export function membersReadThroughInterfaces(
+	checker: ts.TypeChecker,
+	cls: ts.ClassLikeDeclaration,
+	accesses: ReadonlyMap<string, readonly ts.PropertyAccessExpression[]>,
+	native: (i: ts.ExpressionWithTypeArguments, t: ts.Type) => boolean,
+): Set<string> {
+	const out = new Set<string>();
+	for (const i of implementedInterfaces(checker, cls)) {
+		const t = checker.getTypeAtLocation(i);
+		if (!isEmittedInterface(t) || native(i, t)) continue;
+		const through = new Set<ts.Symbol>();
+		const add = (u: ts.Type, depth: number): void => {
+			const s = u.getSymbol();
+			if (!s || depth > 32 || through.has(s) || isLibDeclaration(s.declarations?.[0])) return;
+			through.add(s);
+			if (u.isClassOrInterface()) for (const b of checker.getBaseTypes(u)) add(b, depth + 1);
+		};
+		add(t, 0);
+		if (!through.size) continue;
+		const readThrough = (a: ts.PropertyAccessExpression) => {
+			const r = checker.getNonNullableType(checker.getTypeAtLocation(a.expression));
+			return (r.isUnion() ? r.types : [r]).some((u) => {
+				const s = u.getSymbol();
+				return !!s && through.has(s);
+			});
+		};
+		for (const p of t.getProperties()) if (!out.has(p.name) && (accesses.get(p.name) ?? []).some(readThrough)) out.add(p.name);
+	}
+	return out;
+}
+
 /** Whether dotted version `a` is newer than `b` (when `preferStable` is set, releases without `-` outrank prereleases). */
 export function newerVersion(a: string, b: string, preferStable = false): boolean {
 	if (preferStable) {

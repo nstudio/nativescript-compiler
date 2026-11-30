@@ -6,7 +6,7 @@ import { errorClassName } from '../semantics/globals.ts';
 import { OBJECT_TO_STRING, ident, kotlinString, lambda, optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { UNKEYED, isPropertyField, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../semantics/shapes.ts';
-import { droppedProtocolMemberNames, implementedInterfaces, initializedNull } from '../semantics/lang.ts';
+import { droppedProtocolMemberNames, implementedInterfaces, initializedNull, membersReadThroughInterfaces } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
@@ -166,6 +166,11 @@ export const classDeclMethods = {
 		const notOverrides = new Set<string>();
 		const implemented = this.implementedProtocols(cls, witnesses, notOverrides).filter((i) => i !== name);
 		const droppedProtocolMembers = droppedProtocolMemberNames(c, cls, this.protocols, implemented, (i) => this.implementedName(i), (i, t, n) => this.untranslatedInterface(i) || this.declaredOnlyInterface(i) || (!!this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) || this.declaresInterface(c.getTypeAtLocation(cls.name ?? cls), n));
+		// What the program reads through an interface the class has no Kotlin interface for: its jsGet() answers those names.
+		if (!this.library) {
+			const native = (i: ts.ExpressionWithTypeArguments, t: ts.Type) => implemented.includes(this.implementedName(i)) || ((t.getSymbol()?.declarations ?? []).some(isCoreDeclaration) && !!this.core?.has(this.implementedName(i)));
+			for (const n of membersReadThroughInterfaces(c, cls, this.facts.propertyAccesses(), native)) droppedProtocolMembers.add(n);
+		}
 		for (const i of implemented) this.used.add(i);
 		const ownToString = layout.toString;
 		// A class's own toJSON is what JSON.stringify serializes in its instances' place.

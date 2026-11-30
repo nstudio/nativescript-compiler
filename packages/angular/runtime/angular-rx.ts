@@ -112,6 +112,27 @@ export interface HttpInterceptor {
 export type HttpInterceptorFn = (req: HttpRequest<any>, next: (req: HttpRequest<any>) => Observable<any>) => Observable<any>;
 export type HttpEvent<T = any> = HttpResponse<T>;
 
+/**
+ * The handler running `interceptors` in the order provided, the last passing the request to the kit's client. A provided
+ * value with no `intercept` method fails the request when the chain reaches it, as Angular's chain does.
+ */
+function interceptorChain(interceptors: HttpInterceptor[]): HttpHandler {
+  let handler: HttpHandler = {
+    handle: (r: HttpRequest<any>) => fromKit(KitHttpClient.shared.request(r)),
+  };
+  for (let i = interceptors.length - 1; i >= 0; i--) {
+    const interceptor = interceptors[i];
+    if (interceptor && typeof interceptor.intercept === 'function') {
+      const next = handler;
+      handler = { handle: (r: HttpRequest<any>) => interceptor.intercept(r, next) };
+    } else {
+      const message = `HTTP_INTERCEPTORS: the interceptor provided at index ${i} has no intercept(req, next) method`;
+      handler = { handle: (_r: HttpRequest<any>) => new Observable<any>((subscriber) => subscriber.error(new TypeError(message))) };
+    }
+  }
+  return handler;
+}
+
 export class HttpClient {
   static readonly shared = new HttpClient();
 
@@ -119,17 +140,7 @@ export class HttpClient {
     if (first instanceof HttpRequest) {
       const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
       if (Array.isArray(interceptors) && interceptors.length > 0) {
-        let handler: HttpHandler = {
-          handle: (r: HttpRequest<any>) => fromKit(KitHttpClient.shared.request(r)),
-        };
-        for (let i = interceptors.length - 1; i >= 0; i--) {
-          const interceptor = interceptors[i];
-          if (interceptor && typeof interceptor.intercept === 'function') {
-            const next = handler;
-            handler = { handle: (r: HttpRequest<any>) => interceptor.intercept(r, next) };
-          }
-        }
-        return handler.handle(first);
+        return interceptorChain(interceptors).handle(first);
       }
       return fromKit(KitHttpClient.shared.request(first));
     }
@@ -137,16 +148,7 @@ export class HttpClient {
     if (Array.isArray(interceptors) && interceptors.length > 0) {
       const observe = options?.observe || 'body';
       const req = new HttpRequest(first, url || '', options?.body ?? null, options);
-      let handler: HttpHandler = {
-        handle: (r: HttpRequest<any>) => fromKit(KitHttpClient.shared.request(r)),
-      };
-      for (let i = interceptors.length - 1; i >= 0; i--) {
-        const interceptor = interceptors[i];
-        if (interceptor && typeof interceptor.intercept === 'function') {
-          const next = handler;
-          handler = { handle: (r: HttpRequest<any>) => interceptor.intercept(r, next) };
-        }
-      }
+      const handler = interceptorChain(interceptors);
       return new Observable<T>((subscriber) => {
         const sub = handler.handle(req).subscribe({
           next: (event: any) => {
