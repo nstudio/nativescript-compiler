@@ -25,6 +25,19 @@ const env = (suite) => ({
   NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${JSON.stringify(join(import.meta.dirname, 'compiler-hooks.mjs'))}`.trim(),
 });
 
+// A suite resolves @nativescript/core and its typings from its own tests/node_modules, never the root's.
+const installSuite = (suite) => {
+  const dir = join(root, 'packages', suite, 'tests');
+  if (!existsSync(join(dir, 'package-lock.json')) || existsSync(join(dir, 'node_modules'))) return;
+  console.log(`\n== ${suite}: npm ci --prefix ${dir}`);
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const r = spawnSync(npm, ['ci', '--prefix', dir, '--no-audit', '--no-fund'], { stdio: 'inherit' });
+  if (r.status !== 0) {
+    console.error(`${suite}: npm ci failed in ${dir}`);
+    process.exit(1);
+  }
+};
+
 let failed = 0;
 const hasCases = (suite) => existsSync(join(root, 'packages', suite, 'tests', 'diff', 'cases'));
 const run = (suite, label, command, commandArgs) => {
@@ -51,6 +64,7 @@ const tests = {
   },
 };
 for (const s of suites) {
+  if (tests[what] || what === 'all') installSuite(s);
   if (what === 'all') {
     if (platform() === 'darwin') tests.diff(s, ['--swift']);
     tests.diff(s, ['--kotlin']);
