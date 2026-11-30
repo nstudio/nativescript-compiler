@@ -13,8 +13,8 @@ General | `$ ns compile ios [--for-device] [--team-id <Team>] [--provision <Prof
 ### Options
 
 * `--for-device` - Builds an iOS device archive (`.xcarchive`) and exports an `.ipa`.
-* `--team-id <Team>` - Automatic code signing team ID for `--for-device`.
-* `--provision <Profile>` - Provisioning profile UUID or name for manual signing with `--for-device`.
+* `--team-id <Team>` - Automatic code signing team ID for `--for-device`. Without `--for-device`, it requires `--prepare-only` (it then only writes the signing into the generated Xcode project).
+* `--provision <Profile>` - Provisioning profile UUID or name for manual signing with `--for-device`. Without `--for-device`, it requires `--prepare-only` (it then only writes the signing into the generated Xcode project).
 * `--export-method <Method>` - Export method with `--team-id` (`debugging`, `release-testing`, `app-store-connect`, `enterprise`).
 * `--run` - Installs and launches the compiled app on a booted iOS Simulator or connected device after building.
 * `--device <Id>` - Target simulator or device identifier for `--run`.

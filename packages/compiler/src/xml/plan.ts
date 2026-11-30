@@ -5,7 +5,7 @@
 // `NS_XML_PLAN=<file>` writes it; nothing of it reaches app output.
 import ts from 'typescript';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { byName, compareText } from '../program/order.ts';
 
@@ -212,16 +212,31 @@ const PLATFORM_TAGS = new Set(['android', 'ios', 'visionos', 'apple']);
 const QUALIFIER = /^(ios|android|land|port|minWH\d+|minW\d+|minH\d+)$/;
 const DEFAULT_NAMESPACE = /tns\.xsd$/i;
 
-/** Default `@nativescript/core` source dir when running checks without an explicit path. */
-function defaultCoreDir(): string {
+/**
+ * The `@nativescript/core` whose `xml`, `binding-builder` and acorn run at build time: the one `app` installed (or a
+ * parent folder did), as it is the core that reads the app's XML on the device; without an app, or where it has none,
+ * a core checkout ($NS_CORE_REPO, or one beside this repository). Paths relative to this file name a checkout only: in
+ * an installed compiler they land inside its own node_modules.
+ */
+export function xmlCoreDir(app?: string): string {
 	const inMonorepo = fileURLToPath(new URL('../../../core/', import.meta.url));
 	const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-	const candidates = [process.env.NS_CORE_REPO && join(process.env.NS_CORE_REPO, 'packages/core'), inMonorepo, join(repoRoot, 'core/packages/core'), join(repoRoot, '../../NativeScript/NativeScript/packages/core')].filter((c): c is string => !!c);
-	return candidates.find((c) => existsSync(join(c, 'package.json'))) ?? inMonorepo;
+	const candidates = [app && installedCore(app), process.env.NS_CORE_REPO && join(process.env.NS_CORE_REPO, 'packages/core'), inMonorepo, join(repoRoot, 'core/packages/core'), join(repoRoot, '../../NativeScript/NativeScript/packages/core')].filter((c): c is string => !!c);
+	const found = candidates.find((c) => existsSync(join(c, 'package.json')));
+	if (!found) throw new Error(`no @nativescript/core to read XML with: ${app ? `install it in ${app}, or ` : ''}set NS_CORE_REPO to a NativeScript checkout`);
+	return found;
+}
+
+function installedCore(app: string): string | null {
+	for (let dir = resolve(app); ; dir = dirname(dir)) {
+		const core = join(dir, 'node_modules', '@nativescript', 'core');
+		if (existsSync(join(core, 'package.json'))) return core;
+		if (dirname(dir) === dir) return null;
+	}
 }
 
 /** Core's `xml` and `binding-builder` modules, run in node from core's sources. */
-export async function loadCoreXml(coreDir = defaultCoreDir()): Promise<CoreXml> {
+export async function loadCoreXml(coreDir = xmlCoreDir()): Promise<CoreXml> {
 	const source = (f: string) => {
 		const file = [f + '.ts', f + '.js'].map((x) => join(coreDir, x)).find(existsSync);
 		if (!file) throw new Error(`${join(coreDir, f)}: not found`);

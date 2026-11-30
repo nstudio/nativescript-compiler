@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
 import { booleanOption, defineCommand, provideProject, stringOption, type CliLogger, type CliProjectData } from '../contracts.ts';
-import { artifactPath, buildCompileArgs, cleanCompiledBuild, compiledOutputDir, compilerBin, copyArtifact, deployAndLaunch, readCliOptions, resolveCompilerPackage, runNodeBin, type CompileAndroidOptions } from '../runtime.ts';
+import { androidOptionsProblem, artifactPath, buildCompileArgs, cleanCompiledBuild, compiledOutputDir, compilerBin, copyArtifact, deployAndLaunch, readCompileAndroidOptions, resolveCompilerPackage, runNodeBin } from '../runtime.ts';
 
-// Shared CLI-wide options (--aab, --key-store-*, --clean, --copy-to, --device)
-// are already defined by nativescript-cli and read from the CLI options service via readCliOptions().
+// --aab, --key-store-*, --clean, --copy-to and --device are nativescript-cli's own, not declared here:
+// readCompileAndroidOptions() reads them from the CLI's options service (ANDROID_CLI_WIDE_OPTIONS).
 const options = {
 	run: booleanOption({ description: 'Install and launch the compiled APK on an emulator or device after building.' }),
 	prepareOnly: booleanOption({ description: 'Generate the Kotlin/Gradle project in platforms/compiled/android without running Gradle.' }),
@@ -22,26 +22,16 @@ export const compileAndroidCommand = defineCommand({
 	params: 'none',
 	providers: [provideProject()],
 	canExecute(context) {
-		const opts = readCliOptions<CompileAndroidOptions>(context);
-		if (opts.run && opts.prepareOnly) {
-			context.fail('--run cannot be combined with --prepare-only.', { help: false });
-		}
-		if (opts.keyStorePath) {
-			const missing = [
-				['--key-store-password', opts.keyStorePassword],
-				['--key-store-alias', opts.keyStoreAlias],
-				['--key-store-alias-password', opts.keyStoreAliasPassword],
-			].filter(([, value]) => !value);
-			if (missing.length) {
-				context.fail(`When --key-store-path is set, also pass: ${missing.map(([flag]) => flag).join(', ')}.`);
-			}
+		const problem = androidOptionsProblem(readCompileAndroidOptions(context));
+		if (problem) {
+			context.fail(problem, { help: false });
 		}
 		return true;
 	},
 	async run(context) {
 		const projectData = context.injector.get<CliProjectData>('projectData');
 		const logger = context.injector.get<CliLogger>('logger', { optional: true });
-		const opts = readCliOptions<CompileAndroidOptions>(context);
+		const opts = readCompileAndroidOptions(context);
 		const outDir = compiledOutputDir(projectData, 'android', opts.out);
 
 		if (opts.clean) {

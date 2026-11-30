@@ -64,9 +64,68 @@ export function compilerBin(packageDir: string, binName: string): string {
 	return join(packageDir, rel);
 }
 
-export function readCliOptions<T extends object>(context: CliCommandContext<any>): T {
-	const globalOpts = context.injector.get<Record<string, unknown>>('options', { optional: true });
-	return Object.assign({}, globalOpts ?? {}, context.options) as T;
+/** Options nativescript-cli defines for every command, which the compile commands take without redeclaring. */
+export const IOS_CLI_WIDE_OPTIONS = ['forDevice', 'provision', 'teamId', 'clean', 'copyTo', 'device'] as const satisfies readonly (keyof CompileIosOptions)[];
+export const ANDROID_CLI_WIDE_OPTIONS = ['aab', 'keyStorePath', 'keyStorePassword', 'keyStoreAlias', 'keyStoreAliasPassword', 'clean', 'copyTo', 'device'] as const satisfies readonly (keyof CompileAndroidOptions)[];
+export const DOCTOR_CLI_WIDE_OPTIONS = ['json'] as const;
+
+/**
+ * The command's own options (`context.options`) over the named CLI-wide ones. Each CLI-wide option is read by name:
+ * the CLI's options service exposes them as prototype getters, which spreading or Object.assign never copies.
+ */
+export function readCliOptions<T extends object>(context: CliCommandContext<any>, cliWide: readonly string[]): T {
+	const service = context.injector.get<Record<string, unknown> | undefined>('options', { optional: true });
+	const result: Record<string, unknown> = {};
+	for (const name of cliWide) {
+		const value = service?.[name];
+		if (value !== undefined) result[name] = value;
+	}
+	for (const [name, value] of Object.entries(context.options ?? {})) {
+		if (value !== undefined) result[name] = value;
+	}
+	return result as T;
+}
+
+export function readCompileIosOptions(context: CliCommandContext<any>): CompileIosOptions {
+	return readCliOptions<CompileIosOptions>(context, IOS_CLI_WIDE_OPTIONS);
+}
+
+export function readCompileAndroidOptions(context: CliCommandContext<any>): CompileAndroidOptions {
+	return readCliOptions<CompileAndroidOptions>(context, ANDROID_CLI_WIDE_OPTIONS);
+}
+
+/** Why the iOS options cannot combine, or undefined when they can. */
+export function iosOptionsProblem(opts: CompileIosOptions): string | undefined {
+	if (opts.run && opts.prepareOnly) return '--run cannot be combined with --prepare-only.';
+	if (opts.exportMethod && !(EXPORT_METHODS as readonly string[]).includes(opts.exportMethod)) {
+		return `Invalid --export-method '${opts.exportMethod}'. Expected one of: ${EXPORT_METHODS.join(', ')}.`;
+	}
+	for (const [flag, value] of [
+		['--provision', opts.provision],
+		['--team-id', opts.teamId],
+	] as const) {
+		if (value === undefined || value === false) continue;
+		if (!optionString(value)) return `${flag} needs a value.`;
+		// A prepared project keeps the signing for a device archive made from it in Xcode; a simulator build has no use for it.
+		if (!opts.forDevice && !opts.prepareOnly) return `${flag} signs device builds only: add --for-device, or --prepare-only to only write the signing into the generated Xcode project.`;
+	}
+	return undefined;
+}
+
+/** Why the Android options cannot combine, or undefined when they can. */
+export function androidOptionsProblem(opts: CompileAndroidOptions): string | undefined {
+	if (opts.run && opts.prepareOnly) return '--run cannot be combined with --prepare-only.';
+	if (opts.keyStorePath) {
+		const missing = (
+			[
+				['--key-store-password', opts.keyStorePassword],
+				['--key-store-alias', opts.keyStoreAlias],
+				['--key-store-alias-password', opts.keyStoreAliasPassword],
+			] as const
+		).filter(([, value]) => !value);
+		if (missing.length) return `When --key-store-path is set, also pass: ${missing.map(([flag]) => flag).join(', ')}.`;
+	}
+	return undefined;
 }
 
 export function optionString(value: unknown): string | undefined {

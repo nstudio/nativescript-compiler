@@ -199,7 +199,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	// Every XML site of the app built at build time: the app compiles the kit's XML-free overlay (kit/overlay.ts).
 	let xmlRunTimeFree = false;
 	let xmlMemberKeys: import('../semantics/states/value-states.ts').XmlMemberKeys | null = null;
-	let xmlBindings: { core: import('../xml/plan.ts').CoreXml; sites: { key: string; binding: import('../xml/plan.ts').BindingPlan }[]; file: string | null; pages: string; dump: string | null } | null = null;
+	let xmlBindings: { coreDir: string; core: import('../xml/plan.ts').CoreXml; sites: { key: string; binding: import('../xml/plan.ts').BindingPlan }[]; file: string | null; pages: string; dump: string | null } | null = null;
 	/** How the app's templates render and update. An XML app's updates apply at once, as core's own bindings do. */
 	let behaviour: TemplateBehaviour = { ...DEFAULT_BEHAVIOUR, schedule: 'now' };
 	/** The classes of the tags the app registers (`registerElement`): a component's template names each by its class. */
@@ -237,11 +237,12 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		components = [];
 		overrides.set(xml.registry.file, xml.registry.source);
 		// `{{ }}` expressions compiled to closures that core's Builder takes in place of its expression evaluator.
-		const { loadCoreXml, xmlBindingSites } = await import('../xml/plan.ts');
+		const { loadCoreXml, xmlBindingSites, xmlCoreDir } = await import('../xml/plan.ts');
 		const { expressionParser, compileBindings, bindingsModule } = await import('../xml/bindings.ts');
-		const core = await loadCoreXml();
+		const coreDir = xmlCoreDir(app);
+		const core = await loadCoreXml(coreDir);
 		const sites = xmlBindingSites(core, appDir, xml.xml, platform);
-		const bindings = bindingsModule(compileBindings(expressionParser(), sites));
+		const bindings = bindingsModule(compileBindings(expressionParser(coreDir), sites));
 		const bindingsFile = join(appDir, '__xml_bindings.ts');
 		if (bindings) overrides.set(bindingsFile, bindings);
 		// The page factories need the program's classes and exports; written once the program is made.
@@ -250,7 +251,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		// A check that builds every file both ways once the app runs, printing the two trees (`NS_XML_TREE_DUMP=1`).
 		const dumpFile = process.env.NS_XML_TREE_DUMP ? join(appDir, '__xml_dump.ts') : null;
 		if (dumpFile) overrides.set(dumpFile, 'export {};\n');
-		xmlBindings = { core, sites, file: bindings ? bindingsFile : null, pages: pagesFile, dump: dumpFile };
+		xmlBindings = { coreDir, core, sites, file: bindings ? bindingsFile : null, pages: pagesFile, dump: dumpFile };
 		// The entry's own `Application.run` starts the app, after the registry and every module it imports. The factories
 		// take their code-behinds' objects from the registry when they register.
 		mounted = true;
@@ -305,7 +306,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		// Constant text in app code: its XML built by factories, its expressions compiled; their closures are not registered by key.
 		const binds = bindSites(plan, program, appDir);
 		const folds = [...textBindingSites(plan), ...binds];
-		const compiled = compileBindings(expressionParser(), [...xmlBindings.sites.map((s) => ({ ...s, typed: byKey.get(s.key)?.typed })), ...folds]);
+		const compiled = compileBindings(expressionParser(xmlBindings.coreDir), [...xmlBindings.sites.map((s) => ({ ...s, typed: byKey.get(s.key)?.typed })), ...folds]);
 		say(
 			`XML bindings: ${contexts.sites.length} (${Object.entries(contexts.counts)
 				.map(([k, n]) => `${n} ${k}`)
@@ -357,7 +358,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			const generated = new Set([xmlBindings.file, xmlBindings.pages, texts.source ? textsFile : null].filter((f): f is string => !!f));
 			const fromXml = planKeys(
 				plan,
-				expressionParser(),
+				expressionParser(xmlBindings.coreDir),
 				binds.map((b) => b.binding),
 			);
 			const fromCode = fromXml && scriptKeys(sourceFiles, checker, generated);
@@ -367,12 +368,12 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	}
 	// The XML page plan, a debug artifact written outside the app's output.
 	if (xml && process.env.NS_XML_PLAN) {
-		const { loadCoreXml, xmlPlan } = await import('../xml/plan.ts');
+		const { loadCoreXml, xmlCoreDir, xmlPlan } = await import('../xml/plan.ts');
 		writeFileSync(
 			process.env.NS_XML_PLAN,
 			JSON.stringify(
 				xmlPlan(
-					await loadCoreXml(),
+					xmlBindings?.core ?? (await loadCoreXml(xmlCoreDir(app))),
 					appDir,
 					xml.xml,
 					program,

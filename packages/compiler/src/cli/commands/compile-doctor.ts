@@ -1,12 +1,12 @@
 import { defineCommand, stringOption, type CliProjectData } from '../contracts.ts';
-import { compilerBin, readCliOptions, resolveCompilerPackage, runNodeBin } from '../runtime.ts';
+import { compilerBin, DOCTOR_CLI_WIDE_OPTIONS, readCliOptions, resolveCompilerPackage, runNodeBin } from '../runtime.ts';
 
 interface CompileDoctorOptions {
 	platform?: string;
 	json?: boolean;
 }
 
-// `--json` is already defined CLI-wide in nativescript-cli and read via readCliOptions().
+// --json is nativescript-cli's own, not declared here: read from the CLI's options service (DOCTOR_CLI_WIDE_OPTIONS).
 const options = {
 	platform: stringOption({ description: 'Check a single target platform: ios, android, or both (default: both).' }),
 };
@@ -17,7 +17,7 @@ export const compileDoctorCommand = defineCommand({
 	options,
 	params: [{ name: 'platform', required: false, description: 'Optional platform (ios, android, or both).' }],
 	canExecute(context) {
-		const opts = readCliOptions<CompileDoctorOptions>(context);
+		const opts = readCliOptions<CompileDoctorOptions>(context, DOCTOR_CLI_WIDE_OPTIONS);
 		const raw = String(context.params.platform ?? opts.platform ?? 'both').toLowerCase();
 		if (raw !== 'ios' && raw !== 'android' && raw !== 'both') {
 			context.fail(`Invalid platform '${raw}'. Expected ios, android, or both.`);
@@ -33,7 +33,7 @@ export const compileDoctorCommand = defineCommand({
 				if (projectData.projectDir) projectDir = projectData.projectDir;
 			} catch {}
 		}
-		const opts = readCliOptions<CompileDoctorOptions>(context);
+		const opts = readCliOptions<CompileDoctorOptions>(context, DOCTOR_CLI_WIDE_OPTIONS);
 		const platform = String(context.params.platform ?? opts.platform ?? 'both').toLowerCase();
 		const compilerPkg = resolveCompilerPackage(projectDir);
 		const bin = compilerBin(compilerPkg, 'ns-compiled-doctor');

@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
 import { booleanOption, defineCommand, provideProject, stringOption, type CliLogger, type CliProjectData } from '../contracts.ts';
-import { artifactPath, buildCompileArgs, cleanCompiledBuild, compiledOutputDir, compilerBin, copyArtifact, deployAndLaunch, EXPORT_METHODS, readCliOptions, resolveCompilerPackage, runNodeBin, type CompileIosOptions } from '../runtime.ts';
+import { artifactPath, buildCompileArgs, cleanCompiledBuild, compiledOutputDir, compilerBin, copyArtifact, deployAndLaunch, EXPORT_METHODS, iosOptionsProblem, readCompileIosOptions, resolveCompilerPackage, runNodeBin } from '../runtime.ts';
 
-// Shared CLI-wide options (--for-device, --provision, --team-id, --clean, --copy-to, --device)
-// are already defined by nativescript-cli and read from the CLI options service via readCliOptions().
+// --for-device, --provision, --team-id, --clean, --copy-to and --device are nativescript-cli's own, not declared here:
+// readCompileIosOptions() reads them from the CLI's options service (IOS_CLI_WIDE_OPTIONS).
 const options = {
 	exportMethod: stringOption({ description: `Export method with --team-id (${EXPORT_METHODS.join('|')}).` }),
 	run: booleanOption({ description: 'Install and launch the compiled app on a simulator or device after building.' }),
@@ -27,20 +27,16 @@ export const compileIosCommand = defineCommand({
 		if (process.platform !== 'darwin') {
 			context.fail('Compiling for iOS requires macOS and Xcode.', { help: false });
 		}
-		const opts = readCliOptions<CompileIosOptions>(context);
-		if (opts.run && opts.prepareOnly) {
-			context.fail('--run cannot be combined with --prepare-only.', { help: false });
-		}
-		const method = opts.exportMethod;
-		if (method && !(EXPORT_METHODS as readonly string[]).includes(method)) {
-			context.fail(`Invalid --export-method '${method}'. Expected one of: ${EXPORT_METHODS.join(', ')}.`);
+		const problem = iosOptionsProblem(readCompileIosOptions(context));
+		if (problem) {
+			context.fail(problem, { help: false });
 		}
 		return true;
 	},
 	async run(context) {
 		const projectData = context.injector.get<CliProjectData>('projectData');
 		const logger = context.injector.get<CliLogger>('logger', { optional: true });
-		const opts = readCliOptions<CompileIosOptions>(context);
+		const opts = readCompileIosOptions(context);
 		const outDir = compiledOutputDir(projectData, 'ios', opts.out);
 
 		if (opts.clean) {

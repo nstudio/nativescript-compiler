@@ -9,7 +9,6 @@
 // context takes the same reads by name.
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { BindingPlan } from './plan.ts';
 import type { TypedRead } from './contexts.ts';
 
@@ -17,7 +16,7 @@ type Node = { type: string; [k: string]: any };
 export type ParseExpression = (text: string) => Node | undefined;
 
 /** acorn as core's `parseExpression` runs it: the first expression statement of the text, or undefined; throws on a syntax error. */
-export function expressionParser(coreDir = fileURLToPath(new URL('../../../core/', import.meta.url))): ParseExpression {
+export function expressionParser(coreDir: string): ParseExpression {
 	const { parse } = createRequire(join(coreDir, 'package.json'))('acorn');
 	return (text) => {
 		const program = parse(text, { ecmaVersion: 2020 });
