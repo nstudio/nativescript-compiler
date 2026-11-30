@@ -72,10 +72,18 @@ ios_device() {
   local udid runtime devtype
   udid=$(xcrun simctl list devices booted -j | json_field "Object.values(d.devices).flat().filter(x=>x.state==='Booted'&&/^iPhone/.test(x.name)).map(x=>x.udid)[0]") || true
   if [ -n "$udid" ]; then echo "$udid"; return; fi
-  runtime=$(xcrun simctl list runtimes ios -j | json_field "d.runtimes.filter(x=>x.isAvailable&&x.platform==='iOS').map(x=>x.identifier).pop()") ||
-    { echo "no available iOS simulator runtime (Xcode > Settings > Components)" >&2; return 1; }
-  devtype=$(xcrun simctl list devicetypes -j | json_field "d.devicetypes.filter(x=>/^iPhone \d+ Pro$/.test(x.name)).map(x=>x.identifier).pop()") ||
-    { echo "no iPhone Pro simulator device type" >&2; return 1; }
+  # The newest runtime that supports an iPhone Pro (a runtime only creates the device types it lists, and a new
+  # runtime may list none), its newest Pro; else any iPhone on the newest runtime. simctl's order is not by model.
+  local pick
+  pick=$(xcrun simctl list runtimes ios -j | json_field "(() => {
+    const rts = d.runtimes.filter(x => x.isAvailable && x.platform === 'iOS');
+    const pro = (r) => (r.supportedDeviceTypes || []).map(t => ({ t, n: +((/^iPhone (\d+) Pro$/.exec(t.name) || [])[1] || 0) })).filter(x => x.n).sort((a, b) => a.n - b.n).map(x => x.t.identifier).pop();
+    for (const r of rts.slice().reverse()) { const t = pro(r); if (t) return r.identifier + ' ' + t; }
+    const r = rts[rts.length - 1]; const t = r && (r.supportedDeviceTypes || []).filter(t => /^iPhone/.test(t.name)).map(t => t.identifier).pop();
+    return t ? r.identifier + ' ' + t : '';
+  })()") || { echo "no available iOS simulator runtime with an iPhone (Xcode > Settings > Components)" >&2; return 1; }
+  runtime=${pick%% *}
+  devtype=${pick##* }
   udid=$(xcrun simctl list devices -j | json_field "(d.devices['$runtime']||[]).filter(x=>x.isAvailable&&x.deviceTypeIdentifier==='$devtype').map(x=>x.udid)[0]") ||
     udid=$(xcrun simctl create e2e-local "$devtype" "$runtime")
   echo "booting simulator $udid ($devtype, $runtime)" >&2
