@@ -1,6 +1,7 @@
 import ts from 'typescript';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { foldPlatform, type Platform } from './platform.ts';
 import { desugarConstructorFactories } from './constructor-factories.ts';
@@ -14,6 +15,7 @@ import { localFilePackages } from '../targets/resources.ts';
 import { NATIVE_VIEWS_ANDROID } from '../kotlin/core-api.ts';
 import { BuildContext } from './build-context.ts';
 import { compiledEnv } from './env.ts';
+import { unfoundPackages, type UnfoundImport } from './unfound-packages.ts';
 
 /**
  * The release build's own primitives, which front ends' sources import beside their framework's modules (the
@@ -330,6 +332,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	const readFile = host.readFile.bind(host);
 	host.readFile = (name) => files.get(normPath(name)) ?? readFile(name);
 	const resolutions = new Map<string, string>();
+	const unfound = new Map<string, UnfoundImport>();
 	// A plugin's augmentations of other packages (`declare module '@nativescript/firebase-core'`), which its source keeps in
 	// the declarations beside it (`index.d.ts`), apply as its published typings apply them.
 	const augmenting = new Map<string, string | null>();
@@ -473,6 +476,8 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			const appNodeModules = appRoot ? resolve(appRoot, 'node_modules') : undefined;
 			if (plugins && (isSource(containing) || pluginFiles.has(containing) || augments || containing.startsWith('/__shims__/') || containing.endsWith('.d.ts')) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
 				const js = runtimeFile(m, modules, platform, localPackages, appNodeModules);
+				// Node builtins, scheme-prefixed and `#subpath` specifiers name no installed package.
+				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containing.endsWith('.d.ts') && !containing.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containing}\0${m}`, { file: normPath(containing), specifier: m });
 				const allowTypeOnly = sharedRxjs || (!!js && plugins.hasOrShipsSource(js.packageDir));
 				if (js && (!containing.endsWith('.d.ts') || allowTypeOnly) && (!typeOnly || allowTypeOnly)) {
 					plugins.get(js.packageDir);
@@ -544,6 +549,8 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 		for (const [name, text] of casts) files.set(name, text);
 		program = ts.createProgram(rootNames, options, host, program);
 	}
+	const uncompiled = unfound.size ? unfoundPackages(program, unfound.values(), new Set([...roots, ...virtual.keys(), ...pluginFiles].map(normPath)), appRoot) : [];
+	if (uncompiled.length) throw new Error(`packages the app imports that the build compiles no module of:\n${uncompiled.join('\n')}`);
 	// The build types the app strictly; an app whose own configuration is not strict is held only to what that configuration checks.
 	const lenient = appLenient ?? appStrictness(roots[0] ?? [...virtual.keys()][0]);
 	const strictOnly = new Set([

@@ -15,6 +15,12 @@ kinds below, and `release` in `nativescript.config.ts` holds the options for tho
 A package's Angular entry (`<package>/angular`) is compiled from its source like the rest of the package. When the app
 uses components of that entry, they are compiled with the app's components and the entry keeps its declarations.
 
+A package is found where Node resolves it from the app's folder: the app's `node_modules`, a `file:` dependency, or the
+`node_modules` of any folder above the app's (a workspace root the package manager hoisted it to). A package that
+compiled code imports values from, and that the build finds no module of to compile, stops the build, naming the
+package: one installed nowhere Node looks, one installed only as its declarations (`@types/<name>`), or one whose
+`main`, `module` and `exports` name no JavaScript file. An import read only as types needs no module.
+
 ## Source
 
 `src/plugins/source.ts` finds the commit a published version was built from (the `gitHead` npm recorded, else the
