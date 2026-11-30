@@ -129,7 +129,7 @@ export const argumentsMethods = {
 			if (calleeFn && k < calleeFn.params.length && /^JS(?:Array|Rest)</.test(calleeFn.params[k].replace(/^@escaping /, ''))) return true;
 			// A fixed tuple rest parameter (`...args: [A, B, C]`) is expanded into individual Swift parameters by `types.ts`.
 			// For a declared function/method, inspect the parameter's own type node (not the call-instantiated signature type, which turns `<S extends readonly [A, ...A[]]>(...s: S)` into a fixed tuple at a call site); for a function value (`const f: (...args: [A, B]) => R`), use its instantiated tuple type.
-			const checkType = impl && (ts.isFunctionDeclaration(impl) || ts.isMethodDeclaration(impl)) ? (p.valueDeclaration.type ? this.checker.getTypeFromTypeNode(p.valueDeclaration.type) : null) : this.checker.getTypeOfSymbol(p);
+			const checkType = target && (ts.isFunctionDeclaration(target) || ts.isMethodDeclaration(target)) && (target === impl || !!target.body) ? (p.valueDeclaration.type ? this.checker.getTypeFromTypeNode(p.valueDeclaration.type) : null) : this.checker.getTypeOfSymbol(p);
 			return !(checkType && this.checker.isTupleType(checkType) && !((checkType as ts.TypeReference).target as ts.TupleType).hasRestElement);
 		});
 		// A function type's rest parameter too (`mainThreadify(fn)` gives `(...args) => void`, or `String.fromCharCode.bind(String)`): Swift's function type takes it as `JSRest`.

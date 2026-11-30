@@ -287,12 +287,16 @@ export const exprStatementsMethods = {
 			const read = [value, ...chain.slice(1)];
 			this.subst.set(value, held ? tmp : this.expr(value));
 			try {
-				for (const a of [...chain].reverse()) {
+				for (let k = chain.length - 1; k >= 0; k--) {
+					const a = chain[k];
 					// The value is read once, before: only what this target's own write does can throw.
 					const code = this.expr(a);
 					out.push(this.marks.tryIf(this.throwsInfo.expr(a.left) || this.throwsInfo.own(a) || this.castThrows(a.right) || this.checkedThrows(a.right), `${code}`));
-					// The next target reads what this one now holds, as its own type has it (`x = elem = opened`).
-					this.subst.set(a, ts.isIdentifier(a.left) ? this.expr(a.left) : held ? tmp : this.expr(value));
+					// The next target reads what this one now holds, as its own type has it (`x = elem = opened`), unless this one
+					// holds it untyped and the next typed: that one takes the value as the assignment's type has it.
+					const next = chain[k - 1];
+					const readsTarget = ts.isIdentifier(a.left) && !(next && this.isAny(a.left) && !this.isAny(next.left));
+					this.subst.set(a, readsTarget ? this.expr(a.left) : held ? tmp : this.expr(value));
 				}
 			} finally {
 				for (const r of [...read, ...chain]) this.subst.delete(r);

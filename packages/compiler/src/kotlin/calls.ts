@@ -13,6 +13,9 @@ import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isKitInstanceMethod } from '../program/core-facts.ts';
 import { globalOp, type NamedGlobal } from '../semantics/apis/globals.ts';
 
+/** `e` with `callee` as its callee, placed where `e` is: what reads its file or context reads `e`'s. */
+const recalled = (e: ts.CallExpression, callee: ts.Expression, typeArguments = e.typeArguments): ts.CallExpression => Object.assign(ts.factory.updateCallExpression(e, callee, typeArguments, e.arguments), { parent: e.parent });
+
 export const callsMethods = {
 	arity(this: Translator, e: ts.CallExpression): number | undefined {
 		const sig = this.checker.getResolvedSignature(e);
@@ -92,7 +95,7 @@ export const callsMethods = {
 		if (dynImport) return dynImport;
 		// `getWindow<UIWindow>?.()`: the type arguments are only TypeScript's, and a function declaration is always there.
 		const declaredFunction = (x: ts.Expression) => ts.isIdentifier(x) && !!this.resolve(x)?.declarations?.some(ts.isFunctionDeclaration);
-		if (ts.isExpressionWithTypeArguments(callee) && (!e.questionDotToken || declaredFunction(callee.expression))) return this.call(ts.factory.updateCallExpression(e, callee.expression, callee.typeArguments, e.arguments));
+		if (ts.isExpressionWithTypeArguments(callee) && (!e.questionDotToken || declaredFunction(callee.expression))) return this.call(recalled(e, callee.expression, callee.typeArguments));
 		if (e.questionDotToken && (this.isAny(callee) || (ts.isElementAccessExpression(callee) && superReadByKey(callee, this.checker)))) {
 			if (ts.isElementAccessExpression(callee) && callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
 				return `${RT.jsCallOptional}(super.jsGet(${this.propertyKey(callee.argumentExpression)})${this.untypedArgs(e)})`;
@@ -479,7 +482,7 @@ export const callsMethods = {
 			if (!isFunctionType(t.replace(/^\((.*)\)\?$/, '$1'))) return this.fromAnyCode(`${RT.jsCall}(${this.expr(callee.expression)}${this.untypedArgs(e)})`, this.typeOf(e), true);
 			return `${this.callable(this.coerce(callee.expression, t.replace(/^\((.*)\)\?$/, '$1')), callee)}(${this.args(e).join(', ')})`;
 		}
-		if (ts.isParenthesizedExpression(callee)) return this.call(ts.factory.updateCallExpression(e, callee.expression, e.typeArguments, e.arguments));
+		if (ts.isParenthesizedExpression(callee)) return this.call(recalled(e, callee.expression));
 		// A function read from a record may be missing: calling it then throws, as calling undefined does.
 		if (ts.isElementAccessExpression(callee) && /^JSRecord</.test(this.typeOf(callee.expression))) return `(${this.expr(callee)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))(${this.args(e).join(', ')})`;
 		// A call's untyped result called (`closeModalGetter(args)(result)`, a `Function`): as script calls it.
@@ -494,9 +497,14 @@ export const callsMethods = {
 			return `${nullableCallee ? `(${calleeCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : calleeCode}(${this.args(e).join(', ')})`;
 		}
 		// `handler!(…)`: the function, where undefined is not a function.
+		if (ts.isNonNullExpression(callee) && /\?$/.test(this.typeOf(callee.expression)) && this.isAny(callee.expression)) {
+			const code = `${RT.jsCall}((${this.expr(callee.expression)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.expression.getText().replace(/\s+/g, ''))}))${this.untypedArgs(e)})`;
+			const rt = this.typeOf(e);
+			return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
+		}
 		if (ts.isNonNullExpression(callee) && /\?$/.test(this.typeOf(callee.expression))) return `(${this.expr(callee.expression)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.expression.getText().replace(/\s+/g, ''))}))(${this.args(e).join(', ')})`;
 		// `comparator!(a, b)` or `handlers[i]!()` where the checker has already narrowed it: the call without the assertion.
-		if (ts.isNonNullExpression(callee)) return this.call(ts.factory.updateCallExpression(e, callee.expression, e.typeArguments, e.arguments));
+		if (ts.isNonNullExpression(callee)) return this.call(recalled(e, callee.expression));
 		throw this.error(e, 'call');
 	},
 };

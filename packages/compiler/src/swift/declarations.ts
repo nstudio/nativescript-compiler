@@ -301,12 +301,15 @@ export const declarationsMethods = {
 				return;
 			}
 			let read: string;
+			// The field's own Swift type, where `read` reads a typed source's field as it is.
+			let fieldType: string | null = null;
 			const meets = this.states.bindingDefault(el);
 			if (ts.isObjectBindingPattern(name)) {
 				const key = (el.propertyName ?? el.name).getText();
 				const record = /^JSRecord<(.*)>$/.exec(this.typeOf(name).replace(/\?$/, ''));
 				const defined = definedField(this.states, () => this.shapeFacts(), name, key);
 				read = meets === 'keyed' ? `${RT.jsField}(${value}, ${swiftString(key)})` : this.isAny(name) || isUntyped(spelledType(_type)) ? this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(key)})`) : defined ? this.fromAnyCode(`${value}[jsKey: ${swiftString(key)}]`, this.typeOf(defined.name!), true) : record ? this.undefinedAs(`${value}[${swiftString(key)}]`, ts.isIdentifier(el.name) ? this.typeOf(el.name) : record[1]) : this.marks.tryIf(this.getterThrows(source, key), `${value}.${this.throwingGetterRead(source, key) ?? ident(key)}`);
+				if (meets !== 'keyed' && !this.isAny(name) && !isUntyped(spelledType(_type)) && !defined && !record) fieldType = this.partType(name, el, k, source, _type);
 			} else if (isUntyped(spelledType(_type))) read = this.marks.ownTried(`${RT.jsGet}(${value}, "${k}")`);
 			else if (matchValue) read = this.undefinedAs(this.marks.orNil(this.marks.elementOf(value, k, '.values')), ts.isIdentifier(el.name) ? this.typeOf(el.name) : 'Any?');
 			else if (isTuple) read = `${value}.${k}`;
@@ -315,7 +318,10 @@ export const declarationsMethods = {
 			else if (arrayValue && /^JSArray<Any\?>[?!]?$/.test(_type) && ts.isIdentifier(el.name)) read = this.marks.orNil(this.marks.elementOf(value, k));
 			else read = arrayValue && ts.isIdentifier(el.name) && meets !== 'element' && (!el.initializer || /[?!]$/.test(this.typeOf(el.name))) ? this.undefinedAs(this.marks.elementOf(value, k), this.typeOf(el.name)) : arrayValue && el.initializer ? (meets !== 'element' && isOptional(this.partType(name, el, k, source, _type) ?? '') ? this.marks.orNil(this.marks.elementOf(value, k)) : this.marks.elementOf(value, k)) : `${value}[${k}]`;
 			if (el.initializer && meets !== 'never') {
-				const fallback = this.coerce(el.initializer, meets === 'keyed' ? 'Any?' : ts.isIdentifier(el.name) ? this.typeOf(el.name) : (this.partType(name, el, k, source, _type) ?? this.typeOf(el.name)));
+				const target = meets === 'keyed' ? 'Any?' : ts.isIdentifier(el.name) ? this.typeOf(el.name) : (this.partType(name, el, k, source, _type) ?? this.typeOf(el.name));
+				const fallback = this.coerce(el.initializer, target);
+				// A default of another type makes the binding untyped: a typed field's value is then held as script holds it (a function boxed).
+				if (fieldType && isUntyped(spelledType(target)) && !isUntyped(spelledType(fieldType))) read = this.convert(read, optionalType(fieldType), target);
 				const initThrows = this.throwsInfo.expr(el.initializer);
 				const lhs = initThrows ? (this.marks.afterTry(read) ?? read) : read;
 				read = initThrows ? this.marks.ownTried(`(${lhs} ?? ${fallback})`) : this.marks.leading(`(${read} ?? ${fallback})`, read);

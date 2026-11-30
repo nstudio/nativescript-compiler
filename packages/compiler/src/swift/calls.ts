@@ -496,6 +496,12 @@ export const callsMethods = {
 			const fn = this.expr(callee.expression);
 			if (/^(?:try\s+)?FunctionCell_\w+\.present\(/.test(fn)) return `(${fn})(${this.args(e).join(', ')})`;
 			const label = ts.isPropertyAccessExpression(callee.expression) || ts.isIdentifier(callee.expression) ? callee.expression.getText() : null;
+			// An untyped function (a union of function types): called as script calls it.
+			if (this.isAny(callee.expression)) {
+				const code = `${RT.jsCall}(${label ? `${RT.jsCallable}(${fn}, ${swiftString(label)})` : fn}${this.untypedArgs(e)})`;
+				const t = this.typeOf(e);
+				return isUntyped(spelledType(t)) || t === 'Void' ? code : this.fromAnyCode(code, t, true);
+			}
 			const fnType = this.typeOf(callee.expression).replace(/^\((.*)\)[?!]$/, '$1').replace(/[?!]$/, '');
 			return label ? `({ () throws -> ${fnType} in guard let __fn = ${this.tryPrefix(callee.expression)}${fn} else { throw JSException(JSTypeError(${swiftString(`${label} is not a function`)})) }; return __fn }())(${this.args(e).join(', ')})` : `${RT.jsCallee}(${fn})(${this.args(e).join(', ')})`;
 		}

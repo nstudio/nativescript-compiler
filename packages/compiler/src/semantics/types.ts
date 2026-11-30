@@ -265,6 +265,14 @@ function unionType(t: ts.UnionType, where: ts.Node | undefined, v: TypeView): Na
 	});
 	if (!held.length) return v.of(parts[0], where);
 	const one = new Map(held.map((h) => [v.spelling.spell(h), h]));
+	const typeArgs = (u: ts.Type) => ((u as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference ? c.getTypeArguments(u as ts.TypeReference) : []);
+	// A function of fewer parameters is assignable to one of more, but each platform holds the two as different function types.
+	const arityApart = (a: ts.Type, b: ts.Type) =>
+		typeArgs(a).some((x, k) => {
+			const sx = x.getCallSignatures(),
+				sy = typeArgs(b)[k]?.getCallSignatures() ?? [];
+			return sx.length === 1 && sy.length === 1 && sx[0].getParameters().length !== sy[0].getParameters().length;
+		});
 	const extendsClass = (sub: ts.Type, sup: ts.Type): boolean => {
 		const targetSym = sup.getSymbol();
 		if (!targetSym) return false;
@@ -276,7 +284,7 @@ function unionType(t: ts.UnionType, where: ts.Node | undefined, v: TypeView): Na
 			seen.add(cur);
 			// One generic declaration is not one type: `Promise<number>` is no `Promise<boolean>`.
 			if (cur.getSymbol() === targetSym) {
-				if (cur === sup || c.isTypeAssignableTo(cur, sup)) return true;
+				if (cur === sup || (c.isTypeAssignableTo(cur, sup) && !arityApart(cur, sup))) return true;
 				continue;
 			}
 			if (cur.isClassOrInterface()) {
