@@ -204,6 +204,12 @@ export function onlyTested(e: ts.Expression): boolean {
 	return false;
 }
 
+/** An assertion to a type admitting undefined or null as checked (`x as View | undefined`; only strict code's types admit them). */
+export function assertsNullable(c: ts.TypeChecker, e: ts.AsExpression | ts.TypeAssertion): boolean {
+	const t = c.getTypeFromTypeNode(e.type);
+	return (t.isUnion() ? t.types : [t]).some((u) => !!(u.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
+}
+
 /** An assertion that names the type its operand has already, empty states aside (`window as UIWindow | undefined`). */
 export function sameObjectType(c: ts.TypeChecker, value: ts.Expression, asserted: ts.Expression): boolean {
 	return c.getNonNullableType(c.getTypeAtLocation(value)) === c.getNonNullableType(c.getTypeAtLocation(asserted));

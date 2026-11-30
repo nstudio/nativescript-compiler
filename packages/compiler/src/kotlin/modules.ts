@@ -13,6 +13,7 @@ import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { functionObjectTypes } from '../semantics/top-names.ts';
 
 export const modulesMethods = {
 	// ---- Modules -------------------------------------------------------------------------------
@@ -42,6 +43,13 @@ export const modulesMethods = {
 		for (const ds of this.library ? [] : moduleBlockVars(sf, this.checker)) {
 			ds.forEach((d) => this.forwardDeclared.add(d));
 			members.push(moduleProperty(this.deferredDeclaration(ident(this.topName(ds[0], ds[0].name.getText())), this.typeOf(ds[0].name))));
+		}
+		// A function's object types are the module's, emitted where used as its own are.
+		for (const st of this.library ? [] : functionObjectTypes(sf, this.checker)) {
+			if (ts.isInterfaceDeclaration(st)) this.registerInterface(this.topName(st, st.name.text), sf.fileName, st.members, st);
+			else if (ts.isTypeLiteralNode(st.type)) {
+				if (!isRegExpProtocol(this.checker.getTypeAtLocation(st.type))) this.registerInterface(this.topName(st, st.name.text), sf.fileName, st.type.members, st);
+			} else this.registerInterface(this.topName(st, st.name.text), sf.fileName, ts.factory.createNodeArray(intersectionAliasMembers(st, this.checker)!), st);
 		}
 		for (const st of sf.statements) {
 			current = st;

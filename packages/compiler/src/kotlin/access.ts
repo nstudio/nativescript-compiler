@@ -168,7 +168,7 @@ export const accessMethods = {
 		if (ce) return `${this.emitClassExprCode(ce)}.${ident(name)}`;
 		if (this.isExpando(e)) {
 			const t = this.typeOf(e);
-			const code = `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			const code = `${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			if (!isWriteTarget(e) && ['String', 'Double', 'Boolean'].includes(t) && convertedRead(e) && augmentedPropertyRead(e, this.checker)) return this.undefinedAs(this.fromAny(code, optionalType(t)), t);
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 		}

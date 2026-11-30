@@ -14,6 +14,36 @@ export function namedObjectType(st: ts.Statement, checker: ts.TypeChecker): st i
 	return shape && !((checker.getSymbolAtLocation(st.name)?.flags ?? 0) & ts.SymbolFlags.Class);
 }
 
+/** App mode: the object types (`namedObjectType`) a function's body declares, which the backends declare as the module's. */
+export function functionObjectTypes(sf: ts.SourceFile, checker: ts.TypeChecker): (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] {
+	const out: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] = [];
+	const visit = (n: ts.Node, inFunction: boolean): void => {
+		if (inFunction && ts.isStatement(n) && namedObjectType(n, checker)) out.push(n);
+		ts.forEachChild(n, (c) => visit(c, inFunction || ts.isFunctionLike(n)));
+	};
+	visit(sf, false);
+	return out;
+}
+
+/**
+ * App mode: the function-declared object types (`functionObjectTypes`) whose name another function's has, or one `taken`
+ * says the app's namespace has already, grouped by symbol (declarations merge): each takes its module's name.
+ */
+export function clashingFunctionObjectTypes(files: readonly ts.SourceFile[], checker: ts.TypeChecker, taken: (name: string) => boolean): { name: string; decls: ts.Declaration[] }[] {
+	const byName = new Map<string, Map<ts.Symbol, ts.Declaration[]>>();
+	for (const sf of files) {
+		if (sf.isDeclarationFile) continue;
+		for (const d of functionObjectTypes(sf, checker)) {
+			const sym = checker.getSymbolAtLocation(d.name);
+			if (!sym) continue;
+			const named = byName.get(d.name.text) ?? new Map<ts.Symbol, ts.Declaration[]>();
+			named.set(sym, [...(named.get(sym) ?? []), d]);
+			byName.set(d.name.text, named);
+		}
+	}
+	return [...byName].flatMap(([name, bySym]) => (bySym.size > 1 || taken(name) ? [...bySym.values()].map((decls) => ({ name, decls })) : []));
+}
+
 /**
  * Of several module-level declarations of one name, the one that keeps it: a class over an object type (the class is the
  * public API), else the first of the app's own modules, else the first.

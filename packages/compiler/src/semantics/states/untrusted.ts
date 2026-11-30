@@ -1,6 +1,6 @@
 // Values the program can't vouch for: untrusted and nil values, loose holders and a library's results that may be missing.
 import ts from 'typescript';
-import { onlyTested, sameObjectType } from './predicates.ts';
+import { assertsNullable, onlyTested, sameObjectType } from './predicates.ts';
 import { isUntyped } from '../types.ts';
 import { originOf, ownSlot, slotOf } from '../trust.ts';
 import { implementedInterfaceDeclarations, slotType } from '../lang.ts';
@@ -85,12 +85,17 @@ export const untrustedMethods = {
 	/**
 	 * Strict code: where a native object the binding may give as nil goes as the nullable it is: `??`'s left operand, its
 	 * right or a conditional's branch where the whole is only tested or goes to a slot held optional for it
-	 * (`looseSlots`), and such a slot.
+	 * (`looseSlots`), such a slot, and an assertion to a type admitting undefined or null (`as View | undefined`).
 	 */
 	nilKept(this: ValueStates, e: ts.Expression): boolean {
 		let x: ts.Node = e;
 		for (;;) {
-			while (ts.isParenthesizedExpression(x.parent) || (ts.isAsExpression(x.parent) && sameObjectType(this.checker, x as ts.Expression, x.parent))) x = x.parent;
+			for (;;) {
+				const p = x.parent;
+				if ((ts.isAsExpression(p) || ts.isTypeAssertionExpression(p)) && assertsNullable(this.checker, p)) return true;
+				if (!ts.isParenthesizedExpression(p) && !(ts.isAsExpression(p) && sameObjectType(this.checker, x as ts.Expression, p))) break;
+				x = p;
+			}
 			const p = x.parent;
 			if (ts.isConditionalExpression(p) && p.condition !== x) {
 				x = p;

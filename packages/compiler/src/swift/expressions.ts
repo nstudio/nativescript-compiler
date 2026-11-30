@@ -8,7 +8,7 @@ import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr
 import { readKeyOf } from '../semantics/nullish.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isWriteTarget } from '../semantics/ast.ts';
-import { convertedRead } from '../semantics/states/predicates.ts';
+import { assertsNullable, convertedRead } from '../semantics/states/predicates.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { optionalContext } from '../semantics/spelled.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -238,6 +238,13 @@ export const expressionsMethods = {
 			if (entry) return this.checkedConvert(this.expr(e.expression), entry, e)!;
 			const iterable = this.assertedIterable(e);
 			if (iterable) return iterable;
+			// A value Swift holds optional though its type says present (`xs[i]` past the end, a variable holding one), asserted to a
+			// type admitting undefined or null: the optional it is.
+			if (!ts.isSatisfiesExpression(e) && isOptional(to) && assertsNullable(this.checker, e)) {
+				const raw = this.maybeUndefined(e.expression);
+				if (raw && from.replace(/[?!]$/, '') === to.slice(0, -1)) return raw;
+				if (raw && this.isObjectRef(e) && this.isObjectRef(e.expression)) return this.marks.castCode(raw, to.slice(0, -1), 'as?');
+			}
 			// The assertion is erased in JavaScript: where Swift needs the type, the value is converted as script converts it there.
 			if (!this.library && isUntyped(spelledType(from)) && ['String', 'Double', 'Bool'].includes(to)) return `${lenientReader(to)}(${this.expr(e.expression)})`;
 			if (isUntyped(spelledType(from)) && !isUntyped(spelledType(to)) && /^\w+\?$/.test(to) && this.checkedClassAssertion(e)) return this.marks.ownTried(`${RT.jsCast}(${this.expr(e.expression)}, ${to.slice(0, -1)}.self)`);

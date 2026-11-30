@@ -6,7 +6,7 @@ import type { Translator } from './translator.ts';
 import { runtimeTypeName, isArguments, canReadArguments, objectMethod } from '../semantics/lang.ts';
 import { boundNames, hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isLibDeclaration, isWriteTarget, declaresThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
+import { clashingFunctionObjectTypes, declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
 import { moduleOfDeclaration, nativeTable, swiftTypeNames } from './native/sdk.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -266,6 +266,11 @@ export const namesMethods = {
 			for (const [name, list] of hoisted) {
 				if (!byName.has(name) && list.length < 2 && !this.core.has(name) && !this.swiftTypeClash(name)) continue;
 				for (const x of list) this.renamedTop.set(x.decl, `${name}__${(this.namespacePath(x.ns) ?? '').replace(/\./g, '_')}`);
+			}
+			// A function's object type is a type of the module's too (see `moduleOf`).
+			for (const { name, decls } of clashingFunctionObjectTypes(this.sourceFiles, this.checker, (n) => byName.has(n) || hoisted.has(n) || this.core.has(n) || this.swiftTypeClash(n))) {
+				const renamed = this.uniqueTopName(name, decls[0].getSourceFile().fileName);
+				for (const d of decls) this.renamedTop.set(d, renamed);
 			}
 		}
 		return this.renamedTop;

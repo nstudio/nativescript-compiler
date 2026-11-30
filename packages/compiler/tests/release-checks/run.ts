@@ -2705,6 +2705,30 @@ export function toggleDisclosure(card: ViewBase, bodyView: View | undefined, id:
           `Issue #24: getViewById<View>(id) and (view.parent as View | undefined) emit safe as? View casts (${mod.code.slice(0, 300)})`,
         );
       }
+      // #42: a core call the kit gives as nil (Application.getRootView() before there is a root view), asserted to a nullable union.
+      {
+        const rootFile = join(dir, 'root_42.ts');
+        writeFileSync(
+          rootFile,
+          `import { Application, Frame, View } from '@nativescript/core';
+export function rootLabel(): string {
+  const root = Application.getRootView() as (View & { marker?: string }) | undefined;
+  const plain = Application.getRootView() as View | null;
+  const frame = Application.getRootView() as Frame | undefined;
+  const id = (Application.getRootView() as View | undefined)?.id;
+  return !root || !plain || !frame ? 'none' : (root.marker ?? id ?? '');
+}
+`,
+        );
+        const sp = createProgram([rootFile], new Map(), 'ios', modulesDir);
+        const sw = new SwiftTranslator(sp.checker, new Map(), sp.files, { errors: [] });
+        const swCode = translateModules(sw, sp.program, [rootFile]).map((m) => m.code).join('\n');
+        check(!sw.errors!.length && (swCode.match(/getRootView\(\)/g) ?? []).length === 4 && !swCode.includes('getRootView()!'), `Issue #42: (Application.getRootView() as T | undefined | null) keeps the kit's nil in Swift (${sw.errors![0] ?? swCode.split('\n').filter((l) => l.includes('getRootView')).map((l) => l.trim()).join(' | ')})`);
+        const kp = createProgram([rootFile], new Map(), 'android', modulesDir);
+        const kt = new Translator(kp.checker, new Map(), kp.files, { core: (t) => new CoreKotlin(t), errors: [] });
+        const ktCode = translateKotlinModules(kt, kp.program, [rootFile])[0].code;
+        check((ktCode.match(/getRootView_?\(\)/g) ?? []).length === 4 && !/getRootView_?\(\)!!/.test(ktCode), `Issue #42: (Application.getRootView() as T | undefined | null) keeps the kit's null in Kotlin (${ktCode.split('\n').filter((l) => l.includes('getRootView')).map((l) => l.trim()).join(' | ')})`);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

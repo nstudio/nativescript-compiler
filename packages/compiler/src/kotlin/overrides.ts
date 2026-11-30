@@ -12,7 +12,7 @@ import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { runtimeKitIndex } from './core-index.ts';
 import { usedBefore } from '../semantics/async.ts';
-import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
+import { clashingFunctionObjectTypes, declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
 import { COLLECTION_OVERRIDE_METHODS, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { assignsClassFields } from '../semantics/class-plan.ts';
@@ -733,6 +733,11 @@ export const overridesMethods = {
 					const finalName = taken.has(base) ? renamed(base, x.decl.getSourceFile()) : (taken.add(base), base);
 					this.renamedTop.set(x.decl, finalName);
 				}
+			}
+			// A function's object type is a class of the app's package too (see `module`).
+			for (const { name, decls } of clashingFunctionObjectTypes(this.sourceFiles, this.checker, (n) => byName.has(n) || hoisted.has(n) || !!this.core?.has(n) || this.kotlinTypeClash(n))) {
+				const to = renamed(name, decls[0].getSourceFile());
+				for (const d of decls) this.renamedTop.set(d, to);
 			}
 		}
 		return this.renamedTop;

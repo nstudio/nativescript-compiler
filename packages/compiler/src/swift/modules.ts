@@ -18,6 +18,7 @@ import { programSymbolKey } from '../program/stable-names.ts';
 import { prototypeDecorated } from '../semantics/classes.ts';
 import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { functionObjectTypes } from '../semantics/top-names.ts';
 
 export const modulesMethods = {
 	// ---- Modules -------------------------------------------------------------------------------
@@ -64,6 +65,8 @@ export const modulesMethods = {
 				out.push(`var ${ident(name)}: ${this.deferred(this.typeOf(first))}`);
 			}
 		}
+		// A function's object types are the module's, emitted where used as its own are.
+		if (!this.library) for (const st of functionObjectTypes(sf, this.checker)) this.registerInterface(this.topName(st, st.name.text), sf.fileName, ts.isInterfaceDeclaration(st) ? this.interfaceMembers(st) : ts.isTypeLiteralNode(st.type) ? st.type.members : intersectionAliasMembers(st, this.checker)!);
 		const refusals = refusedStatements(sf, this.states.nullish().refused);
 		let current: ts.Statement | null = null;
 		// The module's statements, run by its initializer: a function body.

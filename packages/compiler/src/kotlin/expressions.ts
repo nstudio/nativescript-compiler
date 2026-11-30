@@ -8,7 +8,7 @@ import type { Translator } from './translator.ts';
 import { awaitedCell, isEnumObject, nullishField } from '../semantics/placement.ts';
 import { globalProxyUse, isStringRaw, nullableTypeNode, readWrite, statementLevel, templateParts } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
-import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
+import { assertsNullable, convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
@@ -198,6 +198,11 @@ export const expressionsMethods = {
 			// A function of a rest parameter asserted untyped: held as script calls it, its arguments packed.
 			const rest = isUntyped(spelledType(to)) && !this.library ? this.restCallable(innerAsNever) : null;
 			if (rest) return rest;
+			// A value Kotlin holds nullable though its type says present (`xs[i]` past the end, a variable holding one), asserted to
+			// a type admitting undefined or null: the null it may be.
+			const held = !this.library && !this.lenient && !ts.isSatisfiesExpression(e) && isNullable(to) && assertsNullable(this.checker, e) ? this.maybeUndefined(e.expression) : null;
+			if (held && from.replace(/\?$/, '') === to.slice(0, -1)) return held;
+			if (held && this.isObjectRef(e) && this.isObjectRef(e.expression)) return safeCast(held, to.slice(0, -1));
 			const iterated = this.iterableCast(e);
 			if (iterated) return iterated;
 			const shared = this.uncheckedCast(e);
