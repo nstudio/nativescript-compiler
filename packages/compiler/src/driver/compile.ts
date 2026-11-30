@@ -8,7 +8,7 @@ import ts from 'typescript';
 import type { ComponentIR } from '../api/ir.ts';
 import type { FrontEndResult, TemplateBehaviour } from '../api/adapter-api.ts';
 import { adapterOf, availableAdapters, loadAdapter } from '../adapters/load.ts';
-import { detectFramework } from '../adapters/framework.ts';
+import { detectFramework, installedPackageDir } from '../adapters/framework.ts';
 import { BuildContext } from '../program/build-context.ts';
 import { clearBuildCaches } from '../program/build-caches.ts';
 import { pathAliases } from '../program/app-paths.ts';
@@ -220,6 +220,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			get nodeModules() {
 				return nodeModules(app);
 			},
+			packageDir: (name) => installedPackageDir(app, name),
 			get replacedPackages() {
 				return new Set(Object.keys(pluginReplacements(app, platform)));
 			},
@@ -282,7 +283,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	const bindingReplacements: Record<string, string> = {};
 	for (const b of bindings) {
 		bindingReplacements[b.package] = b.script;
-		plugins.get(join(nodeModules(app), b.package));
+		plugins.get(installedPackageDir(app, b.package) ?? join(nodeModules(app), b.package));
 	}
 	const declarations = [
 		...appDeclarations(app),

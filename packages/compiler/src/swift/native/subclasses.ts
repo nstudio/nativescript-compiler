@@ -3,8 +3,11 @@ import ts from 'typescript';
 import { DEPLOYMENT, NUMBERS, base, bridge, enteredGuard, integral, labeled, onMainThread, optional, typedCollection, unwrapAs } from './bridging.ts';
 import { NONISOLATED_DEINIT, functionParts, ident, optionalType, splitTopLevel, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
-import { conformsTo, lookupClass, lookupInit, lookupMember, nativeTable, type NativeMethod, type SwiftType } from './sdk.ts';
+import { conformsTo, jsSelectorName, lookupClass, lookupInit, lookupMember, nativeTable, type NativeMethod, type SwiftType } from './sdk.ts';
 import { isUntyped, spelledType } from '../../semantics/types.ts';
+
+/** A property or method name as script spells the key: a string literal's text, not its quotes. */
+const keyText = (name: ts.PropertyName): string => (ts.isStringLiteral(name) || ts.isIdentifier(name) || ts.isNumericLiteral(name) ? name.text : name.getText());
 
 export const nativeSubclassesMethods = {
 	/**
@@ -12,7 +15,7 @@ export const nativeSubclassesMethods = {
 	 * selector takes an error out-parameter): the method, what it throws reported as script reports
 	 * what nothing catches.
 	 */
-	exposedEntry(this: NativeAPI, method: string, jsName: string): string {
+	exposedEntry(this: NativeAPI, method: string, jsName: string, selector?: string): string {
 		const m = /func \w+\((.*)\)(?: throws)?(?: -> (.+?))? \{/.exec(method.split('\n')[0]);
 		if (!m) throw new Error(`${jsName}: no signature to expose`);
 		const params = m[1]
@@ -36,7 +39,7 @@ export const nativeSubclassesMethods = {
 			'',
 		);
 		this.t.declare(`__objc_${jsName}`, { kind: 'func', params: params.join(', '), type: ret ?? 'Void' });
-		return `    @objc(${jsName}${':'.repeat(params.length)}) public nonisolated func __objc_${jsName}(${params.join(', ')})${ret ? ` -> ${ret}` : ''} { ${guard}; ${onMainThread(
+		return `    @objc(${selector ?? jsName + ':'.repeat(params.length)}) public nonisolated func __objc_${jsName}(${params.join(', ')})${ret ? ` -> ${ret}` : ''} { ${guard}; ${onMainThread(
 			body,
 			ret ?? 'Void',
 			'',
@@ -55,7 +58,7 @@ export const nativeSubclassesMethods = {
 							const spec = ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer) ? p.initializer : null;
 							const params = spec?.properties.find((x) => x.name?.getText() === 'params');
 							const count = params && ts.isPropertyAssignment(params) && ts.isArrayLiteralExpression(params.initializer) ? params.initializer.elements.length : 0;
-							this.exposed!.set(p.name!.getText(), count);
+							this.exposed!.set(keyText(p.name!), count);
 						}
 					}
 					ts.forEachChild(n, visit);
@@ -64,6 +67,14 @@ export const nativeSubclassesMethods = {
 			}
 		}
 		return this.exposed.get(name) ?? 0;
+	},
+
+	/**
+	 * The selector of an exposed method: a key naming one (`'handlePan:'`) is it, as the runtime registers the key; a
+	 * plain name takes a colon per parameter, as Swift's `@objc` derives it from the method's unlabeled parameters.
+	 */
+	exposedSelector(this: NativeAPI, name: string): string {
+		return name.includes(':') ? name : name + ':'.repeat(this.exposedArity(name));
 	},
 
 	/**
@@ -87,16 +98,48 @@ export const nativeSubclassesMethods = {
 		return t.declaring(t.nestedName(cls, name), 'class', this.className(baseCls), () => this.subclassCode(cls, name, base, baseCls));
 	},
 
+	/** Whether a plugin's native class is one no main actor isolates: rooted in `NSObject` only (as DGCharts' renderers are). */
+	unisolatedBase(this: NativeAPI, base: { module: string; name: string }): boolean {
+		// The SDK's tables leave out what the main actor isolates.
+		if (!this.t.pluginModules.includes(base.module)) return false;
+		let root = lookupClass(base.module, base.name);
+		for (let k = 0; root?.base && lookupClass(base.module, root.base) && k < 32; k++) root = lookupClass(base.module, root.base);
+		return !!root && !root.extension && (!root.base || root.base === 'NSObject');
+	},
+
+	/**
+	 * The designated initializers taking arguments of an `unisolatedBase`: overridden nonisolated, as Swift would otherwise
+	 * inherit them isolated to this class's main actor, which an override of a nonisolated initializer cannot be.
+	 */
+	nonisolatedInits(this: NativeAPI, base: { module: string; name: string }): string[] {
+		if (!this.unisolatedBase(base)) return [];
+		for (let name: string | undefined = base.name; name; name = lookupClass(base.module, name)?.base) {
+			const c = lookupClass(base.module, name);
+			if (!c || c.module !== base.module) return [];
+			const own = Object.values(c.inits).filter((m) => !m.convenience && m.returns === c.swift);
+			if (!own.length) continue;
+			return own
+				.filter((m) => m.params.length && !m.mainActor && !m.throws && !m.failable && !m.introduced)
+				.map((m) => {
+					const params = m.params.map((p, k) => `${m.labels[k] ?? '_'} __p${k}: ${m.escaping?.includes(k) && /->/.test(p) ? `@escaping ${p}` : p}`);
+					return `    nonisolated override init(${params.join(', ')}) {\n        super.init(${m.params.map((_, k) => (m.labels[k] ? `${m.labels[k]}: __p${k}` : `__p${k}`)).join(', ')})\n    }`;
+				});
+		}
+		return [];
+	},
+
 	subclassCode(this: NativeAPI, cls: ts.ClassDeclaration, name: string, base: { module: string; name: string }, baseCls: NonNullable<ReturnType<typeof lookupClass>>): string {
 		const t = this.t;
 		const protocols = this.adoptedProtocols(cls);
 		const statics = cls.members.filter((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && !!m.initializer && ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) === true);
 		const listed = statics.find((m) => m.name.getText() === 'ObjCProtocols');
 		const exposedSpec = statics.find((m) => m.name.getText() === 'ObjCExposedMethods');
-		const exposed = new Set(exposedSpec && ts.isObjectLiteralExpression(exposedSpec.initializer!) ? exposedSpec.initializer.properties.map((p) => p.name!.getText()) : []);
+		const exposed = new Set(exposedSpec && ts.isObjectLiteralExpression(exposedSpec.initializer!) ? exposedSpec.initializer.properties.map((p) => keyText(p.name!)) : []);
 
 		// A protocol the native base conforms to already is its conformance.
-		const lines = [`@MainActor final class ${name}: ${[this.className(baseCls), ...protocols.filter((p) => !conformsTo(base.module, base.name, p.name)).map((p) => p.swift)].join(', ')} {`];
+		// Not `NSObject` itself, which Swift exempts: its nonisolated overrides hand `self` to the main thread they run script on.
+		const sendable = baseCls.base && this.unisolatedBase(base) ? ['@unchecked Sendable'] : [];
+		const lines = [`@MainActor final class ${name}: ${[this.className(baseCls), ...protocols.filter((p) => !conformsTo(base.module, base.name, p.name)).map((p) => p.swift), ...sendable].join(', ')} {`];
 		t.indent = '    ';
 		t.inNativeClassBody = true;
 		for (const m of cls.members) {
@@ -115,6 +158,11 @@ export const nativeSubclassesMethods = {
 				t.declare(n, { kind: 'var', type: nullish.type });
 				continue;
 			}
+			// A field redeclaring the type of a property the native base has (`dataProvider: any`) is that property.
+			if (!m.initializer) {
+				const { native, viaProtocol } = this.nativeProperty(base, protocols, n);
+				if (native && !viaProtocol) continue;
+			}
 			if (!m.initializer) {
 				lines.push(`    var ${n}: ${t.deferredType(type)}`);
 				t.declare(n, { kind: 'var', type: t.deferredType(type) });
@@ -128,6 +176,7 @@ export const nativeSubclassesMethods = {
 			lines.push(`    ${t.pure(m.initializer) ? '' : 'lazy '}var ${n}: ${held} = ${t.tryPrefix(m.initializer) ? `${RT.jsReportedOrZero} { () throws -> ${held} in try ${init} }` : init}`);
 		}
 		if (cls.members.some((m) => ts.isConstructorDeclaration(m))) throw t.error(cls, `a constructor in a class extending ${base.name} (NativeScript creates these with new() or alloc().init())`, 'native');
+		lines.push(...this.nonisolatedInits(base));
 		// Accessors of the app's own: Swift properties.
 		const accessors = new Map<string, { get?: ts.GetAccessorDeclaration; set?: ts.SetAccessorDeclaration }>();
 		for (const m of cls.members) {
@@ -203,11 +252,16 @@ export const nativeSubclassesMethods = {
 				lines.push(this.nativeMethod(m, target, !!fromBase && fromBase.kind === 'method' && (!fromProtocol || fromBase.swift === fromProtocol.swift)));
 				continue;
 			}
-			if (exposed.has(jsName) && t.throwsInfo.fn(m)) {
-				lines.push('    ' + t.memberFunc(m, jsName), this.exposedEntry(t.func(m, jsName), jsName));
+			const key = keyText(m.name);
+			if (exposed.has(key)) {
+				// A selector key (`'handlePan:'`) is no Swift name: the method takes the name of its selector's parts.
+				const selector = key.includes(':') ? key : undefined;
+				const swiftName = selector ? ident(jsSelectorName(selector)) : jsName;
+				if (t.throwsInfo.fn(m)) lines.push('    ' + t.memberFunc(m, swiftName), this.exposedEntry(t.func(m, swiftName), swiftName, selector));
+				else lines.push('    ' + t.memberFunc(m, swiftName, selector ? `@objc(${selector}) ` : '@objc '));
 				continue;
 			}
-			lines.push('    ' + t.memberFunc(m, jsName, exposed.has(jsName) ? '@objc ' : ''));
+			lines.push('    ' + t.memberFunc(m, jsName));
 		}
 		// The class's own fields and getters, which Objective-C cannot see, read by name from untyped code (`(<any>controller).owner`).
 		const native = (n: string) => !!lookupMember(base.module, base.name, n, false) || protocols.some((p) => lookupMember(p.module, p.name, n, false));

@@ -426,7 +426,10 @@ export class AsyncLowering {
 			// `await x?.m()` of an untyped `x`: undefined or whatever the call gives, awaited as a value is.
 			const untyped = ts.isCallExpression(operand) && ts.isPropertyAccessExpression(operand.expression) && ts.isOptionalChain(operand) && t.isAny(operand.expression.expression) && voidOrUntyped(parseNativeType(type));
 			if (untyped) type = this.s.untypedType;
-			const isPromise = !untyped && isPromiseType(parseNativeType(t.typeOf(operand)));
+			const operandType = parseNativeType(t.typeOf(operand));
+			const isPromise = !untyped && isPromiseType(operandType);
+			// A promise that may be missing (`Promise<void> | void`): its continuation takes nothing where there is none.
+			if (isPromise && operandType.optional && /^\w+$/.test(type)) type = `${type}?`;
 			const code = `${t.tryPrefix(operand)}${untyped ? t.coerce(operand, this.s.untypedType) : t.expr(operand)}`;
 			const v = t.fresh('__t');
 			const held = untyped ? undefined : t.heldAwait?.(a, v);

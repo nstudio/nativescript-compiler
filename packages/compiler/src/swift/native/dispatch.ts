@@ -1,7 +1,7 @@
 import ts from 'typescript';
-import { CF_CLASSES, functionParts, RT } from '../syntax.ts';
+import { CF_CLASSES, functionParts, metatype, RT } from '../syntax.ts';
 import { posted } from './bridging.ts';
-import { lookupClass, lookupInit, nativeTable, type NativeClass, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
+import { lookupClass, lookupInit, moduleOfDeclaration, nativeTable, type NativeClass, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import { compareText } from '../../program/order.ts';
 import { newerVersion } from '../../semantics/lang.ts';
 
@@ -41,6 +41,23 @@ export function untypedMembers(checker: ts.TypeChecker, files: readonly ts.Sourc
 	return uses;
 }
 
+/**
+ * The properties plugin typings declare `readonly` (`readonly xAxis: ChartXAxis`), by `Module.Class.property`: an
+ * `@objc` property Swift sets only inside its module (`internal(set)`), which its symbol graph shows settable.
+ */
+export function typedReadonly(files: readonly ts.SourceFile[], modules: string[]): Set<string> {
+	const out = new Set<string>();
+	for (const f of files) {
+		const module = f.isDeclarationFile ? moduleOfDeclaration(f.fileName) : null;
+		if (!module || !modules.includes(module)) continue;
+		for (const st of f.statements) {
+			if (!ts.isClassDeclaration(st) || !st.name) continue;
+			for (const m of st.members) if (ts.isPropertyDeclaration(m) && ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.ReadonlyKeyword)) out.add(`${module}.${st.name.text}.${m.name.getText()}`);
+		}
+	}
+	return out;
+}
+
 interface Candidate {
 	js: string;
 	cls: NativeClass;
@@ -51,7 +68,7 @@ interface Candidate {
  * The Swift source of `__NativeDispatch`, or null when no plugin class has a member script uses untyped. `declared` says
  * whether the app's module or the kit declares a type of a name, which hides a native class of that name.
  */
-export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>, deploymentTarget: string, defined: Record<string, string[]> = {}, declared: (name: string) => boolean = () => false): string | null {
+export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>, deploymentTarget: string, defined: Record<string, string[]> = {}, declared: (name: string) => boolean = () => false, readonly: ReadonlySet<string> = new Set()): string | null {
 	const candidates: Candidate[] = [];
 	for (const module of modules) {
 		// A class its headers declare and its binary does not define is no class at run time.
@@ -97,7 +114,7 @@ export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>,
 				if (m.kind === 'property') {
 					const p = m as NativeProperty;
 					if (u.get) get.push(guarded(p.introduced, `if ${self} { return .some(${fromNative(`o.${p.swift}`, typed(p.type))}) }`));
-					const value = !p.readonly && u.set ? toNative('value', typed(p.type)) : null;
+					const value = !p.readonly && u.set && !readonly.has(`${cls.module}.${js}.${name}`) ? toNative('value', typed(p.type)) : null;
 					if (value) set.push(guarded(p.introduced, `if ${self} { o.${p.swift} = ${value}; return true }`));
 					continue;
 				}
@@ -188,7 +205,7 @@ function toNative(code: string, type: SwiftType): string | null {
 	else if (t === 'Any' || t === 'AnyObject') value = `${RT.jsToNative}(${code}) as ${t}`;
 	// A Core Foundation object (`CGFont`): Swift casts to one only unconditionally.
 	else if (CF_CLASSES.has(t)) value = `(${RT.jsToNative}(${code}) as! ${t})`;
-	else value = `${RT.jsNativeArgument}(${code}, ${t}.self)`;
+	else value = `${RT.jsNativeArgument}(${code}, ${metatype(t)})`;
 	if (!optional) return value;
 	return /\bas\? /.test(value) ? value : `(${RT.jsIsNullish}(${code}) ? nil : ${value})`;
 }

@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_STATIC, javaTypeName, type JavaClass } from './classfiles.ts';
 import { ARRAY_OF, KOTLIN_PRIMITIVE, atom, contains, extensionClasses, functionOf, propertyName, scopeOf, skipCasts, withRealm, type Extension, type Raw } from './bridging.ts';
 import type { AndroidNativeAPI } from './api.ts';
-import { ident } from '../syntax.ts';
+import { ident, optionalType } from '../syntax.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { refersToThis } from '../../semantics/ast.ts';
 
@@ -274,10 +274,14 @@ export const nativeExtendMethods = {
 		return this.arrayCreate(init);
 	},
 
-	/** A variable initialized from `Array.create(…) as androidNative.Array<T>`: kept as the mutable Java array so in-out native writes persist. */
+	/**
+	 * A variable initialized from `Array.create(…) as androidNative.Array<T>`, or from `Array.create(…)` untyped (its typings
+	 * give `any`): kept as the mutable Java array so in-out native writes persist.
+	 */
 	createdArrayVar(this: AndroidNativeAPI, d: ts.VariableDeclaration): { code: string; desc: string; kt: string } | null {
 		if (!ts.isIdentifier(d.name) || !d.initializer) return null;
-		if (!this.isJavaArray(this.t.checker.getNonNullableType(this.t.checker.getTypeAtLocation(d.name)))) return null;
+		const type = this.t.checker.getTypeAtLocation(d.name);
+		if (!this.isJavaArray(this.t.checker.getNonNullableType(type)) && !(!d.type && type.flags & ts.TypeFlags.Any)) return null;
 		const init = ts.skipOuterExpressions(d.initializer);
 		if (!ts.isCallExpression(init)) return null;
 		if (!(d.parent.flags & ts.NodeFlags.Const)) {
@@ -288,6 +292,7 @@ export const nativeExtendMethods = {
 		}
 		const made = this.arrayCreate(init);
 		if (!made) return null;
-		return { code: made.code, desc: made.desc, kt: this.kotlinType(made.desc, 'Any?') };
+		const el = made.desc.slice(1);
+		return { code: made.code, desc: made.desc, kt: ARRAY_OF[el] ? this.kotlinType(made.desc, 'Any?') : `Array<${optionalType(this.kotlinType(el, 'Any?'))}>` };
 	},
 };

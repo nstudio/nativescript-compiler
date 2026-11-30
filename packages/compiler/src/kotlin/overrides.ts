@@ -15,11 +15,15 @@ import { usedBefore } from '../semantics/async.ts';
 import { declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
 import { COLLECTION_OVERRIDE_METHODS, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { assignsClassFields } from '../semantics/class-plan.ts';
 
 export const overridesMethods = {
-	/** App mode on the generated kit: a field declared without a value under the name of a property the kit class it extends has. */
+	/**
+	 * App mode on the generated kit: a field under the name of a property the kit class it extends has, declared without a
+	 * value or, where fields are assigned, with one its constructor sets through the kit's property.
+	 */
 	kitRedeclared(this: Translator, d: ts.Node | undefined): boolean {
-		if (!this.generatedKit || !d || !ts.isPropertyDeclaration(d) || d.initializer || isStatic(d) || !ts.isIdentifier(d.name) || !ts.isClassLike(d.parent) || d.getSourceFile().isDeclarationFile) return false;
+		if (!this.generatedKit || !d || !ts.isPropertyDeclaration(d) || (d.initializer && !assignsClassFields(this)) || isStatic(d) || !ts.isIdentifier(d.name) || !ts.isClassLike(d.parent) || d.getSourceFile().isDeclarationFile) return false;
 		const root = this.kitRootOf(d.parent);
 		return !!root && this.core?.kitMember(root, d.name.text)?.kind === 'var';
 	},
@@ -140,8 +144,15 @@ export const overridesMethods = {
 			.filter(Boolean);
 		const body = this.inFunction(tsRet, () => this.functionBody(m, tsRet, '        '));
 		const call = `(fun(): ${tsRet} ${body})()`;
-		const result = ret === 'Unit' ? `        ${RT.jsReport} { ${call} }` : `        val __result: ${tsRet} = ${call}\n        return ${this.convert('__result', tsRet, ret)}`;
+		const result = ret === 'Unit' ? `        ${RT.jsReport} { ${call} }` : tsRet === 'Unit' ? `        ${call}\n        return ${this.returnedNothing(m, ret)}` : `        val __result: ${tsRet} = ${call}\n        return ${this.convert('__result', tsRet, ret)}`;
 		return [`    override fun ${name ?? ident(m.name.getText())}(${parsed.map((p, k) => `${sig[k]}: ${p.type}`).join(', ')})${ret === 'Unit' ? '' : `: ${ret}`} {`, ...binds, result, '    }'].join('\n');
+	},
+
+	/** What a caller through the kit's signature returning `ret` reads from an override returning nothing: undefined. */
+	returnedNothing(this: Translator, m: ts.MethodDeclaration, ret: string): string {
+		if (isNullable(ret) || isUntyped(spelledType(ret))) return 'null';
+		if (ret === 'Double') return 'Double.NaN';
+		throw this.error(m.name, `an override returning nothing where the method it overrides returns ${ret}`);
 	},
 
 	/** Kotlin code of type `from` where Kotlin needs `to`. */

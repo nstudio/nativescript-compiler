@@ -1,11 +1,25 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { componentOf, declarablesIn } from './angular.ts';
+import { angularDirectives, componentOf, declarablesIn, packagePath, type DirectiveDecl, type Packages } from './angular.ts';
 import type { PluginSources } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 
+/** A wrapper written against Angular's view internals (ViewContainerRef) is not compiled: a compiled template replaces it. */
+const viewInternals = (text: string) => /\b(ViewContainerRef|DetachedContainer)\b/.test(text);
+
+/** The folder of a plugin's Angular entry (`<package>/angular`) in its source, beside its main module's source. */
+function angularSourceDir(pkg: string, modulesDir: Packages, plugins: PluginSources): string | undefined {
+  const dir = packagePath(modulesDir, pkg);
+  const main = dir ? ['index.ios.js', 'index.js'].map((x) => join(dir, x)).find(existsSync) : undefined;
+  if (!dir || !main) return undefined;
+  plugins.get(dir);
+  const mainSource = plugins.sourceOf(main);
+  const angular = mainSource && join(dirname(mainSource), 'angular');
+  return angular && existsSync(angular) ? angular : undefined;
+}
+
 /** The TypeScript of each `<package>/angular` entry the app imports, from the plugin's source beside its main module. */
-export function angularLibraries(sources: string[], modulesDir: string, plugins: PluginSources, replaced: ReadonlySet<string>): string[] {
+export function angularLibraries(sources: string[], modulesDir: Packages, plugins: PluginSources, replaced: ReadonlySet<string>): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const f of sources) {
@@ -15,20 +29,13 @@ export function angularLibraries(sources: string[], modulesDir: string, plugins:
       // an Angular wrapper of its own compiled.
       if (seen.has(m[2]) || core.stubbedPlugins.has(m[2]) || replaced.has(m[2])) continue;
       seen.add(m[2]);
-      const dir = join(modulesDir, m[2]);
-      const main = ['index.ios.js', 'index.js'].map((x) => join(dir, x)).find(existsSync);
-      if (!main) continue;
-      plugins.get(dir);
-      const mainSource = plugins.sourceOf(main);
-      const angular = mainSource && join(dirname(mainSource), 'angular');
+      const angular = angularSourceDir(m[2], modulesDir, plugins);
       // A wrapper written against Angular's view internals (ElementRef, ViewContainerRef) has no components of its own the build reads.
-      if (!angular || !existsSync(angular)) continue;
+      if (!angular) continue;
       const components = new Map<string, string>();
       /** The names an NgModule's `declarations`, `imports` and `exports` list: an app importing the module imports those. */
       const modules = new Map<string, string[]>();
       const moduleFiles = new Map<string, string>();
-      // A wrapper written against Angular's view internals (ElementRef, ViewContainerRef) is not compiled: a compiled template replaces it.
-      const viewInternals = (text: string) => /\b(ViewContainerRef|DetachedContainer)\b/.test(text);
       const walk = (d: string) => {
         for (const x of readdirSync(d)) {
           const p = join(d, x);
@@ -88,6 +95,47 @@ export function angularLibraries(sources: string[], modulesDir: string, plugins:
     }
   }
   return out;
+}
+
+/**
+ * The `@Directive` classes of the `<package>/angular` entries the app imports that compile whole as their plugin's
+ * source, each imported from its entry, and the NgModules and exported arrays the entry's files list them in. The
+ * files are those the entry reaches through its relative imports. An entry whose components `angularLibraries` compiles
+ * with the app's (`compiled`) is left out, as the app's copies of its files are.
+ */
+export function libraryDirectives(sources: string[], modulesDir: Packages, plugins: PluginSources, replaced: ReadonlySet<string>, compiled: readonly string[], read: (file: string) => string): { directives: DirectiveDecl[]; modules: Map<string, string[]> } {
+  const directives: DirectiveDecl[] = [];
+  const modules = new Map<string, string[]>();
+  const seen = new Set<string>();
+  for (const f of sources) {
+    for (const m of read(f).matchAll(/import\s*\{[^}]*\}\s*from\s*['"]((?:@[\w.-]+\/)?[\w.-]+)\/angular['"]/g)) {
+      const pkg = m[1];
+      if (seen.has(pkg) || core.stubbedPlugins.has(pkg) || replaced.has(pkg)) continue;
+      seen.add(pkg);
+      const angular = angularSourceDir(pkg, modulesDir, plugins);
+      if (!angular || compiled.some((c) => c.startsWith(angular + '/'))) continue;
+      const entry = join(angular, 'index.ts');
+      if (!existsSync(entry)) continue;
+      const files = new Set<string>();
+      const queue = [entry];
+      while (queue.length) {
+        const file = queue.pop()!;
+        if (files.has(file)) continue;
+        files.add(file);
+        for (const r of read(file).matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+          const target = [resolve(dirname(file), r[1]) + '.ts', join(resolve(dirname(file), r[1]), 'index.ts')].find(existsSync);
+          if (target) queue.push(target);
+        }
+      }
+      for (const file of [...files].sort()) {
+        const text = read(file);
+        for (const [name, names] of declarablesIn(file, text).modules) modules.set(name, names);
+        if (viewInternals(text)) continue;
+        for (const d of angularDirectives([file], read, true)) directives.push({ ...d, file: `${pkg}/angular` });
+      }
+    }
+  }
+  return { directives, modules };
 }
 
 
@@ -150,8 +198,9 @@ function metaLiteralCode(sf: ts.SourceFile, obj: ts.ObjectLiteralExpression): st
 }
 
 /** Discovers elements registered via a plugin helper module (e.g. `<pkg>/elements.js` + `@CSSType` decorators in `<pkg>/web.js`). */
-function scanPluginElementTable(pkg: string, helperSubpath: string, modulesDir: string, metaObj: ts.ObjectLiteralExpression | null, fesmSf: ts.SourceFile, found: Map<string, RegisteredElement>): void {
-  const pkgDir = join(modulesDir, pkg);
+function scanPluginElementTable(pkg: string, helperSubpath: string, modulesDir: Packages, metaObj: ts.ObjectLiteralExpression | null, fesmSf: ts.SourceFile, found: Map<string, RegisteredElement>): void {
+  const pkgDir = packagePath(modulesDir, pkg);
+  if (!pkgDir) return;
   const candidates = [join(pkgDir, helperSubpath + '.js'), join(pkgDir, helperSubpath, 'index.js'), join(pkgDir, helperSubpath + '.mjs')];
   const helperFile = candidates.find(existsSync);
   if (!helperFile) return;
@@ -215,7 +264,7 @@ function scanPluginElementTable(pkg: string, helperSubpath: string, modulesDir: 
  * Tags registered for plugin views: `registerElement('Tag', () => Class)` or `registerElement('Tag', () => Class, meta)`
  * in the app, and in the Angular entry (`<package>/angular`) of a plugin the app imports, with the module each class is from.
  */
-export function registeredElements(sources: string[], modulesDir: string): Map<string, RegisteredElement> {
+export function registeredElements(sources: string[], modulesDir: Packages): Map<string, RegisteredElement> {
   const found = new Map<string, RegisteredElement>();
   const scan = (text: string, file: string | null, pluginPkg?: string) => {
     if (!text.includes('registerElement')) return;
@@ -342,8 +391,8 @@ export function registeredElements(sources: string[], modulesDir: string): Map<s
     scan(text, f);
     for (const m of text.matchAll(/from\s*['"]((?:@[\w.-]+\/)?[\w.-]+)\/angular['"]/g)) {
       if (core.stubbedPlugins.has(m[1])) continue;
-      const dir = join(modulesDir, m[1], 'angular');
-      const entry = existsSync(dir) ? readdirSync(dir).flatMap((d) => (/^fesm/.test(d) ? readdirSync(join(dir, d)).filter((x) => x.endsWith('.mjs')).map((x) => join(dir, d, x)) : [])).sort().reverse()[0] : undefined;
+      const dir = packagePath(modulesDir, `${m[1]}/angular`);
+      const entry = dir && existsSync(dir) ? readdirSync(dir).flatMap((d) => (/^fesm/.test(d) ? readdirSync(join(dir, d)).filter((x) => x.endsWith('.mjs')).map((x) => join(dir, d, x)) : [])).sort().reverse()[0] : undefined;
       if (entry) scan(readFileSync(entry, 'utf8'), null, m[1]);
     }
   }

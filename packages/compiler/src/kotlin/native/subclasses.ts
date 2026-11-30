@@ -270,6 +270,7 @@ ${indent}}`;
 		const plain = base.name === 'java/lang/Object';
 		const supers = [...(plain ? [] : [baseType]), ...interfaces.map((i) => this.classRef(i, undefined, 'Any?', cls))];
 		const classes = [base.name, ...interfaces.map((i) => i.name)];
+		const plugin = !t.library && t.pluginFiles.has(cls.getSourceFile().fileName);
 		const lines: string[] = [];
 		const statics: string[] = [];
 		t.indent = '    ';
@@ -288,6 +289,8 @@ ${indent}}`;
 				const nullish = t.nullishStorage(m);
 				if (nullish) lines.push(`    @JvmField var ${ident(n)}: ${nullish.type} = ${nullish.init}`);
 				else if (m.initializer) lines.push(`    @JvmField var ${ident(n)}: ${type} = ${t.coerce(m.initializer, type)}`);
+				// A plugin's field is unset until assigned, as its reads take it (checked without strictNullChecks).
+				else if (plugin && !isUntyped(spelledType(type)) && type !== 'Unit') lines.push(`    @JvmField var ${ident(n)}: ${optionalType(type)} = null`);
 				else {
 					const d = t.deferredDeclaration(ident(n), type);
 					lines.push(`    ${d.startsWith('lateinit') ? '' : '@JvmField '}${d}`);
@@ -298,7 +301,14 @@ ${indent}}`;
 			// `constructor(public owner: ListView)`: a field the constructor sets.
 			const paramProps = (ctor?.parameters ?? []).filter((p) => ts.isIdentifier(p.name) && ts.getModifiers(p)?.some((x) => [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.ReadonlyKeyword].includes(x.kind)));
 			for (const p of paramProps) {
-				const d = t.deferredDeclaration(ident((p.name as ts.Identifier).text), t.typeOf(p.name));
+				// The property holds what the constructor's parameter may, as an ordinary class's does.
+				const declared = t.typeOf(p.name);
+				const held = t.paramType(p).endsWith('?') ? optionalType(declared) : declared;
+				if (held !== declared) {
+					const sym = t.checker.getSymbolAtLocation(p.name);
+					if (sym) t.nullableDecls.add(sym);
+				}
+				const d = t.deferredDeclaration(ident((p.name as ts.Identifier).text), held);
 				lines.push(`    ${d.startsWith('lateinit') ? '' : '@JvmField '}${d}`);
 			}
 			if (ctor) {
@@ -308,11 +318,7 @@ ${indent}}`;
 				const superCall = (stmts[0] as ts.ExpressionStatement).expression as ts.CallExpression;
 				const chosen = this.resolveOverload(ctors, [...superCall.arguments], superCall, base.name, '<init>');
 				const rest = stmts.slice(1).filter((s) => !isNativeReturn(s));
-				const params = ctor.parameters.map((p, k) => {
-					const pn = ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`;
-					const pt = t.typeOf(p.name);
-					return `${pn}: ${p.questionToken || p.initializer ? (pt.endsWith('?') ? pt : pt + '?') : pt}`;
-				});
+				const params = ctor.parameters.map((p, k) => `${ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`}: ${t.paramType(p)}`);
 				t.indent = '        ';
 				const body = [...t.paramPrelude(ctor), ...paramProps.map((p) => `        this.${ident((p.name as ts.Identifier).text)} = ${ident((p.name as ts.Identifier).text)}`), ...t.statements(rest)];
 				t.indent = '    ';

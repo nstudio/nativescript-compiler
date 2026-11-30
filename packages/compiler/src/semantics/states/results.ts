@@ -12,7 +12,7 @@ export const resultsMethods = {
 		const b = this.backend;
 		if (!this.formDecides(p)) return false;
 		let found = this.widenedParams.get(p);
-		if (found === undefined) this.widenedParams.set(p, (found = (b.ledger.checkedParameters || b.nullableParameter(b.typeOf(p.name))) && this.givenEmpty(p)));
+		if (found === undefined) this.widenedParams.set(p, (found = (b.ledger.checkedParameters || b.nullableParameter(b.typeOf(p.name)) || b.functionType(b.typeOf(p.name))) && this.givenEmpty(p)));
 		return found;
 	},
 

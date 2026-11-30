@@ -60,10 +60,13 @@ export function collectDependencies(projectRoot: string): Record<string, string>
 	return {};
 }
 
-/** The folder of a package installed for the app: in its node_modules, a `file:` dependency, or a parent folder's. */
+/**
+ * The folder of a package installed for the app, as Node resolves it from the app's folder: its node_modules, a `file:`
+ * dependency, or any parent folder's node_modules (a workspace root the package manager hoisted it to).
+ */
 export function installedPackageDir(projectRoot: string, depName: string): string | undefined {
 	let dir = resolve(projectRoot);
-	for (let depth = 0; depth < 5; depth++) {
+	for (;;) {
 		const candidate = join(dir, 'node_modules', depName);
 		if (readPackageJson(candidate)) return candidate;
 		const pkg = readPackageJson(dir);

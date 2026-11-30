@@ -1,6 +1,6 @@
 // Assignment as Swift: prefix and postfix updates, compound assignment and the reads and writes they make.
 import ts from 'typescript';
-import { ident, isNullish, negation, splitTopLevel, swiftString, throwingSetter, RT } from './syntax.ts';
+import { ident, isFunctionType, isNullish, negation, splitTopLevel, swiftString, throwingSetter, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { asOperation, assignmentOf, type ReadWrite } from '../semantics/lang.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
@@ -281,6 +281,9 @@ export const assignmentMethods = {
 		const place = this.place(left);
 		let targetType = element ?? entry ?? this.declaredTypeOf(left) ?? this.typeOf(left);
 		if (!this.library && ts.isPropertyAccessExpression(left) && left.name.text === 'stack' && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSError') targetType = 'String';
+		// A lenient class's function field is held optional (`fieldType`): a function that may be missing is stored as it is.
+		const fnField = ts.isPropertyAccessExpression(left) && isFunctionType(targetType) ? this.checker.getSymbolAtLocation(left.name)?.valueDeclaration : undefined;
+		if (fnField && ts.isPropertyDeclaration(fnField) && !fnField.getSourceFile().isDeclarationFile) targetType = this.inFile(fnField.getSourceFile().fileName, () => this.lenientRef(targetType));
 		return this.marks.assignedCode(place.code, this.stored(right, left, targetType, checks), place.throws);
 	},
 };

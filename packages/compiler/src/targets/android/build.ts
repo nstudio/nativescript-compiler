@@ -572,11 +572,15 @@ function findWidgetsAar(app: string): string | null {
  * Keep rules for the members code reaches on Java objects by name (`detector.onTouchEvent(e)` on a value typed
  * `any`, `typeof feature.getOrientation`): R8 would otherwise rename or drop a library's method, and the read
  * finds nothing while the static calls beside it still work. Those lookups see public members and static fields
- * (jsJavaGet, jsJavaHas, jsNativePropertyGet); jsCallDeclared also sees a class's non-public methods.
+ * (jsJavaGet, jsJavaHas, jsNativePropertyGet); jsCallDeclared also sees a class's non-public methods. A class built
+ * by jsNew (`new PieEntry(v.value, v.label)` of untyped arguments, the constructor chosen when it runs) keeps its
+ * constructors, as R8 drops those no code calls (a library's class: the generated code names it by its package).
  */
-function reflectedMemberRules(roots: string[]): string {
+export function reflectedMemberRules(roots: string[]): string {
 	const names = new Set<string>();
 	const declared = new Set<string>();
+	const constructed = new Set<string>();
+	const construction = new RegExp(`\\b${RT.jsNew}\\(\\s*(?:_root_ide_package_\\.)?([a-z_]\\w*(?:\\.\\w+)+)::class\\.java\\b`, 'g');
 	const args = '\\((?:[^()"]|\\((?:[^()"]|\\([^()]*\\))*\\))*?,\\s*"([A-Za-z_$][\\w$]*)"';
 	const access = new RegExp(`\\bjs(?:CallMethod|CallMethodIfPresent|Get|GetOptional|Set|Field|JavaGet|JavaSet|HasKey|NativePropertyGet|NativePropertySet)${args}`, 'g');
 	const declaredAccess = new RegExp(`\\b${RT.jsCallDeclared}${args}`, 'g');
@@ -589,18 +593,24 @@ function reflectedMemberRules(roots: string[]): string {
 				const text = readFileSync(join(dir, entry.name), 'utf8');
 				for (const m of text.matchAll(access)) names.add(m[1]);
 				for (const m of text.matchAll(declaredAccess)) declared.add(m[1]);
+				for (const m of text.matchAll(construction)) constructed.add(m[1]);
 			}
 		}
 	};
 	roots.forEach(visit);
-	if (!names.size && !declared.size) return '';
+	const constructors = [...constructed]
+		.sort()
+		// A nested class (`View.MeasureSpec`) is `$`-joined in a rule: the segments after the first capitalized one.
+		.map((c) => `-keepclassmembers class ${c.replace(/(?<=\.[A-Z]\w*(?:\.[A-Z]\w*)*)\.(?=[A-Z])/g, '$')} {\n    <init>(...);\n}\n`)
+		.join('');
+	if (!names.size && !declared.size) return constructors;
 	return `-keepclassmembers class * {\n${[...names]
 		.sort()
 		.map((n) => `    public *** ${n}(...);\n    public *** ${n};\n    static *** ${n};\n`)
 		.join('')}${[...declared]
 		.sort()
 		.map((n) => `    *** ${n}(...);\n`)
-		.join('')}}\n`;
+		.join('')}}\n${constructors}`;
 }
 
 /**

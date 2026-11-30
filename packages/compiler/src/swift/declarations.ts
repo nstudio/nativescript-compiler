@@ -1,6 +1,6 @@
 // Declarations as Swift: declaration lists, variables and how they are held, and bindings of destructured values.
 import ts from 'typescript';
-import { functionParts, functionsReferTo, ident, identPath, isNullish, isOptional, optionalType, refersTo, swiftString, throwingGetter, RT } from './syntax.ts';
+import { functionParts, functionsReferTo, isFunctionType, ident, identPath, isNullish, isOptional, optionalType, refersTo, swiftString, throwingGetter, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { prototypeAlias } from '../semantics/lang.ts';
 import { onlyNullOrPresent } from '../semantics/nullish.ts';
@@ -91,7 +91,9 @@ export const declarationsMethods = {
 			this.presentSlot = this.madePresent(d);
 			let value: string;
 			try {
-				value = this.keptOptional(this.stored(d.initializer, d, t), this.lenientRef(t));
+				// Lenient code holds a function local optional (`lenientRef`): a function that may be missing is stored as it is.
+				const slot = this.lenient && isFunctionType(t) ? this.lenientRef(t) : t;
+				value = this.keptOptional(this.stored(d.initializer, d, slot), this.lenientRef(t));
 			} finally {
 				this.presentSlot = savedPresent;
 			}

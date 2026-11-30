@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { BUILTIN_CLASSES } from './library.ts';
 import { ERRORS } from '../semantics/globals.ts';
-import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalType, swiftString, RT } from './syntax.ts';
+import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { asOperation, assignmentOf, readWrite } from '../semantics/lang.ts';
 import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/placement.ts';
@@ -216,6 +216,8 @@ export const operatorsMethods = {
 				}
 				if (this.isAny(e.left) && !isUntyped(spelledType(t)) && this.states.heldNullish(left)) return `(${this.fromAny(l(), optionalType(t))} ?? ${this.coerce(e.right, t)})`;
 				if (this.isAny(e.left)) return `${RT.jsNullishCoalesce}(${l()}, ${this.coerce(e.right, 'Any?')})`;
+				// A Swift closure an untyped whole may give is held as script holds a function, which an untyped call can call.
+				if (isUntyped(spelledType(t)) && isFunctionType(unwrapFunction(lt))) return `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
 				// An optional of another type than the whole's untyped value (`parts[k] ?? 1`): its nil is missing, not a value.
 				if (isUntyped(spelledType(t)) && isOptional(lt) && !isUntyped(spelledType(lt))) return `${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`;
 				// A left side Swift holds as no optional is never missing.

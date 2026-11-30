@@ -167,8 +167,8 @@ export const resultsMethods = {
 			if (declared && isLibDeclaration(sig as ts.Declaration) && ts.isUnionTypeNode(declared) && declared.types.some((y) => y.kind === ts.SyntaxKind.UndefinedKeyword)) found = true;
 			// A non-strict app's signal of an object made with null (`signal<Person>(null)`) reads nil until set.
 			if (this.lenientApp && e && ts.isCallExpression(e) && !e.arguments.length && /^Signal<.+\?>$/.test(this.typeOf(e.expression))) found = true;
-			// An optional parameter, or a local declared without a value, may still be undefined.
-			if (!e || isNullish(e) || (ts.isCallExpression(e) && this.typeOf(e) === 'Void') || (ts.isIdentifier(e) && optionalParams.has(this.checker.getSymbolAtLocation(e))) || (local && ts.isVariableDeclaration(local) && (!local.initializer || isNullish(local.initializer)) && ts.findAncestor(local, (n) => n === fn))) found = true;
+			// An optional parameter, or a local declared without a value, may still be undefined; so may an optional chain.
+			if (!e || isNullish(e) || (!this.library && ts.isOptionalChain(e)) || (ts.isCallExpression(e) && this.typeOf(e) === 'Void') || (ts.isIdentifier(e) && optionalParams.has(this.checker.getSymbolAtLocation(e))) || (local && ts.isVariableDeclaration(local) && (!local.initializer || isNullish(local.initializer)) && ts.findAncestor(local, (n) => n === fn))) found = true;
 		};
 		visit(fn.body!);
 		this.undefinedReturns.set(fn, found);

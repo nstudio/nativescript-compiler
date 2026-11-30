@@ -3,7 +3,7 @@
 // fake-app/): how the compiler finds an adapter, refuses one it cannot load, and builds an app of its framework's Swift
 // and Kotlin text asking the adapter only what the API declares (adapter-api.ts).
 //   node tests/adapters/run.ts
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -14,7 +14,7 @@ import { pathAliases } from '../../src/program/app-paths.ts';
 import { render } from '../../src/swift/render.ts';
 import { render as renderKotlin } from '../../src/kotlin/render.ts';
 import { componentMembersOf } from '../../src/template/plan.ts';
-import { detectFramework } from '../../src/adapters/framework.ts';
+import { detectFramework, installedPackageDir } from '../../src/adapters/framework.ts';
 import { translateKotlinModules } from '../../src/kotlin/app-modules.ts';
 import { translateModules } from '../../src/swift/app-modules.ts';
 import { createProgram } from '../../src/program/program.ts';
@@ -184,5 +184,33 @@ for (const platform of ['ios', 'android'] as const) {
 }
 check(refused.every((e) => e.includes('fakeEval() runs code given as text')) && refusalOf('fake-eval' as RefusalId, build.adapter).title === "fake-framework's fakeEval()" && refusalReport([{ id: 'fake-eval' as RefusalId, at: 'app/run.ts:2:23', code: "fakeEval('1 + 1')" }], build.adapter).includes("fake-framework's fakeEval() [fake-eval]"),
   `a refusal the adapter declares is reported as the compiler's own are${refused.some((e) => !e.includes('fakeEval')) ? `: ${refused.join(' | ').slice(0, 300)}` : ''}`);
+
+// ---- A plugin a workspace hoisted to a parent folder's node_modules ----
+{
+  const ws = join(work, 'hoisting');
+  const hoistedApp = join(ws, 'apps', 'a', 'b', 'c', 'd', 'app');
+  const plugin = join(ws, 'node_modules', '@hk', 'hoisted');
+  mkdirSync(join(hoistedApp, 'app'), { recursive: true });
+  mkdirSync(plugin, { recursive: true });
+  symlinkSync(modulesDir, join(hoistedApp, 'node_modules'), 'dir');
+  writeFileSync(join(hoistedApp, 'package.json'), JSON.stringify({ name: 'hoisting-app', dependencies: { '@hk/hoisted': '1.0.0' } }));
+  writeFileSync(join(plugin, 'package.json'), JSON.stringify({ name: '@hk/hoisted', version: '1.0.0', main: 'index.js', nativescript: { platforms: { ios: '8.0.0', android: '8.0.0' } } }));
+  writeFileSync(join(plugin, 'index.js'), 'export function hoisted() { return 2; }\n');
+  writeFileSync(join(plugin, 'index.ts'), 'export function hoisted(): number { return 2; }\n');
+  const user = join(hoistedApp, 'app', 'use.ts');
+  writeFileSync(user, "import { hoisted } from '@hk/hoisted';\nexport const two = hoisted();\n");
+  const said: string[] = [];
+  const reached: string[] = [];
+  for (const platform of ['ios', 'android'] as const) {
+    const plugins = new PluginSources({ app: hoistedApp, platform, say: (m) => said.push(m) });
+    const p = createProgram([user], new Map(), platform, join(hoistedApp, 'node_modules'), plugins, [], {}, {}, undefined, undefined, build);
+    const resolved = p.resolved(user, '@hk/hoisted');
+    reached.push(resolved && p.pluginFiles.includes(resolved) ? realpathSync(resolved) : `${resolved ?? 'unresolved'} (not a plugin file)`);
+  }
+  const source = realpathSync(join(plugin, 'index.ts'));
+  check(reached.every((f) => f === source) && said.some((m) => m.startsWith('@hk/hoisted@1.0.0: source from the package')),
+    `a plugin hoisted to a parent folder's node_modules is found as Node resolves it and compiled from its source${reached.every((f) => f === source) ? '' : `: ${reached.join(', ')}`}`);
+  check(installedPackageDir(hoistedApp, '@hk/hoisted') === plugin, "a package installed in any folder above the app's is the app's");
+}
 
 finish('adapter API checks');

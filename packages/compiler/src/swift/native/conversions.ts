@@ -103,11 +103,11 @@ export const nativeConversionsMethods = {
 		const pointed = /^UnsafePointer<(\w+)>$/.exec(b)?.[1];
 		if (pointed && this.isStructType(pointed) && (isUntyped(spelledType(source)) || base(source) === pointed)) return this.t.marks.unwrappedIf(`${RT.jsStructPointer}(${t.expr(e)}, ${pointed}.self)`, !optional(target));
 		// By the function, not the type's initializer: core declares a class named Selector (CSS selectors).
-		if (b === 'Selector' && ts.isStringLiteralLike(e)) return `NSSelectorFromString(${JSON.stringify(e.text + ':'.repeat(this.exposedArity(e.text)))})`;
+		if (b === 'Selector' && ts.isStringLiteralLike(e)) return `NSSelectorFromString(${JSON.stringify(this.exposedSelector(e.text))})`;
 		// A constant naming a method (`GestureEvents.touchDown`): its value, as a literal is; any other string as it is when it runs.
 		if (b === 'Selector' && /^String\??$/.test(source)) {
 			const literal = this.t.checker.getTypeAtLocation(e);
-			if (literal.isStringLiteral()) return `NSSelectorFromString(${JSON.stringify(literal.value + ':'.repeat(this.exposedArity(literal.value)))})`;
+			if (literal.isStringLiteral()) return `NSSelectorFromString(${JSON.stringify(this.exposedSelector(literal.value))})`;
 			return `NSSelectorFromString(${t.expr(e)})`;
 		}
 		if (NUMBERS.has(b)) return this.bridged(e, source, target) ?? (ts.isNumericLiteral(e) ? t.expr(e) : `${RT.jsNativeNumber}(${t.expr(e)})`);
@@ -370,7 +370,10 @@ export const nativeConversionsMethods = {
 		const throws = t.throwsInfo.fn(fn);
 		const call = `(${body})(${names.map((n) => n).join(', ')})`;
 		const ret = sig[2].trim();
-		const inner = ret === 'Void' ? (throws ? `${RT.jsReport} { try ${call} }` : `${call}`) : throws ? `${RT.jsReportedOrZero} { try ${call} }` : call;
+		const result = ret === 'Void' ? (throws ? `${RT.jsReport} { try ${call} }` : `${call}`) : throws ? `${RT.jsReportedOrZero} { try ${call} }` : call;
+		// Script's number where the block returns another numeric type (`CGFloat`).
+		const returned = t.checker.getSignatureFromDeclaration(fn)?.getReturnType();
+		const inner = NUMBERS.has(ret) && ret !== 'Double' && returned && returned.flags & ts.TypeFlags.NumberLike ? integral(result, ret) : result;
 		const run = `${binds.join('; ')}${binds.length ? '; ' : ''}${ret === 'Void' ? inner : `return ${inner}`}`;
 		return `${posted(ret, params) ? RT.jsEnter : RT.jsEnterAwaiting} { (${swiftParams.join(', ')}) -> ${ret} in ${run} }`;
 	},

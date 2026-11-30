@@ -99,6 +99,11 @@ export const parametersMethods = {
 			return optional || this.widened(p) || (!!checked && (this.looseDeclaration(p) || (this.primitive(t) && this.undefinedParameter(p))));
 		}
 		if (this.writtenNullable(p)) return true;
+		// A plugin's function parameter the program's own calls give undefined or null (`apply(v, undefined)`).
+		if (this.plugin(p) && b.functionType(t) && !b.optional(t)) {
+			const form = this.forms().formOfSlot(p);
+			if ((form.undefined || form.null) && form.given) return true;
+		}
 		if (!checked) return (this.plugin(p) || b.lenientApp) && b.nullableParameter(t);
 		if (this.looseDeclaration(p)) return true;
 		if (this.primitive(t) && this.undefinedParameter(p)) return true;

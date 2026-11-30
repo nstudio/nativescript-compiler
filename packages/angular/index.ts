@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CoreApi, FrameworkAdapter, TemplateBehaviour } from '@nstudio/nativescript-compiler/adapter-api';
-import { angularComponents, angularDirectives, angularPipes, angularRoutes, angularRouteTree, componentsOf, declarableSource, declarablesIn, hostedComponents, routedComponents, selectorElements, type HostedComponent, type ViewQuery } from './angular.ts';
-import { angularLibraries, registeredElements } from './angular-libraries.ts';
+import { angularComponents, angularDirectives, angularPipes, angularRoutes, angularRouteTree, componentsOf, declarableSource, declarablesIn, hostedComponents, routedComponents, selectorElements, type HostedComponent, type Packages, type ViewQuery } from './angular.ts';
+import { angularLibraries, libraryDirectives, registeredElements } from './angular-libraries.ts';
 import { refuseBaseUses } from './component-bases.ts';
 import { useCore } from './core-api.ts';
 import { angularEntryModule, kotlinRouteConfig, swiftRouteConfig } from './entry.ts';
@@ -67,8 +67,9 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
     frontEnd(app) {
       const read = (f: string) => readFileSync(f, 'utf8');
       const { sources, entry, entryText, appDir, platform } = app;
+      const packages: Packages = app.packageDir ? (pkg) => app.packageDir!(pkg) : app.nodeModules;
       // The Angular components of plugins the app imports (`<package>/angular`), compiled from their source with the app's.
-      const libraries = angularLibraries(sources, app.nodeModules, app.plugins, app.replacedPackages);
+      const libraries = angularLibraries(sources, packages, app.plugins, app.replacedPackages);
       sources.push(...libraries);
       const selectors = new Map<string, string>();
       const hosts: HostedComponent[] = [];
@@ -90,17 +91,19 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const { routes, initial } = routesFile ? angularRoutes(read(routesFile), routesFile) : { routes: [], initial: '/' };
       const routeFiles = new Set([...(tree?.files ?? []), ...(routesFile ? [routesFile] : [])]);
       // Tags the entry registers too (`registerElement('Glass', …)` in main.ts, before the app bootstraps).
-      const elements = registeredElements([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], app.nodeModules);
+      const elements = registeredElements([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], packages);
       // Angular 22 checks with zone.js only when the app provides it (`provideZoneChangeDetection`, or @nativescript/angular's
       // `provideNativeScriptNgZone`, which is `_internalProvideZoneChangeDetection` with its own NgZone) and not `provideZonelessChangeDetection`.
       const texts = [entryText, ...sources.map(read)];
       const zone = texts.some((t) => /\bprovide(ZoneChangeDetection|NativeScriptNgZone)\(/.test(t)) && !texts.some((t) => /\bprovideZonelessChangeDetection\(/.test(t));
       // The pipes templates name: the app's and its libraries' `@Pipe` classes, published Angular library pipes (`ɵɵPipeDeclaration`), and @angular/common's.
-      const pipes = angularPipes([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], read, app.nodeModules);
-      // The app's own directives: a library's are written against the view internals a compiled template replaces.
-      const directives = angularDirectives(sources.filter((f) => !libraries.includes(f)), read);
+      const pipes = angularPipes([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], read, packages);
+      // The app's own directives, and those of the plugins' Angular entries compiled as their source: a library's whose
+      // components compile with the app's are written against the view internals a compiled template replaces.
+      const pluginDirectives = libraryDirectives([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], packages, app.plugins, app.replacedPackages, libraries, read);
+      const directives = [...angularDirectives(sources.filter((f) => !libraries.includes(f)), read), ...pluginDirectives.directives];
       // What each NgModule declares, imports and exports: a component's directives are those in its scope.
-      const ngModuleNames = new Map(sources.flatMap((f) => [...declarablesIn(f, read(f), !libraries.includes(f)).modules]));
+      const ngModuleNames = new Map([...pluginDirectives.modules, ...sources.flatMap((f) => [...declarablesIn(f, read(f), !libraries.includes(f)).modules])]);
       const runtimeModule = join(appDir, COMMON_MODULE);
       refuseBaseUses(sources, undefined, app.aliased);
       const components = sources.flatMap((f) => angularComponents(f, read(f), selectors, { platform, pipes, runtimeModule, directives, ngModules: ngModuleNames, hosts, componentSlots, componentContentQueries, aliased: app.aliased, elements: new Map([...elements].map(([tag, e]) => [tag, e.name])), elementMeta: new Map([...elements].flatMap(([tag, e]) => (e.meta === undefined || (e.meta === null && e.fromApp) ? [] : [[tag, e.meta] as const]))) }));

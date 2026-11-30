@@ -10,6 +10,7 @@ import { nativeConversionsMethods } from './conversions.ts';
 import { nativeSubclassesMethods } from './subclasses.ts';
 import { nativeExtendMethods } from './extend.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
+import type { Integrality } from './integral.ts';
 
 /**
  * Direct calls to Android APIs, as NativeScript apps write them in TypeScript
@@ -25,6 +26,7 @@ export class AndroidNativeAPI implements KotlinNative {
 	t: Translator;
 	readonly classpath: ClassPath;
 	symbols = new Map<ts.Symbol, JavaClass | null>();
+	integrality?: Integrality;
 
 	constructor(t: Translator, classpath: ClassPath) {
 		this.t = t;

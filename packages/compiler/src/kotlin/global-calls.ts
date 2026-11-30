@@ -1,7 +1,7 @@
 // Calls of JavaScript's globals as Kotlin: signals, globalCall, memo, toNumber and navigate.
 import ts from 'typescript';
 import { ERRORS, isLibGlobal } from '../semantics/globals.ts';
-import { functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, postfixable, RT } from './syntax.ts';
+import { functionTypeParts, heldFunctionType, ident, isFunctionType, isNullable, kotlinString, optionalType, postfixable, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { Store } from '../semantics/placement.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
@@ -153,9 +153,9 @@ export const globalCallsMethods = {
 		const own = `${this.refName(callee)}${this.states.nullishRead(callee) ? '.optional' : ''}`;
 		const qualified = this.appModule && shadowedByMember(e, this.resolve(callee)?.declarations?.[0], own, ident) ? `${this.appModule}.${own}` : own;
 		const fn = this.narrowed(callee, qualified);
-		const nullable = /^\(.*\)\?$/.test(fnType) && isFunctionType(fnType.slice(1, -2));
+		const nullable = heldFunctionType(fnType) !== null;
 		// A function value of a rest parameter (`(...args) => void`, Kotlin's of one list): the arguments packed.
-		const parts = functionTypeParts(fnType.replace(/^\((.*)\)\?$/, '$1'));
+		const parts = functionTypeParts(heldFunctionType(fnType) ?? fnType);
 		const restValue = !this.library && isFunctionValue && !!declared && !ts.isJSDocSignature(declared) && declared.parameters.length === 1 && !!declared.parameters[0].dotDotDotToken && parts?.params.length === 1 && /^JSArray</.test(parts.params[0]);
 		const args = restValue ? [this.packed(e.arguments, parts!.params[0])] : this.args(e, isFunctionValue ? undefined : this.arity(e));
 		// A package's function value whose parameter TypeScript resolves untyped (ngrx's `unknown extends S ? any : S`) while its

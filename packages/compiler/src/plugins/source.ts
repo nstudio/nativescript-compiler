@@ -836,10 +836,11 @@ function bundleEntry(b: BundleSources, bundle: string, inSource: (path: string) 
 
 /**
  * Native API declarations a package's source keeps beside it or in a folder above it within its
- * source root (its `references.d.ts` and `typings/`; ui-material's are in `src/typings`), for the platform.
+ * source root (its `references.d.ts` and `typings/`; ui-material's are in `src/typings`), and those a
+ * `references.d.ts` references within the root (ncharts' `types/android!MPAndroidChart.d.ts`), for the platform.
  */
-function typingsNear(sources: string[], platform: 'ios' | 'android', root: string): string[] {
-	const other = platform === 'ios' ? 'android' : 'ios';
+export function typingsNear(sources: string[], platform: 'ios' | 'android', root: string): string[] {
+	const foreign = (f: string) => (platform === 'ios' ? f.includes('android') : f.includes('ios') || f.startsWith('objc!'));
 	const dirs = new Set<string>();
 	for (const f of sources) {
 		for (let d = dirname(f); !dirs.has(d); d = dirname(d)) {
@@ -848,12 +849,24 @@ function typingsNear(sources: string[], platform: 'ios' | 'android', root: strin
 		}
 	}
 	const out = new Set<string>();
+	const referenced = (file: string) => {
+		for (const m of readFileSync(file, 'utf8').matchAll(/^\s*\/\/\/\s*<reference\s+path\s*=\s*["']([^"']+)["']/gm)) {
+			const f = resolve(dirname(file), m[1]);
+			if (out.has(f) || !f.startsWith(root + sep) || !f.endsWith('.d.ts') || foreign(basename(f)) || !existsSync(f)) continue;
+			out.add(f);
+			referenced(f);
+		}
+	};
 	for (const d of dirs) {
-		if (existsSync(join(d, 'references.d.ts'))) out.add(join(d, 'references.d.ts'));
+		const references = join(d, 'references.d.ts');
+		if (existsSync(references) && !out.has(references)) {
+			out.add(references);
+			referenced(references);
+		}
 		const typings = join(d, 'typings');
 		if (!existsSync(typings)) continue;
 		for (const f of readdirSync(typings).sort()) {
-			if (f.endsWith('.d.ts') && !f.includes(other)) out.add(join(typings, f));
+			if (f.endsWith('.d.ts') && !foreign(f)) out.add(join(typings, f));
 		}
 	}
 	return [...out];

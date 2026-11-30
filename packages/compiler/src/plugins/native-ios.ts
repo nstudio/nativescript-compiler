@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { iosTarget, moduleOfDeclaration, nativeTable, registerDeclarationModule, type ScopedKind } from '../swift/native/sdk.ts';
+import { exportedByModule } from '../swift/native/bridging.ts';
 import { boundToEngine, definedObjCClasses, packageIdentity, packageRequirement, productLines, type Dependencies, type SwiftPackage } from '../targets/ios/dependencies.ts';
 import type { PluginSource } from './source.ts';
 import type { Binding } from './bindings.ts';
@@ -590,10 +591,10 @@ export function ownTypings(source: PluginSource, declarations: string[]): string
 	return top ? declarations.filter((d) => d.startsWith(top + sep)) : [];
 }
 
-/** The classes and interfaces (protocols) a typings file declares at its top level. */
+/** The classes and interfaces (protocols) a typings file declares at its top level, but a module's exports (a plugin's published `types.d.ts`). */
 function declaredNames(dts: string): string[] {
-	const sf = ts.createSourceFile(dts, readFileSync(dts, 'utf8'), ts.ScriptTarget.Latest, false);
-	return sf.statements.flatMap((s) => ((ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s)) && s.name ? [s.name.text] : []));
+	const sf = ts.createSourceFile(dts, readFileSync(dts, 'utf8'), ts.ScriptTarget.Latest, true);
+	return sf.statements.flatMap((s) => ((ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s)) && s.name && !exportedByModule(s) ? [s.name.text] : []));
 }
 
 function commonDir(files: string[]): string {

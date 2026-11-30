@@ -23,6 +23,8 @@ export interface NativeMethod {
 	/** The parameters Swift declares `@escaping`, which an implementation of the method must declare so too. */
 	escaping?: number[];
 	failable?: boolean;
+	/** A Swift class's convenience initializer, which a subclass implementing all of the class's designated ones inherits. */
+	convenience?: boolean;
 	introduced?: string;
 	selector: string;
 	/** Isolated to the main actor by a Swift module (Objective-C's isolation is preconcurrency and needs nothing). */

@@ -30,8 +30,8 @@ export function isSubframework(module: string): boolean {
 
 // By the SDK's build too: a beta and its release candidate share a version and differ in API.
 export const tableCache = () => join(compiledEnv('TABLE_CACHE') ?? cacheDir('native-tables'), `ios-${sdk().version}-${sdk().build}`);
-/** The layout tables are written in: availability of enums, escaping block parameters, optional protocol properties, typedefs of a plugin's headers, nested @objc types. */
-const TABLE_FORMAT = 9;
+/** The layout tables are written in: availability of enums, escaping block parameters, optional protocol properties, typedefs of a plugin's headers, nested @objc types, convenience initializers, a Swift plugin's typealiases expanded. */
+const TABLE_FORMAT = 11;
 
 export const tables = buildCache(new Map<string, NativeTable>());
 /** The key each module outside the SDK was loaded under. */
@@ -163,19 +163,6 @@ interface Rel {
 
 function generate(module: string, extraArgs: string[], plugin = false, internal = false): NativeTable {
 	const dir = mkdtempSync(join(tmpdir(), `symbols-${module}-`));
-	const symbols = new Map<string, Sym>();
-	const rels: Rel[] = [];
-	const swiftTypes: Record<string, ScopedKind> = {};
-	// A Swift module's `@objc` declarations (`c:@M@Module@objc(cs)…`, `c:@M@Module@E@…` for an `@objc enum`; in extensions
-	// `c:@CM@Module@…`, `c:@CM@Module@@…`) under the USRs Objective-C's would have. A typedef outside the SDK's system
-	// headers is named with its header (`c:Branch.h@T@BranchStandardEvent`), an SDK one without (`c:@T@…`).
-	const objcUSR = plugin
-		? (usr: string) =>
-				usr
-					.replace(/^c:@C?M@\w+(?:@[A-Z]+@\w+)*@@?(?=objc\()/, 'c:')
-					.replace(/^c:@M@\w+@(?=E@)/, 'c:@')
-					.replace(/(^|::SYNTHESIZED::)c:[^@:]+@(?=T@)/, '$1c:@')
-		: (usr: string) => usr;
 	try {
 		try {
 			execFileSync(
@@ -206,80 +193,128 @@ function generate(module: string, extraArgs: string[], plugin = false, internal 
 				.filter((l) => /^\S.*\berror:/.test(l));
 			throw new Error(`swift-symbolgraph-extract could not read module ${module}:\n${errors.join('\n') || String(e.stderr ?? e.message).trim()}`);
 		}
-		for (const f of readdirSync(dir).sort()) {
-			if (f !== `${module}.symbols.json` && !f.startsWith(`${module}@`)) continue;
-			const graph = JSON.parse(readFileSync(join(dir, f), 'utf8'));
-			rmSync(join(dir, f));
-			const initOwners = new Set<string>(plugin ? graph.symbols.filter((s: any) => s.kind.identifier === 'swift.init').map((s: any) => s.pathComponents.slice(0, -1).join('.')) : []);
-			if (f === `${module}.symbols.json`) {
-				for (const s of graph.symbols) {
-					const kind = SCOPED_KINDS[s.kind.identifier];
-					if (kind && s.pathComponents.length === 1 && (s.accessLevel === 'public' || s.accessLevel === 'open') && !s.pathComponents[0].startsWith('_')) swiftTypes[s.pathComponents[0]] = kind;
-				}
+		function* graphs(): Generator<SymbolGraph> {
+			for (const f of readdirSync(dir).sort()) {
+				if (f !== `${module}.symbols.json` && !f.startsWith(`${module}@`)) continue;
+				const graph = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+				rmSync(join(dir, f));
+				yield { ...graph, main: f === `${module}.symbols.json` };
 			}
-			const swiftObjcMap = new Map<string, string>();
-			if (plugin) {
-				for (const s of graph.symbols) {
-					if (!s.identifier.precise.startsWith('s:') || (s.kind.identifier !== 'swift.protocol' && s.kind.identifier !== 'swift.class')) continue;
-					const declText = (s.declarationFragments ?? []).map((x: Fragment) => x.spelling).join('');
-					if (!/@objc\b/.test(declText)) continue;
-					const explicit = /@objc\((\w+)\)/.exec(declText)?.[1];
-					const name = explicit ?? s.pathComponents.at(-1);
-					if (name) swiftObjcMap.set(s.identifier.precise, `c:objc(${s.kind.identifier === 'swift.protocol' ? 'pl' : 'cs'})${name}`);
-				}
-				if (swiftObjcMap.size) {
-					const ownerOf = new Map<string, string>();
-					for (const r of graph.relationships as Rel[]) if ((r.kind === 'memberOf' || r.kind === 'requirementOf') && swiftObjcMap.has(r.target)) ownerOf.set(r.source, swiftObjcMap.get(r.target)!);
-					for (const s of graph.symbols) {
-						const mapped = swiftObjcMap.get(s.identifier.precise);
-						if (mapped) {
-							s.identifier.precise = mapped;
-							continue;
-						}
-						const ownerUsr = ownerOf.get(s.identifier.precise);
-						if (!ownerUsr || !s.identifier.precise.startsWith('s:')) continue;
-						const declText = (s.declarationFragments ?? []).map((x: Fragment) => x.spelling).join('');
-						if (!/@objc\b/.test(declText) && !ownerUsr.includes('objc(pl)')) continue;
-						const last = s.pathComponents.at(-1) ?? '';
-						if (s.kind.identifier === 'swift.method' || s.kind.identifier === 'swift.type.method' || s.kind.identifier === 'swift.init') {
-							const part = s.kind.identifier === 'swift.type.method' ? 'cm' : 'im';
-							const explicitSel = /@objc\(([^)]+)\)/.exec(declText)?.[1];
-							const m = /^(\w+)\(([^)]*)\)$/.exec(last);
-							const lbls = m && m[2] ? m[2].split(':').slice(0, -1) : [];
-							const sel = explicitSel ?? (m ? `${m[1]}${lbls.length ? (lbls[0] === '_' ? ':' : `With${upperFirst(lbls[0])}:`) + lbls.slice(1).map((l) => (l === '_' ? ':' : `${l}:`)).join('') : ''}` : last);
-							swiftObjcMap.set(s.identifier.precise, `${ownerUsr}(${part})${sel}`);
-							s.identifier.precise = `${ownerUsr}(${part})${sel}`;
-						} else if (s.kind.identifier === 'swift.property' || s.kind.identifier === 'swift.type.property') {
-							const part = s.kind.identifier === 'swift.type.property' ? 'cpy' : 'py';
-							swiftObjcMap.set(s.identifier.precise, `${ownerUsr}(${part})${last}`);
-							s.identifier.precise = `${ownerUsr}(${part})${last}`;
-						}
-					}
-				}
-			}
-			for (const s of graph.symbols) {
-				const swiftClass = plugin && s.kind.identifier === 'swift.class' && /^c:@M@/.test(s.identifier.precise);
-				s.identifier.precise = objcUSR(s.identifier.precise);
-				const sym = compact(s, internal);
-				if (sym && swiftClass && initOwners.has(sym.path.join('.'))) sym.declaresInit = true;
-				if (sym && plugin && sym.decl.some((f, i) => f.spelling === 'MainActor' && sym.decl[i - 1]?.spelling === '@')) sym.mainActor = true;
-				if (!sym) continue;
-				const prev = symbols.get(sym.usr);
-				// An Objective-C method with a completion handler is imported twice under one USR; the `async` variant drops the handler.
-				if (!prev || isAsync(prev)) symbols.set(sym.usr, sym);
-			}
-			for (const r of graph.relationships as Rel[]) rels.push({ ...r, source: objcUSR(swiftObjcMap.get(r.source) ?? r.source), target: objcUSR(swiftObjcMap.get(r.target) ?? r.target) });
 		}
+		return tableOfGraphs(module, graphs(), { plugin, internal });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-	return { ...build(module, symbols, rels, plugin), swiftTypes };
+}
+
+/** A symbol graph `swift-symbolgraph-extract` writes: the module's own (`main`), or one of its extensions to another module. */
+export interface SymbolGraph {
+	main: boolean;
+	symbols: any[];
+	relationships: Rel[];
+}
+
+/** A module's table from its symbol graphs; `plugin`, a module outside the SDK. */
+export function tableOfGraphs(module: string, graphs: Iterable<SymbolGraph>, { plugin = false, internal = false, sdkVersion }: { plugin?: boolean; internal?: boolean; sdkVersion?: string } = {}): NativeTable {
+	const symbols = new Map<string, Sym>();
+	const rels: Rel[] = [];
+	const swiftTypes: Record<string, ScopedKind> = {};
+	// A Swift module's `@objc` declarations (`c:@M@Module@objc(cs)…`, `c:@M@Module@E@…` for an `@objc enum`; in extensions
+	// `c:@CM@Module@…`, `c:@CM@Module@@…`) under the USRs Objective-C's would have. A typedef outside the SDK's system
+	// headers is named with its header (`c:Branch.h@T@BranchStandardEvent`), an SDK one without (`c:@T@…`).
+	const objcUSR = plugin
+		? (usr: string) =>
+				usr
+					.replace(/^c:@C?M@\w+(?:@[A-Z]+@\w+)*@@?(?=objc\()/, 'c:')
+					.replace(/^c:@M@\w+@(?=E@)/, 'c:@')
+					.replace(/(^|::SYNTHESIZED::)c:[^@:]+@(?=T@)/, '$1c:@')
+		: (usr: string) => usr;
+	for (const graph of graphs) {
+		const initOwners = new Set<string>(plugin ? graph.symbols.filter((s: any) => s.kind.identifier === 'swift.init').map((s: any) => s.pathComponents.slice(0, -1).join('.')) : []);
+		if (graph.main) {
+			for (const s of graph.symbols) {
+				const kind = SCOPED_KINDS[s.kind.identifier];
+				if (kind && s.pathComponents.length === 1 && (s.accessLevel === 'public' || s.accessLevel === 'open') && !s.pathComponents[0].startsWith('_')) swiftTypes[s.pathComponents[0]] = kind;
+			}
+		}
+		const swiftObjcMap = new Map<string, string>();
+		// A nested `@objc enum` (`YAxis.AxisDependency`) has a Swift USR, where a top-level one has its C enum's.
+		const swiftEnums = new Set<string>();
+		const swiftEnumSymbols = new Set<unknown>();
+		if (plugin) {
+			for (const s of graph.symbols) {
+				if (!s.identifier.precise.startsWith('s:') || !['swift.protocol', 'swift.class', 'swift.enum'].includes(s.kind.identifier)) continue;
+				const declText = (s.declarationFragments ?? []).map((x: Fragment) => x.spelling).join('');
+				if (!/@objc\b/.test(declText)) continue;
+				const explicit = /@objc\((\w+)\)/.exec(declText)?.[1];
+				const name = explicit ?? s.pathComponents.at(-1);
+				if (!name) continue;
+				const usr = s.kind.identifier === 'swift.enum' ? `c:@E@${name}` : `c:objc(${s.kind.identifier === 'swift.protocol' ? 'pl' : 'cs'})${name}`;
+				swiftObjcMap.set(s.identifier.precise, usr);
+				if (s.kind.identifier === 'swift.enum') {
+					swiftEnums.add(usr);
+					swiftEnumSymbols.add(s);
+				}
+			}
+			if (swiftObjcMap.size) {
+				const ownerOf = new Map<string, string>();
+				for (const r of graph.relationships as Rel[]) if ((r.kind === 'memberOf' || r.kind === 'requirementOf') && swiftObjcMap.has(r.target)) ownerOf.set(r.source, swiftObjcMap.get(r.target)!);
+				for (const s of graph.symbols) {
+					const mapped = swiftObjcMap.get(s.identifier.precise);
+					if (mapped) {
+						s.identifier.precise = mapped;
+						continue;
+					}
+					const ownerUsr = ownerOf.get(s.identifier.precise);
+					if (!ownerUsr || !s.identifier.precise.startsWith('s:')) continue;
+					const declText = (s.declarationFragments ?? []).map((x: Fragment) => x.spelling).join('');
+					const last = s.pathComponents.at(-1) ?? '';
+					// Objective-C names a case by its enum's name and its own (`AxisDependencyLeft`), unless it names one itself.
+					if (s.kind.identifier === 'swift.enum.case' && swiftEnums.has(ownerUsr)) {
+						const usr = `${ownerUsr}@${/@objc\((\w+)\)/.exec(declText)?.[1] ?? ownerUsr.slice('c:@E@'.length) + upperFirst(last)}`;
+						swiftObjcMap.set(s.identifier.precise, usr);
+						s.identifier.precise = usr;
+						swiftEnumSymbols.add(s);
+						continue;
+					}
+					if (!/@objc\b/.test(declText) && !ownerUsr.includes('objc(pl)')) continue;
+					if (s.kind.identifier === 'swift.method' || s.kind.identifier === 'swift.type.method' || s.kind.identifier === 'swift.init') {
+						const part = s.kind.identifier === 'swift.type.method' ? 'cm' : 'im';
+						const explicitSel = /@objc\(([^)]+)\)/.exec(declText)?.[1];
+						const m = /^(\w+)\(([^)]*)\)$/.exec(last);
+						const lbls = m && m[2] ? m[2].split(':').slice(0, -1) : [];
+						const sel = explicitSel ?? (m ? `${m[1]}${lbls.length ? (lbls[0] === '_' ? ':' : `With${upperFirst(lbls[0])}:`) + lbls.slice(1).map((l) => (l === '_' ? ':' : `${l}:`)).join('') : ''}` : last);
+						swiftObjcMap.set(s.identifier.precise, `${ownerUsr}(${part})${sel}`);
+						s.identifier.precise = `${ownerUsr}(${part})${sel}`;
+					} else if (s.kind.identifier === 'swift.property' || s.kind.identifier === 'swift.type.property') {
+						const part = s.kind.identifier === 'swift.type.property' ? 'cpy' : 'py';
+						swiftObjcMap.set(s.identifier.precise, `${ownerUsr}(${part})${last}`);
+						s.identifier.precise = `${ownerUsr}(${part})${last}`;
+					}
+				}
+			}
+		}
+		for (const s of graph.symbols) {
+			const swiftClass = plugin && s.kind.identifier === 'swift.class' && /^c:@M@/.test(s.identifier.precise);
+			s.identifier.precise = objcUSR(s.identifier.precise);
+			const sym = compact(s, internal);
+			if (sym && swiftClass && initOwners.has(sym.path.join('.'))) sym.declaresInit = true;
+			if (sym && plugin && sym.decl.some((f, i) => f.spelling === 'MainActor' && sym.decl[i - 1]?.spelling === '@')) sym.mainActor = true;
+			if (!sym) continue;
+			const prev = symbols.get(sym.usr);
+			// An Objective-C method with a completion handler is imported twice under one USR; the `async` variant drops the handler.
+			// A Swift enum's own declaration over the C enum its module's generated header makes of it, which Swift code cannot pass.
+			if (!prev || isAsync(prev) || swiftEnumSymbols.has(s)) symbols.set(sym.usr, sym);
+		}
+		for (const r of graph.relationships as Rel[]) rels.push({ ...r, source: objcUSR(swiftObjcMap.get(r.source) ?? r.source), target: objcUSR(swiftObjcMap.get(r.target) ?? r.target) });
+	}
+	return { ...build(module, symbols, rels, plugin, sdkVersion ?? sdk().version), swiftTypes };
 }
 
 const isEmptyTable = (t: NativeTable) => [t.classes, t.enums, t.functions, t.constants, t.structs].every((x) => !Object.keys(x).length);
 
-function emptyTable(module: string): NativeTable {
-	return { module, sdk: sdk().version, format: TABLE_FORMAT, classes: {}, enums: {}, functions: {}, constants: {}, structs: {} };
+function emptyTable(module: string, sdkVersion = sdk().version): NativeTable {
+	return { module, sdk: sdkVersion, format: TABLE_FORMAT, classes: {}, enums: {}, functions: {}, constants: {}, structs: {} };
 }
 
 function compact(s: any, internal = false): Sym | null {
@@ -396,6 +431,7 @@ function method(s: Sym, selector: string, ownerSwift: string): NativeMethod {
 		const optional = /\binit\?/.test(text) ? '?' : /\binit!/.test(text) ? '!' : '';
 		m.returns = ownerSwift + optional;
 		if (optional) m.failable = true;
+		if (hasKeyword(s, 'convenience')) m.convenience = true;
 	} else m.returns = returnType(s);
 	if (hasKeyword(s, 'throws')) {
 		m.throws = true;
@@ -440,8 +476,44 @@ function property(s: Sym): NativeProperty {
 
 const OBJC = /^c:objc\((cs|pl)\)([A-Za-z0-9_]+)(?:\((im|cm|py|cpy)\)(.+))?$/;
 
-function build(module: string, symbols: Map<string, Sym>, rels: Rel[], plugin = false): NativeTable {
-	const table = emptyTable(module);
+/**
+ * A Swift plugin's own typealiases (`NSUIColor` of `UIColor`, `DefaultFillFormatter.Block` of a closure type) spelled as
+ * the types they name wherever its declarations use them: Swift takes either, and conversions match on the named type.
+ */
+function expandSwiftTypealiases(symbols: Map<string, Sym>): void {
+	const aliases = new Map<string, Fragment[]>();
+	for (const s of symbols.values()) {
+		if (s.kind !== 'swift.typealias' || !s.usr.startsWith('s:')) continue;
+		const eq = s.decl.findIndex((f) => f.spelling.includes('='));
+		if (eq < 0 || s.decl.slice(0, eq).some((f) => f.spelling.includes('<'))) continue;
+		const rest = s.decl[eq].spelling.slice(s.decl[eq].spelling.indexOf('=') + 1);
+		aliases.set(s.usr, [...(rest.trim() ? [{ kind: 'text', spelling: rest }] : []), ...s.decl.slice(eq + 1)]);
+	}
+	if (!aliases.size) return;
+	const expand = (fragments: Fragment[], depth = 0): Fragment[] => {
+		const out: Fragment[] = [];
+		fragments.forEach((f, i) => {
+			const named = f.kind === 'typeIdentifier' && f.preciseIdentifier && depth < 8 ? aliases.get(f.preciseIdentifier) : undefined;
+			if (!named) return void out.push(f);
+			// The alias's qualifier (`DefaultFillFormatter.` of `DefaultFillFormatter.Block`) goes with it.
+			while (out.length >= 2 && out[out.length - 1].kind === 'text' && out[out.length - 1].spelling === '.' && out[out.length - 2].kind === 'typeIdentifier') out.length -= 2;
+			const text = typeText(expand(named, depth + 1));
+			const suffixed = /^[?!.]/.test(fragments[i + 1]?.spelling ?? '');
+			out.push({ kind: 'typeIdentifier', spelling: suffixed && /->|&/.test(text) ? `(${text})` : text });
+		});
+		return out;
+	};
+	for (const s of symbols.values()) {
+		if (s.kind === 'swift.typealias') continue;
+		s.decl = expand(s.decl);
+		if (s.params) s.params = s.params.map((p) => ({ decl: expand(p.decl) }));
+		if (s.returns) s.returns = expand(s.returns);
+	}
+}
+
+function build(module: string, symbols: Map<string, Sym>, rels: Rel[], plugin: boolean, sdkVersion: string): NativeTable {
+	const table = emptyTable(module, sdkVersion);
+	if (plugin) expandSwiftTypealiases(symbols);
 	const types: Record<string, string> = {};
 	const memberOf = new Map<string, Rel>();
 	const members = new Map<string, string[]>();

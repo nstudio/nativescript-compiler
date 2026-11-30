@@ -14,7 +14,9 @@ export const controlFlowMethods = {
 		// A string, number or boolean that may be undefined (`s[i]` past its end) is matched as the optional it is, so `case undefined` can match.
 		const raw = ['String', 'Double', 'Bool'].includes(this.typeOf(s.expression)) ? this.maybeUndefined(s.expression) : null;
 		const subjectType = raw ? optionalType(this.typeOf(s.expression)) : this.typeOf(s.expression);
-		const subjectCode = `${this.marks.tryBefore(this.tryPrefix(s.expression), raw ?? this.expr(s.expression))}`;
+		const code = raw ?? this.expr(s.expression);
+		// A closure called in place (`{ … }(e).op`) would be read as the switch's body.
+		const subjectCode = `${this.marks.tryBefore(this.tryPrefix(s.expression), code.startsWith('{') ? `(${code})` : code)}`;
 		const clauses = s.caseBlock.clauses;
 		if (clauses.every((c) => ts.isDefaultClause(c) && !c.statements.length)) return `${i}_ = ${subjectCode}`;
 		const fallback = clauses.findIndex(ts.isDefaultClause);

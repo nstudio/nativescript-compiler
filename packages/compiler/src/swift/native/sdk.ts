@@ -105,19 +105,35 @@ function callSwiftInit(init: SwiftInit, take: (label: string | null) => boolean,
 
 function findInit(module: string, jsClass: string, own: (c: NativeClass) => NativeMethod | undefined, overlay: (init: SwiftInit) => NativeMethod | null): NativeMethod | null {
 	const receiver = lookupClass(module, jsClass);
-	for (const [, c] of hierarchy(module, jsClass)) {
-		const m = own(c);
-		if (m) return rehome(m, c, receiver);
-		if (c.ownInits) break;
-	}
-	for (const [, c] of hierarchy(module, jsClass)) {
-		for (const init of c.swiftInits ?? []) {
-			const m = overlay(init);
-			if (m) return rehome(m, c, receiver);
+	const search = (find: (c: NativeClass) => NativeMethod | null | undefined): NativeMethod | null => {
+		let conveniencesOnly = false;
+		for (const [, c] of hierarchy(module, jsClass)) {
+			const m = find(c);
+			if (m && (!conveniencesOnly || m.convenience)) return rehome(m, c, receiver);
+			if (!c.ownInits) continue;
+			if (!implementsDesignated(module, c)) break;
+			conveniencesOnly = true;
 		}
-		if (c.ownInits) break;
-	}
-	return null;
+		return null;
+	};
+	return search(own) ?? search((c) => (c.swiftInits ?? []).map(overlay).find(Boolean));
+}
+
+/** A Swift class's initializers by argument labels (`dataSets:`); null where they are not all known (an Objective-C class's). */
+function initLabels(c: NativeClass, designatedOnly: boolean): Set<string> | null {
+	if (!c.ownInits) return null;
+	const inits = [...Object.values(c.inits), ...(c.swiftInits ?? [])].filter((m) => !designatedOnly || !m.convenience);
+	return new Set(inits.map((m) => m.labels.map((l) => `${l ?? '_'}:`).join('')));
+}
+
+/** Whether a Swift class implements every designated initializer of its base, and so inherits the base's convenience ones. */
+function implementsDesignated(module: string, c: NativeClass): boolean {
+	let from = c.base ? lookupClass(module, c.base) : null;
+	// A base declaring no initializer has its own base's designated ones.
+	while (from && !from.ownInits && from.base) from = lookupClass(module, from.base);
+	const designated = from && initLabels(from, true);
+	const implemented = initLabels(c, false);
+	return !!designated && !!implemented && [...designated].every((k) => implemented.has(k));
 }
 
 export function lookupClass(module: string, jsClass: string): NativeClass | null {

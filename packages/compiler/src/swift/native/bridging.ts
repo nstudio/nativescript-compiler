@@ -91,6 +91,25 @@ export function tableDeclares(module: string, decl: ts.Node): boolean {
 	return !!(t.classes[n] || t.enums[n] || t.structs[n] || t.functions[n] || t.constants[n] || t.typealiases?.[n] || t.swiftTypes?.[n]);
 }
 
+/**
+ * Whether `decl` is a module's export (a plugin's published `export interface LineChartData`), which names that module's
+ * type, not the runtime's class of its name. A module's own `declare class UIFoo` (not exported) and a `declare global`
+ * block's declarations name the runtime's.
+ */
+export function exportedByModule(decl: ts.Node): boolean {
+	let top = decl;
+	for (; top.parent && !ts.isSourceFile(top.parent); top = top.parent) {
+		if (ts.isModuleDeclaration(top.parent) && top.parent.flags & ts.NodeFlags.GlobalAugmentation) return false;
+		if (ts.isModuleDeclaration(top.parent) && ts.isStringLiteral(top.parent.name)) return true;
+	}
+	const sf = top.parent;
+	if (!sf || !ts.isExternalModule(sf)) return false;
+	if (ts.canHaveModifiers(top) && ts.getModifiers(top)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return true;
+	const named = ts.isVariableStatement(top) ? top.declarationList.declarations.map((d) => d.name) : [(top as ts.NamedDeclaration).name];
+	const names = new Set(named.flatMap((n) => (n && ts.isIdentifier(n) ? [n.text] : [])));
+	return sf.statements.some((st) => ts.isExportDeclaration(st) && !st.moduleSpecifier && !!st.exportClause && ts.isNamedExports(st.exportClause) && st.exportClause.elements.some((e) => names.has((e.propertyName ?? e.name).text)));
+}
+
 /** A call given `&__nsError` (`errorOut`): the error it writes thrown, as the iOS runtime throws it. */
 export function withErrorOut(call: string, returns: SwiftType): string {
 	const ret = returns === 'Void' ? 'Void' : returns;

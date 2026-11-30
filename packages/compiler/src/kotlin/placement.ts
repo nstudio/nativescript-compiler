@@ -203,7 +203,8 @@ export const placementMethods = {
 		}
 		const source = this.typeOf(e);
 		const heldArr = ts.isIdentifier(bare) ? this.createdArrays.get(this.resolve(bare)!) : undefined;
-		if (heldArr && /^JSArray</.test(target.replace(/\?$/, ''))) return this.native!.fromJava(this.expr(bare), heldArr.desc);
+		// A held array of objects is `Array<T?>`, as Array.create makes it: its elements as the target types them.
+		if (heldArr && /^JSArray</.test(target.replace(/\?$/, ''))) return /^\[[L[]/.test(heldArr.desc) && !/\?>\??$/.test(target) ? cast(this.native!.fromJava(this.expr(bare), heldArr.desc), target) : this.native!.fromJava(this.expr(bare), heldArr.desc);
 		const structural = this.structuralCopy(e, source, target);
 		if (structural) return structural;
 		// A tuple (a Kotlin Pair) where an array goes: an array of its elements; a conditional's branches each so.
@@ -511,7 +512,9 @@ export const placementMethods = {
 			}
 			const voidPromiseRet = !this.library && !!f && !!g && f.ret === 'JSPromise<Unit>' && /^JSPromise<.+>$/.test(g.ret) && g.ret !== f.ret;
 			const extraTrailing = !!f && !!g && f.params.length > g.params.length && f.params.slice(g.params.length).every((p) => isNullable(p) || isUntyped(spelledType(p)) || p === 'Unit' || p === 'Unit?');
-			if (f && g && (f.params.length <= g.params.length || extraTrailing) && (f.params.length !== g.params.length || voidPromiseRet || f.params.some((p, k) => k < g.params.length && p !== g.params[k] && this.convert('x', g.params[k], p) !== 'x')) && (g.ret === 'Unit' || g.ret === f.ret || voidPromiseRet || (isUntyped(spelledType(g.ret)) && (this.library || f.ret !== 'Unit' || extraTrailing)) || (!this.library && isUntyped(spelledType(f.ret))))) {
+			// A function whose result may be undefined where one giving a value is wanted: its undefined read as the slot's.
+			const looseRet = !this.library && !!f && !!g && g.ret !== 'Unit' && !isNullable(g.ret) && f.ret === optionalType(g.ret);
+			if (f && g && (f.params.length <= g.params.length || extraTrailing) && (f.params.length !== g.params.length || voidPromiseRet || looseRet || f.params.some((p, k) => k < g.params.length && p !== g.params[k] && this.convert('x', g.params[k], p) !== 'x')) && (g.ret === 'Unit' || g.ret === f.ret || voidPromiseRet || looseRet || (isUntyped(spelledType(g.ret)) && (this.library || f.ret !== 'Unit' || extraTrailing)) || (!this.library && isUntyped(spelledType(f.ret))))) {
 				const names = g.params.map((_, k) => this.marks.pureCode(`__a${k}`));
 				const fn = this.functionValue(e);
 				// A function field Kotlin declares nullable (one left unset): unwrapped where it is called.
@@ -519,7 +522,7 @@ export const placementMethods = {
 				const passed = f.params.map((p, k) => (k < g.params.length ? this.convert(names[k], g.params[k], p) : p === 'Unit' || p === 'Unit?' ? 'Unit' : 'null'));
 				const called = `${fn.includes('::') ? `(${fn})` : fn}${unwrap}(${passed.join(', ')})`;
 				// An untyped result (or Promise<void> into Promise<T | void>) is read as the slot's.
-				const call = voidPromiseRet || (isUntyped(spelledType(f.ret)) && g.ret !== 'Unit' && !isUntyped(spelledType(g.ret)) && !this.library) ? this.fromAny(called, g.ret) : f.ret === 'Unit' && g.ret !== 'Unit' ? `${called}; null` : called;
+				const call = looseRet ? (['String', 'Double', 'Boolean'].includes(g.ret) ? this.undefinedAs(called, g.ret) : this.asserted(called)) : voidPromiseRet || (isUntyped(spelledType(f.ret)) && g.ret !== 'Unit' && !isUntyped(spelledType(g.ret)) && !this.library) ? this.fromAny(called, g.ret) : f.ret === 'Unit' && g.ret !== 'Unit' ? `${called}; null` : called;
 				const adapter = `{ ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${g.params.length ? ' -> ' : ''}${call} }`;
 				// An optional member (`closeCallback?: …`) given to an optional parameter (`cb?: …`): undefined stays undefined,
 				// as the checker without strictNullChecks types neither as optional.

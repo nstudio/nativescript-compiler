@@ -22,6 +22,8 @@ export const CONVERT: Record<string, string> = { B: '.toLong().toByte()', S: '.t
 export const ARRAY_OF: Record<string, string> = { Z: 'boolean', B: 'byte', C: 'char', S: 'short', I: 'int', J: 'long', F: 'float', D: 'double' };
 /** A JavaScript number's preference among numeric parameter types, as NativeScript's runtime ranks them for a whole number. */
 export const NUMBER_RANK: Record<string, number> = { I: 0, J: 1, F: 2, D: 3, S: 4, B: 5 };
+/** The preference of a number that may have a fraction: a double, as JavaScript holds every number. */
+export const FRACTION_RANK: Record<string, number> = { D: 0, F: 1, I: 2, J: 3, S: 4, B: 5 };
 export const BOXED_NUMBERS = new Set(['java/lang/Integer', 'java/lang/Long', 'java/lang/Float', 'java/lang/Double', 'java/lang/Short', 'java/lang/Byte', 'java/lang/Number']);
 /** Java methods Kotlin reads as its own members (`CharSequence.length()` is `length`): interface, name and descriptor → Kotlin. */
 export const KOTLIN_MAPPED: Record<string, string> = {
@@ -57,9 +59,20 @@ export const KOTLIN_COLLECTIONS: Record<string, string> = {
 	'java/util/Iterator': 'MutableIterator',
 	'java/lang/Iterable': 'MutableIterable',
 };
+/** Java's boxes as Kotlin types name them: `ArrayList<Int>` is Java's `ArrayList<Integer>`, which `java.lang.Integer` is not in Kotlin. */
+export const KOTLIN_BOXES: Record<string, string> = {
+	'java/lang/Boolean': 'Boolean',
+	'java/lang/Integer': 'Int',
+	'java/lang/Long': 'Long',
+	'java/lang/Double': 'Double',
+	'java/lang/Float': 'Float',
+	'java/lang/Short': 'Short',
+	'java/lang/Byte': 'Byte',
+	'java/lang/Character': 'Char',
+};
 export const ANDROID_TYPINGS = /[\\/]@nativescript[\\/]types-android[\\/]|[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]*android[^\\/]*[\\/].*\.d\.ts$/i;
 
-export type Kind = { kind: 'number'; literal?: number; forced?: string } | { kind: 'string'; literal?: string } | { kind: 'boolean' | 'null' | 'any' | 'other' } | { kind: 'array'; elem: Kind } | { kind: 'object'; classes: string[] };
+export type Kind = { kind: 'number'; literal?: number; forced?: string; integral?: boolean } | { kind: 'string'; literal?: string } | { kind: 'boolean' | 'null' | 'any' | 'other' } | { kind: 'array'; elem: Kind } | { kind: 'object'; classes: string[] };
 
 /** A Java method or constructor; `fixed` when a varargs call passes its last parameter's elements one by one after that many arguments. */
 export interface Callable {

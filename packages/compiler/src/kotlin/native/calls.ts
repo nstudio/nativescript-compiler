@@ -1,11 +1,11 @@
 // Reads, writes and calls of Java classes and their members, as Kotlin.
 import ts from 'typescript';
-import { ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_PROTECTED, javaTypeName, type JavaClass } from './classfiles.ts';
+import { ACC_ABSTRACT, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PROTECTED, javaTypeName, type JavaClass } from './classfiles.ts';
 import type { AndroidNativeAPI } from './api.ts';
 import { BOXED_NUMBERS, CONVERT, KOTLIN_MAPPED, NUMERIC, skipCasts, type Callable, type Raw } from './bridging.ts';
 import { functionTypeParts, ident, kotlinString, RT } from '../syntax.ts';
 import { Refusal } from '../../semantics/refusals.ts';
-import { appMember } from '../../semantics/ast.ts';
+import { appMember, isWriteTarget } from '../../semantics/ast.ts';
 import { isNamed, isUntyped, spelledType } from '../../semantics/types.ts';
 
 export const nativeCallsMethods = {
@@ -166,8 +166,8 @@ export const nativeCallsMethods = {
 			const target = this.overrideTargets(appMethod, [heritage.base.name, ...heritage.interfaces.map((i) => i.name)], callee.name.text)[0];
 			if (target && target.params.length === e.arguments.length) return { code: `${this.t.expr(callee.expression)}.${ident(callee.name.text)}(${this.argList(e, e.arguments, target, [target])})`, desc: target.ret, nullable: target.m.nullable };
 		}
-		// Library mode: `super.m(…)` where the Java base is reached through an alias script types loosely (`View['AccessibilityDelegate']`).
-		const zuperClass = this.t.library && callee.expression.kind === ts.SyntaxKind.SuperKeyword ? ts.findAncestor(callee, ts.isClassDeclaration) : undefined;
+		// `super.m(…)` where script types the Java base loosely: an alias (`View['AccessibilityDelegate']`), an untyped package root (`declare const com: any`).
+		const zuperClass = callee.expression.kind === ts.SyntaxKind.SuperKeyword && (this.t.library || !this.receiver(callee.expression)) ? ts.findAncestor(callee, ts.isClassDeclaration) : undefined;
 		const zuperBase = zuperClass ? this.nativeHeritage(zuperClass)?.base : undefined;
 		if (zuperBase) {
 			const candidates = this.methods([zuperBase.name], callee.name.text, false);
@@ -300,6 +300,23 @@ export const nativeCallsMethods = {
 			return cls && this.typeParamCount(cls) ? this.classRef(cls, undefined, '*', e) : this.kotlinTypeName(tp.bound);
 		});
 		return `<${resolved.join(', ')}>`;
+	},
+
+	/** `DrawOrder[name]`: the constant of a Java enum the runtime reads by name, `undefined` for a name the enum lacks. */
+	enumConstantByName(this: AndroidNativeAPI, e: ts.ElementAccessExpression): string | null {
+		if (isWriteTarget(e)) return null;
+		const r = this.receiver(e.expression);
+		if (!r || r.isStatic !== true || !(r.cls.access & ACC_ENUM)) return null;
+		const constants = new Set(r.cls.fields.filter((f) => f.access & ACC_ENUM).map((f) => f.name));
+		const name = this.kotlinValueName(r.cls.name, e);
+		const key = e.argumentExpression;
+		if (ts.isStringLiteralLike(key)) return constants.has(key.text) ? `${name}.${ident(key.text)}` : null;
+		const type = this.t.checker.getTypeAtLocation(key);
+		const literals = type.isUnion() ? type.types : [type];
+		if (!literals.every((x) => x.flags & ts.TypeFlags.StringLike)) return null;
+		const code = this.t.expr(key);
+		if (literals.every((x) => x.isStringLiteral() && constants.has(x.value))) return `${name}.valueOf(${code})`;
+		return `${name}.values().firstOrNull { it.name == ${code} }`;
 	},
 
 	/** `const AccessibilityDelegate = android.view.View['AccessibilityDelegate']`: the nested Java class the alias names. */

@@ -426,11 +426,12 @@ export const accessMethods = {
 		return !!d && (ts.isPropertySignature(d) || ts.isPropertyDeclaration(d)) && !!d.questionToken && !d.getSourceFile().isDeclarationFile && this.declaredTypeOf(x) === optionalType(t);
 	},
 
-	/** Non-strict code's string, number or boolean member of an object Kotlin holds untyped: the nullable it is, undefined where missing. */
+	/** Non-strict code's string, number, boolean or function member of an object Kotlin holds untyped: the nullable it is, undefined where missing. */
 	untypedMemberRead(this: Translator, x: ts.Expression): string | null {
 		if (!(this.lenient || this.lenientApp) || this.library || !ts.isPropertyAccessExpression(x) || ts.isOptionalChain(x) || isWriteTarget(x) || !this.isAny(x.expression)) return null;
 		const t = this.typeOf(x);
-		return ['String', 'Double', 'Boolean'].includes(t) ? this.fromAny(`${RT.jsGet}(${this.expr(x.expression)}, ${kotlinString(x.name.text)})`, optionalType(t)) : null;
+		const declaredFunction = isFunctionType(t) && !(this.resolve(x.name)?.declarations ?? []).some(isLibDeclaration) && !(ts.isIdentifier(x.expression) && isLibGlobal(this, x.expression));
+		return ['String', 'Double', 'Boolean'].includes(t) || declaredFunction ? this.fromAny(`${RT.jsGet}(${this.expr(x.expression)}, ${kotlinString(x.name.text)})`, optionalType(t)) : null;
 	},
 
 	/** A non-strict app's read of an object type's optional member (`o.a`, `a?: string`), which Kotlin holds optional. */
@@ -465,6 +466,8 @@ export const accessMethods = {
 			const code = `super.jsGet(${this.propertyKey(key)})`;
 			return isUntyped(spelledType(rt)) ? code : this.fromAny(code, rt);
 		}
+		const javaEnum = this.native?.enumConstantByName?.(e);
+		if (javaEnum) return javaEnum;
 		// `Enum[name]`, `Enum[value]`: the object JavaScript makes of the enum, by key.
 		const enumDecl = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
 		if (((enumDecl && ts.isEnumDeclaration(enumDecl) && !enumDecl.getSourceFile().isDeclarationFile) || isEnumObject(this.placement, e.expression)) && !ts.isStringLiteral(key) && !isWriteTarget(e)) {

@@ -597,6 +597,17 @@ fun <T> jsAwait(promise: JSPromise<T>, onFulfilled: (T) -> Unit, onRejected: (An
 }
 
 /**
+ * `await p` of a promise that may be undefined (`Promise<T> | void`): undefined is awaited as a
+ * value is, continuing one tick later with undefined (null, as Unit's undefined is too).
+ */
+@Suppress("UNCHECKED_CAST")
+@JvmName("jsAwaitOptional")
+fun <T> jsAwait(promise: JSPromise<T>?, onFulfilled: (T) -> Unit, onRejected: (Any?) -> Unit) {
+    if (promise != null) promise.performThen(onFulfilled, onRejected)
+    else Microtasks.enqueue { onFulfilled(null as T) }
+}
+
+/**
  * `await value` for a value that is not statically a promise: one tick for a plain value; a
  * promise of any type held dynamically is awaited as itself.
  */

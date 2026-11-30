@@ -208,7 +208,14 @@ export const classFieldsMethods = {
 			return true;
 		}
 		// The generated kit: a field only typed again (`nativeViewProtected: NativeButton`) is the kit class's, read as this one's type.
-		if (this.kitRedeclared(m)) return true;
+		if (this.kitRedeclared(m)) {
+			if (m.initializer) {
+				this.indent = '        ';
+				lines.push('    init {', `        this.${ident(n)} = ${this.stored(m.initializer, m, t)}`, '    }');
+				this.indent = '    ';
+			}
+			return true;
+		}
 		// Library mode: a field a base class declares already (`nativeViewProtected: Toolbar` over `any`) is the base's, read as this one's type.
 		if (k.isError && !isStatic(m) && ['name', 'message', 'stack'].includes(n)) {
 			if (m.initializer) {

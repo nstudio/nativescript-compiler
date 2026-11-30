@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
-import { SPELLING, spell, destructuringSource, functionTypeParts, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, RT } from './syntax.ts';
+import { SPELLING, spell, destructuringSource, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
@@ -165,8 +165,8 @@ export const typesMethods = {
 			if (web) return web;
 			if (WEB_DICTIONARIES.includes(name) && (sym.declarations[0].getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(sym.declarations[0]))) return 'Any?';
 		}
-		// Library mode: a Java class named as a library type (`java.util.Map`, `java.util.Iterator`) is the Java class.
-		const javaClass = this.library && !!sym?.declarations?.length && sym.declarations.every((d) => this.native?.isNativeDeclaration(d)) ? this.native?.type(t) : null;
+		// A Java class named as a library type (`java.util.Map`, `java.util.Date`) is the Java class.
+		const javaClass = !!sym?.declarations?.length && sym.declarations.every((d) => this.native?.isNativeDeclaration(d)) ? this.native?.type(t) : null;
 		if (javaClass) return javaClass;
 		// A program type renamed for a name Kotlin has already (`Iterator`, `Pair`) is not the library's type of that name.
 		const clashing = !this.library && sym && this.kotlinTypeClash(sym.name) ? renamedTypeOf(sym, this.topNames()) : undefined;
@@ -560,13 +560,20 @@ export const typesMethods = {
 	/** Whether a call's result Kotlin holds nullable, though its type says present, is unwrapped where it is read (see `lenientResult`). */
 	unwrapsResult(this: Translator, e: ts.CallExpression): boolean {
 		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
-		if (!this.lenient && !(decl && !ts.isJSDocSignature(decl) && (this.states.looseDeclaration(decl) || this.states.widenedResult(decl)))) return false;
-		if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl))) return false;
+		const site = this.typeOf(e);
+		// A function value (a parameter or local typed by a function type) whose Kotlin type gives the result nullable.
+		const valueCall = !this.library && !!decl && (ts.isFunctionTypeNode(decl) || ts.isCallSignatureDeclaration(decl)) && site !== optionalType(site) && (() => {
+			const t = this.declaredTypeOf(e.expression) ?? this.typeOf(e.expression);
+			return functionTypeParts(heldFunctionType(t) ?? t)?.ret === optionalType(site);
+		})();
+		if (!valueCall) {
+			if (!this.lenient && !(decl && !ts.isJSDocSignature(decl) && (this.states.looseDeclaration(decl) || this.states.widenedResult(decl)))) return false;
+			if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl))) return false;
+		}
 		// A result nothing reads, or an optional chain's (undefined where it stops), is not unwrapped.
 		const chainGoesOn = (ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent) || ts.isCallExpression(e.parent)) && e.parent.expression === e && !!(e.parent.flags & ts.NodeFlags.OptionalChain);
 		if (ts.isExpressionStatement(e.parent) || (e.flags & ts.NodeFlags.OptionalChain && !chainGoesOn)) return false;
-		const site = this.typeOf(e);
-		return this.returnTypeOf(decl) === optionalType(site) && site !== optionalType(site) && !this.nullTolerant(e);
+		return (valueCall || this.returnTypeOf(decl as ts.SignatureDeclaration) === optionalType(site)) && site !== optionalType(site) && !this.nullTolerant(e);
 	},
 
 	/* withThis is installed from semantics/lowering-methods.ts */

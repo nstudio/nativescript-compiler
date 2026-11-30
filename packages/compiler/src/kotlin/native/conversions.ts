@@ -141,7 +141,7 @@ export const nativeConversionsMethods = {
 		}
 		if (desc.startsWith('L') && desc !== 'Ljava/lang/Object;') {
 			const expected = desc.slice(1, -1);
-			const actualT = (t.declaredTypeOf(inner) ?? t.typeOf(inner)).replace(/\?$/, '');
+			const actualT = (t.declaredTypeOf(inner) ?? t.typeOf(inner)).replace(/\?$/, '').replace(/<.*$/, '');
 			const classes = this.classesOf(t.checker.getTypeAtLocation(inner));
 			if ((actualT.includes('.') && this.classpath.distance(actualT.replace(/\./g, '/'), expected) === null) || classes?.some((c) => this.classpath.distance(c, expected) === null)) {
 				return cast(t.expr(inner), this.kotlinType(desc, 'Any?'));
@@ -253,21 +253,7 @@ export const nativeConversionsMethods = {
 			}
 			// A Kotlin library's function type (`kotlin.jvm.functions.Function1<in CalendarMonth, Unit>`): Kotlin's own `(CalendarMonth) -> Unit`.
 			if (/^kotlin\/jvm\/functions\/Function\d+$/.test(internal) && args.length && !args.includes('*')) {
-				const unbox: Record<string, string> = {
-					'java.lang.Boolean': 'Boolean',
-					'java.lang.String': 'String',
-					'java.lang.Integer': 'Int',
-					'java.lang.Long': 'Long',
-					'java.lang.Double': 'Double',
-					'java.lang.Float': 'Float',
-					'java.lang.Short': 'Short',
-					'java.lang.Byte': 'Byte',
-					'java.lang.Character': 'Char',
-				};
-				const plain = args.map((a) => {
-					const stripped = a.replace(/^(in|out) /, '');
-					return unbox[stripped] ?? stripped;
-				});
+				const plain = args.map((a) => a.replace(/^(in|out) /, ''));
 				return `((${plain.slice(0, -1).join(', ')}) -> ${plain[plain.length - 1]})`;
 			}
 			if (!args.length) args = Array(this.typeParamCount(this.classpath.get(internal))).fill('*');

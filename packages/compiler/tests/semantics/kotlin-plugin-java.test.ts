@@ -1,0 +1,179 @@
+// A plugin's code calling and subclassing the Java classes of its own library (a Gradle dependency, here a jar javac
+// builds), declared by typings its `references.d.ts` references, translated to Kotlin as the Android build does.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createProgram } from '../../src/program/program.ts';
+import { Translator } from '../../src/kotlin/translator.ts';
+import { translateKotlinModules } from '../../src/kotlin/app-modules.ts';
+import { AndroidNativeAPI } from '../../src/kotlin/native/api.ts';
+import { androidClassPath } from '../../src/kotlin/native/classpath.ts';
+import { typingsNear } from '../../src/plugins/source.ts';
+import type { PluginSources } from '../../src/plugins/source.ts';
+
+const modulesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
+const javac = spawnSync('javac', ['-version']).status === 0 && spawnSync('jar', ['--version']).status === 0;
+const skip = !javac ? 'needs a JDK (javac, jar)' : !existsSync(join(modulesDir, '@nativescript/types-android')) ? 'needs the suite modules (npm ci --prefix tests)' : false;
+
+const JAVA: Record<string, string> = {
+	'com/example/charts/Entry.java': 'package com.example.charts;\npublic class Entry {\n  public String label;\n  public Entry() {}\n}\n',
+	'com/example/charts/Formatter.java': 'package com.example.charts;\npublic abstract class Formatter {\n  public Formatter() {}\n  public abstract String format(float value);\n  public String label(float value, Entry entry) { return format(value); }\n}\n',
+	'com/example/charts/Order.java': 'package com.example.charts;\npublic enum Order { BAR, LINE }\n',
+	'com/example/charts/Data.java': 'package com.example.charts;\npublic class Data {}\n',
+	'com/example/charts/BarData.java': 'package com.example.charts;\npublic class BarData extends Data {}\n',
+	'com/example/charts/Chart.java': 'package com.example.charts;\npublic class Chart<T extends Data> {\n  public void invalidate() {}\n  public T getData() { return null; }\n  public void setEntries(Entry[] entries) {}\n  public void setOrder(Order order) {}\n  public void setColors(java.util.List<Integer> colors) {}\n  public void setColors(int... colors) {}\n}\n',
+	'com/example/charts/BarChart.java': 'package com.example.charts;\npublic class BarChart extends Chart<BarData> {}\n',
+};
+
+const TYPINGS = `declare module com {
+	export module example {
+		export module charts {
+			export class Entry { public static class: java.lang.Class<com.example.charts.Entry>; public label: string; public constructor(); }
+			export abstract class Formatter {
+				public static class: java.lang.Class<com.example.charts.Formatter>;
+				public constructor();
+				public format(value: number): string;
+				public label(value: number, entry: com.example.charts.Entry): string;
+			}
+			export class Order { public static class: java.lang.Class<com.example.charts.Order>; public static BAR: com.example.charts.Order; public static LINE: com.example.charts.Order; }
+			export class Data { public constructor(); }
+			export class BarData extends com.example.charts.Data { public constructor(); }
+			export class Chart<T> {
+				public constructor();
+				public invalidate(): void;
+				public getData(): T;
+				public setEntries(entries: androidNative.Array<com.example.charts.Entry>): void;
+				public setOrder(order: com.example.charts.Order): void;
+				public setColors(colors: java.util.List<java.lang.Integer>): void;
+				public setColors(colors: androidNative.Array<number>): void;
+			}
+			export class BarChart extends com.example.charts.Chart<com.example.charts.BarData> { public constructor(); }
+		}
+	}
+}
+`;
+
+const SOURCE = `@NativeClass()
+export class SuffixFormatter extends com.example.charts.Formatter {
+	private _suffix: string;
+
+	constructor(suffix: string) {
+		super();
+		this._suffix = suffix;
+		return global.__native(this);
+	}
+
+	public format(value: number): string {
+		return value + this._suffix;
+	}
+
+	public label(value: number, entry: com.example.charts.Entry): string {
+		return entry ? entry.label : super.label(value, entry);
+	}
+}
+
+export function legend(chart: com.example.charts.Chart<any>, count: number): void {
+	const entries = Array.create(com.example.charts.Entry, count);
+	for (let i = 0; i < count; i++) entries[i] = new com.example.charts.Entry();
+	chart.setEntries(entries);
+}
+
+export function order(chart: com.example.charts.BarChart, key: 'BAR' | 'LINE'): void {
+	chart.setOrder(com.example.charts.Order[key]);
+	const colors = new java.util.ArrayList<java.lang.Integer>();
+	colors.add(java.lang.Integer.valueOf(3));
+	chart.setColors(colors);
+	legend(chart, 2);
+	const stamp = new java.util.Date(0);
+	console.log(stamp.getTime());
+}
+
+export function percent(): unknown {
+	const Ctor = com.example.charts.Formatter as unknown as new (impl: object) => unknown;
+	return new Ctor({
+		format(value: number): string {
+			return value + '%';
+		},
+	});
+}
+`;
+
+// The package root declared untyped: the base and its methods are found on the classpath.
+const UNTYPED = `declare const com: any;
+
+@NativeClass()
+export class LooseFormatter extends com.example.charts.Formatter {
+	format(value: any): string {
+		return '' + value;
+	}
+
+	label(value: any, entry: any): string {
+		return super.label(value, entry);
+	}
+}
+`;
+
+test("a plugin's Java library, declared by typings its references.d.ts references: subclassed, its arrays, enums and generics as Kotlin types them", { skip }, () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ns-plugin-java-'));
+	try {
+		for (const [file, text] of Object.entries(JAVA)) {
+			mkdirSync(dirname(join(dir, 'java', file)), { recursive: true });
+			writeFileSync(join(dir, 'java', file), text);
+		}
+		const built = spawnSync('javac', ['-d', join(dir, 'classes'), ...Object.keys(JAVA).map((f) => join(dir, 'java', f))], { encoding: 'utf8' });
+		assert.equal(built.status, 0, built.stderr);
+		assert.equal(spawnSync('jar', ['cf', join(dir, 'charts.jar'), '-C', join(dir, 'classes'), '.']).status, 0);
+
+		const plugin = join(dir, 'plugin');
+		mkdirSync(join(plugin, 'types'), { recursive: true });
+		writeFileSync(join(plugin, 'references.d.ts'), '/// <reference path="./types/android!Charts.d.ts" />\n/// <reference path="./types/objc!Charts.d.ts" />\n');
+		writeFileSync(join(plugin, 'types', 'android!Charts.d.ts'), TYPINGS);
+		writeFileSync(join(plugin, 'types', 'objc!Charts.d.ts'), 'declare class ChartViewBase extends NSObject {}\n');
+		const file = join(plugin, 'index.android.ts');
+		writeFileSync(file, SOURCE);
+		const loose = join(plugin, 'loose.android.ts');
+		writeFileSync(loose, UNTYPED);
+
+		const typings = typingsNear([file], 'android', plugin);
+		assert.deepEqual(typings, [join(plugin, 'references.d.ts'), join(plugin, 'types', 'android!Charts.d.ts')]);
+
+		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const { checker, program, files } = createProgram([file, loose, ...typings], new Map(), 'android', modulesDir, sources);
+		const translator = new Translator(checker, new Map(), files, {
+			pluginFiles: [file, loose],
+			appModule: 'org.example.app',
+			native: (t) => {
+				const api = new AndroidNativeAPI(t, androidClassPath(null, { archives: [join(dir, 'charts.jar')], dependencies: [] }));
+				for (const typing of typings) api.pluginTypings.add(typing);
+				return api;
+			},
+		});
+		const code = translateKotlinModules(translator, program, [file, loose])
+			.map((m) => m.code)
+			.join('\n');
+		const has = (re: RegExp, what: string) => assert.match(code, re, `${what}\n${code}`);
+		has(/^class SuffixFormatter : com\.example\.charts\.Formatter \{/m, 'a subclass of the library class');
+		has(/constructor\(suffix: String\?\) : super\(\)/, 'its constructor calling the Java constructor');
+		has(/override fun format\(value: Float\): String/, "an override with Java's signature");
+		has(/override fun label\(value: Float, entry: com\.example\.charts\.Entry\): String/, "an override with Java's signature");
+		has(/super\.label\(/, "the superclass's method called");
+		has(/@JvmField var _suffix: String\? = null/, "a plugin's field unset until assigned");
+		has(/val entries: Array<com\.example\.charts\.Entry\?> = arrayOfNulls<com\.example\.charts\.Entry>\(/, 'Array.create of a library class, held as the Java array');
+		has(/entries\[\(i\)\.toInt\(\)\] = com\.example\.charts\.Entry\(\)/, 'an element of the held array set in place');
+		has(/\.setEntries\(entries\)/, 'the held array passed as it is');
+		has(/com\.example\.charts\.Order\.valueOf\(/, 'a Java enum constant by name');
+		has(/val colors: java\.util\.ArrayList<Int> = java\.util\.ArrayList\(\)/, "a Java box as Kotlin's type argument");
+		has(/\.setColors\(colors\)/, 'a generic collection passed as Java takes it, no cast');
+		has(/fun legend\(chart: com\.example\.charts\.Chart<out com\.example\.charts\.Data>\?/, '`Chart<any>` holding any chart');
+		has(/val stamp: java\.util\.Date = java\.util\.Date\(/, 'java.util.Date as the Java class, not a JavaScript Date');
+		has(/return object : com\.example\.charts\.Formatter\(\) \{/, 'an implementation made through an alias the code retypes');
+		has(/^class LooseFormatter : com\.example\.charts\.Formatter \{/m, 'a subclass of a class an untyped package root names');
+		has(/super\.label\(jsToNumber\(value\)/, 'its superclass method called directly');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

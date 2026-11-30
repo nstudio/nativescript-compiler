@@ -2192,6 +2192,17 @@ function allPipes(node: ng.AST): ng.BindingPipe[] {
   return found;
 }
 
+/** Where the app's packages are installed: a node_modules folder, or each package's folder as the build resolves it. */
+export type Packages = string | ((pkg: string) => string | undefined);
+
+/** The folder a specifier (`pkg`, `@scope/pkg/deep`) names among `packages`, whether or not it exists. */
+export function packagePath(packages: Packages, specifier: string): string | undefined {
+  if (typeof packages === 'string') return join(packages, specifier);
+  const pkg = core.packageOf(specifier);
+  const dir = packages(pkg);
+  return dir && join(dir, specifier.slice(pkg.length));
+}
+
 /** A module specifier for `file` (a .ts path) from a file in `dir`. */
 function relativeSpecifier(dir: string, file: string): string {
   const r = relative(dir, file.replace(/\.tsx?$/, ''));
@@ -2202,7 +2213,7 @@ function relativeSpecifier(dir: string, file: string): string {
  * The `@Pipe` classes of the app's and its libraries' files, by the name templates use: whether each is pure (Angular's
  * default) and what making one takes.
  */
-export function angularPipes(files: string[], read: (file: string) => string, modulesDir?: string): Map<string, PipeDecl> {
+export function angularPipes(files: string[], read: (file: string) => string, modulesDir?: Packages): Map<string, PipeDecl> {
   const out = new Map<string, PipeDecl>();
   const importedPkgs = new Set<string>();
   for (const file of files) {
@@ -2244,8 +2255,8 @@ export function angularPipes(files: string[], read: (file: string) => string, mo
     };
     for (const rawSpec of importedPkgs) {
       const spec = rawSpec.split('?', 1)[0];
-      const pkgDir = join(modulesDir, spec);
-      if (!existsSync(pkgDir) || !statSync(pkgDir).isDirectory()) continue;
+      const pkgDir = packagePath(modulesDir, spec);
+      if (!pkgDir || !existsSync(pkgDir) || !statSync(pkgDir).isDirectory()) continue;
       for (const dts of walkDts(pkgDir)) {
         const dtsText = readFileSync(dts, 'utf8');
         if (!dtsText.includes('ɵɵPipeDeclaration')) continue;
@@ -2330,8 +2341,10 @@ export interface DirectiveDecl {
   typeParams?: number;
 }
 
-/** The `@Directive` classes of the app's files. */
-export function angularDirectives(files: string[], read: (file: string) => string): DirectiveDecl[] {
+const LIFECYCLE_HOOK = /^ng(OnInit|OnChanges|AfterViewInit|OnDestroy|DoCheck|AfterContentInit|AfterContentChecked|AfterViewChecked)$/;
+
+/** The `@Directive` classes of the app's files; `exportedOnly`: those the files export, the rest left out rather than refused. */
+export function angularDirectives(files: string[], read: (file: string) => string, exportedOnly = false): DirectiveDecl[] {
   const out: DirectiveDecl[] = [];
   for (const file of files) {
     const text = read(file);
@@ -2347,84 +2360,102 @@ export function angularDirectives(files: string[], read: (file: string) => strin
       const get = (k: string) => (meta && ts.isObjectLiteralExpression(meta) ? meta.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === k)?.initializer : undefined);
       const selector = get('selector');
       if (selector && !ts.isStringLiteralLike(selector)) throw new Error(`${where} needs a string selector in a release build`);
-      if (!(ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) throw new Error(`${where} is not exported`);
+      if (!(ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        if (exportedOnly) continue;
+        throw new Error(`${where} is not exported`);
+      }
       const exportAsRaw = get('exportAs');
       const exportAs = exportAsRaw && ts.isStringLiteralLike(exportAsRaw) ? exportAsRaw.text.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
       const typeParams = (st.typeParameters ?? []).filter((tp) => !tp.default).length;
       const d: DirectiveDecl = { className: st.name.text, file, selector: selector && ts.isStringLiteralLike(selector) ? selector.text : '', inputs: new Map(), listeners: [], bindings: [], attributes: [], create: false, hooks: new Set(), structural: false, signals: new Set(), members: st.members.flatMap((m) => (m.name && ts.isIdentifier(m.name) ? [m.name.text] : [])), ...(exportAs?.length ? { exportAs } : {}), ...(typeParams ? { typeParams } : {}) };
-      for (const p of meta && ts.isObjectLiteralExpression(meta) ? meta.properties : []) {
-        const key = ts.isPropertyAssignment(p) ? p.name.getText() : p.getText();
-        if (!['selector', 'inputs', 'host', 'standalone', 'jit', 'hostDirectives', 'providers', 'exportAs'].includes(key)) throw new Error(`${where}: its ${key} ${PLURAL_FIELDS.has(key) ? 'are' : 'is'} not supported in a release build yet`);
-      }
-      const inputs = get('inputs');
-      for (const e of inputs && ts.isArrayLiteralExpression(inputs) ? inputs.elements : []) {
-        if (!ts.isStringLiteralLike(e)) throw new Error(`${where}: inputs are names in a release build`);
-        const [member, alias] = e.text.split(':').map((x) => x.trim());
-        d.inputs.set(alias ?? member, member);
-      }
-      const host = get('host');
-      for (const p of host && ts.isObjectLiteralExpression(host) ? host.properties : []) {
-        if (!ts.isPropertyAssignment(p) || !ts.isStringLiteralLike(p.initializer)) throw new Error(`${where}: host entries are strings in a release build`);
-        const key = ts.isStringLiteralLike(p.name) ? p.name.text : p.name.getText();
-        const value = p.initializer.text;
-        if (/^\(.*\)$/.test(key)) d.listeners.push({ event: key.slice(1, -1), code: value });
-        else if (/^\[.*\]$/.test(key)) d.bindings.push({ prop: key.slice(1, -1), code: value });
-        else d.attributes.push({ name: key, value });
-      }
-      for (const m of st.members) {
-        const name = m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) ? m.name.text : undefined;
-        const made = ts.isPropertyDeclaration(m) && m.initializer && ts.isCallExpression(m.initializer) ? m.initializer.expression.getText() : '';
-        if ((made === 'input' || made === 'input.required' || made === 'model' || made === 'model.required') && name) {
-          const callExpr = (m as ts.PropertyDeclaration).initializer as ts.CallExpression;
-          const options = callExpr.arguments[made.endsWith('.required') ? 0 : 1];
-          const bad = options && (!ts.isObjectLiteralExpression(options) ? options : options.properties.find((p) => !ts.isPropertyAssignment(p) || !['alias', 'debugName', 'transform'].includes(p.name.getText())));
-          if (bad) throw new Error(`${where}: ${made}()'s ${ts.isObjectLiteralElementLike(bad) && bad.name ? bad.name.getText() : bad.getText()} (${name}) is not supported in a release build yet`);
-          const optProp = (k: string) => (options && ts.isObjectLiteralExpression(options) ? options.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === k)?.initializer : undefined);
-          const alias = optProp('alias');
-          const pubName = alias && ts.isStringLiteralLike(alias) ? alias.text : name;
-          d.inputs.set(pubName, name);
-          d.signals.add(name);
-          const transform = optProp('transform');
-          if (transform) (d.transforms ??= new Map()).set(name, transform.getText(sf));
-          if (made === 'model' || made === 'model.required') (d.outputs ??= new Map()).set(`${pubName}Change`, name);
-        } else if (made === 'output' && name) {
-          const callExpr = (m as ts.PropertyDeclaration).initializer as ts.CallExpression;
-          const options = callExpr.arguments[0];
-          const alias = options && ts.isObjectLiteralExpression(options) ? options.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'alias')?.initializer : undefined;
-          (d.outputs ??= new Map()).set(alias && ts.isStringLiteralLike(alias) ? alias.text : name, name);
-        } else if (/^(viewChild|viewChildren|contentChild|contentChildren)(\.required)?$/.test(made) && name) {
-          // Signal queries compile as signals on the directive class.
-        } else if (/^(input|model|output|viewChild|viewChildren|contentChild|contentChildren)(\.required)?$/.test(made)) {
-          throw new Error(`${where}: ${made}() (${name}) in a directive is not supported in a release build yet`);
+      /** What a class of the directive (it, or a `@Directive` base) declares to Angular's compiler, into `d`. */
+      const absorb = (st: ts.ClassDeclaration, where: string, sf: ts.SourceFile) => {
+        const meta = decorator(st, 'Directive')?.arguments[0];
+        const get = (k: string) => (meta && ts.isObjectLiteralExpression(meta) ? meta.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === k)?.initializer : undefined);
+        for (const p of meta && ts.isObjectLiteralExpression(meta) ? meta.properties : []) {
+          const key = ts.isPropertyAssignment(p) ? p.name.getText() : p.getText();
+          if (!['selector', 'inputs', 'host', 'standalone', 'jit', 'hostDirectives', 'providers', 'exportAs'].includes(key)) throw new Error(`${where}: its ${key} ${PLURAL_FIELDS.has(key) ? 'are' : 'is'} not supported in a release build yet`);
         }
-        if (ts.isMethodDeclaration(m) && name && /^ng(OnInit|OnChanges|AfterViewInit|OnDestroy|DoCheck|AfterContentInit|AfterContentChecked|AfterViewChecked)$/.test(name)) {
-          d.hooks.add(name);
+        const inputs = get('inputs');
+        for (const e of inputs && ts.isArrayLiteralExpression(inputs) ? inputs.elements : []) {
+          if (!ts.isStringLiteralLike(e)) throw new Error(`${where}: inputs are names in a release build`);
+          const [member, alias] = e.text.split(':').map((x) => x.trim());
+          d.inputs.set(alias ?? member, member);
         }
-        for (const dec of ts.canHaveDecorators(m) ? ts.getDecorators(m) ?? [] : []) {
-          const e = dec.expression;
-          const which = ts.isCallExpression(e) ? e.expression.getText() : e.getText();
-          const arg = ts.isCallExpression(e) ? e.arguments[0] : undefined;
-          if (!name) throw new Error(`${where}: a decorated member without a plain name`);
-          if (which === 'Input') {
-            const alias = arg && ts.isStringLiteralLike(arg) ? arg.text : arg && ts.isObjectLiteralExpression(arg) ? (arg.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'alias')?.initializer as ts.StringLiteral | undefined)?.text : undefined;
-            d.inputs.set(alias ?? name, name);
-          } else if (which === 'Output') {
-            const alias = arg && ts.isStringLiteralLike(arg) ? arg.text : undefined;
-            (d.outputs ??= new Map()).set(alias ?? name, name);
-          } else if (which === 'HostListener') {
-            if (!arg || !ts.isStringLiteralLike(arg) || !ts.isMethodDeclaration(m)) throw new Error(`${where}: @HostListener takes an event name, on a method`);
-            const given = ts.isCallExpression(e) ? e.arguments[1] : undefined;
-            const args = given && ts.isArrayLiteralExpression(given) ? given.elements.map((x) => (ts.isStringLiteralLike(x) ? x.text : x.getText())) : [];
-            if (arg.text.includes(':')) throw new Error(`${where}: @HostListener('${arg.text}'), a global target, is not supported in a release build yet`);
-            d.listeners.push({ event: arg.text, code: `${name}(${args.join(', ')})` });
-          } else if (which === 'HostBinding') {
-            const prop = arg && ts.isStringLiteralLike(arg) ? arg.text : name;
-            d.bindings.push({ prop, code: name });
-          } else if (!['ContentChild', 'ContentChildren', 'ViewChild', 'ViewChildren'].includes(which)) {
-            throw new Error(`${where}: @${which} is not supported in a release build yet`);
+        const host = get('host');
+        for (const p of host && ts.isObjectLiteralExpression(host) ? host.properties : []) {
+          if (!ts.isPropertyAssignment(p) || !ts.isStringLiteralLike(p.initializer)) throw new Error(`${where}: host entries are strings in a release build`);
+          const key = ts.isStringLiteralLike(p.name) ? p.name.text : p.name.getText();
+          const value = p.initializer.text;
+          if (/^\(.*\)$/.test(key)) d.listeners.push({ event: key.slice(1, -1), code: value });
+          else if (/^\[.*\]$/.test(key)) d.bindings.push({ prop: key.slice(1, -1), code: value });
+          else d.attributes.push({ name: key, value });
+        }
+        for (const m of st.members) {
+          const name = m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) ? m.name.text : undefined;
+          const made = ts.isPropertyDeclaration(m) && m.initializer && ts.isCallExpression(m.initializer) ? m.initializer.expression.getText() : '';
+          if ((made === 'input' || made === 'input.required' || made === 'model' || made === 'model.required') && name) {
+            const callExpr = (m as ts.PropertyDeclaration).initializer as ts.CallExpression;
+            const options = callExpr.arguments[made.endsWith('.required') ? 0 : 1];
+            const bad = options && (!ts.isObjectLiteralExpression(options) ? options : options.properties.find((p) => !ts.isPropertyAssignment(p) || !['alias', 'debugName', 'transform'].includes(p.name.getText())));
+            if (bad) throw new Error(`${where}: ${made}()'s ${ts.isObjectLiteralElementLike(bad) && bad.name ? bad.name.getText() : bad.getText()} (${name}) is not supported in a release build yet`);
+            const optProp = (k: string) => (options && ts.isObjectLiteralExpression(options) ? options.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === k)?.initializer : undefined);
+            const alias = optProp('alias');
+            const pubName = alias && ts.isStringLiteralLike(alias) ? alias.text : name;
+            d.inputs.set(pubName, name);
+            d.signals.add(name);
+            const transform = optProp('transform');
+            if (transform) (d.transforms ??= new Map()).set(name, transform.getText(sf));
+            if (made === 'model' || made === 'model.required') (d.outputs ??= new Map()).set(`${pubName}Change`, name);
+          } else if (made === 'output' && name) {
+            const callExpr = (m as ts.PropertyDeclaration).initializer as ts.CallExpression;
+            const options = callExpr.arguments[0];
+            const alias = options && ts.isObjectLiteralExpression(options) ? options.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'alias')?.initializer : undefined;
+            (d.outputs ??= new Map()).set(alias && ts.isStringLiteralLike(alias) ? alias.text : name, name);
+          } else if (/^(viewChild|viewChildren|contentChild|contentChildren)(\.required)?$/.test(made) && name) {
+            // Signal queries compile as signals on the directive class.
+          } else if (/^(input|model|output|viewChild|viewChildren|contentChild|contentChildren)(\.required)?$/.test(made)) {
+            throw new Error(`${where}: ${made}() (${name}) in a directive is not supported in a release build yet`);
+          }
+          if (ts.isMethodDeclaration(m) && name && LIFECYCLE_HOOK.test(name)) {
+            d.hooks.add(name);
+          }
+          for (const dec of ts.canHaveDecorators(m) ? ts.getDecorators(m) ?? [] : []) {
+            const e = dec.expression;
+            const which = ts.isCallExpression(e) ? e.expression.getText() : e.getText();
+            const arg = ts.isCallExpression(e) ? e.arguments[0] : undefined;
+            if (!name) throw new Error(`${where}: a decorated member without a plain name`);
+            if (which === 'Input') {
+              const alias = arg && ts.isStringLiteralLike(arg) ? arg.text : arg && ts.isObjectLiteralExpression(arg) ? (arg.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'alias')?.initializer as ts.StringLiteral | undefined)?.text : undefined;
+              d.inputs.set(alias ?? name, name);
+            } else if (which === 'Output') {
+              const alias = arg && ts.isStringLiteralLike(arg) ? arg.text : undefined;
+              (d.outputs ??= new Map()).set(alias ?? name, name);
+            } else if (which === 'HostListener') {
+              if (!arg || !ts.isStringLiteralLike(arg) || !ts.isMethodDeclaration(m)) throw new Error(`${where}: @HostListener takes an event name, on a method`);
+              const given = ts.isCallExpression(e) ? e.arguments[1] : undefined;
+              const args = given && ts.isArrayLiteralExpression(given) ? given.elements.map((x) => (ts.isStringLiteralLike(x) ? x.text : x.getText())) : [];
+              if (arg.text.includes(':')) throw new Error(`${where}: @HostListener('${arg.text}'), a global target, is not supported in a release build yet`);
+              d.listeners.push({ event: arg.text, code: `${name}(${args.join(', ')})` });
+            } else if (which === 'HostBinding') {
+              const prop = arg && ts.isStringLiteralLike(arg) ? arg.text : name;
+              d.bindings.push({ prop, code: name });
+            } else if (!['ContentChild', 'ContentChildren', 'ViewChild', 'ViewChildren'].includes(which)) {
+              throw new Error(`${where}: @${which} is not supported in a release build yet`);
+            }
           }
         }
+      };
+      // A directive has the inputs, outputs, host entries and hooks of the `@Directive` classes it extends, the nearest winning.
+      for (const b of inheritedDirectiveClasses(file, sf, st, read).reverse()) {
+        if (decorator(b.cls, 'Directive')) absorb(b.cls, `${b.file}: the directive ${b.cls.name?.text}, which ${st.name.text} extends,`, b.cls.getSourceFile());
+        for (const m of b.cls.members) {
+          const name = m.name && ts.isIdentifier(m.name) ? m.name.text : undefined;
+          if (name && !d.members.includes(name)) d.members.push(name);
+          if (name && ts.isMethodDeclaration(m) && LIFECYCLE_HOOK.test(name)) d.hooks.add(name);
+        }
       }
+      absorb(st, where, sf);
       const plainBindings: { prop: string; code: string }[] = [];
       for (const b of d.bindings) {
         if (b.prop.startsWith('attr.')) plainBindings.push({ prop: b.prop.slice(5), code: b.code });
@@ -2491,6 +2522,11 @@ export function declarableSource(path: string, text: string): string | null {
     }
     const ctor = st.members.find(ts.isConstructorDeclaration);
     if (!ctor?.parameters.length) continue;
+    // An abstract base is made only as the classes extending it are, each through a $create of its own.
+    if (isAbstract) {
+      for (const p of ctor.parameters) for (const d of ts.getDecorators(p) ?? []) edits.push({ start: d.getStart(), end: d.getEnd(), text: '' });
+      continue;
+    }
     const given = ctor.parameters.map((p) => {
       const ref = p.type && ts.isTypeReferenceNode(p.type)
         ? p.type

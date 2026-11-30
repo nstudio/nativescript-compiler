@@ -2,6 +2,7 @@
 // kit implements, and the ports of @angular/forms and the Rx-based APIs this adapter ships as TypeScript.
 import { dirname, join } from 'node:path';
 import type { ModuleRules } from '@nstudio/nativescript-compiler/adapter-api';
+import { declarableSource } from './angular.ts';
 import { core } from './core-api.ts';
 import { RUNTIME } from './package.ts';
 
@@ -784,4 +785,6 @@ export const modules: ModuleRules = {
   isLibraryEntry: (specifier, source, virtual) => specifier === `${core.packageOf(specifier)}/angular` && virtual.some((f) => f.endsWith('.release.ts') && f.startsWith(dirname(source) + '/')),
   // `@Inject(token)`: the class's factory injects that token.
   parameterDecorators: ['Inject'],
+  // A plugin's `@Directive` and `@Pipe` classes (its Angular entry, compiled as its source) compile as the app's do.
+  transformSource: (code, fileName) => declarableSource(fileName, code) ?? code,
 };

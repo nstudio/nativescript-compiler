@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { installedPackageDir } from '../adapters/framework.ts';
 
 /** The package a bare module specifier names (`@scope/name/deep` → `@scope/name`). */
 export function packageOf(specifier: string): string {
@@ -11,13 +12,15 @@ export function packageOf(specifier: string): string {
  * The file NativeScript's bundler loads for a module specifier: a package's
  * `main` (or a deep path into it), with the platform's `.ios`/`.android`
  * variant before the plain one, then the directory's index; for a package
- * with neither, the ES module its `exports` or `module` names.
+ * with neither, the ES module its `exports` or `module` names. A package in
+ * neither `extraModules` (the app's node_modules) nor `modules` is found as
+ * Node resolves it, in the node_modules of the folders above them.
  */
 export function runtimeFile(specifier: string, modules: string, platform: 'ios' | 'android', localPackages?: ReadonlyMap<string, string>, extraModules?: string): { packageDir: string; file: string } | null {
 	const name = packageOf(specifier);
 	const inExtra = extraModules ? join(extraModules, name) : undefined;
 	const inModules = join(modules, name);
-	const packageDir = inExtra && existsSync(join(inExtra, 'package.json')) ? inExtra : existsSync(join(inModules, 'package.json')) ? inModules : localPackages?.get(name);
+	const packageDir = inExtra && existsSync(join(inExtra, 'package.json')) ? inExtra : existsSync(join(inModules, 'package.json')) ? inModules : (localPackages?.get(name) ?? installedPackageDir(dirname(extraModules ?? modules), name));
 	if (!packageDir || !existsSync(join(packageDir, 'package.json'))) return null;
 	const deep = specifier.slice(name.length).replace(/^\//, '');
 	const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));

@@ -15,6 +15,61 @@ export const parametersMethods = {
 	},
 
 	/**
+	 * Lenient code's parameter of a program class (`chart: LineChartBase`) the program gives an object of a sibling class
+	 * (`BarChart`), as TypeScript lets structurally: held as the classes' nearest common base, which Swift takes either as.
+	 */
+	siblingWidened(this: Translator, n: ts.Node): string | null {
+		if (this.library) return null;
+		const params = (this.siblingParams ??= this.siblingParameters());
+		if (!params.size) return null;
+		const p = ts.isParameter(n) ? n : ts.isIdentifier(n) ? (ts.isParameter(n.parent) && n.parent.name === n ? n.parent : this.resolve(n)?.valueDeclaration) : undefined;
+		if (!p || !ts.isParameter(p)) return null;
+		const base = params.get(p);
+		return base?.name ? this.type(this.checker.getTypeAtLocation(base.name), p) : null;
+	},
+
+	siblingParameters(this: Translator): Map<ts.ParameterDeclaration, ts.ClassDeclaration> {
+		const out = new Map<ts.ParameterDeclaration, ts.ClassDeclaration>();
+		const c = this.checker;
+		const classOf = (t: ts.Type | undefined) => {
+			const d = t?.getSymbol()?.declarations?.find(ts.isClassDeclaration);
+			return d && !d.getSourceFile().isDeclarationFile ? d : undefined;
+		};
+		const baseOf = (d: ts.ClassDeclaration) => {
+			const h = d.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+			return h ? classOf(c.getTypeAtLocation(h.expression).getConstructSignatures()[0]?.getReturnType() ?? c.getTypeAtLocation(h)) : undefined;
+		};
+		const chain = (d: ts.ClassDeclaration) => {
+			const list: ts.ClassDeclaration[] = [];
+			for (let x: ts.ClassDeclaration | undefined = d; x && !list.includes(x); x = baseOf(x)) list.push(x);
+			return list;
+		};
+		const visit = (n: ts.Node): void => {
+			if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.arguments?.length && !n.arguments.some(ts.isSpreadElement)) {
+				const sig = c.getResolvedSignature(n)?.getDeclaration();
+				const file = sig && !ts.isJSDocSignature(sig) ? sig.getSourceFile() : undefined;
+				if (sig && !ts.isJSDocSignature(sig) && file && !file.isDeclarationFile && this.pluginFiles.has(file.fileName) && (this.lenientAll || this.lenientFiles.has(file.fileName))) {
+					sig.parameters.forEach((p, k) => {
+						const a = n.arguments![k];
+						if (!a || p.dotDotDotToken || !p.type || !ts.isIdentifier(p.name) || ts.getModifiers(p)?.length) return;
+						const declared = classOf(c.getTypeFromTypeNode(p.type));
+						const given = classOf(c.getTypeAtLocation(a));
+						if (!declared || !given) return;
+						const held = out.get(p) ?? declared;
+						const givenChain = chain(given);
+						if (givenChain.includes(held)) return;
+						const common = chain(held).find((x) => givenChain.includes(x));
+						if (common) out.set(p, common);
+					});
+				}
+			}
+			ts.forEachChild(n, visit);
+		};
+		this.sourceFiles.filter((f) => !f.isDeclarationFile).forEach(visit);
+		return out;
+	},
+
+	/**
 	 * Strict code's parameter its group's form widens (`widened`): spelled optional, as the function type, protocol
 	 * requirement or base method it shares a form with spells it (an implicitly unwrapped one witnesses no `T?`), and
 	 * rebound implicitly unwrapped in the body (`paramPrelude`), which reads it as other such parameters are read.

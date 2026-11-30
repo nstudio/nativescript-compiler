@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { DEPLOYMENT, RENAMED, inStaticMember, optional, tableDeclares } from './bridging.ts';
+import { DEPLOYMENT, RENAMED, exportedByModule, inStaticMember, optional, tableDeclares } from './bridging.ts';
 import { categoryModule, conformsToSwift, isSubframework, lookupClass, lookupEnum, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import type { Translator } from '../translator.ts';
 import { isStatic } from '../../semantics/throws.ts';
@@ -29,7 +29,9 @@ export class NativeAPI {
 	module(decl: ts.Declaration | undefined): string | null {
 		if (!decl) return null;
 		const known = moduleOfDeclaration(decl.getSourceFile().fileName);
-		if (known) return /[\\/]objc![^\\/]*\.d\.ts$/.test(decl.getSourceFile().fileName) || tableDeclares(known, decl) ? known : null;
+		if (known && /[\\/]objc![^\\/]*\.d\.ts$/.test(decl.getSourceFile().fileName)) return known;
+		if (exportedByModule(decl)) return null;
+		if (known) return tableDeclares(known, decl) ? known : null;
 		// An app's own declaration of an SDK type newer than the published typings (`declare class UIArrangementViewController`
 		// in a .d.ts of its own): the SDK module whose table has a type of that name (only when the Apple SDK is present).
 		if (process.platform !== 'darwin') return null;

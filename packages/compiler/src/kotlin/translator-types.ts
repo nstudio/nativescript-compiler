@@ -34,6 +34,8 @@ export interface KotlinNative {
 	jvmHoldsNil?(d: ts.Declaration): boolean;
 	identifier(e: ts.Identifier): string | null;
 	property(e: ts.PropertyAccessExpression): string | null;
+	/** A Java enum's constant read by name (`DrawOrder[name]`). */
+	enumConstantByName?(e: ts.ElementAccessExpression): string | null;
 	/** A method of a Java object read as a value through an optional chain (`layout?.getImeInsets`). */
 	methodValue?(e: ts.PropertyAccessExpression, target?: string): string | null;
 	call(e: ts.CallExpression): string | null;

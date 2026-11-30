@@ -86,6 +86,11 @@ export interface AppSources extends AppInfo {
 	aliased(specifier: string): string | undefined;
 	/** The app's node_modules folder. */
 	nodeModules: string;
+	/**
+	 * The folder of a package installed for the app, as Node resolves it from the app's folder (its node_modules, a
+	 * parent folder's, a `file:` dependency); undefined when it is not installed.
+	 */
+	packageDir?(name: string): string | undefined;
 	/** The plugins compiled from their TypeScript with the app. */
 	plugins: PluginSources;
 	/** Packages the app's configuration replaces with a file of its own. */

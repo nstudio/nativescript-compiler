@@ -479,6 +479,8 @@ export const typesMethods = {
 		if (widened) return this.returnTypeOf(widened);
 		const stored = this.storedLiteralType(n);
 		if (stored) return stored;
+		const sibling = this.siblingWidened(n);
+		if (sibling) return sibling;
 		if (ts.isIdentifier(n) && this.untypedLetReceiver(n)) return 'Any?';
 		// What a class extending Array, Set or Map inherits is read as the kit's collection, which its Swift class subclasses.
 		const inherited = n.parent && (ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent)) && n.parent.expression === n ? this.inheritedCollection(n as ts.Expression) : null;
@@ -553,7 +555,7 @@ export const typesMethods = {
 		}
 		if ((t === 'Bool' || t === 'String' || t === 'Double') && (this.holdsUndefined(n) || isGivenNullSignalValue(n, (id) => this.resolve(id), (init) => this.nullSignalRead(init)) || this.states.lenientNullField(n))) return `${t}?`;
 		if (t === 'JSArray<String>' && this.unsetGroups(n)) return 'JSArray<String?>';
-		if (this.looseObjectDeclaration(n, t) || (isFunctionType(t) && (this.lenientAppOptional(n) || this.widenedFunctionField(n)))) return optionalType(t);
+		if (this.looseObjectDeclaration(n, t) || (isFunctionType(t) && (this.lenientAppOptional(n) || this.widenedFunctionField(n) || (ts.isPropertyAccessExpression(n) && !isWriteTarget(n) && this.states.widenedFieldRead(n))))) return optionalType(t);
 		// An element of an array literal typed `never[]` (`callbacks = []` under strict checks), which Swift holds as any value.
 		if (t === 'Never' && (ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)) return 'Any?';
 		return this.holdingNull(t, n);

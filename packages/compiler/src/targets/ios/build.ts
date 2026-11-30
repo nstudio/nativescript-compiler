@@ -23,7 +23,7 @@ import { NONISOLATED_DEINIT, RT, swiftString, withoutRedundantImplicit } from '.
 import { Translator, type ComponentInfo } from '../../swift/translator.ts';
 import { render } from '../../swift/render.ts';
 import { addInterfaces, translateModules } from '../../swift/app-modules.ts';
-import { nativeDispatch, untypedMembers } from '../../swift/native/dispatch.ts';
+import { nativeDispatch, typedReadonly, untypedMembers } from '../../swift/native/dispatch.ts';
 import { nativeTable, type NativeClass, type NativeMethod } from '../../swift/native/sdk.ts';
 import { adapterRuntimeFiles, readKitManifest } from '../../kit/manifest.ts';
 import { OVERLAY_FILE, XML_FREE_OVERLAY, type KitOverlay } from '../../kit/overlay.ts';
@@ -296,7 +296,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 				? // The entry's own statements run the app (`Application.run`), after every module it imports.
 					`${xmlModules}        NativeScriptApplication.prepare(cssAST: appCSS)\n${inits}`
 				: `${inits}${frameworkEntry.beforeRoot ?? ''}        NativeScriptApplication.run(cssAST: appCSS) { ${rootView(root, `try ${behaviour.kit?.construct ? `${behaviour.kit.construct} { ${infos.get(root)?.initThrows ? 'try ' : ''}${swiftClass(root)}() }` : `${swiftClass(root)}()`}.${infos.get(root)!.members.render}()`)} }\n`);
-		const dispatch = nativeDispatch(native.modules, untypedMembers(checker, sourceFiles), deploymentTarget, native.classes, (n) => translator.programDeclares(n) || translator.isKitType(n));
+		const dispatch = nativeDispatch(native.modules, untypedMembers(checker, sourceFiles), deploymentTarget, native.classes, (n) => translator.programDeclares(n) || translator.isKitType(n), typedReadonly(program.getSourceFiles(), native.modules));
 		if (dispatch) writeFileSync(join(sourcesDir, '__NativeDispatch.swift'), `// Compiled by ns-compiled: the plugins' native members untyped TypeScript calls, by name.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}\n${dispatch}`);
 		if (translator.usedAppNative.size) writeFileSync(join(sourcesDir, '__AppNative.swift'), `// Compiled by ns-compiled: the app's own Swift classes, called by name from untyped TypeScript.\nimport Foundation\nimport NativeScriptKit\n\n${appNativeObjects([...translator.usedAppNative].map((c) => appNative[c]))}`);
 		const sdkModules = translator.native.sdkModules().filter((m) => !['Foundation', 'UIKit', ...native.modules].includes(m));

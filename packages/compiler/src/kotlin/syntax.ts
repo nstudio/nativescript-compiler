@@ -260,6 +260,11 @@ export const isNullable = (t: string) => t.endsWith('?') && !isFunctionType(t);
 /** A Kotlin function type (`(A) -> B`), not a nullable one or a generic of one. */
 export const isFunctionType = (t: string) => /^\(.*\) -> /.test(t) && !(t.startsWith('(') && t.endsWith(')?') && grouped(t.slice(0, -1))) && topLevelArrow(t);
 
+/** The function type a nullable one holds (`((A) -> B)?` → `(A) -> B`), or null: `(A) -> ((B) -> C)?` returns a nullable function and is none. */
+export function heldFunctionType(t: string): string | null {
+	return t.startsWith('(') && t.endsWith(')?') && grouped(t.slice(0, -1)) && isFunctionType(t.slice(1, -2)) ? t.slice(1, -2) : null;
+}
+
 function topLevelArrow(t: string): boolean {
 	let depth = 0;
 	for (let i = 0; i < t.length; i++) {

@@ -72,8 +72,7 @@ export const nativeMembersMethods = {
 		}
 		// `const Intent = android.content.Intent`, or a `let` nothing assigns again.
 		if (!d.initializer || (!(d.parent.flags & ts.NodeFlags.Const) && reassigned(d, this.t.checker))) return false;
-		let init: ts.Expression = d.initializer;
-		while (ts.isParenthesizedExpression(init)) init = init.expression;
+		const init = this.aliasInitializer(d);
 		if (!ts.isPropertyAccessExpression(init) && !ts.isIdentifier(init)) return false;
 		const sym = this.t.resolve(init);
 		return (!!sym && !!(sym.flags & ts.SymbolFlags.Class) && this.isNativeSymbol(sym)) || !!this.untypedClass(init);
@@ -81,7 +80,14 @@ export const nativeMembersMethods = {
 
 	/** The class symbol a class alias names. */
 	aliasedClass(this: AndroidNativeAPI, d: ts.VariableDeclaration): ts.Symbol | undefined {
-		return d.type && ts.isTypeQueryNode(d.type) ? this.t.resolve(d.type.exprName) : this.t.resolve(d.initializer!);
+		return d.type && ts.isTypeQueryNode(d.type) ? this.t.resolve(d.type.exprName) : this.t.resolve(this.aliasInitializer(d));
+	},
+
+	/** The class an alias's initializer names, through casts that retype it as a constructor (`X as unknown as new (impl: object) => unknown`); `<any>X` is untyped. */
+	aliasInitializer(this: AndroidNativeAPI, d: ts.VariableDeclaration): ts.Expression {
+		let init = d.initializer!;
+		while (ts.isParenthesizedExpression(init)) init = init.expression;
+		return init !== skipCasts(init) && this.t.checker.getTypeAtLocation(d.name).getConstructSignatures().length ? skipCasts(init) : init;
 	},
 
 	/**

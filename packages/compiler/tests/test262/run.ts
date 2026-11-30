@@ -458,10 +458,11 @@ function crash(r: { stderr: string; status: number | null; signal: string | null
 }
 
 /** The Swift entry point: the harness modules' top level, then the one test its argument names, then the event loop. */
-function swiftEntry(modules: { file: string; init: string | null }[], tests: Test[]): string {
+function swiftEntry(modules: { file: string; init: string | null; initThrows?: boolean }[], tests: Test[]): string {
   const byFile = new Map(tests.map((t) => [t.module, t]));
-  const harness = modules.filter((m) => !byFile.has(basename(m.file, '.ts')) && m.init).map((m) => `${m.init}()`);
-  const cases = modules.filter((m) => byFile.has(basename(m.file, '.ts'))).map((m) => `case "${basename(m.file, '.ts')}": ${m.init ? `${m.init}()` : 'break'}`);
+  const call = (m: { init: string | null; initThrows?: boolean }) => (m.initThrows ? `jsReport { try ${m.init}() }` : `${m.init}()`);
+  const harness = modules.filter((m) => !byFile.has(basename(m.file, '.ts')) && m.init).map(call);
+  const cases = modules.filter((m) => byFile.has(basename(m.file, '.ts'))).map((m) => `case "${basename(m.file, '.ts')}": ${m.init ? call(m) : 'break'}`);
   return `${SWIFT_HEADER}nonisolated(unsafe) var __uncaught: String? = nil
 func __describe(_ value: Any?) -> String {
     if jsIsNullish(value) { return jsToString(value) }

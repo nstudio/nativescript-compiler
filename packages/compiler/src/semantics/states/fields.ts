@@ -196,7 +196,9 @@ export const fieldsMethods = {
 				return parts.length > 0 && parts.every((p) => !(p.flags & ts.TypeFlags.EnumLike)) && (parts.every((p) => !!(p.flags & ts.TypeFlags.StringLike)) || parts.every((p) => !!(p.flags & ts.TypeFlags.NumberLike)) || parts.every((p) => !!(p.flags & ts.TypeFlags.BooleanLike)));
 			};
 			const escaped = form.untyped && form.undefined && !declared.undefined && group.some((m) => ts.isPropertyDeclaration(m) || ts.isParameter(m)) && group.every((m) => !fieldLike(m) || primitiveType(this.checker.getTypeAtLocation(m)));
-			found = plain && (narrower || escaped || (form.absent && ((form.null && !declared.null) || (form.undefined && !declared.undefined))));
+			// A function field given what may be left out (an optional parameter's function), which is then not called.
+			const leftOut = form.undefined && !declared.undefined && (form.missing || form.given) && group.every((m) => !fieldLike(m) || this.checker.getNonNullableType(this.checker.getTypeAtLocation(m)).getCallSignatures().length > 0);
+			found = plain && (narrower || escaped || leftOut || (form.absent && ((form.null && !declared.null) || (form.undefined && !declared.undefined))));
 		}
 		for (const m of group) if (fieldLike(m)) this.widenedFieldSet.set(m, found);
 		this.widenedFieldSet.set(d, found);

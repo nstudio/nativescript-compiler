@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { ACC_INTERFACE, type JavaClass } from './classfiles.ts';
 import type { AndroidNativeAPI } from './api.ts';
-import { KOTLIN_COLLECTIONS, hasStatic, matchingAngle, splitArgs, topLevelTypes } from './bridging.ts';
+import { KOTLIN_BOXES, KOTLIN_COLLECTIONS, hasStatic, matchingAngle, splitArgs, topLevelTypes } from './bridging.ts';
 import { hasModifier } from '../../semantics/ast.ts';
 import { isCoreDeclaration } from '../../program/core-facts.ts';
 import { isUntyped, spelledType } from '../../semantics/types.ts';
@@ -107,7 +107,7 @@ export const nativeTypesMethods = {
 
 	/** A class as Kotlin names its type (static members keep the Java name: `java.util.List.of`). */
 	kotlinTypeName(this: AndroidNativeAPI, internal: string): string {
-		return KOTLIN_COLLECTIONS[internal] ?? this.kotlinName(internal);
+		return KOTLIN_COLLECTIONS[internal] ?? KOTLIN_BOXES[internal] ?? this.kotlinName(internal);
 	},
 
 	typeParamCount(this: AndroidNativeAPI, c: JavaClass | null): number {
@@ -131,12 +131,13 @@ export const nativeTypesMethods = {
 		const name = asType ? this.kotlinTypeName(c.name) : this.kotlinName(c.name);
 		if (!n) return name;
 		const bounds = this.typeParamBounds(c);
-		// An untyped argument (a plugin's own type parameter) is the parameter's bound, which any argument satisfies.
+		// An untyped argument (a plugin's own type parameter) is the parameter's bound, which any argument satisfies; as a
+		// value's type, any subtype of it (`Chart<any>` holds a `BarChart`, a `Chart<BarData>`), which Kotlin's are invariant in.
 		const given = (args ?? []).slice(0, n).map((a, k) => {
 			const t = this.t.type(a, where);
 			// `java.lang.Class<any>`: what `forName`, `getClass` give, of no class Kotlin knows.
 			if (asType && isUntyped(spelledType(t)) && c.name === 'java/lang/Class') return '*';
-			return isUntyped(spelledType(t)) && bounds[k] ? bounds[k]! : t;
+			return isUntyped(spelledType(t)) && bounds[k] ? `${asType ? 'out ' : ''}${bounds[k]!}` : t;
 		});
 		while (given.length < n) given.push(isUntyped(spelledType(star)) && bounds[given.length] ? bounds[given.length]! : star);
 		return `${name}<${given.join(', ')}>`;

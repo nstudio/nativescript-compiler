@@ -389,6 +389,9 @@ export class Translator implements AsyncTranslator {
 	/** `this` nodes that read an untyped object (a method of an object literal typed `any`). */
 	untypedThis = new Set<ts.Node>();
 
+	/** Lenient code's class-typed parameters given objects of sibling classes, and the common base class they are held as (`siblingWidened`). */
+	siblingParams: Map<ts.ParameterDeclaration, ts.ClassDeclaration> | null = null;
+
 	/** The app's interfaces, for object literals TypeScript checks against one without naming it. */
 	appInterfaces: { name: string; type: ts.Type }[] | null = null;
 	hoistedExtensions: string[] = [];

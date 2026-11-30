@@ -2,11 +2,12 @@
 import ts from 'typescript';
 import { ACC_INTERFACE, ACC_VARARGS, javaTypeName, signatureTypes, type JavaMember } from './classfiles.ts';
 import type { AndroidNativeAPI } from './api.ts';
-import { BOXED_NUMBERS, NATIVE_BUFFER_TYPES, NUMBER_RANK, NUMERIC, atom, extensionClasses, numericLiteral, type Callable, type Kind } from './bridging.ts';
+import { BOXED_NUMBERS, FRACTION_RANK, NATIVE_BUFFER_TYPES, NUMBER_RANK, NUMERIC, atom, extensionClasses, numericLiteral, type Callable, type Kind } from './bridging.ts';
 import { argumentSlot, place } from '../../semantics/placement.ts';
 import { cast } from '../syntax.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isKit, isUntyped, spelledType } from '../../semantics/types.ts';
+import { Integrality } from './integral.ts';
 
 export const nativeOverloadsMethods = {
 	kind(this: AndroidNativeAPI, e: ts.Expression): Kind {
@@ -39,7 +40,23 @@ export const nativeOverloadsMethods = {
 			const raw = this.raw(e) ?? this.createdArray(e);
 			if (raw) return this.kindOfDescriptor(raw.desc);
 		}
-		return this.kindOfType(type, e);
+		const k = this.kindOfType(type, e);
+		return k.kind === 'number' && this.wholeNumber(e) ? { ...k, integral: true } : k;
+	},
+
+	/** A number that is whole wherever it runs (integral.ts); any other may have a fraction, and takes a Java overload as a double. */
+	wholeNumber(this: AndroidNativeAPI, e: ts.Expression): boolean {
+		this.integrality ??= new Integrality(this.t.checker, this.t.sourceFiles, (x) => {
+			if (!ts.isPropertyAccessExpression(x) && !(ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression))) return null;
+			try {
+				const raw = this.raw(x);
+				return raw ? raw.desc.length === 1 && 'BSIJC'.includes(raw.desc) : null;
+			} catch (err) {
+				rethrowUnlessRefused(err);
+				return null;
+			}
+		});
+		return this.integrality.whole(e);
 	},
 
 	/** An ArrayBuffer or a typed array (through `as never`): its bytes are what a ByteBuffer parameter takes, as NativeScript passes them. */
@@ -52,7 +69,7 @@ export const nativeOverloadsMethods = {
 	},
 
 	kindOfDescriptor(this: AndroidNativeAPI, desc: string): Kind {
-		if (NUMERIC.has(desc)) return { kind: 'number' };
+		if (NUMERIC.has(desc)) return { kind: 'number', integral: desc !== 'F' && desc !== 'D' };
 		if (desc === 'Z') return { kind: 'boolean' };
 		if (desc === 'Ljava/lang/String;' || desc === 'Ljava/lang/CharSequence;' || desc === 'C') return { kind: 'string' };
 		if (desc.startsWith('[')) return { kind: 'array', elem: this.kindOfDescriptor(desc.slice(1)) };
@@ -94,7 +111,10 @@ export const nativeOverloadsMethods = {
 				return 20;
 			case 'number':
 				if (k.forced) return desc === k.forced ? 0 : null;
-				if (NUMERIC.has(desc)) return k.literal !== undefined && !Number.isInteger(k.literal) ? (desc === 'D' ? 0 : desc === 'F' ? 1 : null) : NUMBER_RANK[desc];
+				if (NUMERIC.has(desc)) {
+					if (k.literal !== undefined) return Number.isInteger(k.literal) ? NUMBER_RANK[desc] : desc === 'D' ? 0 : desc === 'F' ? 1 : null;
+					return (k.integral ? NUMBER_RANK : FRACTION_RANK)[desc];
+				}
 				if (desc === 'C') return 8;
 				if (BOXED_NUMBERS.has(cls)) return 9;
 				return cls === 'java/lang/Object' ? 30 : null;
@@ -204,6 +224,8 @@ export const nativeOverloadsMethods = {
 				const native = { nullable: !!chosen.m.nullableParams?.[k], nonNull, signature: generic && generic.params.length === chosen.params.length ? generic.params[k] : undefined, typeVar };
 				const rawArg = ts.isAsExpression(a) && a.type.kind === ts.SyntaxKind.NeverKeyword && !this.isBuffer(a) ? a.expression : a;
 				let code = place(this.t.placement, rawArg, argumentSlot(this.t.placement, desc, undefined, { call, k: at, a: at < 0 ? undefined : rawArg }, { native }));
+				// Java's null, not script's: an untyped slot holds null as `jsNull`, which no Java reference type is.
+				if (ts.skipOuterExpressions(rawArg).kind === ts.SyntaxKind.NullKeyword && !nonNull && (desc.startsWith('L') || desc.startsWith('['))) code = 'null';
 				// Kotlin resolves the overload again: a null or untyped argument names the parameter type it means.
 				const loose = this.kind(a).kind;
 				if (overloaded && (desc.startsWith('L') || desc.startsWith('[')) && (loose === 'null' || loose === 'any')) code = cast(code, `${this.kotlinType(desc, 'Any?')}${nonNull && loose === 'any' ? '' : '?'}`);

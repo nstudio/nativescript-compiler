@@ -20,7 +20,7 @@ import { render as renderKotlin } from '@nstudio/nativescript-compiler/src/kotli
 import { translateKotlinModules } from '@nstudio/nativescript-compiler/src/kotlin/app-modules.ts';
 import { AndroidNativeAPI } from '@nstudio/nativescript-compiler/src/kotlin/native/api.ts';
 import { androidClassPath } from '@nstudio/nativescript-compiler/src/kotlin/native/classpath.ts';
-import { detectFramework } from '@nstudio/nativescript-compiler/src/adapters/framework.ts';
+import { detectFramework, installedPackageDir } from '@nstudio/nativescript-compiler/src/adapters/framework.ts';
 import { spawnSync } from 'node:child_process';
 import { check, createProgram, failedElsewhere, finish, KotlinTranslator as Translator, nativeBuild, SwiftTranslator } from '@nstudio/nativescript-compiler/tests/release-checks/checks.ts';
 import { buildKotlinRuntime, buildSwiftRuntime, kotlinc, kotlinStdlib, modulesDir, root, swiftc, swiftMain, translateKotlin, translateSwift, ts } from '@nstudio/nativescript-compiler/tests/native-build.ts';
@@ -30,7 +30,7 @@ const angular = suiteAdapter!;
 const angularPackage = suiteAdapterPackage!;
 // Its front end's functions, as the adapter's entry loaded them.
 const { angularComponent, angularComponents, angularDirectives, angularRouteTree, angularRoutes, componentOf, componentsOf, declarableSource, declarablesIn, hostedComponent, routedComponents } = await adapterModule('angular');
-const { angularLibraries, registeredElements } = await adapterModule('angular-libraries');
+const { angularLibraries, libraryDirectives, registeredElements } = await adapterModule('angular-libraries');
 type AngularComponent = any;
 type RouteNode = any;
 const here = dirname(fileURLToPath(import.meta.url));
@@ -211,6 +211,83 @@ export class GlyphPipe { constructor(@Inject(TOKEN) private config: any, @Option
     check(sheetLibs.includes(sheetView) && sheetLibs.includes(sheetEntry) && sheetLibs.includes(sheetService) && !sheetLibs.includes(sheetHost) && sheetResolved === sheetEntry,
       `a plugin's Angular NgModule the app imports is compiled with the app, without the view-internals wrapper beside it${sheetResolved === sheetEntry ? '' : `: ${sheetLibs.map((f) => f.slice(dir.length)).join(', ')} → ${sheetResolved}`}`);
 
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+// ---- A plugin's Angular directives, its entry compiled as its source, the plugin hoisted above the app ----
+(() => {
+  const dir = mkdtempSync(join(tmpdir(), 'ns-release-checks-plugin-directives-'));
+  const w = (f: string, text: string) => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); return join(dir, f); };
+  const read = (f: string) => readFileSync(f, 'utf8');
+  try {
+    const app = join(dir, 'app');
+    const modules = join(app, 'node_modules');
+    mkdirSync(modules, { recursive: true });
+    symlinkSync(join(modulesDir, '@nativescript'), join(modules, '@nativescript'));
+    w('app/package.json', JSON.stringify({ name: 'glow-app', dependencies: { '@hk/glowy': '1.0.0' } }));
+    w('node_modules/@hk/glowy/package.json', JSON.stringify({ name: '@hk/glowy', version: '1.0.0', main: 'index' }));
+    w('node_modules/@hk/glowy/index.ios.js', '');
+    w('node_modules/@hk/glowy/index.android.js', '');
+    w('node_modules/@hk/glowy/angular/index.js', '');
+    w('glowy/package.json', JSON.stringify({ name: '@hk/glowy' }));
+    w('glowy/index.ios.ts', 'export class Glow {}\n');
+    w('glowy/index.android.ts', 'export class Glow {}\n');
+    const directiveFile = w('glowy/angular/glow.directive.ts', `import { AfterViewInit, Directive, ElementRef, input } from '@angular/core';
+@Directive()
+export abstract class GlowBase implements AfterViewInit {
+  glowLevel = input<number>();
+  protected view: any;
+  constructor(protected el: ElementRef) {}
+  ngAfterViewInit(): void {
+    this.view = this.el.nativeElement;
+    const level = this.glowLevel();
+    if (level !== undefined) this.view.opacity = level;
+  }
+}
+@Directive({ selector: '[glowLevel]', standalone: true })
+export class GlowDirective extends GlowBase {
+  constructor(el: ElementRef) {
+    super(el);
+  }
+}
+`);
+    w('glowy/angular/index.ts', "export { GlowBase, GlowDirective } from './glow.directive';\n");
+    const user = w('app/src/glowing.component.ts', `import { Component } from '@angular/core';
+import { GlowDirective } from '@hk/glowy/angular';
+@Component({ selector: 'Glowing', imports: [GlowDirective], template: '<StackLayout><Label [glowLevel]="2" text="lit"></Label></StackLayout>' })
+export class Glowing {}
+`);
+    const overrides = { '@hk/glowy': join(dir, 'glowy') };
+    const packages = (pkg: string) => installedPackageDir(app, pkg);
+    const found = libraryDirectives([user], packages, new PluginSources({ app, platform: 'ios', overrides }), new Set(), [], read);
+    const glow = found.directives.find((d: { className: string }) => d.className === 'GlowDirective');
+    const readGlow = !!glow && glow.file === '@hk/glowy/angular' && glow.selector === '[glowLevel]' && glow.inputs.get('glowLevel') === 'glowLevel' && glow.signals.has('glowLevel') && glow.hooks.has('ngAfterViewInit') && glow.create;
+    check(readGlow, `a plugin's @Directive the app imports from its Angular entry, hoisted above the app, has the inputs and hooks of the @Directive it extends${readGlow || !glow ? '' : `: ${JSON.stringify({ ...glow, inputs: [...glow.inputs], signals: [...glow.signals], hooks: [...glow.hooks] })}`}`);
+    const c = angularComponent(user, read(user), new Map(), { directives: found.directives })!;
+    type Node = { kind: string; tag?: string; attrs?: { name: string }[]; children?: Node[]; directives?: { inputs: unknown[]; afterViewInit?: string }[] };
+    const all = (nodes: Node[]): Node[] => nodes.flatMap((n) => [n, ...all(n.children ?? [])]);
+    const label = all(c.template as Node[]).find((n) => n.tag === 'Label');
+    check(label?.directives?.length === 1 && label.directives[0].inputs.length === 1 && !!label.directives[0].afterViewInit && !label.attrs?.some((a) => a.name === 'glowLevel') && c.source.includes("import { GlowDirective as $Dir_GlowDirective } from '@hk/glowy/angular';"),
+      "a plugin's directive applies where its selector matches, imported from the plugin's Angular entry, with its inherited hook");
+    const translated: string[] = [];
+    for (const platform of ['ios', 'android'] as const) {
+      try {
+        const built = createProgram([], new Map([[c.file, c.source]]), platform, modules, new PluginSources({ app, platform, overrides }));
+        if (!built.pluginFiles.includes(directiveFile)) throw new Error(`${directiveFile} is not a plugin file: ${built.resolved(c.file, '@hk/glowy/angular')}`);
+        const all = built.program.getSourceFiles().filter((f) => !f.isDeclarationFile);
+        translated.push(platform === 'ios'
+          ? translateModules(new SwiftTranslator(built.checker, new Map(), all, { pluginFiles: built.pluginFiles }), built.program, [directiveFile]).map((m) => m.code).join('\n')
+          : translateKotlinModules(new Translator(built.checker, new Map(), all, { pluginFiles: built.pluginFiles, appModule: 'org.example.app' }), built.program, [directiveFile]).map((m) => m.code).join('\n'));
+      } catch (e) {
+        translated.push(`error: ${(e as Error).message.split('\n')[0]}`);
+      }
+    }
+    const [swift, kotlin] = translated;
+    const made = (code: string, cls: string) => new RegExp(`\\b${cls}\\(ElementRef\\.current\\(\\)\\)`).test(code);
+    check(/class GlowDirective\b/.test(swift) && /class GlowDirective\b/.test(kotlin) && made(swift, 'GlowDirective') && made(kotlin, 'GlowDirective') && !made(swift, 'GlowBase') && !made(kotlin, 'GlowBase'),
+      `a plugin's @Directive classes compile as its source, their decorators Angular's compiler's, each concrete one made with its host's ElementRef (Swift, Kotlin)${translated.some((t) => t.startsWith('error')) ? `: ${translated.filter((t) => t.startsWith('error')).join(' | ')}` : ''}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
