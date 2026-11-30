@@ -1,0 +1,12 @@
+{
+  "name": "nativescript-compiler-e2e",
+  "private": true,
+  "type": "module",
+  "description": "On-demand end-to-end checks: NativeScript template apps compiled with @nstudio/nativescript-compiler, driven on an iOS Simulator and an Android emulator.",
+  "devDependencies": {
+    "@e2e-dev/core": "0.25.0",
+    "@e2e-dev/mobile": "0.12.9",
+    "ai": "7.0.184",
+    "e2e": "0.25.0"
+  }
+}

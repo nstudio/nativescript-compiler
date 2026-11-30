@@ -182,6 +182,53 @@ jobs:
           npm run kit
           npm run kit:android -- --gradle
 
+      # -emit-sil runs Swift's mandatory SIL passes after type checking: `missing return`, definite initialization and the
+      # other errors an Xcode build reports and `-typecheck` does not. One whole-module frontend, so it is single-threaded.
+      - name: Check generated NativeScriptKit for the iOS Simulator (through SIL)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ios=core/dist/packages/core/platforms/ios   # TNSWidgets.xcframework + src/module.modulemap, as core-native.ts copies them into an app
+          kit=packages/compiler/kit-apple/Sources/NativeScriptKit
+          [ -f "$ios/src/module.modulemap" ] || { echo "::error::no $ios/src/module.modulemap"; exit 1; }
+          frameworks=()
+          while IFS= read -r slice; do frameworks+=(-F "$slice"); done < <(find "$ios" -maxdepth 2 -type d -path '*.xcframework/ios-*-simulator' | sort)
+          [ "${#frameworks[@]}" -gt 0 ] || { echo "::error::no simulator slice of a framework in $ios"; exit 1; }
+          check() { # check <label> <Core folder>
+            local label=$1 coreDir=$2 files=() rc=0 errors
+            while IFS= read -r f; do files+=("$f"); done < <(find "$kit" -name '*.swift' -not -path "$kit/Core/*" | sort)
+            while IFS= read -r f; do files+=("$f"); done < <(find "$coreDir" -maxdepth 1 -name '*.swift' | sort)
+            while IFS= read -r f; do files+=("$f"); done < <(find packages/angular/kit-apple -name '*.swift' | sort)
+            [ "${#files[@]}" -gt 100 ] || { echo "::error::$label: only ${#files[@]} Swift files"; exit 1; }
+            echo "$label: checking ${#files[@]} files through SIL"
+            xcrun swiftc -emit-sil -Onone -wmo -o /dev/null \
+              -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator \
+              -swift-version 6 -default-isolation MainActor -enable-upcoming-feature InferIsolatedConformances \
+              -module-name NativeScriptKit -parse-as-library -suppress-warnings \
+              -I "$ios/src" "${frameworks[@]}" \
+              "${files[@]}" > kit-typecheck.log 2>&1 || rc=$?
+            errors=$(grep -cE '^[^ ].*: error: ' kit-typecheck.log || true)
+            echo "$label: swiftc exit $rc, $errors error(s)"
+            if [ "$rc" -ne 0 ] || [ "$errors" -ne 0 ]; then
+              grep -E '^[^ ].*: error: ' kit-typecheck.log | sort -u | head -100 | sed 's/^/::error::/'
+              [ "$errors" -ne 0 ] || tail -20 kit-typecheck.log
+              exit 1
+            fi
+          }
+          check "NativeScriptKit" "$kit/Core"
+          over=$(mktemp -d)
+          cp "$kit"/Core/*.swift "$over"/
+          cp packages/compiler/kit-apple/Overlays/xml-free/Core/*.swift "$over"/
+          check "NativeScriptKit (XML-free overlay)" "$over"
+
+      - name: Upload kit check log
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: kit-typecheck-log
+          path: kit-typecheck.log
+          if-no-files-found: ignore
+
       - name: Verify compiler & adapter typechecks, layers, CLI extension & kit manifest
         env:
           NS_CORE_REPO: ${{ github.workspace }}/core
