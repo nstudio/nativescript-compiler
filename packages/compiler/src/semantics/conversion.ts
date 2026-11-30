@@ -362,15 +362,15 @@ export function functionShaped(t: ts.TypeNode): boolean {
 /**
  * A type parameter the translation erases to any value: an interface's or a type alias's (one class of fields serves
  * every instantiation), or a function's its parameters' native types don't name (`nativelyNames`: no call could infer
- * it). Where `Ledger.structuralGenericsErased`, also a function literal's, one bound to a shape, and one the parameters
- * name only inside function types.
+ * it). Where `Ledger.structuralGenericsErased`, also a function literal's, one bound to a shape (a type literal, or an
+ * interface or type-literal alias the program declares), and one the parameters name only inside function types.
  */
 export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick<Ledger, 'structuralGenericsErased'>, checker: ts.TypeChecker): boolean {
 	const fn = p.parent;
 	if (ts.isInterfaceDeclaration(fn) || ts.isTypeAliasDeclaration(fn)) return true;
 	const structural = ledger.structuralGenericsErased;
 	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn) && !(structural && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)))) return false;
-	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)))) return true;
+	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)) || declaredShape(p.constraint, checker))) return true;
 	const named = new RegExp(`\\b${p.name.text}\\b`);
 	return !fn.parameters.some((q) => {
 		if (!q.type || !named.test(q.type.getText()) || !nativelyNames(q.type, p, checker)) return false;
@@ -378,6 +378,14 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 		const ftn = functionTypeNode(q.type);
 		return !!ftn && !declaresThis(ftn) && !keepsIdentity('function', q);
 	});
+}
+
+/** A reference to an interface or a type-literal alias the program declares (`Named`): a shape, as a type literal is. */
+function declaredShape(t: ts.TypeNode, checker: ts.TypeChecker): boolean {
+	if (!ts.isTypeReferenceNode(t)) return false;
+	const sym = checker.getSymbolAtLocation(t.typeName);
+	const decls = (sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym)?.declarations;
+	return !!decls?.length && decls.every((d) => !d.getSourceFile().isDeclarationFile && (ts.isInterfaceDeclaration(d) || (ts.isTypeAliasDeclaration(d) && ts.isTypeLiteralNode(d.type))));
 }
 
 /**

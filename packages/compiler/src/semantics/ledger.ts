@@ -79,7 +79,7 @@ export interface Ledger {
 	 */
 	readonly errorClassObjects: boolean;
 	/**
-	 * A function literal's type parameter, one bound to a shape (`U extends { root: View }`) and one a function's
+	 * A function literal's type parameter, one bound to a shape (`U extends { root: View }`, `V extends Named`) and one a function's
 	 * parameters name only inside function types are erased to any value (`erasesTypeParameter`): no Swift constraint
 	 * states a shape, and a closure passed through a Swift generic is reabstracted, which loses its identity. Kotlin keeps
 	 * them (its lambdas take none: their type parameters are their constraints).

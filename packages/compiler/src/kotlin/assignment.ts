@@ -151,6 +151,8 @@ export const assignmentMethods = {
 		}
 		const keyed = ts.isPropertyAccessExpression(left) && !this.lenient && !this.library ? this.states.nullishShapeField(left, true) : null;
 		if (keyed) return `${this.expr((left as ts.PropertyAccessExpression).expression)}.jsSet(${kotlinString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
+		// A member of a value of a function's type parameter bound to a shape: written by name, as `property` reads it.
+		if (ts.isPropertyAccessExpression(left) && this.structuralTypeParam(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (ts.isPropertyAccessExpression(left) && this.framework.signalKind(this.symbolName(left.expression)) === 'ref' && left.name.text === 'value') return `${this.lvalue(left)} = ${this.signalWrite(left.expression, right, this.typeOf(left), checks, left)}`;
 		if (ts.isArrayLiteralExpression(left)) throw this.error(left, 'a destructuring assignment');
 		// `super.style = value` over the kit's `__set_style`: the kit's body, since its property calls this class's override.

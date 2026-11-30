@@ -63,6 +63,9 @@ export const typesMethods = {
 		// A parameter of a lambda (Kotlin's take none), or of an interface the translation erases, a function's own object types'
 		// included: its constraint.
 		if (decl && !this.library && (ts.isArrowFunction(decl.parent) || ts.isFunctionExpression(decl.parent) || ts.isInterfaceDeclaration(decl.parent) || ts.isTypeAliasDeclaration(decl.parent) || (ts.isTypeParameterDeclaration(decl) && outerTypeParameterOfFunctionType(decl, where, this.checker)))) {
+			// Bound to an object type other than a class, an object type's field holds what a function's parameter of that bound
+			// holds: any value (`generics` bounds it by no shape), its members read by name.
+			if (!ts.isArrowFunction(decl.parent) && !ts.isFunctionExpression(decl.parent) && ts.isTypeParameterDeclaration(decl) && decl.constraint && !this.classConstraint(decl) && this.checker.getTypeFromTypeNode(decl.constraint).flags & F.Object) return 'Any?';
 			const base = this.checker.getBaseConstraintOfType(t);
 			return base && base !== t && !(base.flags & F.Unknown) ? optionalType(this.type(base, where)) : 'Any?';
 		}

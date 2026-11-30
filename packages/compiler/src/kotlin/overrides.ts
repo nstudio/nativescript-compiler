@@ -502,9 +502,9 @@ export const overridesMethods = {
 	/** Library mode: a place read and written by key (`info.runCount` of an untyped object, a Java object's expando), for `+=` and `++`. */
 	untypedPlace(this: Translator, e: ts.Expression): { obj: string; key: string } | null {
 		while (ts.isParenthesizedExpression(e)) e = e.expression;
-		// App mode: a member of an untyped object (`(<any>args.object).returnPress++`).
+		// App mode: a member of an untyped object (`(<any>args.object).returnPress++`) or of a shape-bound type parameter's value.
 		if (!this.library) {
-			if (ts.isPropertyAccessExpression(e) && (this.isAny(e.expression) || undeclaredMemberOf(e, this.checker) || readByKey(e, (o, k) => !!definedField(this.states, () => this.shapeFacts(), o, k)))) return { obj: this.expr(e.expression), key: kotlinString(e.name.text) };
+			if (ts.isPropertyAccessExpression(e) && (this.isAny(e.expression) || this.structuralTypeParam(e.expression) || undeclaredMemberOf(e, this.checker) || readByKey(e, (o, k) => !!definedField(this.states, () => this.shapeFacts(), o, k)))) return { obj: this.expr(e.expression), key: kotlinString(e.name.text) };
 			// A key the object's type does not declare (`obj['count']++` of an Observable): the object's by name.
 			const undeclared = ts.isElementAccessExpression(e) && ts.isStringLiteral(e.argumentExpression) && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression)).getProperty(e.argumentExpression.text);
 			return ts.isElementAccessExpression(e) && (this.isAny(e.expression) || undeclared) ? { obj: this.expr(e.expression), key: this.propertyKey(e.argumentExpression) } : null;
