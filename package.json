@@ -15,6 +15,7 @@
     "typecheck": "npm run typecheck:compiler && npm run typecheck:adapters",
     "kit": "node --stack-size=8000 packages/compiler/tools/kit/generate.mts --partial",
     "kit:android": "node --stack-size=8000 packages/compiler/tools/kit/generate-android.mts --partial",
+    "core:snapshot": "node scripts/core-snapshot.mjs",
     "build:compiler": "node packages/compiler/bin/build-dist.mjs",
     "build:adapters": "npm run build --workspaces --if-present",
     "build": "npm run build:compiler && npm run build:adapters",
@@ -28,6 +29,7 @@
     "test:release-checks": "node scripts/test.mjs release-checks",
     "test:native-build": "node scripts/test.mjs native-build",
     "test:template": "node scripts/test.mjs template",
+    "e2e:local": "bash scripts/e2e-local.sh",
     "version:sync": "node scripts/set-version.mjs"
   },
   "devDependencies": {
