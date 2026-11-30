@@ -457,6 +457,9 @@ public func withFetch() -> Any? { JSObject([("__kind", "withFetch")]) }
 public func provideHttpClient(_ features: Any?...) -> Any? { JSArray<Any?>() }
 public func provideNativeScriptHttpClient(_ features: Any?...) -> Any? { JSArray<Any?>() }
 public func provideNativeScriptNgZone(_ options: Any? = nil) -> Any? { JSArray<Any?>() }
+/// A compiled app's change detection is its own whichever of these the app provides (the build reads which from its source).
+public func provideZoneChangeDetection(_ options: Any? = nil) -> Any? { JSArray<Any?>() }
+public func provideZonelessChangeDetection() -> Any? { JSArray<Any?>() }
 public func provideRouter(_ routes: Any? = nil, _ features: Any?...) -> Any? { JSArray<Any?>() }
 public func provideNativeScriptRouter(_ routes: Any? = nil, _ features: Any?...) -> Any? { JSArray<Any?>() }
 

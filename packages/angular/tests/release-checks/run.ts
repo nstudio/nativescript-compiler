@@ -4324,4 +4324,19 @@ export async function runWave3(): Promise<string> {
   }
 })();
 
+// ---- the entry's bootstrap: providers the build gives the app itself ----
+await (async () => {
+  const { angularEntryModule } = await adapterModule('entry');
+  const entry = (providers: string) => angularEntryModule('/app/src/main.ts', `import { bootstrapApplication } from '@nativescript/angular';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { AppComponent } from './app/app.component';
+const EXPERIMENTAL_ZONELESS = true;
+bootstrapApplication(AppComponent, { providers: [${providers}] });
+`, new Set(), [], () => undefined);
+  const kept = (out: string | null) => !!out && /bootstrapApplication\(/.test(out);
+  check(!kept(entry('EXPERIMENTAL_ZONELESS ? provideZonelessChangeDetection() : []')), 'a change-detection provider chosen by a conditional is one the build gives the app: the bootstrap call is left out');
+  check(kept(entry('pick() ? provideZonelessChangeDetection() : []')), "a conditional whose test runs the app's code keeps the bootstrap call, which runs it");
+  check(kept(entry("EXPERIMENTAL_ZONELESS ? provideZonelessChangeDetection() : { provide: 'x', useValue: 1 }")), "a conditional giving one of the app's providers keeps the bootstrap call");
+})();
+
 finish();

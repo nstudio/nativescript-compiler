@@ -421,6 +421,9 @@ fun withFetch(): Any? = JSObject("__kind" to "withFetch")
 fun provideHttpClient(@Suppress("UNUSED_PARAMETER") vararg features: Any?): Any? = JSArray<Any?>()
 fun provideNativeScriptHttpClient(@Suppress("UNUSED_PARAMETER") vararg features: Any?): Any? = JSArray<Any?>()
 fun provideNativeScriptNgZone(@Suppress("UNUSED_PARAMETER") options: Any? = null): Any? = JSArray<Any?>()
+// A compiled app's change detection is its own whichever of these the app provides (the build reads which from its source).
+fun provideZoneChangeDetection(@Suppress("UNUSED_PARAMETER") options: Any? = null): Any? = JSArray<Any?>()
+fun provideZonelessChangeDetection(): Any? = JSArray<Any?>()
 fun provideRouter(@Suppress("UNUSED_PARAMETER") routes: Any? = null, @Suppress("UNUSED_PARAMETER") vararg features: Any?): Any? = JSArray<Any?>()
 fun provideNativeScriptRouter(@Suppress("UNUSED_PARAMETER") routes: Any? = null, @Suppress("UNUSED_PARAMETER") vararg features: Any?): Any? = JSArray<Any?>()
 

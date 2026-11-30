@@ -55,7 +55,17 @@ export function angularEntryModule(
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const isBootstrap = (st: ts.Statement) => ts.isExpressionStatement(st) && ts.isCallExpression(st.expression)
     && /^(runNativeScriptAngularApp|platformNativeScript|platformNativeScriptDynamic|bootstrapApplication)\b/.test(st.expression.expression.getText());
-  const isBuiltinProviderCall = (e: ts.Expression): boolean => {
+  const runsCode = (n: ts.Node): boolean =>
+    ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isTaggedTemplateExpression(n) || ts.isPostfixUnaryExpression(n)
+    || (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+    || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken))
+    || !!ts.forEachChild(n, (c) => runsCode(c) || undefined);
+  const isBuiltinProviderCall = (node: ts.Expression): boolean => {
+    const e = ts.skipOuterExpressions(node);
+    // `ZONELESS ? provideZonelessChangeDetection() : []`: each branch a builtin provider, or none, chosen by a test that
+    // runs no code of the app's (the statement holding it is dropped).
+    if (ts.isConditionalExpression(e)) return !runsCode(e.condition) && [e.whenTrue, e.whenFalse].every((b) => isBuiltinProviderCall(b));
+    if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => isBuiltinProviderCall(ts.isSpreadElement(el) ? el.expression : el));
     if (!ts.isCallExpression(e)) return false;
     const fn = e.expression.getText();
     if (/^(provideNativeScriptRouter|provideRouter|provideFileRouter|provideZoneChangeDetection|provideZonelessChangeDetection|provideExperimentalZonelessChangeDetection|provideNativeScriptNgZone)$/.test(fn)) return true;

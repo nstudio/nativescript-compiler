@@ -848,6 +848,8 @@
 		"provideNativeScriptNgZone": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
 		"provideNativeScriptRouter": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"routes","type":"Any?","default":"nil"},{"label":"_","name":"features","type":"Any?..."}],"origin":"runtime"}],
 		"provideRouter": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"routes","type":"Any?","default":"nil"},{"label":"_","name":"features","type":"Any?..."}],"origin":"runtime"}],
+		"provideZoneChangeDetection": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
+		"provideZonelessChangeDetection": [{"kind":"func","static":true,"type":"Any?","params":[],"origin":"runtime"}],
 		"resolveForwardRef": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}],
 		"runNativeScriptAngularApp": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
 		"rxFirstValueFrom": [{"kind":"func","static":true,"type":"JSPromise<T>","params":[{"label":"_","name":"source","type":"RxObservable<T>"}],"origin":"runtime"}],
