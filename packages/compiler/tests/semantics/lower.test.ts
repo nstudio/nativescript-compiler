@@ -8,6 +8,17 @@ import { erasesTypeParameter } from '../../src/semantics/conversion.ts';
 
 const K = ts.SyntaxKind;
 
+/** The function declarations of `source` by name, with the checker of a program holding only it. */
+function functions(source: string): { checker: ts.TypeChecker; fn: (name: string) => ts.FunctionDeclaration } {
+	const file = '/case.ts';
+	const host = ts.createCompilerHost({ target: ts.ScriptTarget.ES2022, noLib: true });
+	const read = host.getSourceFile;
+	host.getSourceFile = (name, version, ...rest) => (name === file ? ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true) : read.call(host, name, version, ...rest));
+	const program = ts.createProgram([file], { target: ts.ScriptTarget.ES2022, noLib: true }, host);
+	const sf = program.getSourceFile(file)!;
+	return { checker: program.getTypeChecker(), fn: (name) => sf.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name)! };
+}
+
 describe('semantics/lower', () => {
 	it('plans relational operators into string, dynamic, or numeric forms', () => {
 		assert.deepEqual(planRelational(K.LessThanToken, true, true, false), { kind: 'string', op: '<' });
@@ -108,10 +119,27 @@ describe('semantics regressions (alpha.18)', () => {
 	});
 
 	it('erasesTypeParameter erases type parameters used only in this-typed function parameters under structural erasure', () => {
-		const sf = ts.createSourceFile('t.ts', 'function wrap<T extends Style>(cssName: string, set: (this: T, value: unknown) => void): (this: T, value: unknown) => void { return set; }', ts.ScriptTarget.ES2022, true);
-		const fn = sf.statements[0] as ts.FunctionDeclaration;
-		const tp = fn.typeParameters![0];
-		assert.equal(erasesTypeParameter(tp, { structuralGenericsErased: true }), true);
-		assert.equal(erasesTypeParameter(tp, { structuralGenericsErased: false }), false);
+		const { checker, fn } = functions('function wrap<T extends Style>(cssName: string, set: (this: T, value: unknown) => void): (this: T, value: unknown) => void { return set; }');
+		const tp = fn('wrap').typeParameters![0];
+		assert.equal(erasesTypeParameter(tp, { structuralGenericsErased: true }, checker), true);
+		assert.equal(erasesTypeParameter(tp, { structuralGenericsErased: false }, checker), false);
+	});
+
+	it('erasesTypeParameter erases type parameters named only as arguments of the program\'s own object types or in untyped unions', () => {
+		const { checker, fn } = functions(`
+			type Entry<K, V> = { key: K; value: V };
+			interface Pair<A> { first: A }
+			class Box<T> { constructor(readonly value: T) {} }
+			type Maybe<T> = T | null;
+			function show<K, V>(e: Entry<K, V>, p: Pair<K>[] | undefined): void {}
+			function both<K, V>(e: Entry<K, V>, key: K): void {}
+			function held<K, V>(b: Box<Entry<K, V>>, m: Maybe<V>): void {}
+			function either<K, V>(e: Entry<K, V> | K, v: V | string | undefined, k: K[] | null): void {}
+		`);
+		const erased = (name: string) => fn(name).typeParameters!.map((tp) => [false, true].map((structural) => erasesTypeParameter(tp, { structuralGenericsErased: structural }, checker)));
+		assert.deepEqual(erased('show'), [[true, true], [true, true]]);
+		assert.deepEqual(erased('both'), [[false, false], [true, true]]);
+		assert.deepEqual(erased('held'), [[true, true], [false, false]]);
+		assert.deepEqual(erased('either'), [[false, false], [true, true]]);
 	});
 });

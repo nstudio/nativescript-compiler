@@ -6,7 +6,7 @@ import type { Ledger } from './ledger.ts';
 import { TRACING, traced } from './decision-trace.ts';
 import { lossOf, type LossReason } from './losses.ts';
 import { declaresThis } from './ast.ts';
-import { outerTypeParameterOfFunctionType } from './top-names.ts';
+import { namedObjectType, outerTypeParameterOfFunctionType } from './top-names.ts';
 
 // One conversion between slots: which of the 5×5 representation cells a placement is, decided
 // from the two slots' forms and how the value enters, for both translators. It decides; the backends spell.
@@ -361,11 +361,11 @@ export function functionShaped(t: ts.TypeNode): boolean {
 
 /**
  * A type parameter the translation erases to any value: an interface's or a type alias's (one class of fields serves
- * every instantiation), or a function's its parameters don't name (no call could infer it). Where
- * `Ledger.structuralGenericsErased`, also a function literal's, one bound to a shape, and one the parameters name only
- * inside function types.
+ * every instantiation), or a function's its parameters' native types don't name (`nativelyNames`: no call could infer
+ * it). Where `Ledger.structuralGenericsErased`, also a function literal's, one bound to a shape, and one the parameters
+ * name only inside function types.
  */
-export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick<Ledger, 'structuralGenericsErased'>): boolean {
+export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick<Ledger, 'structuralGenericsErased'>, checker: ts.TypeChecker): boolean {
 	const fn = p.parent;
 	if (ts.isInterfaceDeclaration(fn) || ts.isTypeAliasDeclaration(fn)) return true;
 	const structural = ledger.structuralGenericsErased;
@@ -373,11 +373,39 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)))) return true;
 	const named = new RegExp(`\\b${p.name.text}\\b`);
 	return !fn.parameters.some((q) => {
-		if (!q.type || !named.test(q.type.getText())) return false;
+		if (!q.type || !named.test(q.type.getText()) || !nativelyNames(q.type, p, checker)) return false;
 		if (!structural || !functionShaped(q.type)) return true;
 		const ftn = functionTypeNode(q.type);
 		return !!ftn && !declaresThis(ftn) && !keepsIdentity('function', q);
 	});
+}
+
+/**
+ * Whether type `t` names `p` where its native type keeps it: not as an argument of the program's own object type
+ * (`namedObjectType`), whose class holds every instantiation's fields erased, nor in a union of `p` and another type,
+ * held as any value (`unionType`).
+ */
+function nativelyNames(t: ts.TypeNode, p: ts.TypeParameterDeclaration, checker: ts.TypeChecker): boolean {
+	const F = ts.TypeFlags;
+	const declOf = (name: ts.EntityName | ts.Expression) => {
+		let s = checker.getSymbolAtLocation(ts.isQualifiedName(name) ? name.right : ts.isPropertyAccessExpression(name) ? name.name : name);
+		if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+		return s?.declarations?.[0];
+	};
+	const untypedUnion = (u: ts.Type) => {
+		const present = u.isUnion() ? u.types.filter((a) => !(a.flags & (F.Undefined | F.Null | F.Void))) : [];
+		return present.length > 1 && present.some((a) => !!(a.flags & F.TypeParameter) && !!a.symbol?.declarations?.includes(p));
+	};
+	const visit = (n: ts.Node): boolean => {
+		if (ts.isTypeNode(n) && untypedUnion(checker.getTypeFromTypeNode(n))) return false;
+		if (ts.isTypeReferenceNode(n) || ts.isExpressionWithTypeArguments(n)) {
+			const d = declOf(ts.isTypeReferenceNode(n) ? n.typeName : n.expression);
+			if (d === p) return true;
+			if (d && !d.getSourceFile().isDeclarationFile && ts.isStatement(d) && namedObjectType(d, checker)) return false;
+		}
+		return !!ts.forEachChild(n, (c) => visit(c) || undefined);
+	};
+	return visit(t);
 }
 
 /**
@@ -387,7 +415,7 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
  */
 export function erasedField(decl: ts.Declaration | undefined, host: { readonly checker: ts.TypeChecker; readonly ledger: Pick<Ledger, 'structuralGenericsErased'>; readonly library: unknown }): boolean {
 	const p = fieldTypeParameter(decl, host.checker);
-	return !!p && (erasesTypeParameter(p, host.ledger) || (!host.library && outerTypeParameterOfFunctionType(p, decl, host.checker)));
+	return !!p && (erasesTypeParameter(p, host.ledger, host.checker) || (!host.library && outerTypeParameterOfFunctionType(p, decl, host.checker)));
 }
 
 function fieldTypeParameter(decl: ts.Declaration | undefined, checker: ts.TypeChecker): ts.TypeParameterDeclaration | undefined {

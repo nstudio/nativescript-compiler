@@ -120,8 +120,8 @@ export const typeMethods = {
 	},
 
 	/** `erasesTypeParameter` under this translator's ledger. */
-	erasesTypeParameter(this: { readonly ledger: Ledger }, p: ts.TypeParameterDeclaration): boolean {
-		return erasesTypeParameter(p, this.ledger);
+	erasesTypeParameter(this: { readonly ledger: Ledger; readonly checker: ts.TypeChecker }, p: ts.TypeParameterDeclaration): boolean {
+		return erasesTypeParameter(p, this.ledger, this.checker);
 	},
 
 	isAny(this: TypeHost, n: ts.Node): boolean {
