@@ -39,6 +39,15 @@ export const untypedValuesMethods = {
 		if (!fn.body && !ts.isUnionTypeNode(fn.type)) return false;
 		// `getString(key, defaultValue?: string): string` returning the default it may not be given: undefined then.
 		if (fn.type.kind === ts.SyntaxKind.StringKeyword) {
+			// A property script sets (`get iconSource(): string { return this._iconSource; }` and its setter) over a field it
+			// may read unset: undefined until set, which a string's "undefined" would make truthy.
+			const settable = ts.isGetAccessorDeclaration(fn) && ts.isClassLike(fn.parent) && fn.parent.members.some((m) => ts.isSetAccessorDeclaration(m) && m.name.getText() === fn.name.getText() && isStatic(m) === isStatic(fn));
+			const only = settable && fn.body?.statements.length === 1 ? fn.body.statements[0] : undefined;
+			const read = only && ts.isReturnStatement(only) && only.expression ? ts.skipOuterExpressions(only.expression) : undefined;
+			if (read && ts.isPropertyAccessExpression(read) && read.expression.kind === ts.SyntaxKind.ThisKeyword) {
+				const field = this.checker.getSymbolAtLocation(read.name)?.valueDeclaration;
+				return !!field && ts.isPropertyDeclaration(field) && !isStatic(field) && this.declaredTypeOf(read) === 'String?';
+			}
 			const optional = new Set(fn.parameters.filter((p) => p.questionToken && !p.initializer && ts.isIdentifier(p.name)).map((p) => this.checker.getSymbolAtLocation(p.name)));
 			let found = false;
 			const visit = (n: ts.Node): void => {

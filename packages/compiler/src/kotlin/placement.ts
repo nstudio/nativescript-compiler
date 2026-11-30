@@ -632,40 +632,47 @@ export const placementMethods = {
 		if ((!ts.isIdentifier(e) && !member) || (ts.isCallExpression(e.parent) && e.parent.expression === e)) return null;
 		const g = functionTypeParts(target.replace(/^\((.*)\)\?$/, '$1'));
 		const decl = this.resolve(member ?? e)?.declarations?.find((d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d) && !!d.body && !d.getSourceFile().isDeclarationFile);
-		const takesThis = !!decl && (decl.parameters.some(isThisParameter) || this.implicitThis(decl));
+		const thisParam = decl?.parameters.find((p) => isThisParameter(p) && !this.voidThis(p));
+		const takesThis = !!thisParam || (!!decl && this.implicitThis(decl));
 		const ownParams = decl ? decl.parameters.filter((p) => !isThisParameter(p)) : [];
 		const rest = ownParams.findIndex((p) => p.dotDotDotToken);
+		// Library mode: a slot typed `(this: T, …) => R` takes the receiver as its first Kotlin parameter, ahead of the values.
+		const slotSig = this.library && g ? this.checker.getContextualType(e)?.getCallSignatures().find((s) => !!(s as ts.Signature & { thisParameter?: ts.Symbol }).thisParameter) : undefined;
+		const receiver = slotSig && slotSig.getParameters().length + 1 === g!.params.length ? 1 : 0;
 		// Library mode and a package's code: a generic function's Kotlin signature has its type parameters erased.
-		if (!g || !decl || (decl.typeParameters?.length && !this.library && !this.pluginFiles.has(decl.getSourceFile().fileName)) || ownParams.some((p, k) => p.dotDotDotToken && k !== ownParams.length - 1) || (!this.readsArguments(decl) && rest < 0 && ownParams.length > g.params.length)) return null;
+		if (!g || !decl || (decl.typeParameters?.length && !this.library && !this.pluginFiles.has(decl.getSourceFile().fileName)) || ownParams.some((p, k) => p.dotDotDotToken && k !== ownParams.length - 1) || (!this.readsArguments(decl) && rest < 0 && ownParams.length > g.params.length - receiver)) return null;
 		const ref = member && !nsCallee ? this.expr(e) : '';
 		if (member && !nsCallee && !/^[\w.]+::\w+$/.test(ref)) return null;
 		const callee = nsCallee ?? (member ? ref.replace('::', '.') : this.refName(e as ts.Identifier));
+		const names = g.params.map((_, k) => this.marks.pureCode(`__r${k}`));
+		const values = g.params.slice(receiver);
+		const valueNames = names.slice(receiver);
+		const selfType = thisParam ? this.type(this.checker.getTypeAtLocation(thisParam.name), thisParam) : 'Any?';
+		const lenientThis = this.lenient || this.pluginFiles.has(decl.getSourceFile().fileName);
+		const self = !takesThis ? [] : receiver ? [this.convert(names[0], g.params[0], thisParam && lenientThis ? optionalType(selfType) : selfType)] : ['null'];
 		if (this.readsArguments(decl)) {
-			const names = g.params.map((_, k) => this.marks.pureCode(`__r${k}`));
-			const arr = `${RT.jsArrayOf}<Any?>(${names.map((n, k) => this.convert(n, g.params[k], 'Any?')).join(', ')})`;
-			const call = `${callee}(${takesThis ? `null, ${arr}` : arr})`;
+			const arr = `${RT.jsArrayOf}<Any?>(${valueNames.map((n, k) => this.convert(n, values[k], 'Any?')).join(', ')})`;
+			const call = `${callee}(${[...self, arr].join(', ')})`;
 			const ret = this.returnTypeOf(decl);
 			const result = g.ret === 'Unit' ? `${call}; Unit` : this.convert(call, ret, g.ret);
 			return `{ ${g.params.map((t, k) => `${names[k]}: ${t}`).join(', ')}${g.params.length ? ' -> ' : ''}${result} }`;
 		}
 		const params = ownParams.map((p) => (p.dotDotDotToken ? this.typeOf(p.name) : this.paramType(p)));
 		const ret = this.returnTypeOf(decl);
-		if (!takesThis && rest < 0 && params.every((p, k) => p === g.params[k]) && params.length === g.params.length && (ret === g.ret || g.ret === 'Unit')) return null;
-		const names = g.params.map((_, k) => this.marks.pureCode(`__r${k}`));
+		if (!takesThis && !receiver && rest < 0 && params.every((p, k) => p === g.params[k]) && params.length === g.params.length && (ret === g.ret || g.ret === 'Unit')) return null;
 		// A rest parameter takes what the slot passes from its position on.
 		const el = rest >= 0 ? params[rest].replace(/^JSArray<(.*)>$/, '$1') : '';
 		const valueArgs =
 			rest < 0
-				? params.map((p, k) => this.convert(names[k], g.params[k], p))
+				? params.map((p, k) => this.convert(valueNames[k], values[k], p))
 				: [
-						...params.slice(0, rest).map((p, k) => this.convert(names[k], g.params[k], p)),
-						`${RT.jsArrayOf}<${el}>(${names
+						...params.slice(0, rest).map((p, k) => this.convert(valueNames[k], values[k], p)),
+						`${RT.jsArrayOf}<${el}>(${valueNames
 							.slice(rest)
-							.map((n, k) => this.convert(n, g.params[rest + k], el))
+							.map((n, k) => this.convert(n, values[rest + k], el))
 							.join(', ')})`,
 					];
-		const args = takesThis ? ['null', ...valueArgs] : valueArgs;
-		const call = `${callee}(${args.join(', ')})`;
+		const call = `${callee}(${[...self, ...valueArgs].join(', ')})`;
 		return lambda(
 			g.params.map((p, k) => `${names[k]}: ${p}`),
 			g.ret === 'Unit' ? call : this.convert(call, ret, g.ret),

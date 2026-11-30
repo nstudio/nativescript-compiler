@@ -426,6 +426,7 @@ const KOTLIN_ONLY = [
 	'jsCannotReadNull',
 	'jsCannotSet',
 	'jsCastCarried',
+	'jsCastReadingFields',
 	'jsCastTo',
 	'jsConvertedBooleanOrFalse',
 	'jsConvertedNumberOrZero',

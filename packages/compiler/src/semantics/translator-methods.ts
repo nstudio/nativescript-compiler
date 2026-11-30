@@ -188,6 +188,42 @@ export const frontMethods = traceMethods('front', {
 		return !reads(fn.body) && !fn.parameters.some((q) => q !== p && reads(q));
 	},
 
+	/**
+	 * Whether a function's code reads a parameter only for its properties (`insets.top`), besides testing it (`if (insets)`,
+	 * `!insets`, `insets == null`): it never writes, calls, passes on or returns the value itself. Any object holding those
+	 * properties then serves where script passes one, as `{ top, right, bottom, left }` serves for a Rect.
+	 */
+	propertyReadParameter(this: Front, fn: ts.FunctionLikeDeclaration, p: ts.ParameterDeclaration): boolean {
+		if (!fn.body || !ts.isIdentifier(p.name) || p.dotDotDotToken || frontMethods.readsArguments.call(this, fn)) return false;
+		const sym = this.checker.getSymbolAtLocation(p.name);
+		if (!sym) return false;
+		const nullish = (e: ts.Expression) => e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined');
+		const allowed = (id: ts.Identifier): boolean => {
+			let x: ts.Node = id;
+			while (ts.isParenthesizedExpression(x.parent)) x = x.parent;
+			const at = x.parent;
+			if (ts.isPropertyAccessExpression(at) && at.expression === x) return !isWriteTarget(at) && !(ts.isCallExpression(at.parent) && at.parent.expression === at) && !ts.isDeleteExpression(at.parent);
+			if (ts.isIfStatement(at) || ts.isWhileStatement(at)) return at.expression === x;
+			if (ts.isConditionalExpression(at)) return at.condition === x;
+			if (ts.isPrefixUnaryExpression(at)) return at.operator === ts.SyntaxKind.ExclamationToken;
+			if (ts.isBinaryExpression(at)) {
+				const k = at.operatorToken.kind;
+				const equality = k === ts.SyntaxKind.EqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsToken || k === ts.SyntaxKind.EqualsEqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+				return equality && nullish(at.left === x ? at.right : at.left);
+			}
+			return false;
+		};
+		let ok = true;
+		const visit = (n: ts.Node): void => {
+			if (!ok) return;
+			if (ts.isIdentifier(n) && n !== p.name && resolveSymbol(n, this.checker) === sym && !allowed(n)) ok = false;
+			else ts.forEachChild(n, visit);
+		};
+		visit(fn.body);
+		for (const q of fn.parameters) if (q !== p) visit(q);
+		return ok;
+	},
+
 	/** Whether `cls`'s field or parameter property `name` is written after construction: by a member of `cls`, or by any code. */
 	isAssigned(this: Front, cls: ts.ClassDeclaration, name: string): boolean {
 		let found = false;

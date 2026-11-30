@@ -1,0 +1,231 @@
+// The Kotlin translator in library mode, configured as kotlin/kit-gen.ts generates kit-android from core.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import ts from 'typescript';
+import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
+import { collectProperties } from '../../src/program/properties.ts';
+import type { KotlinNative } from '../../src/kotlin/translator-types.ts';
+
+const MAIN = '/core/main.ts';
+
+/** `files` maps absolute paths to sources; every `.ts` one is compiled as a core file, the `.d.ts` ones only declare. */
+function kitKotlin(files: Record<string, string>, native?: KotlinNative): string {
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, useDefineForClassFields: false, module: ts.ModuleKind.ESNext, strict: false, experimentalDecorators: true, noEmit: true };
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	const exists = host.fileExists.bind(host);
+	const read = host.readFile.bind(host);
+	const dirExists = host.directoryExists?.bind(host);
+	host.getSourceFile = (name, version) => (Object.hasOwn(files, name) ? ts.createSourceFile(name, files[name], version, true) : readLib(name, version));
+	host.fileExists = (name) => Object.hasOwn(files, name) || exists(name);
+	host.readFile = (name) => (Object.hasOwn(files, name) ? files[name] : read(name));
+	host.directoryExists = (dir) => Object.keys(files).some((f) => f.startsWith(dir + '/')) || !!dirExists?.(dir);
+	const program = ts.createProgram(Object.keys(files), options, host);
+	const checker = program.getTypeChecker();
+	const compiled = program.getSourceFiles().filter((f) => Object.hasOwn(files, f.fileName) && !f.isDeclarationFile);
+	const translator = new KotlinTranslator(checker, new Map(), compiled, {
+		pluginFiles: compiled.map((f) => f.fileName),
+		properties: collectProperties(checker, compiled),
+		lenient: true,
+		native: native && (() => native),
+		library: { identities: new Set(), counterpart: () => null, moduleName: (file) => (compiled.some((f) => f.fileName === file) ? 'Core_main' : null) },
+	});
+	return translator.module(program.getSourceFile(MAIN)!).code;
+}
+
+test('a function declaring `this` given to a `(this: T, value) => void` parameter takes the receiver as its `this`', () => {
+	const kotlin = kitKotlin({
+		[MAIN]: `
+			export class Style {
+				values: Record<string, unknown> = {};
+			}
+			export function localSetter(cssName: string, set: (this: Style, value: any) => void) {
+				return function (this: Style, value: any) {
+					set.call(this, value);
+				};
+			}
+			function setTopLevel(this: Style, value: any): void {
+				this.values['top'] = value;
+			}
+			function setPlain(value: any): void {
+				console.log(value);
+			}
+			export class CssProperty<T extends Style, U> {
+				localValueDescriptor: PropertyDescriptor;
+				topDescriptor: PropertyDescriptor;
+				plainDescriptor: PropertyDescriptor;
+				constructor(name: string) {
+					function setLocalValue(this: T, newValue: U): void {
+						this.values[name] = newValue;
+					}
+					this.localValueDescriptor = { set: localSetter(name, setLocalValue) };
+					this.topDescriptor = { set: localSetter(name, setTopLevel) };
+					this.plainDescriptor = { set: localSetter(name, setPlain) };
+				}
+			}
+		`,
+	});
+	assert.match(kotlin, /localSetter\(name, \{ (__r0): Style, (__r1): Any\? -> setLocalValue\(\1, \2\) \}\)/);
+	assert.match(kotlin, /localSetter\(name, \{ (__r0): Style, (__r1): Any\? -> Core_main\.setTopLevel\(\1, \2\) \}\)/);
+	assert.match(kotlin, /localSetter\(name, \{ _: Style, (__r1): Any\? -> Core_main\.setPlain\(\1\) \}\)/);
+	assert.doesNotMatch(kotlin, /set(LocalValue|TopLevel)\(null\b/);
+});
+
+test('a method declared `never` that returns another `never` call stays Kotlin Nothing', () => {
+	const kotlin = kitKotlin({
+		[MAIN]: `
+			export class Parser {
+				raise(message: string): never {
+					throw new Error(message);
+				}
+				unexpected(): never {
+					return this.raise('unexpected');
+				}
+			}
+		`,
+	});
+	assert.match(kotlin, /fun unexpected\(\): Nothing/);
+});
+
+test("a field core declares without a value and registers as a view property is read as its declared type, not nullable", () => {
+	const kotlin = kitKotlin({
+		[MAIN]: `
+			class Property<T, U> {
+				constructor(public options: { name: string }) {}
+				register(cls: any): void {}
+			}
+			export class Picker {
+				public year: number;
+				public showTime: boolean;
+				label(): string {
+					if (this.showTime) return 'time';
+					return String(this.year - 1);
+				}
+			}
+			export const yearProperty = new Property<Picker, number>({ name: 'year' });
+			yearProperty.register(Picker);
+			export const showTimeProperty = new Property<Picker, boolean>({ name: 'showTime' });
+			showTimeProperty.register(Picker);
+		`,
+	});
+	assert.match(kotlin, /open var year: Double\b/);
+	assert.match(kotlin, /if \(this\.showTime\) \{/);
+	assert.match(kotlin, /js\(this\.year - 1\.0\)/);
+});
+
+test("an optional method of a core class's declaration file is looked up when called with `?.()`, not called as a Kotlin method", () => {
+	const declarations = '/node_modules/@nativescript/core/ui/transition/index.d.ts';
+	const kotlin = kitKotlin({
+		[declarations]: `
+			export declare class Transition {
+				getDuration(): number;
+				androidFragmentTransactionCallback?(fragmentTransaction: any, currentEntry: any, newEntry: any): void;
+			}
+			export interface NavigationTransition {
+				instance?: Transition;
+			}
+		`,
+		[MAIN]: `
+			import { NavigationTransition } from '../node_modules/@nativescript/core/ui/transition/index';
+			export class Transition {
+				getDuration(): number {
+					return 0;
+				}
+			}
+			export function setup(navigationTransition: NavigationTransition, transaction: any, currentEntry: any, newEntry: any): void {
+				const instance = navigationTransition.instance;
+				instance?.androidFragmentTransactionCallback?.(transaction, currentEntry, newEntry);
+			}
+		`,
+	});
+	assert.match(kotlin, /val instance: Transition\? =/);
+	assert.match(kotlin, /jsCallOptional\(jsGetOptional\(instance, "androidFragmentTransactionCallback"\), transaction, currentEntry, newEntry\)/);
+	assert.doesNotMatch(kotlin, /\.androidFragmentTransactionCallback\(/);
+});
+
+test('a string property script may never set reads undefined until set, not the string "undefined"', () => {
+	const kotlin = kitKotlin({
+		[MAIN]: `
+			export class TabViewItem {
+				private _iconSource: string;
+				private _id: string;
+				get iconSource(): string {
+					return this._iconSource;
+				}
+				set iconSource(value: string) {
+					this._iconSource = value;
+				}
+				get id(): string {
+					return this._id;
+				}
+			}
+			export function hasIcon(item: TabViewItem): boolean {
+				if (item.iconSource) {
+					return true;
+				}
+				return false;
+			}
+		`,
+	});
+	assert.match(kotlin, /open var iconSource: String\?/);
+	assert.doesNotMatch(kotlin, /_iconSource \?: "undefined"/);
+	assert.match(kotlin, /open val id: String\b(?!\?)/);
+});
+
+/** The Android SDK binding as far as these cases reach it: `android.graphics.Rect`, declared in `typings`. */
+function rectBinding(typings: string): KotlinNative {
+	const declared = (d: ts.Node) => d.getSourceFile().fileName === typings;
+	return {
+		type: (t) => (((t.aliasSymbol ?? t.getSymbol())?.declarations ?? []).some(declared) ? 'android.graphics.Rect' : null),
+		isValueType: () => false,
+		expressionName: (type) => type,
+		isNativeDeclaration: declared,
+		identifier: () => null,
+		property: () => null,
+		call: () => null,
+		construct: () => null,
+		assign: () => null,
+		structLiteral: () => null,
+		classDecl: () => null,
+		isClassAlias: () => false,
+		extensionClass: () => null,
+		sharedClass: () => null,
+		toNumber: () => null,
+		toJava: (e) => e.getText(),
+		fromJava: (code) => code,
+	};
+}
+
+test("an override narrowing the base's untyped parameter to a Java class it only reads fields of takes a script object holding them", () => {
+	const typings = '/types-android/android.d.ts';
+	const kotlin = kitKotlin(
+		{
+			[typings]: `declare namespace android.graphics { class Rect { constructor(); top: number; right: number; bottom: number; left: number; width(): number; } }`,
+			[MAIN]: `
+				export class ViewBase {
+					_setDefaultPaddings(insets: any): void {}
+					_measure(rect: any): void {}
+				}
+				export class View extends ViewBase {
+					_defaultPaddingTop: number;
+					_defaultPaddingLeft: number;
+					_width: number;
+					override _setDefaultPaddings(insets: android.graphics.Rect): void {
+						if (insets) {
+							this._defaultPaddingTop = insets.top;
+							this._defaultPaddingLeft = insets.left;
+						} else {
+							this._defaultPaddingTop = 0;
+						}
+					}
+					override _measure(rect: android.graphics.Rect): void {
+						this._width = rect.width();
+					}
+				}
+			`,
+		},
+		rectBinding(typings),
+	);
+	assert.match(kotlin, /val insets: android\.graphics\.Rect\? = jsCastReadingFields\(insets, android\.graphics\.Rect::class\.java\)/);
+	assert.match(kotlin, /val rect: android\.graphics\.Rect\? = jsCast\(rect, android\.graphics\.Rect::class\.java\)/);
+});

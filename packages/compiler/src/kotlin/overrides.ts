@@ -346,6 +346,10 @@ export const overridesMethods = {
 					this.widenedParams.set(p, { base: this.checker.getTypeAtLocation(base.parameters[k].name), own: optionalType(own) });
 					return sig[k] === ident(p.name.text) && optionalType(baseTypes[k]) === baseTypes[k] ? '' : `        val ${ident(p.name.text)}: ${optionalType(baseTypes[k])} = ${sig[k]}`;
 				}
+				// Library mode: a Java class over the base's untyped slot, whose code reads only its fields (`insets.top` of a
+				// Rect): a plugin's script object holding those fields passes, as script reads it.
+				const fieldsOf = this.library && k < baseTypes.length && isUntyped(spelledType(baseTypes[k])) && isNullable(own) && this.native?.type(this.checker.getTypeAtLocation(p.name)) && this.propertyReadParameter(m, p) ? this.castClass(own) : null;
+				if (fieldsOf) return `        val ${ident(p.name.text)}: ${own} = ${RT.jsCastReadingFields}(${sig[k]}, ${fieldsOf})`;
 				const value = k < baseTypes.length ? this.convert(sig[k], baseTypes[k], own) : (this.zero(own) ?? 'null');
 				return value === ident(p.name.text) && own === baseTypes[k] ? '' : `        val ${ident(p.name.text)}: ${own} = ${value}`;
 			})

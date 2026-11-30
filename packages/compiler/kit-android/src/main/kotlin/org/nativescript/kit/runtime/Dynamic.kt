@@ -162,6 +162,36 @@ fun <T : Any> jsCastCarried(value: Any?, type: Class<T>): T = jsUnchecked(jsCast
 /** As jsCast, where the declared type has no null either: undefined and null are refused too. */
 fun <T : Any> jsCastPresent(value: Any?, type: Class<T>): T = jsCast(value, type) ?: throw jsNotA(value, jsTypeName(type))
 
+/**
+ * As jsCast, for a parameter whose code only reads public fields of `type`: a script object in an instance's place
+ * (`{ top, right, bottom, left }` for a Rect) is read as script reads it, into a new instance holding the object's values
+ * of those fields. A class with no public no-argument constructor still refuses it.
+ */
+fun <T : Any> jsCastReadingFields(value: Any?, type: Class<T>): T? {
+    @Suppress("UNCHECKED_CAST")
+    if (type.isInstance(value)) return value as T
+    if (value is JSObject && !jsIsEmptyMarker(value)) jsInstanceOfFields(value, type)?.let { return it }
+    return jsCast(value, type)
+}
+
+private fun <T : Any> jsInstanceOfFields(source: JSObject, type: Class<T>): T? {
+    val made = try { type.getConstructor().newInstance() } catch (_: ReflectiveOperationException) { return null }
+    for (f in type.fields) {
+        if (Modifier.isStatic(f.modifiers) || Modifier.isFinal(f.modifiers)) continue
+        val v = jsBox(jsGet(source, f.name)) ?: continue
+        when (f.type) {
+            Int::class.javaPrimitiveType -> f.setInt(made, jsToInt32(jsToNumber(v)))
+            Long::class.javaPrimitiveType -> f.setLong(made, jsToNumber(v).let { if (it.isNaN()) 0L else it.toLong() })
+            Float::class.javaPrimitiveType -> f.setFloat(made, jsToNumber(v).toFloat())
+            Double::class.javaPrimitiveType -> f.setDouble(made, jsToNumber(v))
+            Boolean::class.javaPrimitiveType -> f.setBoolean(made, jsTruthy(v))
+            String::class.java -> f.set(made, if (v === JSNull) null else jsToString(v))
+            else -> jsIdentity(v).let { if (v === JSNull) f.set(made, null) else if (f.type.isInstance(it)) f.set(made, it) }
+        }
+    }
+    return made
+}
+
 /** A class as script names it: a class core declares twice is `Font__font_android` to Kotlin. */
 private fun jsTypeName(type: Class<*>): String = type.simpleName.substringBefore("__")
 
