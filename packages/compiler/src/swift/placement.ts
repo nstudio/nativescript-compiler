@@ -217,6 +217,10 @@ export const placementMethods = {
 		if (ts.isConditionalExpression(branched) && this.isObjectShape(shape) && [branched.whenTrue, branched.whenFalse].some((x) => this.typeOf(x).replace(/[?!]$/, '') !== shape)) {
 			return this.ternary(branched, target, (x) => this.coerce(x, target));
 		}
+		// So where a dictionary goes: an object literal is made as the dictionary, not as a class of its own keys.
+		if (ts.isConditionalExpression(branched) && isKit(spelledType(shape), 'JSRecord') && [branched.whenTrue, branched.whenFalse].some((x) => this.typeOf(x).replace(/[?!]$/, '') !== shape)) {
+			return this.ternary(branched, target, (x) => this.coerce(x, target));
+		}
 		// A choice an optional element takes: each branch as the element takes it, an undefined staying undefined.
 		if (ts.isConditionalExpression(branched) && isOptional(target) && !isUntyped(spelledType(target)) && !isOptional(this.typeOf(branched)) && this.states.optionalElementValue(branched)) {
 			return this.ternary(branched, target, (x) => this.coerce(x, target));

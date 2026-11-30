@@ -13,7 +13,7 @@ import { thisNodes, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isUntypedFunctionCoalesce, isUntypedFunctionElementRead, takesReceiver } from '../semantics/lang.ts';
 import { observers } from '../semantics/observers.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { heldOf, isNamed, isUntyped, iterableSlotMatch, spelledType } from '../semantics/types.ts';
+import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, spelledType } from '../semantics/types.ts';
 
 export const placementMethods = {
 	/** An untyped value into `JSNullish<into>`: its present value converted as an untyped value into `into` is (a TypeError where it isn't one). */
@@ -200,6 +200,11 @@ export const placementMethods = {
 				return madeAsWhole ? this.object(literal, whole) : this.coerce(x, target);
 			};
 			return `(if (${this.cond(bare.condition)}) ${branch(part(bare.whenTrue))} else ${branch(part(bare.whenFalse))})`;
+		}
+		// A conditional's branches each placed where a dictionary goes: an object literal is made as the dictionary, not as
+		// a class of its own keys, which Kotlin's `if` would give.
+		if (ts.isConditionalExpression(bare) && isKit(spelledType(target.replace(/\?$/, '')), 'JSRecord') && [bare.whenTrue, bare.whenFalse].some((x) => this.typeOf(x).replace(/\?$/, '') !== target.replace(/\?$/, ''))) {
+			return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, target))} else ${branch(this.coerce(bare.whenFalse, target))})`;
 		}
 		const source = this.typeOf(e);
 		const heldArr = ts.isIdentifier(bare) ? this.createdArrays.get(this.resolve(bare)!) : undefined;
