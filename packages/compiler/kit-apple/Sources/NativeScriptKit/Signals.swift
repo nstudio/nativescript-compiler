@@ -914,8 +914,9 @@ public final class DetachedRoots<T: AnyObject> {
     }
 }
 
-/// What a `subscribe` returns: `unsubscribe()` runs its teardown once, and `closed` says whether it has.
-public final class TeardownHandle {
+/// What a `subscribe` returns: `unsubscribe()` runs its teardown once, and `closed` says whether it has. Script holding
+/// it untyped (`private sub: any`) reaches both by name.
+public final class TeardownHandle: JSDynamic, JSMemberKeyed {
     nonisolated deinit {}
     private var teardown: (() -> Void)?
     public private(set) var closed = false
@@ -929,6 +930,20 @@ public final class TeardownHandle {
         teardown = nil
         finalize?()
     }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "closed": return closed
+            case "unsubscribe": return { this, _ in ((jsFlat(this) as? TeardownHandle) ?? self).unsubscribe(); return nil } as JSMethod
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { ["closed"] }
+    public var jsClassName: String? { "Subscriber" }
+    public func jsHasMember(_ key: String) -> Bool { key == "unsubscribe" }
 }
 
 /// An event a component raises: the parent subscribes, the component emits.

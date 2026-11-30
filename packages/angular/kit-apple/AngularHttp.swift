@@ -1,8 +1,19 @@
 import Foundation
 
 // MARK: @angular/common/http value types
+// Each is also read by name (`subscript(jsKey:)`), as an interceptor's `event: any` or an error handler's `err: any` holds it.
 
-public final class HttpHeaders {
+/// A method of `own`'s class read by name: called on another object of the class (`.call(other)`), that object is its `this`.
+private func httpMethod<T: AnyObject>(_ own: T, _ body: @escaping (T, [Any?]) throws -> Any?) -> JSMethod {
+    { this, arguments in try body((jsFlat(this) as? T) ?? own, arguments) }
+}
+
+private func httpContextToken(_ value: Any?) throws -> HttpContextToken {
+    guard let token = jsFlat(value) as? HttpContextToken else { throw JSException(JSTypeError("\(jsInspect(value)) is not an HttpContextToken")) }
+    return token
+}
+
+public final class HttpHeaders: JSDynamic, JSMemberKeyed {
     nonisolated deinit {}
     private var storage: [String: [String]] = [:]
     private var originalNames: [String: String] = [:]
@@ -132,9 +143,28 @@ public final class HttpHeaders {
         }
         return JSObject(pairs)
     }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "has": return httpMethod(self) { h, a in h.has(jsToString(jsArg(a, 0))) }
+            case "get": return httpMethod(self) { h, a in jsNulled(h.get(jsToString(jsArg(a, 0)))) }
+            case "keys": return httpMethod(self) { h, _ in h.keys() }
+            case "getAll": return httpMethod(self) { h, a in jsNulled(h.getAll(jsToString(jsArg(a, 0)))) }
+            case "append": return httpMethod(self) { h, a in h.append(jsToString(jsArg(a, 0)), jsArg(a, 1)) }
+            case "set": return httpMethod(self) { h, a in h.set(jsToString(jsArg(a, 0)), jsArg(a, 1)) }
+            case "delete": return httpMethod(self) { h, a in h.delete(jsToString(jsArg(a, 0)), jsArg(a, 1)) }
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "HttpHeaders" }
+    public func jsHasMember(_ key: String) -> Bool { self[jsKey: key] != nil }
 }
 
-public final class HttpParams {
+public final class HttpParams: JSDynamic, JSMemberKeyed, JSStringConvertible {
     nonisolated deinit {}
     private var storage: [String: [String]] = [:]
     private var keyOrder: [String] = []
@@ -260,6 +290,27 @@ public final class HttpParams {
         }
         return parts.joined(separator: "&")
     }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "has": return httpMethod(self) { p, a in p.has(jsToString(jsArg(a, 0))) }
+            case "get": return httpMethod(self) { p, a in jsNulled(p.get(jsToString(jsArg(a, 0)))) }
+            case "getAll": return httpMethod(self) { p, a in jsNulled(p.getAll(jsToString(jsArg(a, 0)))) }
+            case "keys": return httpMethod(self) { p, _ in p.keys() }
+            case "append": return httpMethod(self) { p, a in p.append(jsToString(jsArg(a, 0)), jsArg(a, 1)) }
+            case "appendAll": return httpMethod(self) { p, a in p.appendAll(jsArg(a, 0)) }
+            case "set": return httpMethod(self) { p, a in p.set(jsToString(jsArg(a, 0)), jsArg(a, 1)) }
+            case "delete": return httpMethod(self) { p, a in p.delete(jsToString(jsArg(a, 0)), jsArg(a, 1)) }
+            case "toString": return httpMethod(self) { p, _ in p.toString() }
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "HttpParams" }
+    public func jsHasMember(_ key: String) -> Bool { self[jsKey: key] != nil }
 }
 
 public final class HttpContextToken {
@@ -270,7 +321,7 @@ public final class HttpContextToken {
     }
 }
 
-public final class HttpContext {
+public final class HttpContext: JSDynamic, JSMemberKeyed {
     nonisolated deinit {}
     private var map: [ObjectIdentifier: Any?] = [:]
     public init() {}
@@ -294,9 +345,25 @@ public final class HttpContext {
     public func has(_ token: HttpContextToken) -> Bool {
         map[ObjectIdentifier(token)] != nil
     }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "set": return httpMethod(self) { c, a in c.set(try httpContextToken(jsArg(a, 0)), jsArg(a, 1)) }
+            case "get": return httpMethod(self) { c, a in c.get(try httpContextToken(jsArg(a, 0))) }
+            case "delete": return httpMethod(self) { c, a in c.delete(try httpContextToken(jsArg(a, 0))) }
+            case "has": return httpMethod(self) { c, a in c.has(try httpContextToken(jsArg(a, 0))) }
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "HttpContext" }
+    public func jsHasMember(_ key: String) -> Bool { self[jsKey: key] != nil }
 }
 
-public final class HttpResponse {
+public final class HttpResponse: JSDynamic, JSMemberKeyed {
     nonisolated deinit {}
     public let body: Any?
     public let headers: HttpHeaders
@@ -333,9 +400,29 @@ public final class HttpResponse {
             ("url", nextUrl),
         ]))
     }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "headers": return headers
+            case "status": return status
+            case "statusText": return statusText
+            case "url": return jsNulled(url)
+            case "ok": return ok
+            case "type": return type
+            case "body": return jsNulled(body)
+            case "clone": return httpMethod(self) { r, a in r.clone(jsArg(a, 0)) }
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { ["headers", "status", "statusText", "url", "ok", "type", "body"] }
+    public var jsClassName: String? { "HttpResponse" }
+    public func jsHasMember(_ key: String) -> Bool { key == "clone" }
 }
 
-public final class HttpErrorResponse: JSError {
+public final class HttpErrorResponse: JSError, JSMemberKeyed {
     nonisolated deinit {}
     public let error: Any?
     public let headers: HttpHeaders
@@ -357,9 +444,29 @@ public final class HttpErrorResponse: JSError {
         super.init("Http failure response for \(u ?? "(unknown url)"): \(jsToString(st)) \(stText)")
         self.name = "HttpErrorResponse"
     }
+
+    private static let fields: Set<String> = ["error", "headers", "status", "statusText", "url", "ok"]
+
+    public override subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "error": return jsNulled(error)
+            case "headers": return headers
+            case "status": return status
+            case "statusText": return statusText
+            case "url": return jsNulled(url)
+            case "ok": return ok
+            default: return super[jsKey: key]
+            }
+        }
+        set {
+            if !Self.fields.contains(key) { super[jsKey: key] = newValue }
+        }
+    }
+    public func jsHasMember(_ key: String) -> Bool { Self.fields.contains(key) }
 }
 
-public final class HttpRequest {
+public final class HttpRequest: JSDynamic, JSMemberKeyed {
     nonisolated deinit {}
     public let method: String
     public let url: String
@@ -423,6 +530,29 @@ public final class HttpRequest {
             ("reportProgress", nextProg),
         ]))
     }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "url": return url
+            case "body": return jsNulled(body)
+            case "headers": return headers
+            case "context": return context
+            case "reportProgress": return reportProgress
+            case "withCredentials": return withCredentials
+            case "responseType": return responseType
+            case "method": return method
+            case "params": return params
+            case "urlWithParams": return urlWithParams
+            case "clone": return httpMethod(self) { r, a in r.clone(jsArg(a, 0)) }
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { ["url", "body", "headers", "context", "reportProgress", "withCredentials", "responseType", "method", "params", "urlWithParams"] }
+    public var jsClassName: String? { "HttpRequest" }
+    public func jsHasMember(_ key: String) -> Bool { key == "clone" }
 }
 
 public let HTTP_INTERCEPTORS = InjectionToken("HTTP_INTERCEPTORS")

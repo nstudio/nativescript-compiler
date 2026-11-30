@@ -246,8 +246,13 @@
 				"get": [{"kind":"func","type":"Any?","params":[{"label":"_","name":"token","type":"HttpContextToken"}]}],
 				"has": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"token","type":"HttpContextToken"}]}],
 				"init": [{"kind":"init","static":true,"type":"HttpContext","params":[]}],
-				"set": [{"kind":"func","type":"HttpContext","params":[{"label":"_","name":"token","type":"HttpContextToken"},{"label":"_","name":"value","type":"Any?"}]}]
-			}
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
+				"set": [{"kind":"func","type":"HttpContext","params":[{"label":"_","name":"token","type":"HttpContextToken"},{"label":"_","name":"value","type":"Any?"}]}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
+			},
+			"names": ["delete","get","has","set"]
 		},
 		"HttpContextToken": {
 			"kind": "class",
@@ -264,12 +269,15 @@
 				"error": [{"kind":"var","type":"Any?"}],
 				"headers": [{"kind":"var","type":"HttpHeaders"}],
 				"init": [{"kind":"init","static":true,"type":"HttpErrorResponse","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}]}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
 				"ok": [{"kind":"var","type":"Bool"}],
 				"status": [{"kind":"var","type":"Double"}],
 				"statusText": [{"kind":"var","type":"String"}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}],
 				"url": [{"kind":"var","type":"String?"}]
 			},
-			"base": "JSError"
+			"base": "JSError",
+			"names": ["error","headers","ok","status","statusText","url"]
 		},
 		"HttpHeaders": {
 			"kind": "class",
@@ -281,10 +289,15 @@
 				"getAll": [{"kind":"func","type":"JSArray<String>?","params":[{"label":"_","name":"name","type":"String"}]}],
 				"has": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"name","type":"String"}]}],
 				"init": [{"kind":"init","static":true,"type":"HttpHeaders","params":[{"label":"_","name":"headers","type":"Any?","default":"nil"}]}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
 				"keys": [{"kind":"func","type":"JSArray<String>","params":[]}],
 				"set": [{"kind":"func","type":"HttpHeaders","params":[{"label":"_","name":"name","type":"String"},{"label":"_","name":"value","type":"Any?"}]}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}],
 				"toJSObject": [{"kind":"func","type":"JSObject","params":[]}]
-			}
+			},
+			"names": ["append","delete","get","getAll","has","keys","set"]
 		},
 		"HttpParams": {
 			"kind": "class",
@@ -297,10 +310,15 @@
 				"getAll": [{"kind":"func","type":"JSArray<String>?","params":[{"label":"_","name":"param","type":"String"}]}],
 				"has": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"param","type":"String"}]}],
 				"init": [{"kind":"init","static":true,"type":"HttpParams","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}]}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
 				"keys": [{"kind":"func","type":"JSArray<String>","params":[]}],
 				"set": [{"kind":"func","type":"HttpParams","params":[{"label":"_","name":"param","type":"String"},{"label":"_","name":"value","type":"Any?"}]}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}],
 				"toString": [{"kind":"func","type":"String","params":[]}]
-			}
+			},
+			"names": ["append","appendAll","delete","get","getAll","has","keys","set","toString"]
 		},
 		"HttpRequest": {
 			"kind": "class",
@@ -311,14 +329,19 @@
 				"context": [{"kind":"var","type":"HttpContext"}],
 				"headers": [{"kind":"var","type":"HttpHeaders"}],
 				"init": [{"kind":"init","static":true,"type":"HttpRequest","params":[{"label":"_","name":"method","type":"String"},{"label":"_","name":"url","type":"String"},{"label":"_","name":"third","type":"Any?","default":"nil"},{"label":"_","name":"fourth","type":"Any?","default":"nil"}]}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
 				"method": [{"kind":"var","type":"String"}],
 				"params": [{"kind":"var","type":"HttpParams"}],
 				"reportProgress": [{"kind":"var","type":"Bool"}],
 				"responseType": [{"kind":"var","type":"String"}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}],
 				"url": [{"kind":"var","type":"String"}],
 				"urlWithParams": [{"kind":"var","type":"String"}],
 				"withCredentials": [{"kind":"var","type":"Bool"}]
-			}
+			},
+			"names": ["body","clone","context","headers","method","params","reportProgress","responseType","url","urlWithParams","withCredentials"]
 		},
 		"HttpResponse": {
 			"kind": "class",
@@ -328,12 +351,17 @@
 				"clone": [{"kind":"func","type":"HttpResponse","params":[{"label":"_","name":"update","type":"Any?","default":"nil"}]}],
 				"headers": [{"kind":"var","type":"HttpHeaders"}],
 				"init": [{"kind":"init","static":true,"type":"HttpResponse","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}]}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
 				"ok": [{"kind":"var","type":"Bool"}],
 				"status": [{"kind":"var","type":"Double"}],
 				"statusText": [{"kind":"var","type":"String"}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}],
 				"type": [{"kind":"var","type":"Double"}],
 				"url": [{"kind":"var","type":"String?"}]
-			}
+			},
+			"names": ["body","clone","headers","ok","status","statusText","type","url"]
 		},
 		"Inject": {
 			"kind": "class",

@@ -849,8 +849,11 @@ class DetachedRoots<T : Any>(private val ended: (T) -> Boolean) {
     }
 }
 
-/** What a `subscribe` returns: [unsubscribe] runs its teardown once, and [closed] says whether it has. */
-class TeardownHandle(private var teardown: (() -> Unit)? = null) {
+/**
+ * What a `subscribe` returns: [unsubscribe] runs its teardown once, and [closed] says whether it has. Script holding it
+ * untyped (`private sub: any`) reaches both by name.
+ */
+class TeardownHandle(private var teardown: (() -> Unit)? = null) : JSDynamic {
     var closed = false
         private set
 
@@ -861,6 +864,16 @@ class TeardownHandle(private var teardown: (() -> Unit)? = null) {
         teardown = null
         finalize?.invoke()
     }
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "closed" -> closed
+        "unsubscribe" -> JSMethod(0) { self, _ -> jsMethodReceiver(jsBox(self), this, TeardownHandle::class.java).unsubscribe(); null }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = listOf("closed")
+    override val jsClassName: String? get() = "Subscriber"
+    override fun jsHasMember(key: String): Boolean = key == "unsubscribe"
 }
 
 /** An event a component raises: the parent subscribes, the component emits. */

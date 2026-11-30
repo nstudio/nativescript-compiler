@@ -3,8 +3,16 @@ package org.nativescript.kit
 import java.util.IdentityHashMap
 
 // @angular/common/http value types
+// Each is also read by name (`jsGet`), as an interceptor's `event: any` or an error handler's `err: any` holds it.
 
-class HttpHeaders(headers: Any? = null) {
+/** A method of `own`'s class read by name: called on another object of the class (`.call(other)`), that object is its `this`. */
+private inline fun <reified T : Any> httpMethod(own: T, crossinline body: (T, Array<out Any?>) -> Any?): JSMethod =
+    JSMethod { self, args -> body(jsMethodReceiver(jsBox(self), own, T::class.java), args) }
+
+private fun httpContextToken(value: Any?): HttpContextToken =
+    jsBox(value) as? HttpContextToken ?: throw JSException(JSTypeError("${jsInspect(value)} is not an HttpContextToken"))
+
+class HttpHeaders(headers: Any? = null) : JSDynamic {
     private val storage = LinkedHashMap<String, MutableList<String>>()
     private val originalNames = LinkedHashMap<String, String>()
 
@@ -115,9 +123,24 @@ class HttpHeaders(headers: Any? = null) {
         }
         return JSObject(pairs)
     }
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "has" -> httpMethod(this) { h, a -> h.has(jsToString(a.getOrNull(0))) }
+        "get" -> httpMethod(this) { h, a -> jsNulled(h.get(jsToString(a.getOrNull(0)))) }
+        "keys" -> httpMethod(this) { h, _ -> h.keys() }
+        "getAll" -> httpMethod(this) { h, a -> jsNulled(h.getAll(jsToString(a.getOrNull(0)))) }
+        "append" -> httpMethod(this) { h, a -> h.append(jsToString(a.getOrNull(0)), a.getOrNull(1)) }
+        "set" -> httpMethod(this) { h, a -> h.set(jsToString(a.getOrNull(0)), a.getOrNull(1)) }
+        "delete" -> httpMethod(this) { h, a -> h.delete(jsToString(a.getOrNull(0)), a.getOrNull(1)) }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "HttpHeaders"
+    override fun jsHasMember(key: String): Boolean = jsGet(key) != null
 }
 
-class HttpParams(options: Any? = null) : JSStringConvertible {
+class HttpParams(options: Any? = null) : JSStringConvertible, JSDynamic {
     private val storage = LinkedHashMap<String, MutableList<String>>()
 
     init {
@@ -230,11 +253,28 @@ class HttpParams(options: Any? = null) : JSStringConvertible {
         }
         return parts.joinToString("&")
     }
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "has" -> httpMethod(this) { p, a -> p.has(jsToString(a.getOrNull(0))) }
+        "get" -> httpMethod(this) { p, a -> jsNulled(p.get(jsToString(a.getOrNull(0)))) }
+        "getAll" -> httpMethod(this) { p, a -> jsNulled(p.getAll(jsToString(a.getOrNull(0)))) }
+        "keys" -> httpMethod(this) { p, _ -> p.keys() }
+        "append" -> httpMethod(this) { p, a -> p.append(jsToString(a.getOrNull(0)), a.getOrNull(1)) }
+        "appendAll" -> httpMethod(this) { p, a -> p.appendAll(a.getOrNull(0)) }
+        "set" -> httpMethod(this) { p, a -> p.set(jsToString(a.getOrNull(0)), a.getOrNull(1)) }
+        "delete" -> httpMethod(this) { p, a -> p.delete(jsToString(a.getOrNull(0)), a.getOrNull(1)) }
+        "toString" -> httpMethod(this) { p, _ -> p.toString() }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "HttpParams"
+    override fun jsHasMember(key: String): Boolean = jsGet(key) != null
 }
 
 class HttpContextToken(val defaultValue: () -> Any?)
 
-class HttpContext {
+class HttpContext : JSDynamic {
     private val map = IdentityHashMap<HttpContextToken, Any?>()
     fun set(token: HttpContextToken, value: Any?): HttpContext {
         map[token] = value
@@ -249,9 +289,21 @@ class HttpContext {
         return this
     }
     fun has(token: HttpContextToken): Boolean = map.containsKey(token)
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "set" -> httpMethod(this) { c, a -> c.set(httpContextToken(a.getOrNull(0)), a.getOrNull(1)) }
+        "get" -> httpMethod(this) { c, a -> c.get(httpContextToken(a.getOrNull(0))) }
+        "delete" -> httpMethod(this) { c, a -> c.delete(httpContextToken(a.getOrNull(0))) }
+        "has" -> httpMethod(this) { c, a -> c.has(httpContextToken(a.getOrNull(0))) }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "HttpContext"
+    override fun jsHasMember(key: String): Boolean = jsGet(key) != null
 }
 
-class HttpResponse(options: Any? = null) {
+class HttpResponse(options: Any? = null) : JSDynamic {
     val body: Any?
     val headers: HttpHeaders
     val status: Double
@@ -288,6 +340,22 @@ class HttpResponse(options: Any? = null) {
             "url" to nextUrl,
         ))
     }
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "headers" -> headers
+        "status" -> status
+        "statusText" -> statusText
+        "url" -> jsNulled(url)
+        "ok" -> ok
+        "type" -> type
+        "body" -> jsNulled(body)
+        "clone" -> httpMethod(this) { r, a -> r.clone(a.getOrNull(0)) }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = listOf("headers", "status", "statusText", "url", "ok", "type", "body")
+    override val jsClassName: String? get() = "HttpResponse"
+    override fun jsHasMember(key: String): Boolean = key == "clone"
 }
 
 class HttpErrorResponse(options: Any? = null) : JSError(
@@ -316,6 +384,24 @@ class HttpErrorResponse(options: Any? = null) : JSError(
         statusText = (jsGetOptional(flat, "statusText") as? String) ?: "Unknown Error"
         url = jsGetOptional(flat, "url") as? String
     }
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "error" -> jsNulled(error)
+        "headers" -> headers
+        "status" -> status
+        "statusText" -> statusText
+        "url" -> jsNulled(url)
+        "ok" -> ok
+        else -> super.jsGet(key)
+    }
+    override fun jsSet(key: String, value: Any?) {
+        if (key !in FIELDS) super.jsSet(key, value)
+    }
+    override fun jsHasMember(key: String): Boolean = key in FIELDS
+
+    private companion object {
+        val FIELDS = setOf("error", "headers", "status", "statusText", "url", "ok")
+    }
 }
 
 class HttpRequest(
@@ -323,7 +409,7 @@ class HttpRequest(
     val url: String,
     third: Any? = null,
     fourth: Any? = null,
-) {
+) : JSDynamic {
     val method: String = method.uppercase()
     val body: Any?
     val headers: HttpHeaders
@@ -387,6 +473,25 @@ class HttpRequest(
             "reportProgress" to nextProg,
         ))
     }
+
+    override fun jsGet(key: String): Any? = when (key) {
+        "url" -> url
+        "body" -> jsNulled(body)
+        "headers" -> headers
+        "context" -> context
+        "reportProgress" -> reportProgress
+        "withCredentials" -> withCredentials
+        "responseType" -> responseType
+        "method" -> method
+        "params" -> params
+        "urlWithParams" -> urlWithParams
+        "clone" -> httpMethod(this) { r, a -> r.clone(a.getOrNull(0)) }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = listOf("url", "body", "headers", "context", "reportProgress", "withCredentials", "responseType", "method", "params", "urlWithParams")
+    override val jsClassName: String? get() = "HttpRequest"
+    override fun jsHasMember(key: String): Boolean = key == "clone"
 }
 
 val HTTP_INTERCEPTORS = InjectionToken("HTTP_INTERCEPTORS")
