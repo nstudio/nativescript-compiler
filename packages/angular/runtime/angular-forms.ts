@@ -42,6 +42,9 @@
 //   not FormBuilders (`instanceof FormBuilder` is false), and `nonNullable` gives a NonNullableFormBuilder. Each
 //   injector gives the one root instance (`shared`), which `inject()` reads.
 // - Errors carry the package's development-mode messages; its development-mode console warnings are not printed.
+// - `get(path)` with a path the value's type lacks gives an AbstractControl<any>, not the package's
+//   AbstractControl<never>: an EventEmitter (a Subject) as valueChanges makes AbstractControl invariant in its value,
+//   where the package's Observable lets AbstractControl<never> pass as any AbstractControl.
 import { EventEmitter, InjectionToken, untracked } from '@angular/core';
 import { type Observable } from 'rxjs';
 import type { AsyncValidator, ControlValueAccessor, Validator } from '@angular#forms';
@@ -569,6 +572,8 @@ export type ɵWriteable<T> = { -readonly [P in keyof T]: T[P] };
 
 export type ɵGetProperty<T, K> = K extends string ? ɵGetProperty<T, ɵCoerceStrArrToNumArr<ɵTokenize<K, '.'>>> : ɵWriteable<K> extends Array<string | number> ? ɵNavigate<T, ɵWriteable<K>> : any;
 
+type FoundValue<T> = [T] extends [never] ? any : T;
+
 export abstract class AbstractControl<TValue = any, TRawValue extends TValue = TValue, TValueWithOptionalControlStates = any> {
   _pendingDirty = false;
   _hasOwnPendingAsyncValidator: null | { emitEvent: boolean; shouldHaveEmitted: boolean } = null;
@@ -945,9 +950,9 @@ export abstract class AbstractControl<TValue = any, TRawValue extends TValue = T
     this._updateControlsErrors(opts.emitEvent !== false, this, opts.shouldHaveEmitted);
   }
 
-  get<P extends string | readonly (string | number)[]>(path: P): AbstractControl<ɵGetProperty<TRawValue, P>> | null;
-  get<P extends string | Array<string | number>>(path: P): AbstractControl<ɵGetProperty<TRawValue, P>> | null;
-  get<P extends string | (string | number)[]>(path: P): AbstractControl<ɵGetProperty<TRawValue, P>> | null {
+  get<P extends string | readonly (string | number)[]>(path: P): AbstractControl<FoundValue<ɵGetProperty<TRawValue, P>>> | null;
+  get<P extends string | Array<string | number>>(path: P): AbstractControl<FoundValue<ɵGetProperty<TRawValue, P>>> | null;
+  get<P extends string | (string | number)[]>(path: P): AbstractControl<FoundValue<ɵGetProperty<TRawValue, P>>> | null {
     if (path == null) return null;
     const currPath: Array<string | number> = Array.isArray(path) ? path : String(path).split('.');
     if (currPath.length === 0) return null;
