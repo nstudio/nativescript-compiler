@@ -1,0 +1,211 @@
+// Swift as kit generation writes it from core (lenient, library mode, not strict): constructs whose output must compile.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import ts from 'typescript';
+import { Translator } from '../../src/swift/translator.ts';
+import { throwsOutside } from '../../src/swift/syntax.ts';
+import { tables } from '../../src/swift/native/sdk-tables.ts';
+import type { NativeClass, NativeMethod, NativeProperty } from '../../src/swift/native/sdk-types.ts';
+import { collectProperties } from '../../src/program/properties.ts';
+
+const MOD = '__TestKitNative';
+
+function nativeClass(name: string, instance: Record<string, NativeMethod | NativeProperty> = {}, base = 'NSObject'): NativeClass {
+	return { swift: name, kind: 'class', module: MOD, ...(name === 'NSObject' ? {} : { base }), instance, static: {}, constructors: {}, inits: {} };
+}
+
+/**
+ * `code` translated as core is for the kit (or, with `library: false`, as a lenient plugin is), with `dts` a native module
+ * of `classes`; then the object classes it uses.
+ */
+function kitSwift(code: string, dts = '', classes: NativeClass[] = [], { library: asLibrary = true } = {}): string {
+	if (classes.length) tables.set(MOD, { module: MOD, sdk: 'test', classes: Object.fromEntries(classes.map((c) => [c.swift, c])), enums: {}, functions: {}, constants: {}, structs: {} });
+	try {
+		const dtsFile = `/objc!${MOD}.d.ts`;
+		const fileName = '/kit-case.ts';
+		const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: false, useDefineForClassFields: false, experimentalDecorators: true };
+		const host = ts.createCompilerHost(options);
+		const getSourceFile = host.getSourceFile.bind(host);
+		const fileExists = host.fileExists.bind(host);
+		const readFile = host.readFile.bind(host);
+		host.getSourceFile = (name, lang) => (name === dtsFile ? ts.createSourceFile(name, dts, lang, true) : name === fileName ? ts.createSourceFile(name, code, lang, true) : getSourceFile(name, lang));
+		host.fileExists = (name) => name === dtsFile || name === fileName || fileExists(name);
+		host.readFile = (name) => (name === dtsFile ? dts : name === fileName ? code : readFile(name));
+		const program = ts.createProgram(dts ? [dtsFile, fileName] : [fileName], options, host);
+		const sf = program.getSourceFile(fileName)!;
+		const checker = program.getTypeChecker();
+		const library = { identities: new Set<string>(), counterpart: () => null, moduleName: (f: string) => (f.endsWith('.d.ts') ? null : 'Module_kit_case') };
+		const translator = new Translator(checker, new Map(), [sf], { lenient: true, ...(asLibrary ? { library } : {}), pluginFiles: [fileName], properties: collectProperties(checker, [sf]) });
+		const swift = translator.module(sf).code;
+		return `${swift}\n${translator.shapesCode()}`;
+	} finally {
+		tables.delete(MOD);
+	}
+}
+
+const property = (swift: string, type: string): NativeMethod | NativeProperty => ({ kind: 'property', swift, type, readonly: false });
+const method = (swift: string, labels: (string | null)[], params: string[], returns: string, selector: string): NativeMethod | NativeProperty => ({ kind: 'method', swift, labels, params, returns, selector });
+
+test('Swift either-union members in lenient plugin code: a throwing argument is tried, an optional member is held implicitly; the kit reads them dynamically', () => {
+	const view = (name: string, font: string) =>
+		nativeClass(name, {
+			font: property('font', font),
+			addRecognizer: method('addRecognizer', [null], ['KcRecognizer'], 'Void', 'addRecognizer:'),
+		});
+	const source: [string, string, NativeClass[]] = [
+		`
+		export class Holder {
+			private _tap: KcRecognizer;
+			get view(): ViewA | ViewB { return null; }
+			attach() {
+				this._tap = new KcRecognizer();
+				this.view.addRecognizer(this._tap);
+			}
+			font(): KcFont {
+				return this.view.font;
+			}
+		}
+		export function use(h: Holder): KcFont {
+			h.attach();
+			return h.font();
+		}
+		`,
+		`
+		declare class NSObject { }
+		declare class KcFont extends NSObject { }
+		declare class KcRecognizer extends NSObject { }
+		declare class ViewA extends NSObject { font: KcFont; addRecognizer(r: KcRecognizer): void; }
+		declare class ViewB extends NSObject { font: KcFont; addRecognizer(r: KcRecognizer): void; }
+		`,
+		[nativeClass('NSObject'), nativeClass('KcFont'), nativeClass('KcRecognizer'), view('ViewA', 'KcFont!'), view('ViewB', 'KcFont?')],
+	];
+	const swift = kitSwift(...source, { library: false });
+	assert.doesNotMatch(kitSwift(...source), /let __either/, 'the kit reads a union member as the runtime finds it, whatever class the object is');
+	assert.ok(swift.includes('if let __o = __either as? ViewA { try __o.addRecognizer(jsObjectRequired(self._tap)); return }'), `a case's own throwing argument needs its own try:\n${swift}`);
+	assert.ok(swift.includes('jsImplicit(({ () throws -> KcFont? in let __either: Any? = '), `an optional member's closure gives the optional, held implicitly:\n${swift}`);
+	assert.ok(swift.includes('if let __o = __either as? ViewB { return __o.font }; return nil }()))'), `each case returns the member as Swift has it, and no class reads undefined:\n${swift}`);
+});
+
+test('Swift chained assignment in lenient code holds a native initializer present', () => {
+	const swift = kitSwift(
+		`
+		export function appearance(): KcBarAppearance {
+			const a = KcBarAppearance.new();
+			a.stacked = a.compact = KcItemAppearance.new();
+			return a;
+		}
+		`,
+		`
+		declare class NSObject { static new(): NSObject; }
+		declare class KcItemAppearance extends NSObject { static new(): KcItemAppearance; }
+		declare class KcBarAppearance extends NSObject { static new(): KcBarAppearance; stacked: KcItemAppearance; compact: KcItemAppearance; }
+		`,
+		[nativeClass('NSObject'), nativeClass('KcItemAppearance'), nativeClass('KcBarAppearance', { stacked: property('stacked', 'KcItemAppearance'), compact: property('compact', 'KcItemAppearance') })],
+	);
+	assert.ok(swift.includes('let __assigned1: KcItemAppearance = KcItemAppearance(); a.compact = __assigned1; a.stacked = __assigned1'), `the native properties take the value present:\n${swift}`);
+});
+
+test('Swift member read after an untyped optional chain checked present reads it with a plain dot', () => {
+	const swift = kitSwift(`
+		export class KcTransition { id: number; }
+		export interface NavigationTransition { instance?: KcTransition; }
+		export function update(id: number) {}
+		export class KcFrame {
+			get(entry: any): NavigationTransition { return entry; }
+			nav(entry: any) {
+				const t = this.get(entry);
+				if (t?.instance) update(t?.instance.id);
+			}
+		}
+	`);
+	assert.ok(/jsUnwrap\(jsImplicit\(jsShaped\(jsGetIfPresent\(t, "instance"\)\) \{ KcTransition\(\) \}\), "id"\)\.id\)/.test(swift), `the checked receiver's member is read with '.':\n${swift}`);
+	assert.ok(!swift.includes('"id")?.id'), `no '?.' after jsUnwrap:\n${swift}`);
+});
+
+test('Swift lenient generic parameter already checked present is passed to a callback as it is', () => {
+	const swift = kitSwift(`
+		export class KcView { parent: KcView; onLoaded() {} }
+		export function applySelectors<T extends KcView>(view: T, callback: (view: T) => void) {
+			if (view.parent) {
+				view.onLoaded();
+				callback(view);
+			}
+		}
+	`);
+	assert.ok(swift.includes('try jsCallable(callback, "callback")(jsObjectRequired(view))'), `the present check is the argument:\n${swift}`);
+	assert.ok(!swift.includes('jsImplicit(jsObjectRequired(view))'), `a present value is not held implicitly again:\n${swift}`);
+});
+
+test('Swift function literal choosing against a function takes every parameter the slot passes', () => {
+	const swift = kitSwift(`
+		interface SourceTracker { (component: any, p: any): void; }
+		export function tracker(uri): SourceTracker {
+			return (component: any, p: any) => { console.log(uri, component, p); };
+		}
+		export function load(debug: boolean, xmlModule: string) {
+			const track = debug && xmlModule ? tracker(xmlModule) : () => {};
+			track(1, 2);
+		}
+	`);
+	assert.ok(swift.includes('{ (_ __unused0: Any?, _ __unused1: Any?) -> Void in'), `the literal takes both parameters:\n${swift}`);
+	assert.ok(!swift.includes('{ () -> Void in'), `no closure of fewer parameters than the slot:\n${swift}`);
+});
+
+test('Swift async iteration closes its iterator and throws without a closure literal a formatter could make a trailing closure', () => {
+	const swift = kitSwift(`
+		export class Snap {
+			async run(items: Iterable<any>, cb: (x: any) => Promise<void>) {
+				for (const data of items) await cb(data);
+			}
+		}
+	`);
+	assert.ok(swift.includes('({ __async1.throwValue($0) })(__e_1)'), `the error is thrown through the parenthesized handler:\n${swift}`);
+	assert.doesNotMatch(swift, /^\s*\{ __async\d+\.throwValue\(\$0\) \}\(/m, 'no closure literal called at the start of a line');
+	assert.doesNotMatch(swift, /[(,]\s*__async\d+\.throwValue\s*[,)]/, 'no bare method reference passed as the error handler');
+});
+
+test('Swift object class of symbol-keyed members read from an untyped object holds a missing method as a TypeError', () => {
+	const swift = kitSwift(`
+		export class KcSignal {}
+		if (typeof Symbol === 'function' && typeof Symbol.toStringTag === 'symbol') {
+			Object.defineProperty(KcSignal.prototype, Symbol.toStringTag, { configurable: true, value: 'AbortSignal' });
+		}
+	`);
+	assert.ok(swift.includes('var jsHasInstance: (Any?) throws -> Bool'), `the symbol-keyed method is held present:\n${swift}`);
+	assert.ok(swift.includes('jsHasInstance: (FunctionCell_AnyOpt_to_Bool.fromScriptOrNil(jsMethodField(jsObject, "jsHasInstance")) ?? { (_: Any?) throws -> Bool in throw JSException(JSTypeError("jsHasInstance is not a function")) })'), `one the object lacks is a TypeError when called:\n${swift}`);
+});
+
+test('Swift: a method declared `never` that returns another `never` call stays Never', () => {
+	const swift = kitSwift(`
+		export class KcParser {
+			raise(message: string): never {
+				throw new Error(message);
+			}
+			unexpected(): never {
+				return this.raise('unexpected');
+			}
+		}
+	`);
+	assert.match(swift, /func unexpected\(\) throws -> Never/);
+});
+
+test('Swift throwsOutside: a closure argument inside parentheses leaves the blocks after the call as blocks', () => {
+	const body = (handler: string) => [`g.delegate(it, { (t: Any?) -> Void in`, `    n()`, `}, ${handler}, { (r: Any?) -> Void in`, `    g.returnValue(r)`, `})`, `if a {`, `    let x = try foo()`, `}`].join('\n');
+	for (const handler of ['{ g.throwValue($0) }', '({ g.throwValue($0) })']) assert.equal(throwsOutside(body(handler)), true, handler);
+	assert.equal(throwsOutside('g.delegate(it, { try n() })\nif a {\n    x()\n}'), false, 'a try inside a closure argument stays inside it');
+});
+
+test('Swift: an untyped read of an optional Set member in lenient code holds undefined instead of trapping', () => {
+	const swift = kitSwift(`
+		export interface Changes { attributes?: Set<string>; }
+		function namesEqual(a: Set<string> | undefined, b: Set<string> | undefined): boolean {
+			return a === b || (!!a && !!b && a.size === b.size);
+		}
+		export function same(changes: any, current: any): boolean {
+			const c: Changes = current;
+			return namesEqual(changes.attributes, c.attributes);
+		}
+	`);
+	assert.doesNotMatch(swift, /JSSet<String>\.fromJS\(/, `no trapping conversion of a member that may be missing:\n${swift}`);
+	assert.match(swift, /JSSet<String>\.fromJSOrNil\(/);
+});

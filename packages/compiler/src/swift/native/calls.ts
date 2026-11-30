@@ -1,7 +1,7 @@
 // Reads, writes and calls of native classes, their members, functions and constants, as Swift.
 import ts from 'typescript';
 import { BRIDGED, RENAMED, base, inStaticMember, optional, withErrorOut } from './bridging.ts';
-import { CF_CLASSES, functionParts, RT } from '../syntax.ts';
+import { CF_CLASSES, functionParts, optionalType, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
 import { conformsTo, constantModule, lookupClass, lookupConstant, lookupConstructor, lookupEnum, lookupFunction, lookupInit, lookupMember, lookupStruct, type NativeClass, type NativeMethod, type SwiftType } from './sdk.ts';
 import { isStatic } from '../../semantics/throws.ts';
@@ -219,7 +219,9 @@ export const nativeCallsMethods = {
 		if (found.length < 2 || found.some((f) => !f || f.cls?.kind !== 'class')) return null;
 		const classes = found as { module: string; name: string; cls: NativeClass }[];
 		if (classes.some((a) => classes.some((b) => a !== b && conformsTo(a.module, a.name, b.name)))) return null;
-		return type.isUnion() || members.some((u) => /^\[/.test(this.type(u) ?? '')) ? classes : null;
+		// Not a union in library code: core's declared unions do not bound what it is handed at run time (a plugin's own
+		// view in place of a `UILabel | UITextField`), which the dynamic read reaches and a cast to each class does not.
+		return (type.isUnion() && !this.t.library) || members.some((u) => /^\[/.test(this.type(u) ?? '')) ? classes : null;
 	},
 
 	/** `data.writeToFileAtomically(path, true)` on an `either` value: the member of the class the object is, as the runtime finds it. */
@@ -230,6 +232,8 @@ export const nativeCallsMethods = {
 		if (!classes) return null;
 		const name = callee.name.text;
 		const ret = this.t.typeOf(e);
+		// Each case is a statement of the closure's own: the call's `try` outside it covers none of them.
+		const argsThrow = e.arguments.some((a) => this.t.throwsInfo.expr(a));
 		const cases = classes.flatMap((c) => {
 			const m = this.found(lookupMember(c.module, c.name, name, false));
 			if (!m || m.kind === 'property') return [];
@@ -241,12 +245,10 @@ export const nativeCallsMethods = {
 			const list = [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', ');
 			const called = `__o.${m.swift}(${list})`;
 			const code = out ? withErrorOut(called, m.returns) : called;
-			const value = this.fromSwift(code, m.returns, e);
-			return [`if let __o = __either as? ${this.className(c.cls)} { ${ret === 'Void' ? `${value}; return` : `return ${value}`} }`];
+			return [{ cls: c.cls, value: this.fromSwift(code, m.returns, e), throws: argsThrow || !!out || !!m.throws }];
 		});
 		if (!cases.length) throw this.t.error(e, `${classes.map((c) => c.name).join(' & ')}.${name}() (no Swift method of these classes)`, 'native');
-		const recv = this.t.expr(callee.expression);
-		return `({ () throws -> ${ret} in let __either: Any? = ${recv}; ${cases.join('; ')}; throw JSException(JSTypeError(${JSON.stringify(`${name} is not a function`)})) }())`;
+		return this.eitherClosure(this.t.expr(callee.expression), ret, cases, `throw JSException(JSTypeError(${JSON.stringify(`${name} is not a function`)}))`);
 	},
 
 	/** `data.length` on an `either` value: the property of the class the object is. */
@@ -260,11 +262,27 @@ export const nativeCallsMethods = {
 			const m = this.found(lookupMember(c.module, c.name, name, false));
 			if (!m) return [];
 			const read = m.kind === 'property' ? `__o.${m.swift}` : m.kind === 'method' && !m.params.length ? `__o.${m.swift}()` : null;
-			return read ? [`if let __o = __either as? ${this.className(c.cls)} { return ${this.fromSwift(read, m.kind === 'property' ? m.type : m.returns, e)} }`] : [];
+			return read ? [{ cls: c.cls, value: this.fromSwift(read, m.kind === 'property' ? m.type : m.returns, e), throws: false }] : [];
 		});
 		if (!cases.length) return null;
-		const none = optional(ret) ? 'return nil' : `throw JSException(JSTypeError(${JSON.stringify(`no ${name} on this object`)}))`;
-		return `({ () throws -> ${ret} in let __either: Any? = ${this.t.expr(e.expression)}; ${cases.join('; ')}; ${none} }())`;
+		return this.eitherClosure(this.t.expr(e.expression), ret, cases, `throw JSException(JSTypeError(${JSON.stringify(`no ${name} on this object`)}))`);
+	},
+
+	/**
+	 * The closure `eitherCall` and `eitherRead` give: the case of the class the object is, else `none`. Where a case gives
+	 * what lenient code holds implicitly (`jsImplicit(__o.font)` of a `UIFont?`), the closure gives the optional and is held
+	 * implicitly itself, as one class's member would be, and an object of none of the classes gives undefined.
+	 */
+	eitherClosure(this: NativeAPI, recv: string, ret: SwiftType, cases: { cls: NativeClass; value: string; throws: boolean }[], none: string): string {
+		const held = cases.map((c) => this.t.marks.implicitInner(c.value));
+		const implicit = ret !== 'Void' && !optional(ret) && held.some((h) => h !== null);
+		const result = implicit ? optionalType(ret) : ret;
+		const branches = cases.map((c, k) => {
+			const value = this.t.marks.tryIf(c.throws, implicit ? (held[k] ?? c.value) : c.value);
+			return `if let __o = __either as? ${this.className(c.cls)} { ${ret === 'Void' ? `${value}; return` : `return ${value}`} }`;
+		});
+		const closure = `({ () throws -> ${result} in let __either: Any? = ${recv}; ${branches.join('; ')}; ${optional(result) ? 'return nil' : none} }())`;
+		return implicit ? this.t.marks.implicitOf(closure) : closure;
 	},
 
 	/** `NSNumber.numberWithLong(n)`, a factory Swift imports only as its initializer (`initWithLong:`, `NSNumber(value:)`). */

@@ -278,6 +278,8 @@ export const isStringType = (t: string) => /^String[?!]?$/.test(t);
  */
 export function throwsOutside(code: string): boolean {
 	const kinds: boolean[] = [];
+	// The parentheses open around each brace: a closure argument's `)` closes the call it is in, not one inside it.
+	const outerParens: number[] = [];
 	let quoted = false,
 		start = 0,
 		parens = 0;
@@ -303,9 +305,11 @@ export function throwsOutside(code: string): boolean {
 				.trim();
 			kinds.push(parens === 0 && /^(?:\}\s*)?(?:\w+:\s*)?(?:if|else|for|while|repeat|switch|guard|do|defer|catch)\b/.test(head));
 			start = k + 1;
+			outerParens.push(parens);
 			parens = 0;
 		} else if (ch === '}') {
 			kinds.pop();
+			parens = outerParens.pop() ?? 0;
 			start = k + 1;
 		} else if (ch === '\n' || ch === ';') start = k + 1;
 		else if (!closed() && ch === 't' && /^(try(?![?!])|throw)\b/.test(code.slice(k, k + 6)) && !/\w/.test(code[k - 1] ?? '')) return true;
@@ -395,7 +399,10 @@ export const SWIFT_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	asyncBody: (cap) => [`${cap}.body {`, '}'],
 	// Undefined where the result has no undefined (a tuple, after branches that each return): reached only where the types are wrong.
 	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Void' ? '()' : /^\(.*\)$/.test(result) && !/->/.test(result) ? `{ fatalError("undefined for ${result}") }()` : 'nil'})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
-	asyncError: (cap) => `{ ${cap}.throwValue($0) }`,
+	// A closure, not the method reference `cap.throwValue`, which keeps the capture's MainActor isolation that a
+	// `(Any?) -> Void` parameter drops (a Swift 6 error). Parenthesized: called on a line of its own after a statement
+	// (`it.jsClose(); onError(e)`, split by swift-format), a bare `{ … }(e)` reads as the previous call's trailing closure.
+	asyncError: (cap) => `({ ${cap}.throwValue($0) })`,
 	loopRun: (iteration) => `JSAsyncLoop().run ${iteration}`,
 	undefinedValue: 'nil',
 	generatorBody: (cap, element, isAsync) => [`return ${isAsync ? 'JSAsyncGenerator' : 'JSGenerator'}<${element}> { (${cap}: ${isAsync ? 'JSAsyncGeneratorContext' : 'JSGeneratorContext'}) throws -> Void in`, '}'],

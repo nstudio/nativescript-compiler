@@ -27,7 +27,8 @@ export const resultsMethods = {
 		if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) && this.returnsMethod(fn)) return 'Any?';
 		if (this.heldReturn(fn)) return 'Any?';
 		const raw = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
-		const t = raw === 'Never' && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
+		// An inferred `never` with value returns holds a value; one declared `never` (`unexpected(): never { return this.raise(…) }`) stays Swift's Never.
+		const t = raw === 'Never' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(.*)>$/, (_, v: string) => `JSPromise<${optionalType(v)}>`);
 		return this.mayReturnUndefined(fn) && t !== 'Void' && !isUntyped(spelledType(t)) && !t.endsWith('?') && !t.endsWith('!') && !isFunctionType(t) ? optionalType(t) : t;
 	},

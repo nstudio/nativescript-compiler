@@ -1,6 +1,6 @@
 // The classes Swift declares for objects: object classes, accessor classes, dynamic members and key switches.
 import ts from 'typescript';
-import { NONISOLATED_DEINIT, functionParts, ident, initOrder, isFunctionType, label, metatype, optionalType, swiftString, RT, lenientReader } from './syntax.ts';
+import { NONISOLATED_DEINIT, functionParts, ident, initOrder, isFunctionType, isOptional, label, metatype, optionalType, swiftString, RT, lenientReader } from './syntax.ts';
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import { WELL_KNOWN_SYMBOL_KEYS, holdsNil, holdsNilOrUnwrapped, isFunctionHeld, isPropertyField, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, spelledOptional, resultShapeNamed, type ShapePlan } from '../semantics/shapes.ts';
@@ -94,7 +94,15 @@ export const objectClassesMethods = {
 		if (symbolic.length) {
 			lines.push('    convenience init(jsObject: Any?) {');
 			this.declareInit('jsObject: Any?', false);
-			lines.push(`        self.init(${[...initOrder(allFields).map((f) => `${label(memberOf(f))}: ${field(f)}`), 'jsOrder: (jsObject as? JSDynamic)?.jsKeys'].join(', ')})`);
+			// A symbol-keyed method (`[Symbol.hasInstance]`) is held present: one the object lacks is a TypeError when called.
+			const symbolField = (f: ShapeField) => {
+				const read = field(f);
+				const fn = symbolic.includes(f) && !isOptional(f.type) && /^FunctionCell_\w+\.fromScriptOrNil\(/.test(read) ? functionParts(f.type) : null;
+				if (!fn || fn.rest >= 0) return read;
+				const missing = `{ (${fn.params.map((p) => `_: ${p.replace(/^@escaping /, '')}`).join(', ')}) throws -> ${fn.result} in throw JSException(JSTypeError(${swiftString(`${f.name} is not a function`)})) }`;
+				return `(${read} ?? ${missing})`;
+			};
+			lines.push(`        self.init(${[...initOrder(allFields).map((f) => `${label(memberOf(f))}: ${symbolField(f)}`), 'jsOrder: (jsObject as? JSDynamic)?.jsKeys'].join(', ')})`);
 			lines.push('        jsExtra = jsObject as? JSDynamic', '    }');
 			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
 			if (symMembers[0]?.startsWith('    var jsKeys: [String] { ')) {

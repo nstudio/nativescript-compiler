@@ -6,7 +6,7 @@ import { mathFunctionValue } from '../semantics/apis/math.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { libFunctionValueKind } from '../semantics/apis/statics.ts';
 import { errorClassName, isLibGlobal } from '../semantics/globals.ts';
-import { escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
+import { balanced, escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
 import { ambientAddedMemberOf, augmentedPropertyRead, functionProperty, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
@@ -313,12 +313,15 @@ export const accessMethods = {
 			return chained || isWriteTarget(e) || isOptional(rt) || isUntyped(spelledType(rt)) || this.optionalReads.has(e) ? read : this.undefinedAs(`(${read})`, rt);
 		}
 		const unwrap = (this.continuesOptional(target) || (ts.isCallExpression(target) && this.maybeUndefined(target))) && !e.questionDotToken && this.looseReceiverKey(target) === null;
-		const chainedAnyCast = !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && this.isAny(target.expression) && !isUntyped(spelledType(this.typeOf(target)));
+		const anyChain = !unwrap && !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && this.isAny(target.expression) && !isUntyped(spelledType(this.typeOf(target)));
+		const recv = unwrap ? this.marks.unwrappedCode(this.expr(target)) : anyChain ? this.expr(target) : null;
+		// A receiver checked present (`jsUnwrap(x, "k")`) is no optional: a `?.` after it would make the read one.
+		const chainedAnyCast = anyChain && !(recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1)));
 		if (!unwrap && !chainedAnyCast) {
 			const value = this.methodValueRead(e);
 			if (value) return value;
 		}
-		return this.narrowed(e, this.marks.memberOf(unwrap ? this.marks.unwrappedCode(this.expr(target)) : this.expr(target), chainedAnyCast ? '?.' : dot, this.readMember(e)));
+		return this.narrowed(e, this.marks.memberOf(recv ?? this.expr(target), chainedAnyCast ? '?.' : dot, this.readMember(e)));
 	},
 
 	/**

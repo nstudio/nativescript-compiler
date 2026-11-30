@@ -382,14 +382,6 @@
 				"jsSharedInstance": [{"kind":"var","static":true,"type":"Any?","throws":true}]
 			}
 		},
-		"JSMap": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"fromJS": [{"kind":"func","static":true,"type":"JSMap<Key, Value>","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"key","name":"key","type":"@escaping (Any?) throws -> Key"},{"label":"value","name":"value","type":"@escaping (Any?) throws -> Value"}]}],
-				"fromJSOrNil": [{"kind":"func","static":true,"type":"JSMap<Key, Value>?","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"key","name":"key","type":"@escaping (Any?) throws -> Key"},{"label":"value","name":"value","type":"@escaping (Any?) throws -> Value"}]}]
-			}
-		},
 		"JSNgModuleType": {
 			"kind": "protocol",
 			"origin": "runtime",
@@ -397,14 +389,6 @@
 				"jsNgConstruct": [{"kind":"func","static":true,"type":"Any?","params":[],"throws":true}],
 				"jsNgImports": [{"kind":"var","static":true,"type":"Any?"}],
 				"jsNgProviders": [{"kind":"var","static":true,"type":"Any?"}]
-			}
-		},
-		"JSSet": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"fromJS": [{"kind":"func","static":true,"type":"JSSet<Element>","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"_","name":"element","type":"@escaping (Any?) throws -> Element"}]}],
-				"fromJSOrNil": [{"kind":"func","static":true,"type":"JSSet<Element>?","params":[{"label":"_","name":"raw","type":"Any?"},{"label":"_","name":"element","type":"@escaping (Any?) throws -> Element"}]}]
 			}
 		},
 		"JSTokenKeyed": {

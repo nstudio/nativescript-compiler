@@ -257,13 +257,17 @@ export const fromAnyMethods = {
 			if (k && v) {
 				const kf = k === 'Never' ? '_ in fatalError()' : this.presentFromAnyValue('$0', k, true).code;
 				const vf = v === 'Never' ? '_ in fatalError()' : this.presentFromAnyValue('$0', v, true).code;
-				return `JSMap<${k}, ${v}>.${mapM[2] ? 'fromJSOrNil' : 'fromJS'}(${code}, key: { ${kf} }, value: { ${vf} })`;
+				if (mapM[2]) return `JSMap<${k}, ${v}>.fromJSOrNil(${code}, key: { ${kf} }, value: { ${vf} })`;
+				return this.lenient ? this.marks.implicitOf(`JSMap<${k}, ${v}>.fromJSOrNil(${code}, key: { ${kf} }, value: { ${vf} })`) : `JSMap<${k}, ${v}>.fromJS(${code}, key: { ${kf} }, value: { ${vf} })`;
 			}
 		}
 		const setM = /^JSSet<(.*)>(\??)$/.exec(type);
 		if (setM) {
 			const ef = setM[1] === 'Never' ? '_ in fatalError()' : this.presentFromAnyValue('$0', setM[1], true).code;
-			return `JSSet<${setM[1]}>.${setM[2] ? 'fromJSOrNil' : 'fromJS'}(${code}, { ${ef} })`;
+			if (setM[2]) return `JSSet<${setM[1]}>.fromJSOrNil(${code}, { ${ef} })`;
+			// Lenient code: an optional member its types leave unmarked (`attributes?: Set<string>` read untyped) may be
+			// missing, as a lenient array read may: undefined held implicitly, not a trap in `fromJS`.
+			return this.lenient ? this.marks.implicitOf(`JSSet<${setM[1]}>.fromJSOrNil(${code}, { ${ef} })`) : `JSSet<${setM[1]}>.fromJS(${code}, { ${ef} })`;
 		}
 		const parts = /^\((.*)\)$/.exec(type) && splitTopLevel(type.slice(1, -1));
 		if (parts && parts.length > 1 && !hasTopLevelArrow(type)) {

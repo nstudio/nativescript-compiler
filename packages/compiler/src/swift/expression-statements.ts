@@ -270,8 +270,20 @@ export const exprStatementsMethods = {
 				const raw = this.expr(value);
 				return from !== target ? this.convert(raw, from, target) : this.coerce(value, target);
 			};
-			const assignedType = this.lenient && ts.isCallExpression(value) && this.lenientRef(this.typeOf(value)) !== this.typeOf(value) ? this.lenientRef(this.typeOf(value)) : this.typeOf(value);
-			const out = !held ? [] : [ts.isObjectLiteralExpression(value) ? `let ${tmp} = ${this.marks.tryBefore(this.tryPrefix(value), this.expr(value))}` : `let ${tmp}: ${assignedType} = ${this.marks.tryBefore(this.tryPrefix(value), rawInit())}`];
+			// Lenient code's call gives the optional where a compiled function's Swift returns one, or where it reads what
+			// Swift has optional (`jsImplicit(…)`); a native method or initializer Swift imports present stays present.
+			const heldType = (init: string) => {
+				const t = this.typeOf(value);
+				if (!this.lenient || !ts.isCallExpression(value) || this.lenientRef(t) === t) return t;
+				const decl = this.checker.getResolvedSignature(value)?.getDeclaration();
+				const compiled = !!decl && !ts.isJSDocSignature(decl) && !decl.getSourceFile().isDeclarationFile && !this.inNativeClass(decl);
+				return compiled || this.marks.implicitInner(init) !== null ? this.lenientRef(t) : t;
+			};
+			const initLine = () => {
+				const init = rawInit();
+				return `let ${tmp}: ${heldType(init)} = ${this.marks.tryBefore(this.tryPrefix(value), init)}`;
+			};
+			const out = !held ? [] : [ts.isObjectLiteralExpression(value) ? `let ${tmp} = ${this.marks.tryBefore(this.tryPrefix(value), this.expr(value))}` : initLine()];
 			const read = [value, ...chain.slice(1)];
 			this.subst.set(value, held ? tmp : this.expr(value));
 			try {

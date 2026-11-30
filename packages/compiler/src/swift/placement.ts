@@ -289,6 +289,15 @@ export const placementMethods = {
 		return unwrap?.op !== 'unwrap' || !postfixChain(unwrap.of.code) ? code : c?.op === 'try' ? this.marks.tryCode(unwrap.of.code) : unwrap.of.code;
 	},
 
+	/** `e` given to a call's optional or defaulted parameter (`cb?: …`, `cb = null`), which takes undefined as it is. */
+	optionalParameterArgument(this: Translator, e: ts.Expression): boolean {
+		const call = ts.isCallExpression(e.parent) || ts.isNewExpression(e.parent) ? e.parent : undefined;
+		const at = call?.arguments?.indexOf(e) ?? -1;
+		const sig = at >= 0 ? this.checker.getResolvedSignature(call!)?.getDeclaration() : undefined;
+		const param = sig && !ts.isJSDocSignature(sig) ? sig.parameters[at] : undefined;
+		return !!param && !param.dotDotDotToken && !!(param.questionToken || param.initializer);
+	},
+
 	coerced(this: Translator, e: ts.Expression, target: string): string {
 		if (this.isSwiftComputedProperty(e) && /^Signal<.*>[?!]?$/.test(target)) {
 			const inner = target.replace(/[?!]$/, '').slice(7, -1);
@@ -404,6 +413,11 @@ export const placementMethods = {
 			!!functionParts(unwrapFunction(target, false)) &&
 			[bare.whenTrue, bare.whenFalse].some((x) => ts.isArrowFunction(x) || ts.isFunctionExpression(x))
 		) {
+			// A function literal taking fewer parameters than the slot passes (`c ? tracker(uri) : () => {}`) takes them all.
+			const chosen = functionParts(unwrapFunction(target, false))!;
+			for (const x of [bare.whenTrue, bare.whenFalse]) {
+				if ((ts.isArrowFunction(x) || ts.isFunctionExpression(x)) && chosen.rest < 0 && x.parameters.length < chosen.params.length && !this.closureSlots.has(x)) this.closureSlots.set(x, chosen.params);
+			}
 			return this.ternary(bare, target, (x) => this.coerce(x, target));
 		}
 		// An array literal whose target element type differs from what `this.array(bare)` would infer (spreads or untyped `JSArray<Any?>`).
@@ -609,11 +623,13 @@ export const placementMethods = {
 		const propFnDecl = ts.isPropertyAccessExpression(bare) ? this.checker.getSymbolAtLocation(bare.name)?.valueDeclaration : undefined;
 		const lenientFnField = !this.library && this.lenient && isFunctionType(target) && source === target && !!propFnDecl && (ts.isPropertyDeclaration(propFnDecl) || ts.isParameter(propFnDecl));
 		const optionalFnDecl = !this.library && isFunctionType(target) && source === target && (this.declaredTypeOf(e) === optionalType(target) || lenientFnField);
-		if ((source === optionalType(target) || ((optionalParam || optionalFnDecl) && source === target)) && !isUntyped(spelledType(target)) && !target.endsWith('?')) {
+		const passedOn = isFunctionType(target) && this.optionalParameterArgument(e);
+		if ((source === optionalType(target) || ((optionalParam || optionalFnDecl) && source === target && !passedOn)) && !isUntyped(spelledType(target)) && !target.endsWith('?')) {
 			const field = this.states.placedField(e);
 			const code = this.expr(e),
 				m = this.marks.markOf(code);
-			if ((optionalParam || optionalFnDecl) && (this.marks.isUnwrap(code) || code.startsWith(`${RT.jsUnwrap}(`))) return code;
+			const required = (m?.op === 'helper' && m.name === 'jsObjectRequired') || this.marks.requiredOf(code) !== null;
+			if ((optionalParam || optionalFnDecl) && (this.marks.isUnwrap(code) || code.startsWith(`${RT.jsUnwrap}(`) || required)) return code;
 			if (isFunctionType(target)) {
 				const enclosing = ts.findAncestor(e, ts.isFunctionLike);
 				const canThrow = !enclosing || this.throwsInfo.fn(enclosing);
@@ -705,11 +721,7 @@ export const placementMethods = {
 			// An optional member (`closeCallback?: …`) holds undefined, which the checker without strictNullChecks leaves out of its type.
 			const optionalMember = !!member && (ts.isPropertySignature(member) || ts.isPropertyDeclaration(member)) && !!member.questionToken && !/[?!]$/.test(fnSource);
 			// So does an optional parameter (`cb?: …`) it is given to.
-			const call = ts.isCallExpression(e.parent) || ts.isNewExpression(e.parent) ? e.parent : undefined;
-			const at = call?.arguments?.indexOf(e) ?? -1;
-			const sig = at >= 0 ? this.checker.getResolvedSignature(call!)?.getDeclaration() : undefined;
-			const param = sig && !ts.isJSDocSignature(sig) ? sig.parameters[at] : undefined;
-			const optionalParam = !!param && !param.dotDotDotToken && !!(param.questionToken || param.initializer) && !/[?!]$/.test(target);
+			const optionalParam = !/[?!]$/.test(target) && this.optionalParameterArgument(e);
 			return this.convert(this.expr(e), optionalMember ? `(${fnSource})?` : fnSource, optionalParam ? `(${target})?` : target);
 		}
 		if ((isUntyped(spelledType(source)) || (ts.isCallExpression(bare) && isUntyped(spelledType(this.calledType(bare) ?? '')))) && target !== 'Void') {
