@@ -1,7 +1,7 @@
 // Names as Kotlin: identifiers, the members in scope and global aliases.
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
-import { ERRORS } from '../semantics/globals.ts';
+import { BUFFER_TYPES, ERRORS } from '../semantics/globals.ts';
 import { IOS_TYPINGS, ident, isThisParameter, kotlinString, lambda, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { accessedDeclaration, builtinConstructorSlot, canReadArguments, isArguments, objectMethod } from '../semantics/lang.ts';
@@ -18,8 +18,9 @@ export const namesMethods = {
 		const p0 = e.parent;
 		const asValue = !((ts.isCallExpression(p0) || ts.isNewExpression(p0)) && p0.expression === e) && !(ts.isBinaryExpression(p0) && p0.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p0.right === e) && !(ts.isPropertyAccessExpression(p0) && p0.expression === e) && !ts.isTypeOfExpression(p0);
 		const builtinDecl = (ts.isShorthandPropertyAssignment(p0) && p0.name === e ? this.checker.getShorthandAssignmentValueSymbol(p0) : this.resolve(e))?.declarations?.[0];
-		if (asValue && (ERRORS[e.text] || ['Number', 'String', 'Boolean'].includes(e.text)) && isLibDeclaration(builtinDecl)) {
+		if (asValue && (ERRORS[e.text] || BUFFER_TYPES.has(e.text) || ['Number', 'String', 'Boolean'].includes(e.text)) && isLibDeclaration(builtinDecl)) {
 			if (ERRORS[e.text]) return `${ERRORS[e.text]}::class.java`;
+			if (BUFFER_TYPES.has(e.text)) return `JS${e.text}::class.java`;
 			// Placed untyped or compared (`const f: any = Number`, `s.constructor === String`): singleton builtin constructor.
 			const { singleton } = builtinConstructorSlot(e, this.checker, (c) => isUntyped(spelledType(this.type(c, e))));
 			if (singleton) return singleton;

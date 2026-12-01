@@ -10,13 +10,20 @@ import { isPromiseType } from '../semantics/spelled.ts';
 
 export const statementsMethods = {
 	statements(this: Translator, list: ts.Statement[]): string[] {
-		const hoisted: ts.Statement[] = this.hoistedFunctions(list);
-		const prefix = [...this.scopedVars(list), ...this.forwardDeclarations(list), ...hoisted.map((s) => this.stmt(s)).filter(Boolean)];
+		const { hoisted, cyclic } = this.hoistedFunctionPlan(list);
+		const hoistedSet: ReadonlySet<ts.Statement> = new Set(hoisted);
+		const cyclicDecls = [...cyclic].map((f) => `${this.indent}lateinit var ${ident(f.name!.text)}: (${f.parameters.map((p) => this.paramType(p)).join(', ')}) -> ${this.returnTypeOf(f)}`);
+		const emitHoisted = (s: ts.FunctionDeclaration) => {
+			if (!cyclic.has(s) || !s.name || !s.body) return this.stmt(s);
+			const ret = this.returnTypeOf(s);
+			return `${this.indent}${ident(s.name.text)} = fun(${this.params(s, false)})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(s, ret, this.indent)}`;
+		};
+		const prefix = [...this.scopedVars(list), ...this.forwardDeclarations(list), ...cyclicDecls, ...hoisted.map(emitHoisted).filter(Boolean)];
 		// What follows a statement that never completes never runs: left out, as Kotlin would flag it.
 		// Checked after translating each statement so earlier declarations have registered nullable/undefined bindings.
 		const body: string[] = [];
 		for (const s of list) {
-			if (hoisted.includes(s)) continue;
+			if (hoistedSet.has(s)) continue;
 			const code = this.stmt(s);
 			if (code) body.push(code);
 			if (this.exits(s)) break;

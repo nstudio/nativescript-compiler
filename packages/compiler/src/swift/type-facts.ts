@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { implicitType, isFunctionType, isNullish, isOptional, nullishType, optionalType, shapeName } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
-import { implementedOptionalMembers, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
+import { implementedOptionalMembers, largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { accessedDeclaration, assignedValues, wellKnownMember } from '../semantics/lang.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
@@ -320,7 +320,7 @@ export const typeFactsMethods = {
 
 	/** An object type with no name: a final class named for its fields, shared by every literal of that shape. */
 	shape(this: Translator, t: ts.Type, where?: ts.Node): string {
-		const held = this.heldAs(t, where);
+		const held = largeLiteralRecordType(t, where, this.checker, (u, at) => this.type(u, at), 'Void') ?? this.heldAs(t, where);
 		if (held) return held;
 		const conforming = this.conformingInterface(t);
 		if (conforming) {

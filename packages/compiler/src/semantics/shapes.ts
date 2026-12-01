@@ -300,6 +300,15 @@ export type Held = 'present' | 'optional' | 'unwrapped' | 'any' | 'function' | '
 /** The type holds nil as its value: `T?`, `Any?`. */
 export const holdsNil = (h: Held): boolean => h === 'optional' || h === 'any';
 
+/** A literal of >96 fields (e.g. icon tables) exceeds JVM constructor limits and slows Swift type-checking: hold it as a JSRecord. */
+export function largeLiteralRecordType(t: ts.Type, where: ts.Node | undefined, checker: ts.TypeChecker, spellType: (type: ts.Type, at?: ts.Node) => string, voidName: string): string | null {
+	const props = t.getProperties();
+	if (props.length <= 96 || !((t.getSymbol()?.flags ?? 0) & (ts.SymbolFlags.ObjectLiteral | ts.SymbolFlags.TypeLiteral))) return null;
+	const first = spellType(checker.getTypeOfSymbolAtLocation(props[0], where ?? props[0].valueDeclaration!), where);
+	const same = first && first !== voidName && !isUntyped(spelledType(first)) && props.every((p) => spellType(checker.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!), where) === first);
+	return `JSRecord<${same ? first : 'Any?'}>`;
+}
+
 /** An interface or object-shape type alias declared in program source (collected upfront for order-independent checks). */
 export const isShapeInterfaceDecl = (n: ts.Node): n is ts.InterfaceDeclaration | ts.TypeAliasDeclaration =>
 	!n.getSourceFile().isDeclarationFile && (ts.isInterfaceDeclaration(n) || (ts.isTypeAliasDeclaration(n) && (ts.isTypeLiteralNode(n.type) || ts.isIntersectionTypeNode(n.type))));

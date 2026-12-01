@@ -347,7 +347,7 @@ export const classFieldsMethods = {
 		}
 		// A field the constructor assigns before anything can read it holds its type, not an implicitly unwrapped one.
 		const deferred = this.fieldType(t);
-		const held = heldAs(deferred.endsWith('!') && !m.initializer && this.facts.definiteFields(cls).has(m) ? t : deferred);
+		const held = heldAs(deferred.endsWith('!') && !m.initializer && !this.keyPlan(cls)?.ordered && this.facts.definiteFields(cls).has(m) ? t : deferred);
 		this.declare(n, { kind: 'var', type: held });
 		lines.push(`    ${this.weak.fields.has(`${cls.name?.text}.${n}`) && /^[A-Z][\w.]*[!?]$/.test(held) ? 'weak ' : ''}var ${ident(n)}: ${held}${own || !this.madeField(cls, n) ? this.keyObservers(cls, n) : ''}`);
 		if (m.initializer) {

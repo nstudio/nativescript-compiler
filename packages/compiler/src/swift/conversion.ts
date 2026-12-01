@@ -253,7 +253,7 @@ export const conversionMethods = {
 		// A tuple (`['a', 'b'] as const`) where an array or untyped value is wanted: an array of its elements.
 		const tupleMatch = /^\((.*)\)([?!]?)$/.exec(from);
 		const tuple = tupleMatch?.[1];
-		const element = /^JSArray<(.*)>[?!]?$/.exec(to)?.[1] ?? (this.pluginFiles.size > 0 && isUntyped(spelledType(to)) ? 'Any?' : undefined);
+		const element = /^JSArray<(.*)>[?!]?$/.exec(to)?.[1] ?? (isUntyped(spelledType(to)) ? 'Any?' : undefined);
 		if (tuple && element && !functionParts(from.replace(/[?!]$/, ''))) {
 			const items = splitTopLevel(tuple);
 			if (items.length > 1) {
@@ -312,6 +312,7 @@ export const conversionMethods = {
 		if (fromShape !== toShape && this.isObjectShape(toShape) && (this.isObjectShape(fromShape) || (!!fromClass && this.states.viewedClass(fromClass)))) {
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${this.viewOf(toShape, '$0')} }`, !(isOptional(to) || to.endsWith('!'))) : this.viewOf(toShape, code);
 		}
+		if (fromShape !== toShape && this.genericNames.has(toShape)) return isOptional(to) ? `(${code} as? ${toShape})` : `(${code} as! ${toShape})`;
 		if (isUntyped(spelledType(to))) {
 			const box = this.boxStep(from);
 			if (box.composite === 'void') return from === 'Void' ? `${RT.jsUndefined}(${code})` : code;

@@ -244,6 +244,7 @@ export const callsMethods = {
 			if (method === 'toString' && !e.arguments.length && functionParts(this.typeOf(target).replace(/^\((.*)\)[?!]$/, '$1'))) return `${RT.jsToString}(${this.coerce(target, 'Any?')})`;
 			// `error.toString()` of an error the program doesn't declare a toString for: Error.prototype.toString, "name: message".
 			if (method === 'toString' && !e.arguments.length && !e.questionDotToken && this.isErrorObject(target)) return `${RT.jsToString}(${this.coerce(target, 'Any?')})`;
+			if (method === 'toString' && !e.arguments.length && !e.questionDotToken && this.protocols.has(this.typeOf(target).replace(/[?!]$/, '')) && isLibDeclaration(this.checker.getResolvedSignature(e)?.getDeclaration())) return `${RT.jsToString}(${this.coerce(target, 'Any?')})`;
 			if (method === 'toString' && !e.arguments.length && !e.questionDotToken && this.typeOf(target) === 'String') return this.expr(target);
 			const core = this.core.call(e) ?? this.native.call(e);
 			if (core) return core;

@@ -10,7 +10,7 @@ import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.
 import { hasModifier, isLibDeclaration, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
-import { coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, primitiveConstrainedIntersection, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
 import { otherPlatformTypings } from '../semantics/platform-globals.ts';
@@ -86,8 +86,6 @@ export const typesMethods = {
 		const c = this.checker;
 		const F = ts.TypeFlags;
 		if (literalOverArray(t, c)) return 'Any?';
-		// `typeof globalThis & { … }`: the global object, untyped as `typeof globalThis` is, its added members read by name.
-		if (t.types.some((u) => u.flags & F.Object && u.getSymbol()?.name === 'globalThis' && u.getSymbol()!.flags & ts.SymbolFlags.ValueModule)) return 'Any?';
 		// `UIApplicationDelegate & { prototype: UIApplicationDelegate }`: a native class object, as the iOS typings write one.
 		const prototype = (u: ts.Type) => {
 			const p = !this.native.type(u) && u.getProperty('prototype');
@@ -96,28 +94,15 @@ export const typesMethods = {
 		if (t.types.some(prototype) && t.types.some((u) => this.native.type(u))) return 'AnyClass';
 		// Whichever of unrelated native classes an object is (`NSDictionary & NSData & NSArray`): NativeAPI.either.
 		if (this.native.either(t)) return 'NSObject';
-		// A function carrying properties (`((p: P) => R) & { type: string }`, `((...a) => Node) & Element`): an untyped value, called as script calls it.
-		if (t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]) || this.native.type(u))) return 'Any?';
+		if (isCallableWithProperties(t, (u) => this.native.type(u))) return 'Any?';
 		// Two classes (`value: UIColor` narrowed by `instanceof Color`): the one the test found, which comes last.
 		const cls = [...t.types].reverse().find((u) => this.native.type(u) || (u.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class);
 		if (cls) return this.type(cls, where);
-		// `T & string`, a type parameter narrowed by typeof: the primitive.
-		const primitive = primitiveConstrainedIntersection(t);
-		if (primitive) return this.type(primitive, where);
 		// `T & Record<K, unknown>`, a type parameter narrowed by `key in owner`: the type parameter, its key read by name.
 		const param = t.types.find((u) => u.flags & F.TypeParameter);
 		const inNarrowing = (u: ts.Type) => !!(u.flags & F.Object) && !u.getCallSignatures().length && u.getProperties().every((p) => c.getTypeOfSymbol(p).flags & F.Unknown);
 		if (param && (isUntyped(spelledType(this.type(param, where))) || t.types.every((u) => u === param || inNarrowing(u)))) return this.type(param, where);
-		if (membersOverTypeParameter(t, c) || hasMappedIntersection(t)) return 'Any?';
-		// Interfaces each held untyped (core's `BackstackEntry & ExpandedEntry`): untyped too. A shape would be a copy, so
-		// the caller's object would not see the writes and `===` would not find it.
-		if (
-			t.types.every((u) => {
-				const s = u.getSymbol();
-				return !!s && this.isDynamicShape(s);
-			})
-		)
-			return 'Any?';
+		if (membersOverTypeParameter(t, c) || hasMappedIntersection(t) || allDynamicShapes(t, (s) => this.isDynamicShape(s))) return 'Any?';
 		return null;
 	},
 

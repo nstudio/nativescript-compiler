@@ -9,7 +9,7 @@ import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.
 import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf } from '../semantics/top-names.ts';
-import { coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isJsDocConstructorFunction, isKit, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, primitiveConstrainedIntersection, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isKit, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
@@ -84,33 +84,18 @@ export const typesMethods = {
 	intersectionType(this: Translator, t: ts.IntersectionType, where?: ts.Node): string | null {
 		const F = ts.TypeFlags;
 		if (literalOverArray(t, this.checker)) return 'Any?';
-		// `typeof globalThis & { … }`: the global object, untyped as `typeof globalThis` is, its added members read by name.
-		if (t.types.some((u) => u.flags & F.Object && u.getSymbol()?.name === 'globalThis' && u.getSymbol()!.flags & ts.SymbolFlags.ValueModule)) return 'Any?';
 		// Library mode: `Color & number`, a value declared a class that `typeof` found a number: the number.
 		const sym = this.library && where && ts.isIdentifier(where) ? this.checker.getSymbolAtLocation(where) : undefined;
 		const declared = sym?.valueDeclaration ? this.checker.getTypeOfSymbolAtLocation(sym, sym.valueDeclaration) : undefined;
 		const tested = declared && !(declared.flags & (F.StringLike | F.NumberLike | F.BooleanLike)) ? t.types.find((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike)) : undefined;
 		if (tested) return this.type(tested, where);
-		// A function carrying properties (`((p: P) => R) & { type: string }`, `((...a) => Node) & Element`): an untyped value, called as script calls it.
-		if (t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]) || this.native?.type(u))) return 'Any?';
+		if (isCallableWithProperties(t, (u) => this.native?.type(u))) return 'Any?';
 		const cls = t.types.find((u) => this.native?.type(u) || (u.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class);
 		if (cls) return this.type(cls, where);
-		// `T & string`, a type parameter narrowed by typeof, `keyof T & string`: the primitive.
-		const primitive = primitiveConstrainedIntersection(t);
-		if (primitive) return this.type(primitive, where);
 		// `Source & StringLiteralCheck<Source, 'source'>` / `K & keyof E` of `K extends string`: checks only TypeScript resolves, over the primitive.
 		const bound = t.types.map((u) => (u.flags & F.TypeParameter ? this.checker.getBaseConstraintOfType(u) : undefined)).find((u) => u && u.flags & (F.String | F.Number | F.Boolean));
 		if (bound && t.types.every((u) => u.flags & (F.TypeParameter | F.Conditional | F.Index))) return this.type(bound, where);
-		if (membersOverTypeParameter(t, this.checker) || hasMappedIntersection(t)) return 'Any?';
-		// Interfaces each held untyped (core's `BackstackEntry & ExpandedEntry`): untyped too. A shape would be a copy, so
-		// the caller's object would not see the writes and `===` would not find it.
-		if (
-			t.types.every((u) => {
-				const s = u.getSymbol();
-				return !!s && this.isDynamicShape(s);
-			})
-		)
-			return 'Any?';
+		if (membersOverTypeParameter(t, this.checker) || hasMappedIntersection(t) || allDynamicShapes(t, (s) => this.isDynamicShape(s))) return 'Any?';
 		return null;
 	},
 

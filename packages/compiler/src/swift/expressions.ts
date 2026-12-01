@@ -309,6 +309,8 @@ export const expressionsMethods = {
 				const fromHeld = this.loose(e.expression) && this.looseTolerated(e.expression) ? optionalType(from) : from;
 				return this.convert(this.expr(e.expression), fromHeld, to);
 			}
+			const toBase = to.replace(/[?!]$/, '');
+			if (from !== to && this.genericNames.has(toBase)) return isOptional(to) ? this.marks.castCode(this.expr(e.expression), toBase, 'as?') : this.marks.castCode(this.expr(e.expression), toBase, 'as!');
 			return this.expr(e.expression);
 		}
 		// `f<T>`: the function, its type arguments only TypeScript's.

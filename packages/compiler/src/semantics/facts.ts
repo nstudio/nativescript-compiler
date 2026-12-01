@@ -2,7 +2,7 @@
 // and the scope they are translated in (library or app mode, the plugin files), and shared by every translator given the
 // same three. A backend asks these and never caches a whole-program answer of its own.
 import ts from 'typescript';
-import { definitelyAssignedFields, isArguments, classesHeldUntyped } from './lang.ts';
+import { definitelyAssignedFields, isArguments, classesHeldUntyped, literalKey } from './lang.ts';
 import { baseMethod, declaringMethod, literalClassOf, programBase, rootMethod, shapesClassOf } from './classes.ts';
 import { expandoRootsOf, instanceKeysOf, isShapeInterfaceDecl } from './shapes.ts';
 import { hasModifier, resolveSymbol } from './ast.ts';
@@ -530,6 +530,27 @@ export class ProgramFacts {
 	/** App-mode module `let`/`const` bindings that may be read before their initializer runs. */
 	tdzBindings(): ReadonlySet<ts.VariableDeclaration> {
 		return (this.tdzSet ??= this.scope.library ? new Set() : cyclicModuleBindings(this.checker, this.files));
+	}
+
+	private subclassInstanceMethodMap: Map<ts.Node, Set<string>> | null = null;
+	/** Cached per-class set of instance method names overridden by any subclass in the program. */
+	subclassInstanceMethods(cls: ts.ClassLikeDeclaration): ReadonlySet<string> {
+		if (!this.subclassInstanceMethodMap) {
+			const map = new Map<ts.Node, Set<string>>();
+			for (const node of this.classes()) {
+				const names = node.members
+					.filter((bm): bm is ts.MethodDeclaration => ts.isMethodDeclaration(bm) && !!bm.body && !isStatic(bm))
+					.map((bm) => literalKey(bm.name, this.checker) ?? bm.name.getText());
+				if (!names.length) continue;
+				for (let b = programBase(node, this.checker); b; b = programBase(b, this.checker)) {
+					let set = map.get(b);
+					if (!set) map.set(b, (set = new Set()));
+					for (const nm of names) set.add(nm);
+				}
+			}
+			this.subclassInstanceMethodMap = map;
+		}
+		return this.subclassInstanceMethodMap.get(cls) ?? new Set();
 	}
 }
 traceClass(ProgramFacts.prototype, 'facts');

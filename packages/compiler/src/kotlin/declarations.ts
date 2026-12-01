@@ -250,8 +250,9 @@ export const declarationsMethods = {
 			if (maybe) {
 				const sym = this.resolve(d.name);
 				if (sym) this.undefinedVars.set(sym, optionalType(t));
-				// An untyped value (`args[1]` of `...args`) where the declaration names a type: as that type.
-				const read = (this.isAny(d.initializer) || this.untypedElement(d.initializer)) && !isUntyped(spelledType(t)) ? (this.checkedPlacement(d.initializer, optionalType(t), maybe, this.storeSlot(d.initializer, optionalType(t), d)) ?? this.fromAny(maybe, optionalType(t))) : this.nullableArrayAs(maybe, this.typeOf(d.initializer), t);
+				// An untyped value (`args[1]` of `...args`, or a narrowed `Any?` variable) where the declaration names a type: as that type.
+				const untypedInit = this.isAny(d.initializer) || this.untypedElement(d.initializer) || isUntyped(spelledType(this.declaredTypeOf(d.initializer)));
+				const read = untypedInit && !isUntyped(spelledType(t)) ? (this.checkedPlacement(d.initializer, optionalType(t), maybe, this.storeSlot(d.initializer, optionalType(t), d)) ?? this.fromAny(maybe, optionalType(t))) : this.nullableArrayAs(maybe, this.typeOf(d.initializer), t);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${read}`;
 			}
 			if (!this.library && !constant && !lowered && !this.asyncCtx && t === 'String' && this.isStringBuilderLocal(d)) {

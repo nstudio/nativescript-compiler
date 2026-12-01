@@ -6,7 +6,7 @@ import { accessedDeclaration, evolvingArrayType, wellKnownMember, methodValues }
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
+import { largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
 
 export const typeFactsMethods = {
@@ -53,7 +53,8 @@ export const typeFactsMethods = {
 		const classExprDecl = ifaceSym?.valueDeclaration && (ts.isClassDeclaration(ifaceSym.valueDeclaration) ? ifaceSym.valueDeclaration : ts.isVariableDeclaration(ifaceSym.valueDeclaration) && ifaceSym.valueDeclaration.initializer && ts.isClassExpression(ifaceSym.valueDeclaration.initializer) ? ifaceSym.valueDeclaration.initializer : undefined);
 		const classProp = classExprDecl?.members.find((cm): cm is ts.PropertyDeclaration => ts.isPropertyDeclaration(cm) && !isStatic(cm) && cm.name.getText() === decl.name.getText());
 		const pluginUninitClassExprField = !!classProp && (!classProp.initializer || classProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(classProp.initializer) && classProp.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
-		if ((this.nullableDecls.has(sym) || pluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
+		const deferredField = ts.isPropertyDeclaration(decl) && this.deferredNullableField(decl, t);
+		if ((this.nullableDecls.has(sym) || deferredField || pluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
 		if (this.holdingNull(t, e)) t = t.replace(/>$/, '?>');
 		if (this.overUntypedField(decl)) return 'Any?';
 		return this.heldSignal(e) ?? t;
@@ -103,13 +104,11 @@ export const typeFactsMethods = {
 		}
 		// `for (k in x)` of nothing runs no iteration.
 		if (ts.isForInStatement(p) && p.expression === n) return true;
-		return ts.isBinaryExpression(p) && (p.operatorToken.kind === K.AmpersandAmpersandToken || p.operatorToken.kind === K.BarBarToken);
+		return ts.isBinaryExpression(p) && (p.operatorToken.kind === K.AmpersandAmpersandToken || p.operatorToken.kind === K.BarBarToken) && (p.left === n || this.nullTolerant(p));
 	},
 
 	shape(this: Translator, t: ts.Type, where?: ts.Node): string {
-		// Library mode: a constructor takes at most 255 JVM argument slots (a number takes two): a literal of many fields is a record.
-		if (this.library && t.getProperties().length > 96 && (t.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ObjectLiteral) return 'JSRecord<Any?>';
-		const held = this.heldAs(t, where);
+		const held = largeLiteralRecordType(t, where, this.checker, (u, at) => this.type(u, at), 'Unit') ?? this.heldAs(t, where);
 		if (held) return held;
 		const conforming = this.conformingInterface(t);
 		if (conforming) {

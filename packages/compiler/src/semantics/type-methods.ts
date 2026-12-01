@@ -90,7 +90,8 @@ export const typeMethods = {
 	 * primitive (`primitiveBoundRead`): the read converts from the type parameter as a narrowed read does.
 	 */
 	readType(this: TypeHost, n: ts.Node): ts.Type {
-		const t = this.checker.getTypeAtLocation(n);
+		const sym = ts.isIdentifier(n) && n.parent && ts.isShorthandPropertyAssignment(n.parent) && n.parent.name === n ? this.checker.getShorthandAssignmentValueSymbol(n.parent) : undefined;
+		const t = sym ? this.checker.getTypeOfSymbolAtLocation(sym, n) : this.checker.getTypeAtLocation(n);
 		return primitiveBoundRead(n, t, this.checker, (p) => this.type(p, n) === p.symbol.name) ?? t;
 	},
 

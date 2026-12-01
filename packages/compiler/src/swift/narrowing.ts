@@ -8,7 +8,7 @@ import { isSelf } from '../semantics/lang.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { byKey, symbolField } from '../semantics/spelled.ts';
-import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isUntyped, spelledType, untypedNarrowing } from '../semantics/types.ts';
 
 export const narrowingMethods = {
 	/** A read of a member its interface or class declares optional (`backstackVisible?: boolean`), not a write: the access. */
@@ -73,7 +73,7 @@ export const narrowingMethods = {
 			const actual = this.typeOf(e);
 			if (actual === 'Never') return null;
 			const was = this.undefinedVars.get(sym)!;
-			if (isUntyped(spelledType(was))) return isUntyped(spelledType(actual)) ? null : (code) => this.fromAny(code, actual);
+			if (isUntyped(spelledType(was))) return untypedNarrowing(was, actual, (code, to) => this.fromAny(code, to));
 			// Narrowed by a test (`value instanceof LinearGradient`): what the test found.
 			const held = was.replace(/[?!]$/, '');
 			if (held !== actual.replace(/[?!]$/, '') && !isUntyped(spelledType(actual)) && this.isObjectRef(e) && /^[A-Z][\w.]*$/.test(held)) return (code) => this.narrowCast(e, code, actual.replace(/[?!]$/, ''));

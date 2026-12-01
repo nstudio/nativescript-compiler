@@ -53,7 +53,10 @@ export const placementMethods = {
 		// Code checked without strictNullChecks returns undefined from a function of a value type: read as the type's zero, as its fields are.
 		if (ret.endsWith('?') && !isUntyped(spelledType(ret))) {
 			const maybe = this.maybeUndefined(e);
-			if (maybe) return maybe;
+			if (maybe) {
+				const held = optionalType(this.typeOf(e));
+				return held === ret ? maybe : this.convert(maybe, held, ret);
+			}
 		}
 		// A library call that may give undefined (`map.get(key)`) returned where a value type is declared: as such a slot reads undefined.
 		if (!isOptional(ret) && !isUntyped(spelledType(ret)) && ret !== 'Void' && ts.isCallExpression(e) && !(slot.fn && this.states.nullishHeld(slot.fn))) {
@@ -530,7 +533,7 @@ export const placementMethods = {
 		}
 		if (target.endsWith('?') && !isUntyped(spelledType(target)) && !source.endsWith('?')) {
 			const maybe = this.maybeUndefined(e);
-			if (maybe) return maybe;
+			if (maybe) return optionalType(source) === target ? maybe : this.convert(maybe, optionalType(source), target);
 		}
 		const box = isUntyped(spelledType(target)) ? this.boxStep(source) : null;
 		if (box?.composite === 'enum') return this.untypedEnum(this.expr(e), source);
@@ -779,6 +782,7 @@ export const placementMethods = {
 		const object = source.replace(/[?!]$/, '');
 		const primitive = target.replace(/\?$/, '');
 		if ((primitive === 'Double' || primitive === 'String') && (this.isObjectShape(object) || this.classNamed(object))) return `${primitive === 'Double' ? RT.jsToNumber : RT.jsToString}(${this.expr(e)})`;
+		if (object !== primitive && this.genericNames.has(primitive)) return this.convert(this.expr(e), source, target);
 		return this.expr(e);
 	},
 

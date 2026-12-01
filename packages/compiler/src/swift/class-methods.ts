@@ -189,19 +189,7 @@ export const classMethodsMethods = {
 		if (ts.isMethodDeclaration(m) && !m.body && hasModifier(m, ts.SyntaxKind.AbstractKeyword)) return this.abstractMethod(k, m);
 		if (!ts.isMethodDeclaration(m) || !m.body) return;
 		const n = literalKey(m.name, this.checker) ?? m.name.getText();
-		const overriddenBySubclass = this.sourceFiles.some((sf) => {
-			let found = false;
-			const walk = (node: ts.Node): void => {
-				if (found) return;
-				if (ts.isClassLike(node) && node !== cls && node.members.some((bm) => ts.isMethodDeclaration(bm) && !!bm.body && !isStatic(bm) && (literalKey(bm.name, this.checker) ?? bm.name.getText()) === n)) {
-					for (let b = programBase(node, this.checker); b; b = programBase(b, this.checker)) if (b === cls) { found = true; return; }
-				}
-				ts.forEachChild(node, walk);
-			};
-			walk(sf);
-			return found;
-		});
-		if (!this.library && this.pluginFiles.has(cls.getSourceFile().fileName) && !inherited.has(n) && !overriddenBySubclass && !(kitRoot && this.core.kitMember(kitRoot, n)) && !this.facts.isNamed(n) && !k.implicitlyCalled.has(n)) return;
+		if (!this.library && this.pluginFiles.has(cls.getSourceFile().fileName) && !inherited.has(n) && !this.facts.subclassInstanceMethods(cls).has(n) && !(kitRoot && this.core.kitMember(kitRoot, n)) && !this.facts.isNamed(n) && !k.implicitlyCalled.has(n)) return;
 		// Over a kit method, directly or through a program base that overrides it: the kit's signature.
 		const kit = kitRoot && !isStatic(m) ? this.core.kitMember(kitRoot, n) : null;
 		if (kit && kit.kind === 'func') {

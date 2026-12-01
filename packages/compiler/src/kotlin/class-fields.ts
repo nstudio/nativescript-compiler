@@ -283,12 +283,23 @@ export const classFieldsMethods = {
 		return false;
 	},
 
+	/** Whether an uninitialized own field of `cls` is declared nullable in Kotlin (`readEarly`, `lateSetter`, or `chainedThrough`). */
+	deferredNullableField(this: Translator, m: ts.PropertyDeclaration, t: string): boolean {
+		if (m.initializer || isStatic(m) || m.getSourceFile().isDeclarationFile || !ts.isClassLike(m.parent) || isNullable(t) || isUntyped(spelledType(t)) || t === 'Unit') return false;
+		const cls = m.parent;
+		const n = literalKey(m.name, this.checker) ?? m.name.getText();
+		const readEarly = !this.library && !cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) && !this.facts.definiteFields(cls).has(m) && this.deferredDeclaration('x', t).startsWith('lateinit ');
+		const lateSetter = this.keySetter(cls, n).length > 0 && this.deferredDeclaration('x', t).startsWith('lateinit ');
+		return readEarly || lateSetter || chainedThrough(cls, n);
+	},
+
 	ownFieldCode(this: Translator, k: ClassParts, m: ts.PropertyDeclaration, n: string, t: string): void {
 		const { cls, layout, plugin, overridden, literalMade, lines, fields } = k;
 		const sym = this.checker.getSymbolAtLocation(m.name);
 		// A field no subclass redeclares is a JVM field: its accessors would clash with methods of the same JVM names (`tag` and `getTag()`).
 		// A field whose writes note its key has a setter, which a JVM field can't: its accessors are named apart, as a JVM field's would clash.
-		const fieldMods = overridden.has(n) ? 'override ' : this.subclassFields(cls).has(n) ? 'open ' : plugin ? (this.madeField(cls, n) ? `@get:JvmName("__get_${n}") @set:JvmName("__set_${n}") ` : '@JvmField ') : this.memberMods(k, n);
+		const rawMods = overridden.has(n) ? 'override ' : this.subclassFields(cls).has(n) ? 'open ' : plugin ? (this.madeField(cls, n) ? `@get:JvmName("__get_${n}") @set:JvmName("__set_${n}") ` : '@JvmField ') : this.memberMods(k, n);
+		const fieldMods = rawMods.includes('@JvmField') || rawMods.includes('@get:JvmName') ? rawMods : `${this.accessorJvmNames(cls, n, true, rawMods)}${rawMods}`;
 		const nullInit = !!m.initializer && (m.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(m.initializer) && m.initializer.text === 'undefined'));
 		// A field of a class with no base that something may read before the constructor assigns it (see `definitelyAssignedFields`).
 		const readEarly = !m.initializer && !this.library && !cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) && !this.facts.definiteFields(cls).has(m) && this.deferredDeclaration('x', t).startsWith('lateinit ');

@@ -154,7 +154,8 @@ export const typeTestsMethods = {
 		const base = t.replace(/\?$/, '');
 		if (base === 'Void') return known('undefined');
 		const type = base === 'Double' ? 'number' : base === 'String' ? 'string' : base === 'Bool' ? 'boolean' : base === 'JSSymbol' ? 'symbol' : base === 'JSBigInt' ? 'bigint' : base.includes('->') ? 'function' : base === 'Any' ? null : 'object';
-		const generic = this.checker.getTypeAtLocation(e.expression).flags & ts.TypeFlags.TypeParameter;
+		const exprType = this.checker.getTypeAtLocation(e.expression);
+		const generic = !!(exprType.flags & ts.TypeFlags.TypeParameter) || (exprType.isIntersection() && exprType.types.some((u) => u.flags & ts.TypeFlags.TypeParameter)) || this.genericNames.has(base);
 		if (isUntyped(spelledType(t)) || !type || generic) return code(`${RT.jsTypeof}(${this.expr(e.expression)})`);
 		const maybe = this.maybeUndefined(e.expression);
 		const held = ts.isIdentifier(e.expression) ? this.resolve(e.expression) : undefined;

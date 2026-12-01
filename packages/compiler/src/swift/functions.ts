@@ -2,7 +2,7 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { ARRAY_CALLBACK_METHODS, kitFunctionThrows } from './library.ts';
-import { ERRORS, TYPED_ARRAYS } from '../semantics/globals.ts';
+import { BUFFER_TYPES, ERRORS, TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionParts, ident, isFunctionType, isMethodValue, isOptional, metatype, optionalType, refersTo, splitTopLevel, RT, type FunctionParts } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { returnCell } from '../semantics/placement.ts';
@@ -230,6 +230,7 @@ export const functionsMethods = {
 		const asValue = !((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !(ts.isPropertyAccessExpression(p) && p.expression === e) && !ts.isTypeOfExpression(p);
 		if (!asValue || !isLibDeclaration(decl)) return null;
 		if (ERRORS[e.text]) return `${ERRORS[e.text]}.self`;
+		if (BUFFER_TYPES.has(e.text)) return `JS${e.text}.self`;
 		if (e.text === 'Promise') return 'JSPromiseConstructor.promise';
 		if (e.text === 'Date') return 'jsDateBuiltin';
 		if (e.text === 'Array') return 'jsArrayBuiltin';

@@ -73,7 +73,8 @@ export const classConstructorMethods = {
 								? [`        for (__k, __v) in ${this.iterable(call.arguments[0])} { self.set(__k, __v) }`]
 								: [`        for __v in ${this.iterable(call.arguments[0])} { self.add(__v) }`]
 							: [];
-					const init = errorName && errorArguments(errorName, call.arguments).options ? this.errorCall('super.init', errorName, call.arguments) : collectionPopulate.length ? 'super.init()' : `super.init(${(given ?? this.args(call)).join(', ')})`;
+					const errMsg = errorName ? errorArguments(errorName, call.arguments).message : undefined;
+					const init = errorName && (errorArguments(errorName, call.arguments).options || (errMsg && this.typeOf(errMsg) !== 'String')) ? this.errorCall('super.init', errorName, call.arguments, errMsg && this.typeOf(errMsg) !== 'String' ? `${RT.jsStringOrEmpty}(${this.coerce(errMsg, 'Any?')})` : undefined) : collectionPopulate.length ? 'super.init()' : `super.init(${(given ?? this.args(call)).join(', ')})`;
 					out.push(`        ${this.tryPrefix(call)}${init}`, ...collectionPopulate, ...this.levelStart(cls), ...own(), ...this.statements(stmts.slice(superAt + 1)));
 				}
 			} finally {

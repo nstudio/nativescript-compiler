@@ -69,7 +69,8 @@ export function keptDeclaration<T extends { decl: ts.Node; file: ts.SourceFile }
 
 /** What a renamed module-level declaration names together in its module: every overload of a function, every `var` of one variable. */
 export function declarationsNamedWith(decl: ts.Node, file: ts.SourceFile, name: string, checker: ts.TypeChecker): readonly ts.Node[] {
-	if (ts.isFunctionDeclaration(decl)) return file.statements.filter((st) => ts.isFunctionDeclaration(st) && st.name?.text === name);
+	if (ts.isFunctionDeclaration(decl)) return file.statements.filter((st) => (ts.isFunctionDeclaration(st) || ts.isModuleDeclaration(st)) && st.name?.text === name);
+	if (ts.isClassDeclaration(decl) || ts.isEnumDeclaration(decl) || ts.isModuleDeclaration(decl)) return file.statements.filter((st) => (ts.isClassDeclaration(st) || ts.isEnumDeclaration(st) || ts.isModuleDeclaration(st)) && st.name?.text === name);
 	if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return checker.getSymbolAtLocation(decl.name)?.declarations?.filter((d) => ts.isVariableDeclaration(d) && d.getSourceFile() === file) ?? [decl];
 	return [decl];
 }

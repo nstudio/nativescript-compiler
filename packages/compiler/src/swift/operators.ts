@@ -250,7 +250,7 @@ export const operatorsMethods = {
 				// JavaScript returns an operand, not a Bool.
 				const t = this.typeOf(e);
 				const v = this.fresh('__v');
-				const right = this.coerce(e.right, t);
+				const right = t === 'Bool' ? this.cond(e.right) : this.coerce(e.right, t);
 				const lt = this.tryPrefix(left) ? 'try ' : '';
 				const rt = this.tryPrefix(e.right) ? 'try ' : '';
 				const throws = lt || rt ? 'throws ' : '';
@@ -504,8 +504,8 @@ export const operatorsMethods = {
 			const code = this.expr(x);
 			return this.marks.unwrapInner(code) ?? code;
 		};
-		if (isNullish(b) && !isUntyped(spelledType(lt))) return `${tested(a)} ${negate ? '!=' : '=='} nil`;
-		if (isNullish(a) && !isUntyped(spelledType(rt))) return `${tested(b)} ${negate ? '!=' : '=='} nil`;
+		if (isNullish(b) && !isUntyped(spelledType(lt)) && !this.unboundGeneric(a)) return `${tested(a)} ${negate ? '!=' : '=='} nil`;
+		if (isNullish(a) && !isUntyped(spelledType(rt)) && !this.unboundGeneric(b)) return `${tested(b)} ${negate ? '!=' : '=='} nil`;
 		const uva = this.untypedComparisonRef(a),
 			uvb = this.untypedComparisonRef(b);
 		if (uva || uvb) return `${negate ? '!' : ''}${strict ? RT.jsStrictEquals : RT.jsLooseEquals}(${uva ?? this.observe(a)}, ${uvb ?? this.observe(b)})`;

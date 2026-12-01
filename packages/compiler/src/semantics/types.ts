@@ -54,6 +54,7 @@ export function iterableSlotMatch(target: string): RegExpExecArray | null {
 
 /** Classifies a `ValueModule` object type: an ES module namespace (`typeof import('...')`), a program `namespace`, or null. */
 export function valueModuleKind(t: ts.Type): 'module' | ts.ModuleDeclaration | null {
+	if (t.isClassOrInterface()) return null;
 	const sym = t.flags & ts.TypeFlags.Object ? t.getSymbol() : undefined;
 	if (!sym || !(sym.flags & ts.SymbolFlags.ValueModule)) return null;
 	const decl = sym.valueDeclaration;
@@ -241,7 +242,13 @@ export function nativeTypeOf(t: ts.Type, where: ts.Node | undefined, v: TypeView
 	const leading = v.leading(t, where);
 	if (leading) return leading;
 	if (t.flags & F.TypeParameter) return v.typeParameter(t, where);
+	if (t.flags & F.Substitution) return v.of((t as ts.SubstitutionType).baseType, where);
 	if (t.isIntersection()) {
+		if (t.types.some((u) => u.flags & F.Object && u.getSymbol()?.name === 'globalThis' && u.getSymbol()!.flags & ts.SymbolFlags.ValueModule)) return untyped(s);
+		const primitive = primitiveConstrainedIntersection(t);
+		if (primitive) return v.of(primitive, where);
+		const lib = typeParameterLibraryIntersection(t, v.ledger);
+		if (lib) return v.of(lib, where);
 		const held = v.intersection(t, where);
 		if (held) return held;
 	}
@@ -482,6 +489,30 @@ export function libraryNativeType(lib: LibraryType, arg: (k: number) => NativeTy
 	return nativeType(s, held.kind, held.kit, args);
 }
 
+/** When a deferred variable was held untyped (`Any?`) and narrowed to a typed value, returns a converter closure; else null. */
+export function untypedNarrowing(_was: string, actual: string, fromAny: (code: string, to: string) => string): ((code: string) => string) | null {
+	return isUntyped(spelledType(actual)) ? null : (code) => fromAny(code, actual);
+}
+
+/** A function carrying properties (`((p: P) => R) & { type: string }`): held untyped unless a lib/native arm owns it. */
+export function isCallableWithProperties(t: ts.IntersectionType, isNative: (u: ts.Type) => unknown): boolean {
+	return t.types.some((u) => u.getCallSignatures().length) && t.types.some((u) => !u.getCallSignatures().length && u.getProperties().length) && !t.types.some((u) => isLibDeclaration(u.getSymbol()?.declarations?.[0]) || isNative(u));
+}
+
+/** Whether every arm of intersection `t` is an interface held dynamically (a shape would copy and lose mutations/`===`). */
+export function allDynamicShapes(t: ts.IntersectionType, isDynamic: (sym: ts.Symbol) => boolean): boolean {
+	return t.types.every((u) => {
+		const s = u.getSymbol();
+		return !!s && isDynamic(s);
+	});
+}
+
+/** A type parameter narrowed by `instanceof RegExp` / `Date` / etc.: the library builtin arm, never an object shape. */
+export function typeParameterLibraryIntersection(t: ts.IntersectionType, ledger: Ledger): ts.Type | undefined {
+	if (!t.types.some((u) => u.flags & ts.TypeFlags.TypeParameter)) return undefined;
+	return [...t.types].reverse().find((u) => !!libraryType(u.getSymbol()?.name ?? '', u.getSymbol(), ledger));
+}
+
 /** A container's element of type `t`: a function element is held untyped where the ledger says so. */
 export function heldElement(t: NativeType, s: Spelling, ledger: Ledger): NativeType {
 	return ledger.functionElementsUntyped && t.kind === 'function' && t.head === undefined && !t.implicit ? untyped(s) : t;
@@ -669,7 +700,7 @@ export function isJsDocConstructorFunction(sym: ts.Symbol | undefined): boolean 
 	return !sym.declarations?.some((d) => ts.isClassLike(d) || ts.isInterfaceDeclaration(d) || ts.isEnumDeclaration(d) || d.getSourceFile().isDeclarationFile);
 }
 
-/** An intersection containing a mapped or utility-mapped member (`{ a?: string } & Partial<Record<K, string>>`): held untyped. */
+/** An intersection containing a mapped/utility-mapped member (`{ a?: string } & Partial<Record<K, string>>`) or a built-in Error (`Error & { code?: string }`): held untyped. */
 export function hasMappedIntersection(t: ts.IntersectionType): boolean {
-	return t.types.some((u) => !!((u as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) || (!!u.aliasSymbol && ['Partial', 'Record', 'Pick', 'Omit', 'Required', 'Readonly'].includes(u.aliasSymbol.name)));
+	return t.types.some((u) => !!((u as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) || (!!u.aliasSymbol && ['Partial', 'Record', 'Pick', 'Omit', 'Required', 'Readonly'].includes(u.aliasSymbol.name)) || (!!u.getSymbol() && Object.hasOwn(ERRORS, u.getSymbol()!.name) && !!u.getSymbol()!.declarations?.some((d) => isLibDeclaration(d))));
 }

@@ -1,5 +1,6 @@
 // JavaScript's arrays and iteration as the checker types them: evolving arrays, spreads and what iterating a value reads.
 import ts from 'typescript';
+import { ERRORS } from '../globals.ts';
 
 /**
  * `type A = B & { x: T }` over non-generic interfaces and type literals only: the members of the type it names, each
@@ -147,7 +148,7 @@ export function intersectionAliasMembers(st: ts.TypeAliasDeclaration, checker: t
 	if (!t?.isIntersection()) return null;
 	const plain = (u: ts.Type) => {
 		const decls = u.getSymbol()?.declarations ?? [];
-		return !!(u.flags & ts.TypeFlags.Object) && decls.length > 0 && !u.getCallSignatures().length && !u.getConstructSignatures().length && !u.getStringIndexType() && !u.getNumberIndexType() && decls.every((d) => ts.isTypeLiteralNode(d) || (ts.isInterfaceDeclaration(d) && !d.typeParameters?.length));
+		return !!(u.flags & ts.TypeFlags.Object) && decls.length > 0 && !u.getCallSignatures().length && !u.getConstructSignatures().length && !u.getStringIndexType() && !u.getNumberIndexType() && decls.every((d) => ts.isTypeLiteralNode(d) || (ts.isInterfaceDeclaration(d) && !d.typeParameters?.length && !(d.getSourceFile().isDeclarationFile && Object.hasOwn(ERRORS, d.name.text))));
 	};
 	if (!t.types.every(plain)) return null;
 	return t.getProperties().flatMap((p) => p.declarations?.filter((d): d is ts.TypeElement => ts.isPropertySignature(d) || ts.isMethodSignature(d)).slice(0, 1) ?? []);

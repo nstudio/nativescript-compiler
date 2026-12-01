@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { readByKey, replaceableMethod, definedField } from '../semantics/shapes.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { OBJECT_TO_STRING, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, splitTopLevel, substituteTypes, RT } from './syntax.ts';
+import { OBJECT_TO_STRING, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, kotlinString, optionalType, splitTopLevel, substituteTypes, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { KOTLIN_NATIVE_TYPES } from './syntax.ts';
 import { ambientAddedMemberOf, augmentedPropertyRead, isDomGlobalDeclaration, mergedInterfaceMemberOf, runtimeTypeName, tokenClassBase, undeclaredMemberOf, undeclaredReadOf, isArguments } from '../semantics/lang.ts';
@@ -745,9 +745,10 @@ export const overridesMethods = {
 
 	/**
 	 * A list's function declarations read before they are declared, first, as JavaScript hoists them: with the functions
-	 * they read that are declared after them, each after the ones it reads, as a Kotlin local function cannot read a later one.
+	 * they read, each after the ones it reads, as a Kotlin local function cannot read a later one. Mutually recursive
+	 * locals that cannot be ordered without back-edges are returned in `cyclic` to forward-declare as `lateinit var`.
 	 */
-	hoistedFunctions(this: Translator, list: ts.Statement[]): ts.FunctionDeclaration[] {
+	hoistedFunctionPlan(this: Translator, list: ts.Statement[]): { hoisted: ts.FunctionDeclaration[]; cyclic: Set<ts.FunctionDeclaration> } {
 		const fns = list.filter((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && !!s.name);
 		const named = (n: ts.Node, names: Set<string>, out: Set<string>) => {
 			if (ts.isIdentifier(n) && names.has(n.text)) out.add(n.text);
@@ -767,20 +768,51 @@ export const overridesMethods = {
 			grew = false;
 			for (const h of [...hoisted])
 				for (const f of fns)
-					if (!hoisted.has(f) && reads.get(h)!.has(f.name!.text) && list.indexOf(f) > list.indexOf(h)) {
+					if (!hoisted.has(f) && reads.get(h)!.has(f.name!.text)) {
 						hoisted.add(f);
 						grew = true;
 					}
 		}
+		const canDefer = (f: ts.FunctionDeclaration) =>
+			!f.typeParameters?.length && !f.asteriskToken && !hasModifier(f, ts.SyntaxKind.AsyncKeyword) && !f.parameters.some((p) => !!p.questionToken || !!p.initializer || !!p.dotDotDotToken || isThisParameter(p)) && !this.readsArguments(f);
+		const reaches = (from: ts.FunctionDeclaration, target: ts.FunctionDeclaration): boolean => {
+			const seen = new Set<ts.FunctionDeclaration>([from]);
+			const stack = [from];
+			while (stack.length) {
+				const cur = stack.pop()!;
+				for (const g of fns) {
+					if (!hoisted.has(g) || !reads.get(cur)!.has(g.name!.text)) continue;
+					if (g === target) return true;
+					if (!seen.has(g)) {
+						seen.add(g);
+						stack.push(g);
+					}
+				}
+			}
+			return false;
+		};
 		const out: ts.FunctionDeclaration[] = [];
+		const cyclic = new Set<ts.FunctionDeclaration>();
 		const visiting = new Set<ts.FunctionDeclaration>();
 		const place = (f: ts.FunctionDeclaration) => {
 			if (out.includes(f) || visiting.has(f)) return;
 			visiting.add(f);
-			for (const g of fns) if (hoisted.has(g) && reads.get(f)!.has(g.name!.text)) place(g);
+			for (const g of fns) {
+				if (!hoisted.has(g) || !reads.get(f)!.has(g.name!.text)) continue;
+				if (canDefer(g) && reaches(g, f)) {
+					cyclic.add(g);
+					continue;
+				}
+				place(g);
+			}
 			out.push(f);
 		};
+		for (const f of fns) if (hoisted.has(f) && !canDefer(f)) place(f);
 		for (const f of fns) if (hoisted.has(f)) place(f);
-		return out;
+		return { hoisted: out, cyclic };
+	},
+
+	hoistedFunctions(this: Translator, list: ts.Statement[]): ts.FunctionDeclaration[] {
+		return this.hoistedFunctionPlan(list).hoisted;
 	},
 };

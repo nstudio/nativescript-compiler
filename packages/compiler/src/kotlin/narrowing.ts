@@ -5,7 +5,7 @@ import type { Translator } from './translator.ts';
 import { storedOperand } from '../semantics/placement.ts';
 import { isSelf } from '../semantics/lang.ts';
 import { isWriteTarget } from '../semantics/ast.ts';
-import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isUntyped, spelledType, untypedNarrowing } from '../semantics/types.ts';
 import { byKey } from '../semantics/spelled.ts';
 import { nullAs } from './expressions.ts';
 
@@ -22,10 +22,12 @@ export const narrowingMethods = {
 		const sym = ts.isIdentifier(e) ? this.resolve(e) : undefined;
 		if (sym && this.undefinedVars.has(sym)) {
 			const actual = this.typeOf(e);
+			const was = this.undefinedVars.get(sym)!;
 			if (actual === 'Nothing') {
-				const base = this.undefinedVars.get(sym)!.replace(/\?$/, '');
+				const base = was.replace(/\?$/, '');
 				return ['String', 'Double', 'Boolean'].includes(base) ? (code) => this.undefinedAs(code, base) : null;
 			}
+			if (isUntyped(spelledType(was))) return untypedNarrowing(was, actual, (code, to) => this.fromAny(code, to));
 			// Library mode: narrowed to another type by a guard (`_isCssPendingSubstitution(value)` of a string): cast.
 			if (this.library && !isUntyped(spelledType(actual)) && this.undefinedVars.get(sym)!.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectType(actual)) return (code) => `(${code} as ${actual})`;
 			if (this.states.nullVars.has(sym) && ['Double', 'String', 'Boolean'].includes(actual)) return (code) => nullAs(code, actual);

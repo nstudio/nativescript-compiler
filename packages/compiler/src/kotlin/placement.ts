@@ -136,6 +136,7 @@ export const placementMethods = {
 			if (weak || unset || this.declaredTypeOf(e) === `${target}?`) return this.unchecked(target, this.expr(e));
 		}
 		// Library mode: undefined as a number is NaN, as JavaScript reads it (`return undefined` of a number method).
+		if (target === 'Unit' && (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined'))) return 'Unit';
 		if (this.library && target === 'Double' && ts.isIdentifier(e) && e.text === 'undefined') {
 			heldLoss('nullishLiteral', 'Double.NaN', { node: e });
 			return 'Double.NaN';
@@ -214,7 +215,7 @@ export const placementMethods = {
 		if (structural) return structural;
 		// A tuple (a Kotlin Pair) where an array goes: an array of its elements; a conditional's branches each so.
 		// So is one where an untyped value goes in a build compiling packages (a package's `combineLatest([a$, b$])` tests `Array.isArray`), as Swift's.
-		const array = /^JSArray<(.*)>\??$/.exec(target) ?? (isUntyped(spelledType(target)) && /^(Pair|Triple)</.test(source) && this.packageArgument(e) ? [target, 'Any?'] : null);
+		const array = /^JSArray<(.*)>\??$/.exec(target) ?? (isUntyped(spelledType(target)) && /^(Pair|Triple)</.test(source) ? [target, 'Any?'] : null);
 		if (!this.library && array && ts.isConditionalExpression(e) && [e.whenTrue, e.whenFalse].some((x) => /^(Pair|Triple)</.test(this.typeOf(x)))) {
 			return `(if (${this.cond(e.condition)}) ${branch(this.coerce(e.whenTrue, target))} else ${branch(this.coerce(e.whenFalse, target))})`;
 		}
@@ -623,6 +624,7 @@ export const placementMethods = {
 			if (head(lb) && head(lb) === head(tb) && lb !== tb) return cast(this.functionValue(e), target);
 		}
 		if (sb !== tb && anyArguments(sb, tb)) return this.unchecked(target, this.functionValue(e));
+		if (sb !== tb && this.isTypeParameterName(tb)) return this.unchecked(target, this.functionValue(e));
 		// An object given where an object type of the program's is declared, which it meets without naming it (`btn` as a `MeasuredView`): read through it by name.
 		const wanted = this.checker.getContextualType(e)?.getSymbol();
 		const programInterface = !!wanted && !!(wanted.flags & ts.SymbolFlags.Interface) && !(wanted.flags & ts.SymbolFlags.Class) && !!wanted.declarations?.every((d) => !d.getSourceFile().isDeclarationFile) && wanted.name === tb;

@@ -263,8 +263,43 @@ export function toStringGivesNonString(m: ts.MethodDeclaration, checker: ts.Type
 export function extendedClass(t: ts.Type, checker: ts.TypeChecker): ts.Type | null {
 	if (!t.isClassOrInterface()) return null;
 	const bases = checker.getBaseTypes(t as ts.InterfaceType);
-	if (bases.length !== 1 || !(bases[0].getSymbol()?.flags! & ts.SymbolFlags.Class)) return null;
-	return bases[0];
+	if (bases.length !== 1) return null;
+	const base = bases[0];
+	if (base.getSymbol()?.flags! & ts.SymbolFlags.Class) return base;
+	// A mutable/narrowed alias interface (`interface NodeImpl extends Node` with the exact same members, differing only
+	// by `readonly` or self-references `Node`→`NodeImpl` / `Node[]`→`NodeImpl[]`): hold both as the base interface's class
+	// so arrays and recursive fields never split across two distinct wrapper types.
+	if (
+		!(base.getSymbol()?.flags! & ts.SymbolFlags.Interface) ||
+		(t as ts.InterfaceType).typeParameters?.length ||
+		(base as ts.InterfaceType).typeParameters?.length ||
+		t.getSymbol()?.declarations?.some((d) => d.getSourceFile().isDeclarationFile) ||
+		base.getSymbol()?.declarations?.some((d) => d.getSourceFile().isDeclarationFile) ||
+		t.getCallSignatures().length ||
+		t.getConstructSignatures().length ||
+		base.getCallSignatures().length ||
+		base.getConstructSignatures().length ||
+		checker.getIndexInfosOfType(t).length ||
+		checker.getIndexInfosOfType(base).length
+	)
+		return null;
+	const subProps = t.getProperties();
+	const baseProps = base.getProperties();
+	if (!subProps.length || subProps.length !== baseProps.length) return null;
+	for (const sp of subProps) {
+		const bp = base.getProperty(sp.name);
+		if (!bp || !!(sp.flags & ts.SymbolFlags.Optional) !== !!(bp.flags & ts.SymbolFlags.Optional)) return null;
+		const st = checker.getNonNullableType(checker.getTypeOfSymbol(sp));
+		const bt = checker.getNonNullableType(checker.getTypeOfSymbol(bp));
+		if (st === bt || (st === t && bt === base)) continue;
+		if (checker.isArrayType(st) && checker.isArrayType(bt)) {
+			const se: ts.Type | undefined = checker.getTypeArguments(st as ts.TypeReference)[0];
+			const be: ts.Type | undefined = checker.getTypeArguments(bt as ts.TypeReference)[0];
+			if (se === t && be === base) continue;
+		}
+		return null;
+	}
+	return base;
 }
 
 /**

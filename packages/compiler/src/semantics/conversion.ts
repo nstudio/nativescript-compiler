@@ -373,6 +373,9 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 	if (structural && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return true;
 	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn)) return false;
 	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)) || declaredShape(p.constraint, checker))) return true;
+	// JVM generics are erased and recursive functions cannot be `inline reified`: if a recursive generic returns an untyped
+	// value (`deepClone<T>` returning `result: any`), erase its type parameters so call sites convert the result to their shape.
+	if (!structural && fn.body && fn.name && recursiveUntypedReturn(fn, checker)) return true;
 	const named = new RegExp(`\\b${p.name.text}\\b`);
 	return !fn.parameters.some((q) => {
 		if (!q.type || !named.test(q.type.getText()) || !nativelyNames(q.type, p, checker)) return false;
@@ -380,6 +383,25 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 		const ftn = functionTypeNode(q.type);
 		return !!ftn && !declaresThis(ftn) && !keepsIdentity('function', q);
 	});
+}
+
+/** Whether a recursive function/method has a direct `return` of an `any`/`unknown` expression. */
+function recursiveUntypedReturn(fn: ts.FunctionDeclaration | ts.MethodDeclaration, checker: ts.TypeChecker): boolean {
+	const sym = fn.name ? checker.getSymbolAtLocation(fn.name) : undefined;
+	if (!sym || !fn.body) return false;
+	let recursive = false;
+	let untypedReturn = false;
+	const walk = (n: ts.Node, inner: boolean): void => {
+		if (recursive && untypedReturn) return;
+		if (ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === sym) recursive = true;
+		if (!inner && ts.isReturnStatement(n) && n.expression) {
+			const flags = checker.getTypeAtLocation(n.expression).flags;
+			if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) untypedReturn = true;
+		}
+		ts.forEachChild(n, (c) => walk(c, inner || ts.isFunctionLike(c)));
+	};
+	walk(fn.body, false);
+	return recursive && untypedReturn;
 }
 
 /** A reference to an interface or a type-literal alias the program declares (`Named`): a shape, as a type literal is. */
@@ -407,6 +429,7 @@ function nativelyNames(t: ts.TypeNode, p: ts.TypeParameterDeclaration, checker: 
 		return present.length > 1 && present.some((a) => !!(a.flags & F.TypeParameter) && !!a.symbol?.declarations?.includes(p));
 	};
 	const visit = (n: ts.Node): boolean => {
+		if (ts.isTypePredicateNode(n)) return false;
 		if (ts.isTypeNode(n) && untypedUnion(checker.getTypeFromTypeNode(n))) return false;
 		if (ts.isTypeReferenceNode(n) || ts.isExpressionWithTypeArguments(n)) {
 			const d = declOf(ts.isTypeReferenceNode(n) ? n.typeName : n.expression);

@@ -275,6 +275,7 @@ export const expressionsMethods = {
 				const result = g.ret !== 'Unit' ? this.convert(call, f.ret, g.ret) : f.ret === 'Unit' ? call : `${call}; Unit`;
 				return `${this.expr(e.expression)}${from.endsWith('?') ? '?' : ''}.let { __f -> { ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${result} } }`;
 			}
+			if (from !== to && this.isTypeParameterName(to.replace(/\?$/, ''))) return this.unchecked(to, this.expr(e.expression));
 			return this.expr(e.expression);
 		}
 		// `f<T>`: the function, its type arguments only TypeScript's.

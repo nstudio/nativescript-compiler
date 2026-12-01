@@ -326,6 +326,10 @@ export const literalsMethods = {
 					given.set(p.name.text, this.checkedPlacement(p.name, want, code, this.storeSlot(p.name, want, p)) ?? this.fromAny(code, want));
 					continue;
 				}
+				if (!actual && want && variable && variable.replace(/[?!]$/, '') !== want.replace(/[?!]$/, '') && this.isObjectShape(variable.replace(/[?!]$/, '')) && this.isObjectShape(want.replace(/[?!]$/, ''))) {
+					given.set(p.name.text, this.convert(code, variable, want));
+					continue;
+				}
 				given.set(p.name.text, actual && want && functionParts(want) && actual !== want ? this.convert(code, actual, want) : isUntyped(spelledType(want)) && !this.states.nilIsNull(p.name) ? this.shorthandEntry(p, want!, code) : undefinedVar ? this.undefinedAs(code, want!) : unwrap && !this.marks.isUnwrap(code) ? this.marks.unwrappedCode(code) : isUntyped(spelledType(want)) && this.states.nilIsNull(p.name) ? `${RT.jsNulled}(${code})` : code);
 			} else if (ts.isSpreadAssignment(p)) {
 				const src = this.expr(p.expression);
