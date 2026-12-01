@@ -6,19 +6,28 @@ import { svelteStyles, type SvelteCompile } from './styles.ts';
 /** Svelte 5's `parse` from the app's own `svelte/compiler`. */
 export type SvelteParse = (source: string, options: { modern: true }) => any;
 
+export interface Svelte5Options {
+  isStoreModule?: (specifier: string) => boolean;
+  restPropKeys?: string[];
+}
+
+const DEFAULT_REST_KEYS = ['col', 'row', 'colSpan', 'rowSpan', 'class', 'style', 'width', 'height', 'margin', 'padding', 'visibility', 'isEnabled', 'horizontalAlignment', 'verticalAlignment', 'automationText'];
+
 /**
- * A Svelte Native component in Svelte 5's runes mode (`$state`, `$derived`,
- * `$effect`, `$props`, snippets, event attributes/directives, `bind:`, `<listView>`
- * with `<Template>`, keyed `{#each}`) as a virtual class: state is a ref (deep,
- * compared with `Object.is`, as a `$state` proxy is), derived values are getters,
- * and `$effect`s are watchers.
+ * A Svelte Native component in Svelte 5 (runes mode and legacy-mode files:
+ * `$state`, `$derived`, `$effect`, `$props`, `export let`, reactive `let`,
+ * `svelte/store` + `$store`, `createEventDispatcher`, `onMount`/`onDestroy`,
+ * snippets, event attributes/directives/forwarding, `bind:`, `{...$$restProps}`,
+ * `{@attach}`, `<listView>` with `<Template>`, keyed `{#each}`) as a virtual class.
  */
-export function svelte5Component(path: string, text: string, parse: SvelteParse, platform: 'ios' | 'android' = 'ios', compile?: SvelteCompile): ComponentIR {
+export function svelte5Component(path: string, text: string, parse: SvelteParse, platform: 'ios' | 'android' = 'ios', compile?: SvelteCompile, options?: Svelte5Options): ComponentIR {
   const name = basename(path, '.svelte');
   const ast = parse(text, { modern: true });
   if (ast.module) throw new Error(`${path}: <script module> is not supported in a release build yet`);
   const src = (n: { start: number; end: number }) => text.slice(n.start, n.end);
   const script = ast.instance ? src(ast.instance.content) : '';
+  const isTS = ast.instance ? /\blang\s*=\s*['"]ts['"]/.test(text.slice(ast.instance.start, ast.instance.content.start)) : false;
+  const runesMode = /(?:\$state|\$derived|\$effect|\$props|\$bindable)\s*(?:\.\w+)?\s*[<(]/.test(script);
   const sf = ts.createSourceFile(path + '.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
   const imports: string[] = [];
@@ -26,17 +35,86 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   const fields: string[] = [];
   const props: string[] = [];
   const optional: string[] = [];
+  const outputs: string[] = [];
+  const outputFields: Record<string, string> = {};
   const components = new Set<string>();
+  const stores = new Set<string>();
   let templateTag = '';
+  let dispatcherName = '';
+  let hasSpread = false;
+  let usesOutput = false;
   const scope: Scope = { names: new Map() };
   const arity = new Map<string, number>();
   const later: (() => void)[] = [];
   const watchers: Watcher[] = [];
+  const mountBodies: string[] = [];
+  const destroyBodies: string[] = [];
   const types = new Map<string, ts.TypeLiteralNode>();
   const rune = (e: ts.Expression | undefined) => {
     if (!e || !ts.isCallExpression(e)) return '';
     const callee = e.expression.getText();
     return /^\$(state|derived|effect|props|inspect|host|bindable)(\.\w+)?$/.test(callee) ? callee : '';
+  };
+  const ensureOutput = (ev: string) => {
+    if (outputs.includes(ev)) return outputFields[ev];
+    usesOutput = true;
+    const field = `$emit_${ev}`;
+    outputs.push(ev);
+    outputFields[ev] = field;
+    fields.push(`  readonly ${field} = output<any>();`);
+    return field;
+  };
+  const storeCall = (e: ts.Expression | undefined) => {
+    if (!e || !ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return false;
+    return ['writable', 'readable', 'derived'].includes(e.expression.text);
+  };
+  const inferJsType = (init: ts.Expression | undefined): string | undefined => {
+    if (!init) return 'any';
+    if (ts.isArrayLiteralExpression(init) && !init.elements.length) return 'any[]';
+    if (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)) return 'string';
+    if (ts.isNumericLiteral(init)) return 'number';
+    if (init.kind === ts.SyntaxKind.TrueKeyword || init.kind === ts.SyntaxKind.FalseKeyword) return 'boolean';
+    return undefined;
+  };
+  const rewriteDispatch = (code: string) => {
+    if (!dispatcherName) return code;
+    // Rewrite `dispatch('name', detail)` / `dispatch('name')` into `this.$emit_name.emit({ detail })`.
+    const bodySf = ts.createSourceFile(path + '.dispatch.ts', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const edits: { start: number; end: number; text: string }[] = [];
+    const visit = (n: ts.Node) => {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === dispatcherName && n.arguments.length >= 1 && ts.isStringLiteral(n.arguments[0])) {
+        const ev = n.arguments[0].text;
+        const field = ensureOutput(ev);
+        const detail = n.arguments[1] ? n.arguments[1].getText() : 'undefined';
+        edits.push({ start: n.getStart(bodySf), end: n.getEnd(), text: `this.${field}.emit({ detail: ${detail} })` });
+        return;
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(bodySf);
+    let out = code;
+    for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+    return out;
+  };
+  const withStores = (s: Scope): Scope => {
+    if (!stores.size) return s;
+    const names = new Map(s.names);
+    for (const st of stores) {
+      const target = s.names.get(st) ?? st;
+      names.set('$' + st, `${target}.value`);
+    }
+    return { names };
+  };
+  const isMutatedInScript = (id: string) => {
+    let mutated = false;
+    const visit = (n: ts.Node) => {
+      if (mutated) return;
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(n.left) && n.left.text === id) mutated = true;
+      else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(n.operand) && n.operand.text === id) mutated = true;
+      else ts.forEachChild(n, visit);
+    };
+    ts.forEachChild(sf, visit);
+    return mutated;
   };
 
   for (const st of sf.statements) {
@@ -69,7 +147,19 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
         }
         throw new Error(`${path}: unsupported import from @nativescript-community/svelte-native/components`);
       }
+      if (from === 'svelte') {
+        const nb = st.importClause?.namedBindings;
+        if (nb && ts.isNamedImports(nb)) {
+          const kept = nb.elements.filter((el) => !['onDestroy', 'onMount', 'createEventDispatcher'].includes((el.propertyName ?? el.name).text));
+          if (kept.length) imports.push(`import { ${kept.map((el) => el.getText()).join(', ')} } from 'svelte';`);
+          continue;
+        }
+      }
       imports.push(st.getText());
+      const nb = st.importClause?.namedBindings;
+      if (nb && ts.isNamedImports(nb) && options?.isStoreModule?.(from)) {
+        for (const el of nb.elements) stores.add(el.name.text);
+      }
       continue;
     }
     if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) continue;
@@ -80,7 +170,21 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
       later.push(() => {
         const ret = st.type ? `: ${st.type.getText()}` : '';
         const async = ts.getModifiers(st)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '';
-        fields.push(`  ${async}${fn}(${st.parameters.map((p) => p.getText()).join(', ')})${ret} ${core.rewrite(st.body!.getText(), scope, 'statements')}`);
+        const fnParams = st.parameters.map((p) => (!isTS && !p.type && !p.initializer && ts.isIdentifier(p.name) ? `${p.name.text}: any` : p.getText())).join(', ');
+        const body = rewriteDispatch(core.rewrite(st.body!.getText(), withStores(scope), 'statements'));
+        fields.push(`  ${async}${fn}(${fnParams})${ret} ${body}`);
+      });
+      continue;
+    }
+    if (ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && ts.isIdentifier(st.expression.expression) && (st.expression.expression.text === 'onDestroy' || st.expression.expression.text === 'onMount')) {
+      const hook = st.expression.expression.text;
+      const fn = st.expression.arguments[0];
+      if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) throw new Error(`${path}: ${hook} needs a function`);
+      later.push(() => {
+        const raw = ts.isBlock(fn.body) ? core.rewrite(fn.body.getText(), withStores(scope), 'statements').slice(1, -1) : `${core.rewrite(fn.body.getText(), withStores(scope)).slice(1, -1)};`;
+        const body = rewriteDispatch(raw);
+        if (hook === 'onDestroy') destroyBodies.push(body);
+        else mountBodies.push(body);
       });
       continue;
     }
@@ -92,10 +196,11 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
       if (!ts.isBlock(fn.body) || hasReturnValue(fn.body)) throw new Error(`${path}: an $effect's teardown is not supported in a release build yet`);
       const m = `$fx${watchers.length}`;
       watchers.push({ source: null, handler: m, arity: 0, immediate: false });
-      later.push(() => fields.push(`  ${m}() ${core.rewrite((fn.body as ts.Block).getText(), scope, 'statements')}`));
+      later.push(() => fields.push(`  ${m}() ${rewriteDispatch(core.rewrite((fn.body as ts.Block).getText(), withStores(scope), 'statements'))}`));
       continue;
     }
     if (ts.isVariableStatement(st)) {
+      const exported = ts.getModifiers(st)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
       for (const d of st.declarationList.declarations) {
         const kind = rune(d.initializer);
         if (kind === '$props') {
@@ -124,28 +229,58 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
         if (!ts.isIdentifier(d.name)) throw new Error(`${path}: ${d.getText().slice(0, 40)}: destructuring is not supported in a release build yet`);
         const id = d.name.text;
         const init = d.initializer as ts.CallExpression | undefined;
+        if (exported) {
+          props.push(id);
+          const propType = d.type ? d.type.getText() : inferJsType(d.initializer) ?? 'any';
+          const hasDefault = !!d.initializer;
+          if (hasDefault) optional.push(id);
+          const mutated = isMutatedInScript(id);
+          fields.push(`  ${id}${hasDefault && !mutated ? '?' : '!'}: ${propType};`);
+          if (hasDefault && !mutated) scope.names.set(id, `(this.${id} ?? ${d.initializer!.getText()})`);
+          else scope.names.set(id, `this.${id}`);
+          continue;
+        }
+        if (init && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === 'createEventDispatcher') {
+          dispatcherName = id;
+          continue;
+        }
         if (kind === '$state') {
           scope.names.set(id, `this.${id}.value`);
           const typeArg = init!.typeArguments?.[0]?.getText() ?? d.type?.getText();
-          later.push(() => fields.push(`  ${id} = $ref${typeArg ? `<${typeArg}>` : ''}(${init!.arguments[0] ? core.rewrite(init!.arguments[0].getText(), scope) : 'undefined'});`));
+          later.push(() => fields.push(`  ${id} = $ref${typeArg ? `<${typeArg}>` : ''}(${init!.arguments[0] ? core.rewrite(init!.arguments[0].getText(), withStores(scope)) : 'undefined'});`));
           continue;
         }
         if (kind === '$derived' || kind === '$derived.by') {
           scope.names.set(id, `this.${id}`);
-          later.push(() => fields.push(`  get ${id}()${d.type ? `: ${d.type.getText()}` : ''} ${derivedBody(init!, kind, scope, path)}`));
+          later.push(() => fields.push(`  get ${id}()${d.type ? `: ${d.type.getText()}` : ''} ${derivedBody(init!, kind, withStores(scope), path)}`));
           continue;
         }
         if (kind) throw new Error(`${path}: ${kind} is not supported in a release build yet`);
-        // A plain declaration: not reactive in runes mode.
-        scope.names.set(id, `this.${id}`);
+        if (storeCall(d.initializer)) {
+          stores.add(id);
+          scope.names.set(id, `this.${id}`);
+          later.push(() => fields.push(`  readonly ${id}${d.type ? `: ${d.type.getText()}` : ''} = ${core.rewrite(d.initializer!.getText(), withStores(scope))};`));
+          continue;
+        }
         const mutable = !!(st.declarationList.flags & ts.NodeFlags.Let);
-        later.push(() => fields.push(`  ${mutable ? '' : 'readonly '}${id}${d.type ? `: ${d.type.getText()}` : ''} = ${d.initializer ? core.rewrite(d.initializer.getText(), scope) : 'undefined'};`));
+        if (!runesMode && mutable) {
+          // Legacy Svelte 5 component (no runes): top-level `let` is reactive state.
+          scope.names.set(id, `this.${id}.value`);
+          const typeArg = d.type?.getText() ?? (!isTS ? inferJsType(d.initializer) : undefined);
+          later.push(() => fields.push(`  ${id} = $ref${typeArg ? `<${typeArg}>` : ''}(${d.initializer ? core.rewrite(d.initializer.getText(), withStores(scope)) : 'undefined'});`));
+          continue;
+        }
+        // A plain declaration: not reactive in runes mode, or `const`.
+        scope.names.set(id, `this.${id}`);
+        const plainType = d.type?.getText() ?? (!isTS && !d.initializer ? 'any' : undefined);
+        later.push(() => fields.push(`  ${mutable ? '' : 'readonly '}${id}${plainType ? `: ${plainType}` : ''} = ${d.initializer ? core.rewrite(d.initializer.getText(), withStores(scope)) : 'undefined'};`));
       }
       continue;
     }
     throw new Error(`${path}: unsupported top-level statement in <script>: ${st.getText().slice(0, 60)}`);
   }
   for (const f of later) f();
+  const fullScope = withStores(scope);
 
   const methods: string[] = [];
   let next = 0;
@@ -155,7 +290,7 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   const params = (c: Ctx) => c.loops.map((l) => l.param).join(', ');
   const args = (c: Ctx) => c.loops.flatMap((l) => [l.item, l.index]).join(', ');
   const local = (c: Ctx, extra: Record<string, string> = {}): Scope => {
-    const names = new Map(scope.names);
+    const names = new Map(fullScope.names);
     for (const l of c.loops) { names.delete(l.item); names.delete(l.index); }
     for (const [k, v] of c.names) names.set(k, v);
     for (const [k, v] of Object.entries(extra)) names.set(k, v);
@@ -166,7 +301,7 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
     methods.push(`  ${m}(${params(c)}) { return ${core.rewrite(code, local(c))}; }`);
     return m;
   };
-  const handler = (e: any, c: Ctx, once = false) => {
+  const handler = (e: any, c: Ctx, once = false, componentEvent = false) => {
     const m = `$e${next++}`;
     let body: string;
     if (e.type === 'ArrowFunctionExpression' || e.type === 'FunctionExpression') {
@@ -176,15 +311,33 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
       body = e.body.type === 'BlockStatement' ? core.rewrite(src(e.body), local(c, extra), 'statements') : `${core.rewrite(src(e.body), local(c, extra)).slice(1, -1)};`;
     } else {
       const code = src(e);
-      body = `${core.rewrite(code, local(c)).slice(1, -1)}(${arity.get(code) === 0 ? '' : '$event'});`;
+      body = `${core.rewrite(code, local(c)).slice(1, -1)}(${arity.get(code) === 0 ? '' : '$event as any'});`;
     }
+    body = rewriteDispatch(body);
     if (once) {
       const flag = `$once${next++}`;
       fields.push(`  private ${flag} = false;`);
       body = `if (this.${flag}) return; this.${flag} = true; ${body}`;
     }
-    methods.push(`  ${m}(${[params(c), '$event: $EventData'].filter(Boolean).join(', ')}) { ${body} }`);
+    const evType = componentEvent ? 'any' : '$EventData';
+    methods.push(`  ${m}(${[params(c), `$event: ${evType}`].filter(Boolean).join(', ')}) { ${body} }`);
     return m;
+  };
+  const forwardHandler = (evName: string, c: Ctx) => {
+    const field = ensureOutput(evName);
+    const m = `$e${next++}`;
+    methods.push(`  ${m}(${[params(c), '$event: $EventData'].filter(Boolean).join(', ')}) { this.${field}.emit($event); }`);
+    return m;
+  };
+  const attachHook = (exprNode: any, c: Ctx): QueryHook => {
+    const slot = `$att${next++}`;
+    const set = `$q${next++}`;
+    const unset = `$q${next++}`;
+    fields.push(`  private ${slot}: (() => void) | undefined = undefined;`);
+    const call = core.rewrite(src(exprNode), local(c));
+    methods.push(`  ${set}(${[params(c), '$v: any'].filter(Boolean).join(', ')}) { const __fn = ${call}; this.${slot} = __fn({ nativeView: $v }); }`);
+    methods.push(`  ${unset}(${[params(c), '$v: any'].filter(Boolean).join(', ')}) { this.${slot}?.(); this.${slot} = undefined; }`);
+    return { set, unset, on: 'view' };
   };
   const bindPropType = (tag: string, prop: string) => {
     const model = core.MODELS[tag];
@@ -293,20 +446,27 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   const nodes = (list: any[], c: Ctx): TNode[] => {
     const out: TNode[] = [];
     for (const n of list) {
-      if (n.type === 'Text' || n.type === 'Comment' || n.type === 'SnippetBlock') continue;
+      if (n.type === 'Text' || n.type === 'Comment' || n.type === 'SnippetBlock' || n.type === 'SvelteOptions') continue;
       if (n.type === 'RegularElement' || n.type === 'Component') {
         const attrs: Attr[] = [];
         const events: Event[] = [];
         const queries: QueryHook[] = [];
+        const classDirectives: { name: string; cond: string }[] = [];
         const canonicalTag = n.type === 'RegularElement' ? core.canonical(n.name) : null;
         const isList = canonicalTag === 'ListView';
+        const explicitAttrNames = new Set(n.attributes.filter((a: any) => a.type === 'Attribute').map((a: any) => a.name as string));
         for (let a of n.attributes) {
           if (isList && a.type === 'Attribute' && a.name === 'itemTemplateSelector') continue;
           if (a.type === 'OnDirective') {
-            if (!a.expression) throw new Error(`${path}: event forwarding (on:${a.name} without handler) is not supported in a release build yet`);
             const unsupportedMod = (a.modifiers ?? []).find((m: string) => m !== 'once');
             if (unsupportedMod) throw new Error(`${path}: on:${a.name}|${unsupportedMod} is not supported in a release build yet`);
-            events.push({ name: a.name, method: handler(a.expression, c, (a.modifiers ?? []).includes('once')) });
+            if (!a.expression) {
+              events.push({ name: a.name, method: forwardHandler(a.name, c) });
+            } else if (n.type === 'Component') {
+              events.push({ name: a.name, method: handler(a.expression, c, (a.modifiers ?? []).includes('once'), true), payload: true });
+            } else {
+              events.push({ name: a.name, method: handler(a.expression, c, (a.modifiers ?? []).includes('once')) });
+            }
             continue;
           }
           if (a.type === 'BindDirective') {
@@ -324,6 +484,29 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
             events.push({ name: `${prop}Change`, method: bindHandler(a.expression, propType, c) });
             continue;
           }
+          if (a.type === 'AttachTag') {
+            queries.push(attachHook(a.expression, c));
+            continue;
+          }
+          if (a.type === 'SpreadAttribute') {
+            if (n.type === 'Component' || src(a.expression).trim() !== '$$restProps') throw new Error(`${path}: spread ${src(a.expression)} is not supported in a release build yet`);
+            hasSpread = true;
+            const candidates = [...new Set([...(options?.restPropKeys ?? []), ...DEFAULT_REST_KEYS])];
+            for (const key of candidates) {
+              if (explicitAttrNames.has(key)) continue;
+              if (!props.includes(key)) {
+                props.push(key);
+                optional.push(key);
+                fields.push(`  ${key}?: any;`);
+              }
+              attrs.push({ name: key, method: expr(`this.${key}`, c), ifPassed: key });
+            }
+            continue;
+          }
+          if (a.type === 'ClassDirective') {
+            classDirectives.push({ name: a.name, cond: a.expression ? src(a.expression) : a.name });
+            continue;
+          }
           if (a.type !== 'Attribute') throw new Error(`${path}: ${a.type} ${a.name ?? ''} is not supported in a release build yet`);
           // svelte-native sets `ios:x` on iOS and `android:x` on Android only.
           const prefix = /^(ios|android):/.exec(a.name)?.[1];
@@ -334,6 +517,16 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
             if (a.value === true || Array.isArray(a.value)) throw new Error(`${path}: ${a.name} needs a function`);
             events.push({ name: a.name.slice(2), method: handler(a.value.expression, c) });
           } else attrs.push(value(a, c));
+        }
+        if (classDirectives.length) {
+          const existingIdx = attrs.findIndex((a) => a.name === 'class');
+          let base = "''";
+          if (existingIdx >= 0) {
+            const existing = attrs.splice(existingIdx, 1)[0];
+            base = 'value' in existing ? JSON.stringify(existing.value) : `this.${existing.method}(${args(c)})`;
+          }
+          const parts = [base, ...classDirectives.map((d) => `(${d.cond} ? ${JSON.stringify(d.name)} : '')`)];
+          attrs.push({ name: 'class', method: expr(`[${parts.join(', ')}].filter(Boolean).join(' ')`, c) });
         }
         if (n.type === 'Component') {
           if (!components.has(n.name)) throw new Error(`${path}: <${n.name}> is not an imported component`);
@@ -391,9 +584,21 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   };
 
   const template = nodes(ast.fragment.nodes, { loops: [], names: new Map() });
+  if (hasSpread) fields.push('  $passed!: Set<string>;');
+  let afterViewInit: string | undefined;
+  let destroy: string | undefined;
+  if (mountBodies.length) {
+    afterViewInit = '$mount';
+    methods.push(`  $mount() { ${mountBodies.join(' ')} }`);
+  }
+  if (destroyBodies.length) {
+    destroy = '$destroy';
+    methods.push(`  $destroy() { ${destroyBodies.join(' ')} }`);
+  }
 
+  const releaseImports = ['$ref', ...(usesOutput ? ['output'] : []), 'type EventData as $EventData'];
   const source = [
-    `import { $ref, type EventData as $EventData } from '@nativescript/release';`,
+    `import { ${releaseImports.join(', ')} } from '@nativescript/release';`,
     ...imports,
     ...typeDecls,
     '',
@@ -404,7 +609,20 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
     '',
   ].join('\n');
   const { styles, scope: styleScope } = compile ? svelteStyles(path, text, compile, 'client') : { styles: [], scope: null };
-  return { name, file: path + '.ts', source, props, ...(optional.length ? { optional } : {}), template: styleScope ? core.scopeTemplate(template, styleScope) : template, styles, watchers: watchers.length ? watchers : undefined };
+  return {
+    name,
+    file: path + '.ts',
+    source,
+    props,
+    ...(optional.length ? { optional } : {}),
+    ...(outputs.length ? { outputs, outputFields } : {}),
+    ...(hasSpread ? { passed: true } : {}),
+    ...(afterViewInit ? { afterViewInit } : {}),
+    ...(destroy ? { destroy } : {}),
+    template: styleScope ? core.scopeTemplate(template, styleScope) : template,
+    styles,
+    watchers: watchers.length ? watchers : undefined,
+  };
 }
 
 function derivedBody(init: ts.CallExpression, kind: string, scope: Scope, path: string): string {

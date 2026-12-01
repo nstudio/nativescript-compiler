@@ -36,13 +36,77 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
 async function svelte5(app: AppSources): Promise<FrontEndResult> {
   const { parse, compile } = createRequire(join(app.root, 'package.json'))('svelte/compiler');
   const styled = (await svelteCss(app.root, 'external')) === 'injected';
-  const components = app.files.filter((f) => f.endsWith('.svelte')).map((f) => svelte5Component(f, readFileSync(f, 'utf8'), parse, app.platform, styled ? compile : undefined));
+  const isStoreFile = (f: string) => /from\s+['"]svelte\/store['"]/.test(readFileSync(f, 'utf8'));
+  const { svelteFiles, modules } = reachableFromEntry(app);
+  const texts = new Map(svelteFiles.map((f) => [f, readFileSync(f, 'utf8')]));
+  const passedProps = collectPassedProps(texts);
+  const components = svelteFiles.map((f) =>
+    svelte5Component(f, texts.get(f)!, parse, app.platform, styled ? compile : undefined, {
+      isStoreModule: (spec) => {
+        const target = resolve(dirname(f), spec);
+        return [target + '.ts', target + '/index.ts', target + '.js', target + '/index.js'].some((t) => existsSync(t) && isStoreFile(t));
+      },
+      restPropKeys: [...(passedProps.get(basename(f, '.svelte')) ?? [])],
+    }),
+  );
   const overrides = new Map<string, string>();
-  for (const f of app.sources) {
+  for (const f of modules) {
     const module = f.endsWith('.svelte.ts') ? svelteModule(f, readFileSync(f, 'utf8')) : null;
     if (module) overrides.set(f, module);
   }
-  return { components, modules: app.sources, overrides, root: rootComponent(app), behaviour: SVELTE5 };
+  return { components, modules, overrides, root: rootComponent(app), behaviour: SVELTE5 };
+}
+
+/** Walks imports starting from `app.entry` so test harnesses / excluded `.svelte` files are never compiled into the app. */
+function reachableFromEntry(app: AppSources): { svelteFiles: string[]; modules: string[] } {
+  const known = new Set([...app.files, app.entry]);
+  const plat = app.platform === 'android' ? '.android.ts' : '.ios.ts';
+  const resolveTarget = (from: string, spec: string): string | null => {
+    const aliased = app.aliased(spec);
+    if (aliased && known.has(aliased)) return aliased;
+    if (!spec.startsWith('.')) return null;
+    const base = resolve(dirname(from), spec);
+    for (const candidate of [base, base + plat, base + '.ts', base + '.svelte.ts', base + '.svelte', base + '.js', join(base, 'index.ts'), join(base, 'index.js')]) {
+      if (known.has(candidate)) return candidate;
+    }
+    return null;
+  };
+  const visited = new Set<string>([app.entry]);
+  const queue = [app.entry];
+  while (queue.length) {
+    const file = queue.shift()!;
+    let text: string;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    for (const m of text.matchAll(/(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g)) {
+      const target = resolveTarget(file, m[1]);
+      if (target && !visited.has(target)) {
+        visited.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  const svelteFiles = app.files.filter((f) => f.endsWith('.svelte') && visited.has(f));
+  const modules = app.sources.filter((f) => visited.has(f));
+  return svelteFiles.length ? { svelteFiles, modules } : { svelteFiles: app.files.filter((f) => f.endsWith('.svelte')), modules: app.sources };
+}
+
+/** Collects attribute names passed to `<Component attr=...>` tags across all Svelte files, for `{...$$restProps}` forwarding. */
+function collectPassedProps(texts: Map<string, string>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const text of texts.values()) {
+    for (const m of text.matchAll(/<([A-Z]\w*)\b([^>]*?)\/?>/g)) {
+      const comp = m[1];
+      const attrs = m[2];
+      let set = out.get(comp);
+      for (const a of attrs.matchAll(/\b([a-zA-Z_][\w-]*)\s*=/g)) {
+        const name = a[1];
+        if (name.startsWith('on:') || name.startsWith('bind:') || name.startsWith('let:')) continue;
+        if (!set) { set = new Set(); out.set(comp, set); }
+        set.add(name);
+      }
+    }
+  }
+  return out;
 }
 
 async function svelte4(app: AppSources): Promise<FrontEndResult> {

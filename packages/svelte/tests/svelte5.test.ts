@@ -131,3 +131,67 @@ test('svelte 5 supports <listView> with <Template> (let:item and #snippet childr
 	assert.equal(lv.children[1].key, 'even');
 	assert.ok(lv.attrs.some((a) => a.name === 'itemTemplateSelector'));
 });
+
+test('svelte 5 supports legacy mode (export let, writable $store, onDestroy, createEventDispatcher, forwarding, $$restProps, @attach)', { skip }, () => {
+	const buttonIr = svelte5Component(
+		'/app/TapButton.svelte',
+		`
+<script>
+  export let text = '';
+</script>
+<button {text} {...$$restProps} class="btn" on:tap on:longPress />
+`,
+		parse!,
+		'ios',
+		undefined,
+		{ restPropKeys: ['col'] },
+	);
+	assert.equal(buttonIr.passed, true);
+	assert.ok(buttonIr.props.includes('text'));
+	assert.ok(buttonIr.props.includes('col'));
+	assert.deepEqual(buttonIr.outputs, ['tap', 'longPress']);
+	assert.ok(buttonIr.source.indexOf('col?: any;') < buttonIr.source.indexOf('$passed!: Set<string>;'), '$passed must come after rest props');
+
+	const pageIr = svelte5Component(
+		'/app/DemoPage.svelte',
+		`
+<svelte:options accessors={true} />
+<stackLayout>
+  <label text={$count + ':' + local} class:active={local > 0} {@attach fade({ duration: 200 })} />
+  <TapButton col="0" text="Go" on:tap={() => step(1)} />
+</stackLayout>
+<script>
+  import { createEventDispatcher, onDestroy } from 'svelte';
+  import { writable } from 'svelte/store';
+  import { fade } from '@nativescript-community/svelte-native/transitions';
+  import TapButton from './TapButton.svelte';
+  export let value = 0;
+  let local = 0;
+  let count = writable(0);
+  const dispatch = createEventDispatcher();
+  function step(by) {
+    local += by;
+    value += by;
+    count.update((n) => n + by);
+    dispatch('change', { value });
+  }
+  onDestroy(() => count.set(0));
+</script>
+`,
+		parse!,
+	);
+	assert.equal(pageIr.destroy, '$destroy');
+	assert.deepEqual(pageIr.outputs, ['change']);
+	assert.ok(pageIr.source.includes('this.count.value'), '$count rewrites to store .value');
+	assert.match(pageIr.source, /local = \$ref<number>\(\(?0\)?\);/, 'legacy top-level let becomes reactive $ref');
+	assert.match(pageIr.source, /readonly count = \(?writable\(0\)\)?;/, 'store stays a store, not wrapped in $ref');
+	assert.ok(pageIr.source.includes('this.$emit_change.emit({ detail: { value: this.value } })') || pageIr.source.includes('this.$emit_change.emit({ detail: { value } })'), 'dispatch rewrites to emitter');
+	const root = pageIr.template[0];
+	assert.equal(root.kind, 'element');
+	const [lbl, child] = root.children;
+	assert.equal(lbl.kind, 'element');
+	assert.equal(lbl.queries?.length, 1, '@attach lowers to QueryHook');
+	assert.ok(lbl.attrs.some((a) => a.name === 'class'), 'class:active lowers to bound class');
+	assert.equal(child.kind, 'component');
+	assert.equal(child.events[0].payload, true);
+});

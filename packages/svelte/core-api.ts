@@ -14,6 +14,7 @@ export declare namespace ts {
   export type FunctionDeclaration = TypeScript.FunctionDeclaration;
   export type Identifier = TypeScript.Identifier;
   export type Node = TypeScript.Node;
+  export type PropertyAccessExpression = TypeScript.PropertyAccessExpression;
   export type PropertyAssignment = TypeScript.PropertyAssignment;
   export type PropertySignature = TypeScript.PropertySignature;
   export type StringLiteral = TypeScript.StringLiteral;
