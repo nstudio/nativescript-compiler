@@ -773,17 +773,6 @@
 				"scope": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"region","type":"Region"},{"label":"_","name":"template","type":"TemplateRef"},{"label":"_","name":"body","type":"() throws -> T"}]}]
 			}
 		},
-		"TeardownHandle": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"jsClassName": [{"kind":"var","type":"String?"}],
-				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
-				"jsKeys": [{"kind":"var","type":"[String]"}],
-				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
-			},
-			"names": ["closed","unsubscribe"]
-		},
 		"TemplateOutlet": {
 			"kind": "enum",
 			"origin": "runtime",
