@@ -748,6 +748,12 @@ public final class Signal<T>: Versioned, Holding, JSDynamic {
         value = try transform(currentValue)
     }
 
+    /// Svelte store contract: calls `run` immediately with the current value and on every change, returning an unsubscribe closure.
+    public func subscribe(_ run: @escaping (T) throws -> Void) -> () -> Void {
+        let effect = Effect { jsReport { try run(self.value) } }
+        return { effect.dispose() }
+    }
+
     func unsubscribe(_ subscriber: Subscriber) { subscribers[ObjectIdentifier(subscriber)] = nil }
 
     public var jsKeys: [String] { ["value"] }

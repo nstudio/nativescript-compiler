@@ -103,6 +103,7 @@ export const ios = {
 	counterparts: {
 		'color/color-utils.ts': { argbFromColorMix: 'ColorMix.argbFromColorMix' },
 		'ui/styling/style-scope.ts': { 'CssState.onUnloaded': 'CoreLifetimes.cssStateUnloaded' },
+		'ui/core/view-base/index.ts': { 'ViewBase.initNativeView': 'CoreLifetimes.viewInitNativeView', 'ViewBase.disposeNativeView': 'CoreLifetimes.viewDisposeNativeView' },
 		'application/application.ios.ts': {
 			installSceneDelegateDefaults: 'ApplicationDelegateClass.installSceneDelegateDefaults',
 			warnAboutDelegateClass: 'ApplicationDelegateClass.warnAboutDelegateClass',

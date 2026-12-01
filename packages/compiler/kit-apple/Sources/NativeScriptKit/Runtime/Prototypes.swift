@@ -413,10 +413,12 @@ extension JSExpando {
 /// A key a class does not declare as a field: a symbol-named method, the instance's own property, or its prototype's.
 public func jsExpandoGet(_ object: JSExpando, _ key: String) -> Any? {
     if jsIsSymbolKey(key), let method = jsClassSymbolMethod(object, key) { return method }
+    if jsIsSymbolKey(key), let method = ViewMixinHooks.nativeSetterMethod(for: key) { return method }
     if let own = object.jsExpando, let value = own.ownValue(key, receiver: object) { return value }
     let inherited = JSPrototypes.value(type(of: object), key, object)
     // A method named by a computed key that holds a string (`[observableKey]()`).
     if inherited == nil, !jsIsSymbolKey(key), let method = jsClassSymbolMethod(object, key) { return method }
+    if inherited == nil, !jsIsSymbolKey(key), let getter = ViewMixinHooks.mixinMembers[key] { return getter(object) }
     return inherited
 }
 
@@ -425,11 +427,13 @@ public func jsExpandoGet(_ object: JSExpando, _ site: JSReadSite) -> Any? {
     if let own = object.jsExpando, let value = own.ownValue(site.key, receiver: object) { return value }
     let inherited = JSPrototypes.value(type(of: object), site, object)
     if inherited == nil, let method = JSPrototypes.method(object, site) { return method }
+    if inherited == nil, let getter = ViewMixinHooks.mixinMembers[site.key] { return getter(object) }
     return inherited
 }
 
 /// `jsExpandoGet` of a symbol's key where the class is `jsSymbolPlain`.
 func jsExpandoSymbolGet(_ object: JSExpando, _ key: String) -> Any? {
+    if let method = ViewMixinHooks.nativeSetterMethod(for: key) { return method }
     if let own = object.jsExpando, let value = own.ownValue(key, receiver: object) { return value }
     return JSPrototypes.value(type(of: object), key, object)
 }
@@ -537,4 +541,39 @@ public func jsMethodField(_ receiver: Any?, _ key: String) -> Any? {
         return ({ (_: Any?, a: [Any?]) throws -> Any? in try method(receiver, a) } as JSMethod)
     }
     return v
+}
+
+/// Lifecycle hook registered by a plugin `applyMixins(View, [...])` class.
+public struct ViewLifecycleHook {
+    public let initNativeView: ((AnyObject) -> Void)?
+    public let disposeNativeView: ((AnyObject) -> Void)?
+    public init(initNativeView: ((AnyObject) -> Void)? = nil, disposeNativeView: ((AnyObject) -> Void)? = nil) {
+        self.initNativeView = initNativeView
+        self.disposeNativeView = disposeNativeView
+    }
+}
+
+/// Hooks installed by plugin `applyMixins(View, [...])` extensions: native view lifecycle, `[prop.setNative]`, and dynamic mixin members.
+public enum ViewMixinHooks {
+    public static var lifecycleHooks: [ViewLifecycleHook] = []
+    public static var nativeSetterHooks: [String: (AnyObject, Any?) throws -> Void] = [:]
+    public static var mixinMembers: [String: (AnyObject) -> Any?] = [:]
+
+    public static func runInitNativeView(_ view: AnyObject) {
+        for hook in lifecycleHooks { hook.initNativeView?(view) }
+    }
+
+    public static func runDisposeNativeView(_ view: AnyObject) {
+        for hook in lifecycleHooks { hook.disposeNativeView?(view) }
+    }
+
+    static func nativeSetterMethod(for key: String) -> JSMethod? {
+        guard !nativeSetterHooks.isEmpty, let desc = JSSymbol.of(key: key)?.jsDescription, desc.hasSuffix(":setNative") else { return nil }
+        let prop = String(desc.dropLast(":setNative".count))
+        guard let setter = nativeSetterHooks[prop] else { return nil }
+        return { (recv, args) throws -> Any? in
+            if let obj = recv as AnyObject? { try setter(obj, args.first ?? nil) }
+            return nil
+        }
+    }
 }

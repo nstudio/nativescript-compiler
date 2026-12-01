@@ -562,6 +562,12 @@ class Signal<T>(private var stored: T, private val equals: ((T, T) -> Boolean)? 
         value = transform(stored)
     }
 
+    /** Svelte store contract: calls [run] immediately with the current value and on every change, returning an unsubscribe closure. */
+    fun subscribe(run: (T) -> Unit): () -> Unit {
+        val effect = Effect { run(this.value) }
+        return { effect.dispose() }
+    }
+
     /** This signal with no value until its first write (a required input before its parent sets it): a read throws `error` until then. */
     fun unset(error: String): Signal<T> {
         unsetError = error

@@ -12,4 +12,19 @@ enum CoreLifetimes {
         state._appliedChangeMap = CssState.emptyChangeMap
         state._matchInvalid = true
     }
+
+    /// `ViewBase.initNativeView`: runs any plugin `applyMixins` lifecycle hooks registered for views.
+    static func viewInitNativeView(_ view: ViewBase) throws {
+        ViewMixinHooks.runInitNativeView(view)
+    }
+
+    /// `ViewBase.disposeNativeView`: resets layout bounds, notifies listeners, and runs plugin `applyMixins` dispose hooks.
+    static func viewDisposeNativeView(_ view: ViewBase) throws {
+        view._oldLeft = 0
+        view._oldTop = 0
+        view._oldRight = 0
+        view._oldBottom = 0
+        try view.notify(EventData(jsObject: JSObject([("eventName", ViewBase.disposeNativeViewEvent), ("object", view)])))
+        ViewMixinHooks.runDisposeNativeView(view)
+    }
 }

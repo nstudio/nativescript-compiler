@@ -497,15 +497,16 @@ export const literalsMethods = {
 		const reader = this.protocols.has(to) ? `${to}Object` : to;
 		const view = this.viewOf(reader, '__s');
 		const nullableSource = holdsNil(heldOf(spelledType(source))) || !!this.declaredTypeOf(e)?.endsWith('?');
+		const unwrap = nullableSource && !target.endsWith('?') ? ` ?: ${RT.jsObjectRequired}()` : '';
 		const propNames = props.map((p) => programSymbolKey(p, this.checker)?.member ?? wellKnownMember(p.name) ?? p.name);
-		if (!props.length || view === `${reader}.jsView(__s)` || propNames.some((n) => !/^[A-Za-z_$][\w$]*$/.test(n))) return `(${code})${nullableSource ? '?' : ''}.let { __s -> ${view} }`;
+		if (!props.length || view === `${reader}.jsView(__s)` || propNames.some((n) => !/^[A-Za-z_$][\w$]*$/.test(n))) return `((${code})${nullableSource ? '?' : ''}.let { __s -> ${view} }${unwrap})`;
 		const fields = propNames.map((n) => `${ident(n)} = __s.${ident(n)}`).join(', ');
 		const notesNulls = (n: string) => {
 			const s = this.shapes.named(n);
 			return !!s && !s.fields.some((f) => f.symbol || f.accessor) && s.fields.some((f) => holdsNil(heldOf(spelledType(f.type))));
 		};
 		const nulls = notesNulls(from) && notesNulls(to) ? '.also { it.jsNulls = __s.jsNulls?.toMutableSet() }' : '';
-		return `(${code})${nullableSource ? '?' : ''}.let { __s -> ${to}(${fields})${nulls} }`;
+		return `((${code})${nullableSource ? '?' : ''}.let { __s -> ${to}(${fields})${nulls} }${unwrap})`;
 	},
 
 	dynamicObject(this: Translator, e: ts.ObjectLiteralExpression): string {

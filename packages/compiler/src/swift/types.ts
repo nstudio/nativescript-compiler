@@ -5,7 +5,7 @@ import { WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
 import { SPELLING, spell, functionParts, heldType, isFunctionLiteral, isFunctionType, isMethodValue, isOptional, nullishType, optionalElementsType, optionalType, returningAny, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
-import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, statementLevel, tokenClassBase, undeclaredMemberOf, isArguments, nullableTypeNode } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -330,7 +330,7 @@ export const typesMethods = {
 	isExpando(this: Translator, e: ts.PropertyAccessExpression): boolean {
 		if (readByKey(e, (o, k) => !!definedField(this.states, () => this.shapeFacts(), o, k))) return true;
 		if (this.declaredOnly(e)) return true;
-		if (!this.library && undeclaredMemberOf(e, this.checker)) return true;
+		if (!this.library && undeclaredReadOf(e, this.checker)) return true;
 		if (mergedInterfaceMemberOf(e, this.checker)) return true;
 		// What an interface adds to a native class is read and written as the native object's expando without this.
 		const held = ambientAddedMemberOf(e, this.checker);

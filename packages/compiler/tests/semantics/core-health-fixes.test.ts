@@ -9,6 +9,7 @@ import { BUILTIN_PLUGIN_NAMES, BUILTIN_PLUGIN_PREFIX } from '../../src/program/v
 import { createProgram } from '../../src/program/program.ts';
 import { PluginSources } from '../../src/plugins/source.ts';
 import { androidManifest } from '../../src/targets/android/resources.ts';
+import { undeclaredReadOf } from '../../src/semantics/lang.ts';
 
 const modulesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
 const skip = !existsSync(join(modulesDir, '@nativescript/types-ios')) ? 'needs the suite modules (npm ci --prefix tests)' : false;
@@ -78,6 +79,37 @@ test('type-only import before value import of an acquired plugin shares one nomi
 			diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n')),
 			[],
 		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('undeclaredReadOf treats a union member declared on a subclass branch as dynamic expando read', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-union-read-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`class Base { x = 1; }
+class Sub extends Base { tryCancel(): void {} }
+declare function getRoot(): Sub | Base;
+export function run() {
+  const r = getRoot();
+  (r as Sub | Base)?.tryCancel?.();
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const checker = program.getTypeChecker();
+		const sf = program.getSourceFile(f)!;
+		let found: ts.PropertyAccessExpression | undefined;
+		const visit = (n: ts.Node) => {
+			if (ts.isPropertyAccessExpression(n) && n.name.text === 'tryCancel') found = n;
+			ts.forEachChild(n, visit);
+		};
+		visit(sf);
+		assert.ok(found);
+		assert.equal(undeclaredReadOf(found, checker), true);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

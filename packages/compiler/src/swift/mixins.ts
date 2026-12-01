@@ -23,6 +23,7 @@ export const mixinsMethods = {
 		const lines = [`extension ${target} {`];
 		const hooks: string[] = [];
 		const setters: string[] = [];
+		const members: string[] = [];
 		const chains: string[] = [];
 		const after: string[] = [];
 		this.indent = '    ';
@@ -34,13 +35,24 @@ export const mixinsMethods = {
 				this.declare(n, { kind: 'var', type: t });
 				continue;
 			}
+			if (ts.isGetAccessorDeclaration(m) && m.body) {
+				const n = m.name.getText();
+				const t = this.returnTypeOf(m);
+				const throws = this.throwsInfo.fn(m);
+				const body = this.functionBody(m, t, '        ');
+				lines.push(`    var ${ident(n)}: ${t} {`, `        get${throws ? ' throws' : ''} ${body}`, '    }');
+				this.declare(n, { kind: 'var', type: t, ...(throws ? { throws: true } : {}) });
+				members.push(`    ViewMixinHooks.mixinMembers[${swiftString(n)}] = { view in ${throws ? `(try? (view as? ${target})?.${ident(n)})` : `(view as? ${target})?.${ident(n)}`} }`);
+				continue;
+			}
 			if (!ts.isMethodDeclaration(m) || !m.body) continue;
 			if (ts.isComputedPropertyName(m.name)) {
 				const property = this.setNativeOf(m.name.expression);
 				if (!property) throw this.error(m.name, 'a computed method name');
 				const param = m.parameters[0] ? this.typeOf(m.parameters[0].name) : 'Void';
 				lines.push('    ' + this.memberFunc(m, `__setNative_${property}`));
-				setters.push(`    View.nativeSetterHooks[${swiftString(property)}] = { view, value in (view as? ${target})?.__setNative_${property}(${param === 'Void' ? '' : this.convert('value', 'Any?', param)}) }`);
+				const call = `(view as? ${target})?.__setNative_${property}(${param === 'Void' ? '' : this.convert('value', 'Any?', param)})`;
+				setters.push(`    ViewMixinHooks.nativeSetterHooks[${swiftString(property)}] = { view, value in ${this.throwsInfo.fn(m) ? `try ${call}` : call} }`);
 				continue;
 			}
 			const n = m.name.getText();
@@ -54,16 +66,24 @@ export const mixinsMethods = {
 			const composed = this.patterns.mixinComposed(cls, n);
 			if (!composed) {
 				lines.push('    ' + this.memberFunc(m, ident(n)));
-				continue;
+			} else {
+				lines.push('    ' + this.memberFunc(m, `__${name}_${n}`));
+				chains.push(`    ${mixinChain(target, n)}.append(${composed.indexOf(cls)})`);
+				if (composed[composed.length - 1] === cls) after.push(...this.composedMixinMethod(target, n, composed));
 			}
-			lines.push('    ' + this.memberFunc(m, `__${name}_${n}`));
-			chains.push(`    ${mixinChain(target, n)}.append(${composed.indexOf(cls)})`);
-			if (composed[composed.length - 1] === cls) after.push(...this.composedMixinMethod(target, n, composed));
+			if (!m.parameters.length) {
+				const ret = this.returnTypeOf(m);
+				const throws = this.throwsInfo.fn(m);
+				const call = `${throws ? 'try ' : ''}(view as? ${target})?.${ident(n)}()`;
+				members.push(`    ViewMixinHooks.mixinMembers[${swiftString(n)}] = { view in ({ (_: [Any?]) throws -> Any? in ${ret === 'Void' ? `${call}; return nil` : `return ${call}`} } as JSFunction) }`);
+			}
 		}
 		this.indent = '';
 		lines.push('}', ...after, '', `func __install_${name}() {`);
-		if (hooks.length) lines.push(`    View.lifecycleHooks.append(View.LifecycleHook(${hooks.join(', ')}))`);
-		lines.push(...chains, ...setters, '}');
+		if (hooks.length) lines.push(`    ViewMixinHooks.lifecycleHooks.append(ViewLifecycleHook(${hooks.join(', ')}))`);
+		lines.push(...chains, ...setters);
+		if (members.length) lines.push(...members);
+		lines.push('}');
 		return lines.join('\n').replace(/__\w+_(initNativeView|disposeNativeView)\(\) throws/g, (x) => x);
 	},
 

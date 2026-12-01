@@ -548,7 +548,7 @@ export const builtinMethods = {
 
 	promiseMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression): string {
 		// A promise of an optional chain (`this.hud?.animate(…).catch(…)`): the chain's undefined passes through.
-		const t = `${this.expr(target)}${this.typeOf(target).endsWith('?') ? '?' : ''}`;
+		const t = `${this.expr(target)}${this.typeOf(target).endsWith('?') || (ts.isOptionalChain(e) && ts.isOptionalChain(target)) ? '?' : ''}`;
 		const [f, g] = e.arguments;
 		const value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		const result = this.typeOf(e).replace(/^JSPromise<(.*)>\??$/, '$1');

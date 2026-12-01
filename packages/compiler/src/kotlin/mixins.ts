@@ -55,7 +55,7 @@ export const mixinsMethods = {
 				const n = m.name.getText();
 				lines.push(`val ${target}.${ident(n)}: ${t}`, `    get() ${this.functionBody(m, t, '    ')}`);
 				// Read by name too (`this.findRootView(view)?.registry` on what core types as a view).
-				members.push(`    View.mixinMembers[${kotlinString(n)}] = { view -> (view as? ${target})?.${ident(n)} }`);
+				members.push(`    ViewMixinHooks.mixinMembers[${kotlinString(n)}] = { view -> (view as? ${target})?.${ident(n)} }`);
 				continue;
 			}
 			if (!ts.isMethodDeclaration(m) || !m.body) continue;
@@ -64,7 +64,7 @@ export const mixinsMethods = {
 				if (!property) throw this.error(m.name, 'a computed method name');
 				const param = m.parameters[0] ? this.typeOf(m.parameters[0].name) : 'Unit';
 				lines.push(this.func(m, `${target}.__setNative_${property}`));
-				setters.push(`    View.nativeSetterHooks[${kotlinString(property)}] = { view, value -> (view as? ${target})?.__setNative_${property}(${param === 'Unit' ? '' : this.fromAnyCode('value', param, true)}) }`);
+				setters.push(`    ViewMixinHooks.nativeSetterHooks[${kotlinString(property)}] = { view, value -> (view as? ${target})?.__setNative_${property}(${param === 'Unit' ? '' : this.fromAnyCode('value', param, true)}) }`);
 				continue;
 			}
 			const n = m.name.getText();
@@ -84,11 +84,11 @@ export const mixinsMethods = {
 			} else lines.push(this.func(m, `${target}.${ident(n)}`));
 			if (!m.parameters.length) {
 				const ret = this.returnTypeOf(m);
-				members.push(`    View.mixinMembers[${kotlinString(n)}] = { view -> ${RT.jsFunction} { (view as? ${target})?.${ident(n)}()${ret === 'Unit' ? '; null' : ''} } }`);
+				members.push(`    ViewMixinHooks.mixinMembers[${kotlinString(n)}] = { view -> ${RT.jsFunction} { (view as? ${target})?.${ident(n)}()${ret === 'Unit' ? '; null' : ''} } }`);
 			}
 		}
 		lines.push('', `fun __install_${name}() {`);
-		if (hooks.init || hooks.dispose) lines.push(`    View.lifecycleHooks.add(View.LifecycleHook(${hooks.init ?? 'null'}, ${hooks.dispose ?? 'null'}))`);
+		if (hooks.init || hooks.dispose) lines.push(`    ViewMixinHooks.lifecycleHooks.add(ViewLifecycleHook(${hooks.init ?? 'null'}, ${hooks.dispose ?? 'null'}))`);
 		lines.push(...chains, ...setters, ...members, '}');
 		return lines.join('\n');
 	},

@@ -289,10 +289,16 @@ fun jsDefinedKeys(obj: JSDefinable, key: String, declared: List<String>): List<S
 
 /** A key a class does not declare as a field: a symbol-named method, the instance's own property, or its prototype's. */
 fun jsExpandoGet(obj: JSExpando, key: String): Any? {
-    if (jsIsSymbolKey(key)) obj.jsSymbolMethod(key)?.let { return it }
+    if (jsIsSymbolKey(key)) {
+        obj.jsSymbolMethod(key)?.let { return it }
+        ViewMixinHooks.nativeSetterMethod(key)?.let { return it }
+    }
     val own = obj.jsExpando
     if (own != null && own.has(key)) return own.get(key, obj)
-    return JSPrototypes.value(obj.javaClass, key, obj)
+    val inherited = JSPrototypes.value(obj.javaClass, key, obj)
+    if (inherited != null) return inherited
+    if (!jsIsSymbolKey(key)) ViewMixinHooks.mixinMembers[key]?.let { return it(obj) }
+    return null
 }
 
 fun jsExpandoSet(obj: JSExpando, key: String, value: Any?) {
@@ -331,6 +337,39 @@ fun jsCallValue(function: Any?, receiver: Any?, optional: Boolean, vararg args: 
 fun jsCallFound(method: JSMethod?, receiver: Any?, vararg args: Any?): Any? {
     if (method == null) throw JSException(JSTypeError("method is not a function"))
     return jsBox(method.call(receiver, args))
+}
+
+/** Lifecycle hook registered by a plugin `applyMixins(View, [...])` class. */
+data class ViewLifecycleHook(
+    val initNativeView: ((Any) -> Unit)? = null,
+    val disposeNativeView: ((Any) -> Unit)? = null,
+)
+
+/** Hooks installed by plugin `applyMixins(View, [...])` extensions: native view lifecycle, `[prop.setNative]`, and dynamic mixin members. */
+object ViewMixinHooks {
+    val lifecycleHooks: MutableList<ViewLifecycleHook> = mutableListOf()
+    val nativeSetterHooks: MutableMap<String, (Any, Any?) -> Unit> = mutableMapOf()
+    val mixinMembers: MutableMap<String, (Any) -> Any?> = mutableMapOf()
+
+    fun runInitNativeView(view: Any) {
+        for (hook in lifecycleHooks) hook.initNativeView?.invoke(view)
+    }
+
+    fun runDisposeNativeView(view: Any) {
+        for (hook in lifecycleHooks) hook.disposeNativeView?.invoke(view)
+    }
+
+    internal fun nativeSetterMethod(key: String): JSMethod? {
+        if (nativeSetterHooks.isEmpty()) return null
+        val desc = JSSymbol.of(key)?.jsDescription ?: return null
+        if (!desc.endsWith(":setNative")) return null
+        val prop = desc.removeSuffix(":setNative")
+        val setter = nativeSetterHooks[prop] ?: return null
+        return JSMethod { recv, args ->
+            if (recv != null) setter(recv, args.firstOrNull())
+            null
+        }
+    }
 }
 
 /** A method field read from [receiver] for a typed shape view: binds any [JSMethod] to [receiver] so unboxing preserves `this`. */

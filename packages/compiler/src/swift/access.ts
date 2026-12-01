@@ -213,7 +213,7 @@ export const accessMethods = {
 		}
 		if (this.isExpando(e)) {
 			const t = this.typeOf(e);
-			const code = `${RT.jsGet}(${this.expr(target)}, ${swiftString(name)})`;
+			const code = `${ts.isOptionalChain(e) && !isWriteTarget(e) ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${swiftString(name)})`;
 			if (!isWriteTarget(e) && ['String', 'Double', 'Bool'].includes(t) && convertedRead(e) && augmentedPropertyRead(e, this.checker)) return this.undefinedAs(this.fromAny(code, optionalType(t)), t, optionalType(t));
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.readConverts(e, (c) => this.fromAnyCode(c, t, true), code);
 		}

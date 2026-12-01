@@ -139,7 +139,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			declarations: typings,
 			say,
 			bindings: pluginBindings.flatMap((b) => (b.ios ? [{ package: b.package, ...b.ios }] : [])),
-			app: { module: name, src: join(appResourcesDir(app), 'iOS', 'src'), declarations: nativeTypings },
+			app: { module: name, src: join(appResourcesDir(app), 'iOS', 'src'), declarations: nativeTypings, root: app },
 			core: installedCore(app),
 		});
 	} finally {

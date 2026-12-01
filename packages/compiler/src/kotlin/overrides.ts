@@ -5,7 +5,7 @@ import { isLibGlobal } from '../semantics/globals.ts';
 import { OBJECT_TO_STRING, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, splitTopLevel, substituteTypes, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { KOTLIN_NATIVE_TYPES } from './syntax.ts';
-import { ambientAddedMemberOf, augmentedPropertyRead, isDomGlobalDeclaration, mergedInterfaceMemberOf, runtimeTypeName, tokenClassBase, undeclaredMemberOf, isArguments } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, augmentedPropertyRead, isDomGlobalDeclaration, mergedInterfaceMemberOf, runtimeTypeName, tokenClassBase, undeclaredMemberOf, undeclaredReadOf, isArguments } from '../semantics/lang.ts';
 import { THREAD_ANNOTATIONS } from '../semantics/threading.ts';
 import { boundNames, hasModifier, isLibDeclaration, moduleBlockVars, withoutDefault } from '../semantics/ast.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
@@ -559,7 +559,7 @@ export const overridesMethods = {
 	/** A member script adds to a native object (`nativeView.nsView`): declared by the code itself, not by the SDK. */
 	isExpando(this: Translator, e: ts.PropertyAccessExpression): boolean {
 		if (readByKey(e, (o, k) => !!definedField(this.states, () => this.shapeFacts(), o, k))) return true;
-		if (!this.library && undeclaredMemberOf(e, this.checker)) return true;
+		if (!this.library && undeclaredReadOf(e, this.checker)) return true;
 		if (mergedInterfaceMemberOf(e, this.checker)) return true;
 		if (ambientAddedMemberOf(e, this.checker) !== null) return true;
 		const decl = this.checker.getSymbolAtLocation(e.name)?.declarations?.[0];

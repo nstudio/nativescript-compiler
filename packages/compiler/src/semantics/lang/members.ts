@@ -118,6 +118,14 @@ export function undeclaredMemberOf(e: ts.PropertyAccessExpression, checker: ts.T
 	return decl && ts.isClassLike(decl) && !decl.getSourceFile().isDeclarationFile ? decl : null;
 }
 
+/** Whether `e` reads a member not declared on its target's type (a program class expando, or a union where another branch declares it). */
+export function undeclaredReadOf(e: ts.PropertyAccessExpression, checker: ts.TypeChecker): boolean {
+	if (undeclaredMemberOf(e, checker)) return true;
+	if (checker.getSymbolAtLocation(e.name)) return false;
+	const t = checker.getNonNullableType(checker.getTypeAtLocation(e.expression));
+	return !t.getConstructSignatures().length && t.isUnion() && t.types.some((u) => !!u.getProperty(e.name.text));
+}
+
 /**
  * The program classes, each the root of its program hierarchy, whose instances the program holds untyped (`as any`, an
  * `any` variable or parameter given one), where script may give them members their classes don't declare. `open`: held as

@@ -118,7 +118,7 @@ interface NativeSources {
  * A plugin whose iOS code installs objects into the JavaScript engine (`global.X`) has their Swift counterpart in its
  * binding (bindings.ts): the same objects over the same native API, which the binding's installer puts in `globalThis`.
  */
-export function pluginNative(sources: PluginSource[], outDir: string, o: { deps: Dependencies; packages: SwiftPackage[]; app?: { module: string; src: string; declarations: string[] }; core?: string | null; declarations: string[]; bindings: IosBinding[]; say: (m: string) => void }): PluginNative {
+export function pluginNative(sources: PluginSource[], outDir: string, o: { deps: Dependencies; packages: SwiftPackage[]; app?: { module: string; src: string; declarations: string[]; root?: string }; core?: string | null; declarations: string[]; bindings: IosBinding[]; say: (m: string) => void }): PluginNative {
 	// Assembled in a scratch folder and mirrored into the project, so a rebuild leaves unchanged files as they were.
 	const root = join(outDir, 'Plugins');
 	const stage = mkdtempSync(join(tmpdir(), 'ns-plugins-'));
@@ -139,7 +139,8 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 	if (o.app) sets.push({ name: 'App_Resources', version: 'app', dir: dirname(dirname(o.app.src)), ios: o.app.src, typings: o.app.declarations, appModule: o.app.module });
 	const perPackage = sets.map((source) => ({ source, targets: targetsOf(source, errors, o.deps) }));
 	if (errors.length) throw new Error(`plugins' iOS code that cannot be built yet:\n  ${errors.join('\n  ')}`);
-	if (o.app) joinNamed(perPackage, o.core ? coreSwift(o.core) : null, o.app.module, o.deps);
+	const companions = o.app?.root ? companionSwift(o.app.root, new Set(sources.map((s) => s.name)), o.deps) : [];
+	if (o.app) joinNamed(perPackage, o.core ? coreSwift(o.core) : null, companions, o.app.module, o.deps);
 	const all = perPackage.flatMap((p) => p.targets);
 
 	const seen = new Map<string, string>();
@@ -486,24 +487,75 @@ function coreSwift(core: string): Target | null {
  * top-level declaration of another, or that another names, is compiled with the app's own into the app target as the
  * app's module, whose table has their internal declarations; the others keep their targets.
  */
-function joinNamed(perPackage: { source: NativeSources; targets: Target[] }[], core: Target | null, appModule: string, deps: Dependencies): void {
-	const sets = perPackage.flatMap(({ source, targets }) => targets.filter((t) => t.kind === 'swift').map((t) => ({ source: source.name, app: !!source.appModule, t, provides: new Set([...targets.map((x) => x.module), ...mapModules(source.ios)]) })));
-	if (core) sets.push({ source: '@nativescript/core', app: false, t: core, provides: new Set([core.module]) });
+/**
+ * Installed dependencies (outside the acquired TS plugins and `@nativescript/core`) that ship `platforms/ios` Swift:
+ * only joined into the app module when `App_Resources/iOS/src` actually references a declaration they provide
+ * (e.g. `@nativescript/swift-ui`'s `SwiftUIProvider` referenced by an app's SwiftUI provider file).
+ */
+function companionSwift(appRoot: string, acquired: Set<string>, deps: Dependencies): { source: string; t: Target; provides: Set<string> }[] {
+	const pkgFile = join(appRoot, 'package.json');
+	if (!existsSync(pkgFile)) return [];
+	let depNames: string[];
+	try {
+		const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'));
+		depNames = Object.keys(pkg.dependencies ?? {}).filter((n) => n !== '@nativescript/core' && !acquired.has(n)).sort();
+	} catch {
+		return [];
+	}
+	const out: { source: string; t: Target; provides: Set<string> }[] = [];
+	for (const name of depNames) {
+		const dir = join(appRoot, 'node_modules', ...name.split('/'));
+		const ios = join(dir, 'platforms', 'ios');
+		if (!existsSync(ios)) continue;
+		let version = '0.0.0';
+		try {
+			version = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version ?? version;
+		} catch {}
+		const ignoredErrors: string[] = [];
+		const targets = targetsOf({ name, version, dir, ios, typings: [] }, ignoredErrors, deps);
+		const provides = new Set([...targets.map((x) => x.module), ...mapModules(ios)]);
+		for (const t of targets) if (t.kind === 'swift') out.push({ source: name, t, provides });
+	}
+	return out;
+}
+
+function joinNamed(perPackage: { source: NativeSources; targets: Target[] }[], core: Target | null, companions: { source: string; t: Target; provides: Set<string> }[], appModule: string, deps: Dependencies): void {
+	const sets = perPackage.flatMap(({ source, targets }) => targets.filter((t) => t.kind === 'swift').map((t) => ({ source: source.name, app: !!source.appModule, companion: false, t, provides: new Set([...targets.map((x) => x.module), ...mapModules(source.ios)]) })));
+	if (core) sets.push({ source: '@nativescript/core', app: false, companion: false, t: core, provides: new Set([core.module]) });
+	for (const c of companions) sets.push({ source: c.source, app: false, companion: true, t: c.t, provides: c.provides });
 	const swiftOf = (t: Target) => t.files.filter((f) => f.endsWith('.swift')).map((f) => readFileSync(f, 'utf8'));
 	const texts = sets.map((x) => swiftOf(x.t).join('\n'));
 	const declared = texts.map((text) => new Set([...text.matchAll(/^(?:@[\w.]+(?:\([^)\n]*\))?\s+)*(?:(?:public|open|internal|fileprivate|private|final|indirect)\s+)*(?:class|struct|enum|protocol|actor|typealias|func)\s+(\w+)/gm)].map((m) => m[1])));
 	const words = texts.map((text) => new Set(swiftWords(text)));
 	const group = sets.map((_, i) => i);
 	const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i])));
-	for (let a = 0; a < sets.length; a++)
+	for (let a = 0; a < sets.length; a++) {
+		if (sets[a].companion) continue;
 		for (let b = 0; b < sets.length; b++) {
+			if (sets[b].companion) continue;
 			// A set that imports (or tests with `canImport`) a module of the other's package, one its module map names too, reaches it as a module already.
 			if (a === b || sets[a].t.imports?.some((m) => sets[b].provides.has(m))) continue;
 			if ([...declared[b]].some((n) => !declared[a].has(n) && words[a].has(n))) group[find(a)] = find(b);
 		}
-	const size = (i: number) => sets.filter((_, j) => find(j) === find(i)).length;
+	}
 	const app = sets.findIndex((x) => x.app);
-	const joined = sets.map((_, i) => i).filter((i) => size(i) > 1 || (app >= 0 && find(i) === find(app)));
+	if (app >= 0) {
+		for (let changed = true; changed; ) {
+			changed = false;
+			for (let a = 0; a < sets.length; a++) {
+				if (find(a) !== find(app)) continue;
+				for (let b = 0; b < sets.length; b++) {
+					if (find(b) === find(app) || sets[a].t.imports?.some((m) => sets[b].provides.has(m))) continue;
+					if ([...declared[b]].some((n) => !declared[a].has(n) && words[a].has(n))) {
+						group[find(b)] = find(app);
+						changed = true;
+					}
+				}
+			}
+		}
+	}
+	const size = (i: number) => sets.filter((_, j) => !sets[j].companion && find(j) === find(i)).length;
+	const joined = sets.map((_, i) => i).filter((i) => (sets[i].companion ? app >= 0 && find(i) === find(app) : size(i) > 1 || (app >= 0 && find(i) === find(app))));
 	if (!joined.length || (joined.length === 1 && joined[0] === app)) return;
 	const members = joined.map((i) => sets[i]);
 	const dest = new Map<string, string>();
