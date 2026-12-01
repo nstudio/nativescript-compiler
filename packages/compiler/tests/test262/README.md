@@ -11,10 +11,12 @@ or simulator is needed.
 cd packages/compiler
 node tests/test262/run.ts                      # both backends
 node tests/test262/run.ts --swift              # or --kotlin
+node tests/test262/run.ts --kotlin --shard 1/4 # run shard 1 of 4
 node tests/test262/run.ts --only built-ins/Math --only self/   # tests whose path contains any of these
 node tests/test262/run.ts --list               # what tests.txt selects and why tests are skipped, without running
 node tests/test262/run.ts --report             # the results table of the last run, checked against baseline.json
 node tests/test262/run.ts --report --readme    # and write it into this README's Results
+node tests/test262/run.ts --merge <dir> --report --ratchet --readme  # merge shards, fail on regressions, remove newly passing entries
 node tests/test262/run.ts --update-baseline    # rewrite baseline.json from this run
 ```
 
@@ -34,12 +36,16 @@ A full run takes about 45 minutes per backend on a 16-core Mac. A batch's output
 are deleted once its results are recorded.
 
 **CI.** The run fails only on a regression: a test that is not listed in `baseline.json` and does not pass. When a test
-in the baseline starts passing, the run reports it and still succeeds. `--update-baseline` then removes it. A run
-with `--only` updates only the entries for the tests it ran.
+in the baseline starts passing, the run reports it and still succeeds. `--ratchet` removes only those newly passing
+entries from `baseline.json` when there are zero regressions (never adding new failures); `--update-baseline` rewrites
+the baseline from the run. A run with `--only` updates only the entries for the tests it ran.
 
 In GitHub Actions it runs in `.github/workflows/compiler-nightly.yml`, not on every push: nightly (from the default
-branch, as GitHub schedules only there), from "Run workflow" on any branch, and on a pull request labelled `test262`.
-Kotlin runs on Linux and Swift on macOS, each in its own job; the job summary holds the table.
+branch, as GitHub schedules only there), from "Run workflow" on any branch (`run_test262`), and on a pull request
+labelled `test262`. Kotlin runs across 4 Linux shards (`test262-kotlin`) and Swift across 4 macOS shards
+(`test262-swift`); a downstream `test262-ratchet` job merges all shard artifacts, writes the combined summary and
+ratchet patch (`test262-ratchet-report`), fails on any regression, and on nightly runs (or `open_ratchet_pr`) opens or
+updates a rolling `chore/test262-baseline-ratchet` PR when newly passing tests are found with zero regressions.
 
 ## What runs
 

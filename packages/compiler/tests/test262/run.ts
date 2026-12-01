@@ -2,7 +2,7 @@
 // test262 conformance of the JavaScript the compiler emits: a curated subset of tc39/test262
 // (tests.txt) translated as an app's modules are and run on the host, Swift as macOS executables
 // linking the kit's runtime and Kotlin on the JVM with kit-android's runtime (tests/native-build.ts).
-//   node tests/test262/run.ts [--swift | --kotlin] [--only <text>…] [--area <name>…] [--batch <n>] [--jobs <n>] [--update-baseline] [--keep] [--list | --report [--readme]]
+//   node tests/test262/run.ts [--swift | --kotlin] [--only <text>…] [--area <name>…] [--shard <k>/<n>] [--batch <n>] [--jobs <n>] [--update-baseline | --ratchet] [--keep] [--list | [--merge <dir>] --report [--readme] [--ratchet]]
 // test262 is fetched at COMMIT into $NS_TEST262_CACHE (default ~/.cache/ns-test262); build products go to
 // $NS_TEST262_BUILD (default <tmp>/ns-test262), with results-<backend>.json and summary.md.
 // The run fails only on a regression against baseline.json: a test not listed there that does not pass.
@@ -27,6 +27,17 @@ const values = (name: string) => argv.flatMap((a, i) => (a === name && argv[i + 
 const backends = (flag('--swift') ? ['swift'] : flag('--kotlin') ? ['kotlin'] : ['swift', 'kotlin']) as Backend[];
 const only = values('--only');
 const areas = values('--area');
+const shardArg = values('--shard')[0];
+const shard = shardArg
+  ? (() => {
+      const m = /^(\d+)\/(\d+)$/.exec(shardArg);
+      if (!m || Number(m[1]) < 1 || Number(m[1]) > Number(m[2])) throw new Error(`invalid --shard ${shardArg} (expected k/n with 1 <= k <= n)`);
+      return { index: Number(m[1]), total: Number(m[2]) };
+    })()
+  : null;
+const shardSuffix = shard ? `-s${shard.index}of${shard.total}` : '';
+const mergeDir = values('--merge')[0];
+const ratchet = flag('--ratchet');
 const batchSize = Number(values('--batch')[0] ?? 250);
 const jobs = Number(values('--jobs')[0] ?? Math.max(2, availableParallelism() - 2));
 const keep = flag('--keep');
@@ -664,12 +675,19 @@ async function pool<T>(items: T[], each: (item: T) => Promise<unknown>): Promise
 // ---- Report -------------------------------------------------------------------------------------
 
 /** Where a run's results came from: the compiler's commit, whether its files differed from it, and the day. */
-interface Provenance { compiler: string; date: string; partial: boolean }
+interface Provenance { compiler: string; date: string; partial: boolean; filtered?: boolean; shard?: { index: number; total: number } }
 function provenance(): Provenance {
   const git = (...args: string[]) => spawnSync('git', args, { cwd: here, encoding: 'utf8' }).stdout.trim();
   // What the runner itself writes is not the compiler.
   const dirty = git('status', '--porcelain', '--', '../..', ':!baseline.json', ':!README.md') !== '';
-  return { compiler: git('rev-parse', '--short=9', 'HEAD') + (dirty ? ' with local changes' : ''), date: new Date().toISOString().slice(0, 10), partial: only.length > 0 || areas.length > 0 };
+  const filtered = only.length > 0 || areas.length > 0;
+  return {
+    compiler: git('rev-parse', '--short=9', 'HEAD') + (dirty ? ' with local changes' : ''),
+    date: new Date().toISOString().slice(0, 10),
+    partial: filtered || !!shard,
+    ...(filtered ? { filtered: true } : {}),
+    ...(shard ? { shard } : {}),
+  };
 }
 
 const BACKEND_NAMES: Record<string, string> = { swift: 'Swift', kotlin: 'Kotlin' };
@@ -680,18 +698,24 @@ function summary(tests: { id: string; area: string }[], all: Record<string, Map<
   const n = (x: number) => x.toLocaleString('en-US');
   const row = (label: string, backend: string, of: { id: string }[]) => {
     const c = Object.fromEntries(COLUMNS.map((s) => [s, 0])) as Record<Column, number>;
-    for (const t of of) c[columnOf(all[backend].get(t.id)!)]++;
+    let selected = 0;
+    for (const t of of) {
+      const r = all[backend].get(t.id);
+      if (!r) continue;
+      selected++;
+      c[columnOf(r)]++;
+    }
     const counted = c.pass + c.refused + c['type check rejected'] + c['compile error'] + c['wrong output'];
     const accepted = c.pass + c['compile error'] + c['wrong output'];
-    return `| ${label}${BACKEND_NAMES[backend] ?? backend} | ${n(of.length)} | ${COLUMNS.slice(0, 3).map((s) => n(c[s])).join(' | ')} | ${n(counted)} | ${COLUMNS.slice(3).map((s) => n(c[s])).join(' | ')} | ${percent(c.pass, counted)} | ${percent(c.pass, accepted)} |`;
+    return `| ${label}${BACKEND_NAMES[backend] ?? backend} | ${n(selected)} | ${COLUMNS.slice(0, 3).map((s) => n(c[s])).join(' | ')} | ${n(counted)} | ${COLUMNS.slice(3).map((s) => n(c[s])).join(' | ')} | ${percent(c.pass, counted)} | ${percent(c.pass, accepted)} |`;
   };
   const head = (first: string) => [`| ${first} | Selected | Out of scope | Harness not ported | Fails under Node | Counted | Pass | Refused | Type check rejected | Compile error | Wrong output | Pass rate | Accepted pass rate |`, `|---|${'---:|'.repeat(12)}`];
   const backends = Object.keys(all);
   const wrongOutput = (backend: string, of: { id: string }[]) => {
     const kinds = new Map<string, number>(WRONG_OUTPUT_KINDS.map((k) => [k, 0]));
     for (const t of of) {
-      const r = all[backend].get(t.id)!;
-      if (columnOf(r) === 'wrong output') kinds.set(wrongOutputKind(r.detail ?? ''), kinds.get(wrongOutputKind(r.detail ?? ''))! + 1);
+      const r = all[backend].get(t.id);
+      if (r && columnOf(r) === 'wrong output') kinds.set(wrongOutputKind(r.detail ?? ''), kinds.get(wrongOutputKind(r.detail ?? ''))! + 1);
     }
     return `${BACKEND_NAMES[backend] ?? backend} ${[...kinds].map(([k, v]) => `${k} ${n(v)}`).join(', ')}`;
   };
@@ -733,19 +757,25 @@ const brief = (detail: string) => detail.replace(/\/\S*\/(?=[\w.-]+\.(?:ts|swift
  * regressions: tests not listed there that do not pass. With --update-baseline, the baseline is rewritten from the
  * results; `partial` (a run of some tests) keeps the other tests' entries.
  */
-function checkBaseline(tests: { id: string }[], all: Record<string, Map<string, Result>>, partial: boolean): number {
+function checkBaseline(tests: { id: string }[], all: Record<string, Map<string, Result>>, partial: boolean): { regressions: number; totalImproved: number } {
   const baselineFile = join(here, 'baseline.json');
   const baseline = existsSync(baselineFile) ? JSON.parse(readFileSync(baselineFile, 'utf8')) : {};
   let regressions = 0;
+  let totalImproved = 0;
+  const delta: Record<string, { counted: number; pass: number; regressed: string[]; improved: string[] }> = {};
   for (const backend of Object.keys(all)) {
     const known: Record<string, string> = baseline[backend] ?? {};
     const results = all[backend];
-    const counted = tests.filter((t) => ['pass', 'fail', 'refused'].includes(results.get(t.id)!.status));
+    const present = tests.filter((t) => results.has(t.id));
+    const counted = present.filter((t) => ['pass', 'fail', 'refused'].includes(results.get(t.id)!.status));
+    const passed = counted.filter((t) => results.get(t.id)!.status === 'pass');
     const regressed = counted.filter((t) => results.get(t.id)!.status !== 'pass' && !(t.id in known));
     const improved = counted.filter((t) => results.get(t.id)!.status === 'pass' && t.id in known);
+    delta[backend] = { counted: counted.length, pass: passed.length, regressed: regressed.map((t) => t.id), improved: improved.map((t) => t.id) };
     if (!flag('--update-baseline')) for (const t of regressed) console.log(`✗ ${t.id} (${backend}): ${results.get(t.id)!.status}: ${results.get(t.id)!.detail}`);
-    if (improved.length) console.log(`${improved.length} tests in baseline.json now pass on ${backend}${flag('--update-baseline') ? '' : ': run with --update-baseline to remove them'}`);
+    if (improved.length) console.log(`${improved.length} tests in baseline.json now pass on ${backend}${flag('--update-baseline') || ratchet ? '' : ': run with --update-baseline or --ratchet to remove them'}`);
     regressions += regressed.length;
+    totalImproved += improved.length;
     if (flag('--update-baseline')) {
       const ran = new Set(counted.map((t) => t.id));
       const next = partial ? Object.fromEntries(Object.entries(known).filter(([id]) => !ran.has(id))) : {};
@@ -757,15 +787,76 @@ function checkBaseline(tests: { id: string }[], all: Record<string, Map<string, 
       baseline[backend] = Object.fromEntries(Object.entries(next).sort(([a], [b]) => a.localeCompare(b)));
     }
   }
+  mkdirSync(build, { recursive: true });
+  writeFileSync(join(build, `ratchet-summary${shardSuffix}.json`), JSON.stringify({ commit: COMMIT, partial, regressions, totalImproved, backends: delta }, null, 2) + '\n');
   if (flag('--update-baseline')) {
     const { $comment, commit, ...rest } = baseline;
     const comment = 'test262 tests that do not pass yet, by backend, with why: generated by run.ts --update-baseline. A test not listed that does not pass fails the run.';
     writeFileSync(baselineFile, JSON.stringify({ $comment: comment, commit: COMMIT, ...rest }, null, '\t') + '\n');
     console.log(`baseline.json updated (${relative(process.cwd(), baselineFile)})`);
-    return 0;
+    return { regressions: 0, totalImproved };
+  }
+  if (ratchet && regressions === 0 && totalImproved > 0) {
+    for (const backend of Object.keys(all)) {
+      const known: Record<string, string> = baseline[backend] ?? {};
+      const remove = new Set(delta[backend].improved);
+      if (!remove.size) continue;
+      baseline[backend] = Object.fromEntries(Object.entries(known).filter(([id]) => !remove.has(id)).sort(([a], [b]) => a.localeCompare(b)));
+    }
+    const { $comment, commit, ...rest } = baseline;
+    const comment = 'test262 tests that do not pass yet, by backend, with why: generated by run.ts --update-baseline. A test not listed that does not pass fails the run.';
+    writeFileSync(baselineFile, JSON.stringify({ $comment: comment, commit: COMMIT, ...rest }, null, '\t') + '\n');
+    console.log(`baseline.json ratcheted: removed ${totalImproved} newly passing test(s) (${relative(process.cwd(), baselineFile)})`);
   }
   if (regressions) console.log(`${regressions} regressions against baseline.json`);
-  return regressions;
+  return { regressions, totalImproved };
+}
+
+/** Merge sharded `results-<backend>-s<k>of<n>.json` files from `dir` (recursively) into `build/results-<backend>.json`. */
+function mergeShards(dir: string): void {
+  const found: string[] = [];
+  const walk = (at: string) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const full = join(at, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/^results-(swift|kotlin)(?:-s\d+of\d+)?\.json$/.test(entry.name)) found.push(full);
+    }
+  };
+  walk(dir);
+  mkdirSync(build, { recursive: true });
+  for (const backend of backends) {
+    const files = found.filter((f) => new RegExp(`^results-${backend}(?:-s\\d+of\\d+)?\\.json$`).test(basename(f))).sort();
+    if (!files.length) continue;
+    const merged: Record<string, Result & { area: string }> = {};
+    const shardsSeen = new Set<number>();
+    let shardTotal = 0;
+    let prov: Provenance | undefined;
+    let partial = false;
+    for (const f of files) {
+      const data = JSON.parse(readFileSync(f, 'utf8')) as { commit?: string; provenance?: Provenance; results: Record<string, Result & { area: string }> };
+      for (const [id, r] of Object.entries(data.results)) merged[id] = r;
+      if (!prov && data.provenance) prov = { ...data.provenance };
+      if (prov && data.provenance && data.provenance.compiler !== prov.compiler) {
+        console.error(`warning: ${backend} shards disagree on compiler commit (${prov.compiler} vs ${data.provenance.compiler})`);
+        partial = true;
+      }
+      if (data.provenance?.filtered) partial = true;
+      if (data.provenance?.shard) {
+        shardsSeen.add(data.provenance.shard.index);
+        if (shardTotal && shardTotal !== data.provenance.shard.total) partial = true;
+        shardTotal = Math.max(shardTotal, data.provenance.shard.total);
+      } else if (data.provenance?.partial) {
+        partial = true;
+      }
+    }
+    if (shardTotal > 0 && shardsSeen.size < shardTotal) {
+      console.error(`warning: ${backend} merged ${shardsSeen.size} of ${shardTotal} shards`);
+      partial = true;
+    }
+    const mergedProv: Provenance = { compiler: prov?.compiler ?? 'unknown', date: prov?.date ?? new Date().toISOString().slice(0, 10), partial };
+    writeFileSync(join(build, `results-${backend}.json`), JSON.stringify({ commit: COMMIT, provenance: mergedProv, results: merged }, null, 1));
+    console.log(`merged ${files.length} ${backend} shard file(s): ${Object.keys(merged).length} tests (partial=${partial})`);
+  }
 }
 
 /**
@@ -774,8 +865,10 @@ function checkBaseline(tests: { id: string }[], all: Record<string, Map<string, 
  * at one commit may give.
  */
 function report(): never {
+  if (mergeDir) mergeShards(mergeDir);
   const all: Record<string, Map<string, Result>> = {};
-  let tests: { id: string; area: string }[] = [];
+  const tests: { id: string; area: string }[] = [];
+  const seenIds = new Set<string>();
   const from: Provenance[] = [];
   for (const backend of backends) {
     const file = join(build, `results-${backend}.json`);
@@ -783,21 +876,38 @@ function report(): never {
     const { results, provenance } = JSON.parse(readFileSync(file, 'utf8')) as { results: Record<string, Result & { area: string }>; provenance?: Provenance };
     all[backend] = new Map(Object.entries(results));
     from.push(provenance ?? { compiler: 'unknown', date: 'unknown', partial: true });
-    if (!tests.length) tests = Object.entries(results).map(([id, r]) => ({ id, area: r.area }));
+    for (const [id, r] of Object.entries(results)) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        tests.push({ id, area: r.area });
+      }
+    }
   }
+  if (!from.length) {
+    console.error(`no results-*.json found in ${build}`);
+    process.exit(1);
+  }
+  const partial = from.some((f) => f.partial) || Object.values(all).some((m) => m.size !== tests.length);
+  const { regressions, totalImproved } = checkBaseline(tests, all, partial);
   const table = summary(tests, all, from[0]);
+  mkdirSync(build, { recursive: true });
+  writeFileSync(join(build, 'summary.md'), table);
   console.log(table);
   if (flag('--readme')) {
-    const why = Object.keys(all).length < 2 ? 'results for both backends' : from.some((f) => f.partial) ? 'a full run' : from.some((f) => f.compiler !== from[0].compiler || f.compiler.includes(' ')) ? 'both backends run at one committed compiler' : '';
-    if (why) { console.error(`README.md's results need ${why}`); process.exit(1); }
-    const readme = join(here, 'README.md');
-    const text = readFileSync(readme, 'utf8');
-    const [start, end] = ['<!-- results: generated by run.ts --report --readme -->', '<!-- /results -->'];
-    if (!text.includes(start) || !text.includes(end)) { console.error(`README.md has no ${start} … ${end}`); process.exit(1); }
-    writeFileSync(readme, text.slice(0, text.indexOf(start) + start.length) + '\n' + table + text.slice(text.indexOf(end)));
-    console.log('README.md results updated');
+    const why = Object.keys(all).length < 2 ? 'results for both backends' : partial ? 'a full run' : from.some((f) => f.compiler !== from[0].compiler || f.compiler.includes(' ')) ? 'both backends run at one committed compiler' : '';
+    if (why) {
+      if (!ratchet) { console.error(`README.md's results need ${why}`); process.exit(1); }
+      console.log(`skipping README.md update (needs ${why})`);
+    } else if (!ratchet || (regressions === 0 && totalImproved > 0)) {
+      const readme = join(here, 'README.md');
+      const text = readFileSync(readme, 'utf8');
+      const [start, end] = ['<!-- results: generated by run.ts --report --readme -->', '<!-- /results -->'];
+      if (!text.includes(start) || !text.includes(end)) { console.error(`README.md has no ${start} … ${end}`); process.exit(1); }
+      writeFileSync(readme, text.slice(0, text.indexOf(start) + start.length) + '\n' + table + text.slice(text.indexOf(end)));
+      console.log('README.md results updated');
+    }
   }
-  process.exit(checkBaseline(tests, all, false) ? 1 : 0);
+  process.exit(regressions ? 1 : 0);
 }
 
 // ---- Run ----------------------------------------------------------------------------------------
@@ -807,7 +917,7 @@ const { included, excluded } = selection();
 const dir = test262([...new Set(included.map((i) => fixedPart(i.path)).filter((p) => !p.startsWith('self/')))]);
 const exclusions = excluded.map(matcher);
 const seen = new Set<string>();
-const tests: Test[] = [];
+const allSelected: Test[] = [];
 for (const { path, area } of included) {
   for (const id of testFiles(dir, path)) {
     if (seen.has(id) || exclusions.some((x) => x(id))) continue;
@@ -815,9 +925,12 @@ for (const { path, area } of included) {
     if (areas.length && !areas.includes(area)) continue;
     seen.add(id);
     const source = readFileSync(join(baseOf(dir, id), id), 'utf8');
-    tests.push({ id, area, module: 't' + String(tests.length).padStart(5, '0'), source, meta: metaOf(source) });
+    allSelected.push({ id, area, module: 't' + String(allSelected.length).padStart(5, '0'), source, meta: metaOf(source) });
   }
 }
+const tests: Test[] = shard
+  ? allSelected.filter((t, i) => (t.id.startsWith('self/') ? shard.index === 1 : i % shard.total === shard.index - 1))
+  : allSelected;
 
 for (const t of tests) {
   const code = codeOf(t.source);
@@ -871,14 +984,14 @@ for (const backend of backends) {
     console.log(`${backend}: ${done.length} of ${native.length} run, ${done.filter((t) => results.get(t.id)?.status === 'pass').length} pass (${Math.round((Date.now() - started) / 1000)}s)`);
   }
   all[backend] = results;
-  writeFileSync(join(build, `results-${backend}.json`), JSON.stringify({ commit: COMMIT, provenance: ranFrom, results: Object.fromEntries(tests.map((t) => [t.id, { area: t.area, ...results.get(t.id) }])) }, null, 1));
+  writeFileSync(join(build, `results-${backend}${shardSuffix}.json`), JSON.stringify({ commit: COMMIT, provenance: ranFrom, results: Object.fromEntries(tests.map((t) => [t.id, { area: t.area, ...results.get(t.id) }])) }, null, 1));
   if (!keep) rmSync(join(build, backend), { recursive: true, force: true });
 }
 
-if (soloRuns.length) writeFileSync(join(build, 'solo.txt'), soloRuns.join('\n') + '\n');
-if (soloRuns.length) console.log(`${soloRuns.length} tests did not compile beside their batch's other modules (names they share), and were compiled alone: ${join(build, 'solo.txt')}`);
+if (soloRuns.length) writeFileSync(join(build, `solo${shardSuffix}.txt`), soloRuns.join('\n') + '\n');
+if (soloRuns.length) console.log(`${soloRuns.length} tests did not compile beside their batch's other modules (names they share), and were compiled alone: ${join(build, `solo${shardSuffix}.txt`)}`);
 const table = summary(tests, all, ranFrom);
-writeFileSync(join(build, 'summary.md'), table);
+writeFileSync(join(build, `summary${shardSuffix}.md`), table);
 console.log('\n' + table);
 
-process.exit(checkBaseline(tests, all, only.length > 0 || areas.length > 0) ? 1 : 0);
+process.exit(checkBaseline(tests, all, only.length > 0 || areas.length > 0 || !!shard).regressions ? 1 : 0);

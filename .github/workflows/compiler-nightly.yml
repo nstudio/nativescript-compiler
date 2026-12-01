@@ -12,7 +12,12 @@ on:
   workflow_dispatch:
     inputs:
       run_test262:
-        description: 'Also run the Test262 conformance selection (long-running)'
+        description: 'Also run the sharded Test262 conformance selection and baseline ratchet'
+        required: false
+        default: false
+        type: boolean
+      open_ratchet_pr:
+        description: 'Open or update the rolling baseline ratchet PR if test262 improvements are found with zero regressions'
         required: false
         default: false
         type: boolean
@@ -82,15 +87,6 @@ jobs:
       - name: Run Kotlin worker & runtime concurrency checks
         if: matrix.shard == 1
         run: node packages/compiler/tests/worker/run.ts --kotlin
-
-      - name: Run Test262 selection (Kotlin)
-        if: >-
-          matrix.shard == 1 && (
-            github.event_name == 'schedule' ||
-            inputs.run_test262 == true ||
-            contains(github.event.pull_request.labels.*.name, 'test262')
-          )
-        run: node packages/compiler/tests/test262/run.ts --kotlin
 
       - name: Summarize Kotlin conformance
         if: always()
@@ -180,15 +176,6 @@ jobs:
         if: matrix.shard == 1
         run: node packages/compiler/tests/worker/run.ts --swift
 
-      - name: Run Test262 selection (Swift)
-        if: >-
-          matrix.shard == 1 && (
-            github.event_name == 'schedule' ||
-            inputs.run_test262 == true ||
-            contains(github.event.pull_request.labels.*.name, 'test262')
-          )
-        run: node packages/compiler/tests/test262/run.ts --swift
-
       - name: Summarize Swift conformance
         if: always()
         env:
@@ -220,3 +207,266 @@ jobs:
           name: conformance-swift-s${{ matrix.shard }}
           path: conformance-out/
           if-no-files-found: ignore
+
+  test262-kotlin:
+    name: Test262 Kotlin shard ${{ matrix.shard }}/4 (Linux)
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.run_test262 == true ||
+      contains(github.event.pull_request.labels.*.name, 'test262')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '26'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install kotlinc 2.2.20
+        run: |
+          curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.2.20/kotlin-compiler-2.2.20.zip -o /tmp/kotlinc.zip
+          unzip -q /tmp/kotlinc.zip -d /tmp/kotlinc-dist
+          echo "/tmp/kotlinc-dist/kotlinc/bin" >> "$GITHUB_PATH"
+          /tmp/kotlinc-dist/kotlinc/bin/kotlinc -version
+
+      - name: Restore Test262 cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ns-test262
+          key: ns-test262-${{ runner.os }}-${{ hashFiles('packages/compiler/tests/test262/run.ts', 'packages/compiler/tests/test262/tests.txt') }}
+          restore-keys: |
+            ns-test262-${{ runner.os }}-
+
+      - name: Install workspace dependencies
+        run: |
+          npm install --no-audit --no-fund
+          npm ci --prefix packages/compiler/tests --no-audit --no-fund
+
+      - name: Run Test262 Kotlin shard ${{ matrix.shard }}/4
+        env:
+          NS_TEST262_BUILD: test262-out
+          NS_TEST262_MIN_FREE_GB: '4'
+        run: |
+          mkdir -p test262-out
+          node packages/compiler/tests/test262/run.ts --kotlin --shard ${{ matrix.shard }}/4
+
+      - name: Upload Test262 Kotlin shard artifact
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: test262-kotlin-s${{ matrix.shard }}
+          path: test262-out/
+          if-no-files-found: ignore
+
+  test262-swift:
+    name: Test262 Swift shard ${{ matrix.shard }}/4 (macOS)
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.run_test262 == true ||
+      contains(github.event.pull_request.labels.*.name, 'test262')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '26'
+
+      - name: Select Xcode 26.4 toolchain (if present)
+        run: |
+          if [ -d /Applications/Xcode_26.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.4.app
+          fi
+          xcrun swiftc --version
+
+      - name: Restore Test262 cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ns-test262
+          key: ns-test262-${{ runner.os }}-${{ hashFiles('packages/compiler/tests/test262/run.ts', 'packages/compiler/tests/test262/tests.txt') }}
+          restore-keys: |
+            ns-test262-${{ runner.os }}-
+
+      - name: Install workspace dependencies
+        run: |
+          npm install --no-audit --no-fund
+          npm ci --prefix packages/compiler/tests --no-audit --no-fund
+
+      - name: Run Test262 Swift shard ${{ matrix.shard }}/4
+        env:
+          NS_TEST262_BUILD: test262-out
+          NS_TEST262_MIN_FREE_GB: '4'
+        run: |
+          mkdir -p test262-out
+          node packages/compiler/tests/test262/run.ts --swift --shard ${{ matrix.shard }}/4
+
+      - name: Upload Test262 Swift shard artifact
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: test262-swift-s${{ matrix.shard }}
+          path: test262-out/
+          if-no-files-found: ignore
+
+  test262-ratchet:
+    name: Test262 merge & baseline ratchet
+    needs: [test262-kotlin, test262-swift]
+    if: >-
+      always() && (
+        github.event_name == 'schedule' ||
+        inputs.run_test262 == true ||
+        contains(github.event.pull_request.labels.*.name, 'test262')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '26'
+
+      - name: Install workspace dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Download Test262 shard artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: test262-*-s*
+          path: test262-shards
+
+      - name: Merge shards and evaluate baseline ratchet
+        id: ratchet
+        env:
+          NS_TEST262_BUILD: test262-merged
+        run: |
+          mkdir -p test262-merged
+          set +e
+          node packages/compiler/tests/test262/run.ts --merge test262-shards --report --ratchet --readme
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet -- packages/compiler/tests/test262/baseline.json; then
+            git diff -- packages/compiler/tests/test262/baseline.json packages/compiler/tests/test262/README.md > test262-merged/test262-ratchet.patch
+            echo "baseline_ratcheted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "baseline_ratcheted=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write Test262 summary
+        if: always()
+        run: |
+          node --input-type=module -e '
+            import { existsSync, readFileSync, writeFileSync } from "node:fs";
+            const out = [];
+            out.push(`## Test262 Conformance & Baseline Ratchet (\`${process.env.GITHUB_SHA.slice(0, 10)}\`)`, "");
+            if (existsSync("test262-merged/ratchet-summary.json")) {
+              const r = JSON.parse(readFileSync("test262-merged/ratchet-summary.json", "utf8"));
+              out.push(`- **Regressions**: ${r.regressions}`);
+              out.push(`- **Newly passing (ratchet candidates)**: ${r.totalImproved}`);
+              out.push(`- **Partial run**: ${r.partial}`);
+              out.push("", "| Backend | Counted | Pass | Regressed | Improved |", "|---|---:|---:|---:|---:|");
+              for (const [b, d] of Object.entries(r.backends ?? {})) {
+                out.push(`| ${b} | ${d.counted} | ${d.pass} | ${d.regressed.length} | ${d.improved.length} |`);
+              }
+              out.push("");
+            } else {
+              out.push("_No merged test262 results were produced._", "");
+            }
+            if (existsSync("test262-merged/summary.md")) {
+              out.push(readFileSync("test262-merged/summary.md", "utf8"));
+            }
+            const md = out.join("\n") + "\n";
+            if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, md, { flag: "a" });
+            console.log(md);
+          '
+
+      - name: Upload Test262 merged report & ratchet patch
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: test262-ratchet-report
+          path: test262-merged/
+          if-no-files-found: ignore
+
+      - name: Open or update baseline ratchet PR
+        if: >-
+          steps.ratchet.outputs.exit_code == '0' &&
+          steps.ratchet.outputs.baseline_ratcheted == 'true' &&
+          needs.test262-kotlin.result == 'success' &&
+          needs.test262-swift.result == 'success' &&
+          (github.event_name == 'schedule' || inputs.open_ratchet_pr == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="chore/test262-baseline-ratchet"
+          IMPROVED=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const r = JSON.parse(readFileSync("test262-merged/ratchet-summary.json", "utf8")); console.log(r.totalImproved);')
+          DETAILS=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const r = JSON.parse(readFileSync("test262-merged/ratchet-summary.json", "utf8"));
+            const lines = Object.entries(r.backends).map(([b, d]) => `- **${b}**: ${d.improved.length} newly passing (${d.pass}/${d.counted} counted)`);
+            console.log(lines.join("\n"));
+          ')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add packages/compiler/tests/test262/baseline.json packages/compiler/tests/test262/README.md
+          git commit -m "chore(test262): ratchet baseline (-${IMPROVED} newly passing)"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          TITLE="chore(test262): ratchet baseline (-${IMPROVED} newly passing)"
+          BODY=$(cat <<EOF
+          Automated nightly Test262 baseline ratchet from \`${GITHUB_SHA}\` ([workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})).
+
+          ${DETAILS}
+
+          Zero regressions were observed across all Swift and Kotlin Test262 shards. Only newly passing entries were removed from \`packages/compiler/tests/test262/baseline.json\`.
+          EOF
+          )
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY" || echo "::warning::Failed to update PR #${EXISTING}; ratchet patch is available in the test262-ratchet-report artifact."
+          else
+            gh pr create --base "${GITHUB_REF_NAME}" --head "$BRANCH" --title "$TITLE" --body "$BODY" || echo "::warning::Failed to create ratchet PR (check repo Actions PR permissions); ratchet patch is available in the test262-ratchet-report artifact."
+          fi
+
+      - name: Enforce Test262 shard and regression gate
+        if: always()
+        env:
+          KOTLIN_RESULT: ${{ needs.test262-kotlin.result }}
+          SWIFT_RESULT: ${{ needs.test262-swift.result }}
+          RATCHET_EXIT: ${{ steps.ratchet.outputs.exit_code }}
+        run: |
+          if [ "$KOTLIN_RESULT" != "success" ] || [ "$SWIFT_RESULT" != "success" ]; then
+            echo "Test262 shard jobs did not all succeed (kotlin=${KOTLIN_RESULT}, swift=${SWIFT_RESULT})."
+            exit 1
+          fi
+          if [ "$RATCHET_EXIT" != "0" ]; then
+            echo "Test262 baseline ratchet check failed with exit code ${RATCHET_EXIT}."
+            exit 1
+          fi
