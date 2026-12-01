@@ -80,6 +80,63 @@ export function objectLiteralType(e: ts.ObjectLiteralExpression, contextual: ts.
 	return contextual && !(contextual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) ? contextual : checker.getTypeAtLocation(e);
 }
 
+const contextualLiterals = new WeakMap<ts.TypeChecker, Map<ts.ObjectLiteralExpression, ts.Type | null>>();
+
+/** The object literal whose own type `t` is. */
+export function literalOfType(t: ts.Type): ts.ObjectLiteralExpression | undefined {
+	return (t.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ObjectLiteral ? t.getSymbol()?.declarations?.find(ts.isObjectLiteralExpression) : undefined;
+}
+
+/**
+ * The object type a generic construction's or call's context wants for object literal `e`, where the checker infers a
+ * type argument from the literal's own type (`const h: Holder<Entry> = new Holder({ … })` infers `Holder<{ key; value }>`).
+ * Native generics are invariant: the construction is the wanted instantiation only if the literal is made as the wanted
+ * type. The literal may sit in arrays and in nested constructions or calls. Several literals inferring one type argument
+ * share the first one's type, which the checker names that argument by. The wanted type is an interface or a type
+ * literal with a field for every key of the literal; null for any other.
+ */
+export function contextualLiteralType(e: ts.ObjectLiteralExpression, checker: ts.TypeChecker): ts.Type | null {
+	const known = contextualLiterals.get(checker) ?? new Map<ts.ObjectLiteralExpression, ts.Type | null>();
+	contextualLiterals.set(checker, known);
+	if (known.has(e)) return known.get(e)!;
+	known.set(e, null);
+	const wanted = (t: ts.Type) => {
+		const decls = t.getSymbol()?.declarations;
+		return !!decls?.length && decls.every((d) => ts.isInterfaceDeclaration(d) || ts.isTypeLiteralNode(d)) && !t.getCallSignatures().length && !t.getConstructSignatures().length;
+	};
+	const within = (have: ts.Type, want: ts.Type | undefined): ts.Type | null => {
+		if (!want) return null;
+		want = checker.getNonNullableType(want);
+		if (have === want) return null;
+		if (literalOfType(have) === e) return wanted(want) && checker.isTypeAssignableTo(have, want) ? want : null;
+		const ref = (t: ts.Type) => (ts.getObjectFlags(t) & ts.ObjectFlags.Reference ? (t as ts.TypeReference) : null);
+		const h = ref(have),
+			w = ref(want);
+		if (!h || !w || h.target !== w.target) return null;
+		const wantArgs = checker.getTypeArguments(w);
+		for (const [k, a] of checker.getTypeArguments(h).entries()) {
+			const found = within(a, wantArgs[k]);
+			if (found) return found;
+		}
+		return null;
+	};
+	const inferred = checker.getContextualType(e);
+	const first = inferred && literalOfType(inferred);
+	let found: ts.Type | null = null;
+	if (first && first !== e) found = contextualLiteralType(first, checker);
+	else {
+		for (let n: ts.Node = e; !found; n = n.parent) {
+			const p = n.parent;
+			if (ts.isParenthesizedExpression(p) || (ts.isArrayLiteralExpression(p) && p.elements.includes(n as ts.Expression))) continue;
+			if (!(ts.isCallExpression(p) || ts.isNewExpression(p)) || !p.arguments?.includes(n as ts.Expression)) break;
+			if (!p.typeArguments) found = within(checker.getTypeAtLocation(p), checker.getContextualType(p));
+		}
+	}
+	if (found && !checker.getTypeAtLocation(e).getProperties().every((p) => !!found!.getProperty(p.name))) found = null;
+	known.set(e, found);
+	return found;
+}
+
 /**
  * Keys that are no identifiers (a lookup table or branded prototype like `~run` / `~@effect/ui/...`) cannot be
  * represented as a fixed shape class: an object literal becomes a dynamic `JSObject`, while non-literal or callable

@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { cast, destructuringSource, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted, wellKnownMember } from '../semantics/lang.ts';
-import { holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { structural, type Structural, type StructuralFacts } from '../semantics/conversion.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
@@ -113,7 +113,7 @@ export const literalsMethods = {
 		// `{ … } satisfies T` is of the literal's own type, and so are the literals in it: T only checks them.
 		let outer: ts.Node = e;
 		while (ts.isPropertyAssignment(outer.parent) && ts.isObjectLiteralExpression(outer.parent.parent)) outer = outer.parent.parent;
-		let contextual = madeAs ?? (ts.isSatisfiesExpression(outer.parent) || destructuringSource(e) || spreadOperand(e) ? undefined : (evolvingElementContext(e, this.checker) ?? this.checker.getContextualType(e)));
+		let contextual = madeAs ?? (ts.isSatisfiesExpression(outer.parent) || destructuringSource(e) || spreadOperand(e) ? undefined : (evolvingElementContext(e, this.checker) ?? contextualLiteralType(e, this.checker) ?? this.checker.getContextualType(e)));
 		// An async function's result (`T | PromiseLike<T>` where it returns): the T a literal can be.
 		if (contextual?.isUnion()) {
 			const plain = contextual.types.filter((t) => !t.getProperty('then'));

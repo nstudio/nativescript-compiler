@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { declaresThis } from './ast.ts';
 import { iteratedType } from './lang.ts';
 import { literalTypeClassOf, type LiteralClassBackend } from './classes.ts';
+import { contextualLiteralType, literalOfType } from './shapes.ts';
 import { erasesTypeParameter } from './conversion.ts';
 import type { Ledger } from './ledger.ts';
 import { nullishField } from './placement.ts';
@@ -182,10 +183,16 @@ export const typeMethods = {
 		return matches.length === 1 ? matches[0].name : null;
 	},
 
-	/** Library mode: an object literal's own type, spelled as the class its literal is held as (`literalTypeClassOf`); null for any other type. */
+	/**
+	 * An object literal's own type, spelled as the class its literal is held as in library mode (`literalTypeClassOf`), or
+	 * as the type a generic construction's context gives it (`contextualLiteralType`); null for any other type.
+	 */
 	heldAs(this: TypeHost & LiteralClassBackend, t: ts.Type, where?: ts.Node): string | null {
 		const cls = literalTypeClassOf(this, t);
 		if (cls) return this.type(this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(cls.name!)!), where);
+		const literal = literalOfType(t);
+		const given = literal && contextualLiteralType(literal, this.checker);
+		if (given) return this.type(given, where);
 		// An object literal declaring an explicit `this:` parameter on a method (`{ toJSON(this: any) { ... } }`) or spreading a dynamic `JSObject` prototype (`{ ...PipeInspectableProto, ... }`) is a dynamic `JSObject` whose methods bind `this` at call time.
 		const lit = t.getSymbol()?.declarations?.[0];
 		if (

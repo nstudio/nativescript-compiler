@@ -4,7 +4,7 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -126,7 +126,7 @@ export const literalsMethods = {
 		let up: ts.Node = e;
 		while (ts.isObjectLiteralExpression(up) && ts.isPropertyAssignment(up.parent) && ts.isObjectLiteralExpression(up.parent.parent)) up = up.parent.parent;
 		const satisfying = ts.isSatisfiesExpression(up.parent) && up.parent.expression === up;
-		const contextual = withoutThenables(destructured || spreadOperand(e) ? undefined : satisfying ? (up === e ? (this.checker.getContextualType(e.parent as ts.SatisfiesExpression) ?? undefined) : undefined) : (evolvingElementContext(e, this.checker, this.holeless) ?? this.checker.getContextualType(e)));
+		const contextual = withoutThenables(destructured || spreadOperand(e) ? undefined : satisfying ? (up === e ? (this.checker.getContextualType(e.parent as ts.SatisfiesExpression) ?? undefined) : undefined) : (evolvingElementContext(e, this.checker, this.holeless) ?? contextualLiteralType(e, this.checker) ?? this.checker.getContextualType(e)));
 		const concreteReturn = isConcreteObjectReturn(e, this.returnType);
 		// `{ … } as unknown as T`: an object script reads and extends untyped.
 		if (!want && !concreteReturn && contextual && contextual.flags & ts.TypeFlags.Unknown) return this.dynamicObject(e);
