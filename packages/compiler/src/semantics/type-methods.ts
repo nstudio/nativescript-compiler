@@ -11,7 +11,7 @@ import { erasesTypeParameter } from './conversion.ts';
 import type { Ledger } from './ledger.ts';
 import { nullishField } from './placement.ts';
 import type { ValueStates } from './states/value-states.ts';
-import { isUntyped, nativeType, nativeTypeOf, parseNativeType, spelledType, untyped, type NativeType, type TypeView } from './types.ts';
+import { isUntyped, nativeType, nativeTypeOf, parseNativeType, primitiveBoundRead, spelledType, untyped, type NativeType, type TypeView } from './types.ts';
 
 interface TypeHost {
 	readonly checker: ts.TypeChecker;
@@ -83,6 +83,15 @@ export const typeMethods = {
 			return use === 'member' ? t : use === 'converted' ? s.spell(untyped(s)) : s.optional(t);
 		}
 		return ts.isIdentifier(n) && n.parent && ts.isVariableDeclaration(n.parent) && n.parent.name === n && this.states.nullishHeld(n.parent) ? s.nullish(t) : t;
+	},
+
+	/**
+	 * The checker's type of `n`, where a type parameter the backend keeps that is bound to a primitive is read as the
+	 * primitive (`primitiveBoundRead`): the read converts from the type parameter as a narrowed read does.
+	 */
+	readType(this: TypeHost, n: ts.Node): ts.Type {
+		const t = this.checker.getTypeAtLocation(n);
+		return primitiveBoundRead(n, t, this.checker, (p) => this.type(p, n) === p.symbol.name) ?? t;
 	},
 
 	/** `t`, the type of `n`, with the elements `ValueStates.nullishElements` holds as `JSNullish<T>` so, and those `optionalElements` holds optional. */

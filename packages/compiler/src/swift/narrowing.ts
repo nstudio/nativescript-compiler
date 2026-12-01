@@ -107,7 +107,8 @@ export const narrowingMethods = {
 		// An array narrowed to a fixed-length tuple (`...args: [A] | [B, C]` after `args.length === 1`): extract elements instead of force-casting JSArray to a Swift tuple.
 		if (/^JSArray<.+>[?!]?$/.test(declared) && /^\(.*\)[?!]?$/.test(actual) && !functionParts(actual.replace(/[?!]$/, ''))) return (code) => this.convert(code, declared, actual);
 		if (declared.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectRef(e)) return (code) => (this.marks.alreadyAs(code, actual) ? code : this.narrowCast(e, code, actual));
-		if (sym && this.checker.getTypeOfSymbol(sym).flags & ts.TypeFlags.TypeParameter) return (code) => this.forcedCast(code, actual);
+		const held = sym ?? (ts.isPropertyAccessExpression(e) ? this.checker.getSymbolAtLocation(e.name) : undefined);
+		if (held && this.checker.getTypeOfSymbol(held).flags & ts.TypeFlags.TypeParameter) return (code) => this.forcedCast(code, actual);
 		return null;
 	},
 

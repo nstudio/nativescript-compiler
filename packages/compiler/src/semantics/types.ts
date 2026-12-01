@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import type { Representation } from './forms/forms.ts';
 import type { Held } from './shapes.ts';
-import { isLibDeclaration } from './ast.ts';
+import { isLibDeclaration, isWriteTarget } from './ast.ts';
 import { BUFFER_TYPES, ERRORS, UNSUPPORTED_LIB_GLOBALS } from './globals.ts';
 import type { Ledger } from './ledger.ts';
 import { rethrowUnlessRefused } from './refusals.ts';
@@ -12,6 +12,39 @@ export function primitiveConstrainedIntersection(t: ts.IntersectionType): ts.Typ
 	const F = ts.TypeFlags;
 	const primitive = t.types.find((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike));
 	return primitive && t.types.every((u) => u === primitive || u.flags & (F.TypeParameter | F.Index)) ? primitive : undefined;
+}
+
+/**
+ * The type a read of `n` typed by a type parameter bound to a string, number or boolean (`v` of `V extends string`, `k`
+ * of `K extends keyof T & string`), or by a union of one with others (`V | undefined`), is read as: with its bound in
+ * the type parameter's place, where the checker reads a type parameter bound to a union as its bound (a member's
+ * receiver, or a value whose contextual type names no type parameter), and as an array literal's element where the
+ * array's type names none. The checker keeps such a read the type parameter, which no native generic bounds by a
+ * primitive. `kept` says which type parameters the backend holds as themselves.
+ */
+export function primitiveBoundRead(n: ts.Node, t: ts.Type, checker: ts.TypeChecker, kept: (p: ts.Type) => boolean): ts.Type | undefined {
+	const F = ts.TypeFlags;
+	const boundOf = (u: ts.Type) => {
+		if (!(u.flags & F.TypeParameter) || (u as { isThisType?: boolean }).isThisType || !kept(u)) return undefined;
+		const bound = checker.getBaseConstraintOfType(u);
+		return bound && !bound.isUnion() && bound.flags & (F.StringLike | F.NumberLike | F.BooleanLike) ? bound : undefined;
+	};
+	const members = t.isUnion() ? t.types : [t];
+	if (!members.some(boundOf) || !(ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) || !n.parent || isWriteTarget(n)) return undefined;
+	const p = n.parent;
+	if (ts.isPropertyAccessExpression(p) && p.name === n) return undefined;
+	const receiver = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === n;
+	const context = receiver ? undefined : ts.isArrayLiteralExpression(p) ? checker.getTypeAtLocation(p) : checker.getContextualType(n as ts.Expression);
+	if (!receiver && (!context || namesTypeVariable(context, checker))) return undefined;
+	return t.isUnion() ? (checker as unknown as { getUnionType(types: ts.Type[]): ts.Type }).getUnionType(members.map((u) => boundOf(u) ?? u)) : boundOf(t);
+}
+
+/** A type naming a type parameter, or a type computed from one (`keyof T`, `T[K]`), anywhere in it. */
+function namesTypeVariable(t: ts.Type, checker: ts.TypeChecker, depth = 0): boolean {
+	if (depth > 4) return false;
+	if (t.flags & ts.TypeFlags.Instantiable) return true;
+	if (t.isUnionOrIntersection()) return t.types.some((u) => namesTypeVariable(u, checker, depth + 1));
+	return !!(t.flags & ts.TypeFlags.Object) && !!((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) && checker.getTypeArguments(t as ts.TypeReference).some((a) => namesTypeVariable(a, checker, depth + 1));
 }
 
 /** Matches a `JSIterable<T>` or `JSAsyncIterable<T>` (optional or not) slot type. */

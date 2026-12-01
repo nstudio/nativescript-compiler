@@ -526,7 +526,7 @@ export const typesMethods = {
 			}
 		}
 		if ((ts.isPropertyAccessExpression(n) && untypedResultField(this, this.checker.getSymbolAtLocation(n.name))) || untypedResultBinding(this, n)) return 'Any?';
-		const t = this.type(this.checker.getTypeAtLocation(n), n);
+		const t = this.type(this.readType(n), n);
 		if (isUntyped(spelledType(t)) && ts.isIdentifier(n) && parameterDeclOf(n, this.checker)?.dotDotDotToken) return 'JSArray<Any?>';
 		if (!isUntyped(spelledType(t)) && isUntyped(spelledType(heldType(t))) && this.heldRead(n)) return 'Any?';
 		if (t === 'Void' && ts.isCallExpression(n)) {
