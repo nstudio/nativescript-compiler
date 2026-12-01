@@ -49,8 +49,8 @@ export interface StateCells {
 	nullishOf(target: string, into: string, code: string, isNull: boolean): string;
 	/** F → B: an untyped value, converted as `into` is read untyped; `entry` where it is an element or entry read untyped. */
 	nullishOfAny(target: string, into: string, code: string, entry: boolean): string;
-	/** A literal `null` (`isNull`) or `undefined` into `JSNullish`. */
-	empty(isNull: boolean): string;
+	/** A literal `null` (`isNull`) or `undefined` into `JSNullish`; `target` where its argument's parameter names the callee's type parameter (`bindsTypeParameter`). */
+	empty(isNull: boolean, target?: string): string;
 	/** N → F: a value whose nil is null, read untyped. */
 	nulled(code: string): string;
 	/**
@@ -214,6 +214,18 @@ function into(b: PlacementBackend, target: string, slot?: ParamSlot | StoreSlot)
 	return { type: parseNativeType(target), kind: slot?.kind ?? 'variable', entry: mode === 'strict' ? 'typed' : mode, mode };
 }
 
+/** `e`, an argument whose parameter's declared type names a type parameter of the function called. */
+function bindsTypeParameter(checker: ts.TypeChecker, e: ts.Expression): boolean {
+	const call = e.parent;
+	if (!(ts.isCallExpression(call) || ts.isNewExpression(call)) || !call.arguments?.includes(e)) return false;
+	const d = checker.getResolvedSignature(call)?.getDeclaration();
+	const own = d && !ts.isJSDocSignature(d) ? (ts.isConstructorDeclaration(d) ? d.parent.typeParameters : d.typeParameters) : undefined;
+	const p = own?.length ? d!.parameters[call.arguments.indexOf(e)] : undefined;
+	if (!p?.type || p.dotDotDotToken) return false;
+	const names = (t: ts.Type): boolean => (t.isUnion() ? t.types.some(names) : !!(t.flags & ts.TypeFlags.TypeParameter) && !!t.symbol?.declarations?.some((x) => own!.includes(x as ts.TypeParameterDeclaration)));
+	return names(checker.getTypeFromTypeNode(p.type));
+}
+
 /**
  * A value placed in or read from a `JSNullish<T>` slot (`ValueStates.nullishHeld`), which keeps null apart from
  * undefined: the B row and column of the state step. Null if neither side is one.
@@ -239,8 +251,9 @@ export function nullishPlacement(b: PlacementBackend, e: ts.Expression, target: 
 		const present = to.args[0];
 		return converted === `${name}.optional` || (present.kind === 'any' && present.name === 'Any' && !present.optional && !present.implicit) ? b.cells.upcast(target, name) : b.cells.type(target, into, converted);
 	}
-	if (bare.kind === ts.SyntaxKind.NullKeyword) return b.cells.empty(true);
-	if ((ts.isIdentifier(bare) && bare.text === 'undefined') || ts.isVoidExpression(bare)) return b.cells.empty(false);
+	const bound = bindsTypeParameter(b.checker, e) ? target : undefined;
+	if (bare.kind === ts.SyntaxKind.NullKeyword) return b.cells.empty(true, bound);
+	if ((ts.isIdentifier(bare) && bare.text === 'undefined') || ts.isVoidExpression(bare)) return b.cells.empty(false, bound);
 	if (ts.isConditionalExpression(bare)) return b.branches(bare, target);
 	// Before the untyped case: a field narrowed to null (`x.note = null; f(x.note)`) still reads as the field holds it.
 	const any = b.spelling.spell(untyped(b.spelling));

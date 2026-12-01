@@ -301,7 +301,8 @@ export const fromAnyMethods = {
 			return appChecked || throwing ? this.marks.ownTried(`${RT.jsForeignPresent}(${code}, ${base}.self)`) : this.marks.castCode(code, base, 'as!');
 		}
 		// A type parameter may stand for an interface: an object read untyped becomes one (`JSON.parse` of a cached `T[]`).
-		if (this.genericNames.has(base)) return type.endsWith('?') ? `${RT.jsConverted}(${code}, to: ${base}.self)` : appChecked ? this.marks.ownTried(`${RT.jsChecked}(${code}, ${base}.self)`) : this.marks.unwrappedCode(`${RT.jsConverted}(${code}, to: ${base}.self)`);
+		// Its optional's nil is null as well: `jsConverted` alone keeps `jsNull` where `T` is `Any`, and reads it into an object type.
+		if (this.genericNames.has(base)) return type.endsWith('?') ? `${RT.jsUnlessNullish}(${code}, { ${RT.jsConverted}($0, to: ${base}.self) }).flatMap { $0 }` : appChecked ? this.marks.ownTried(`${RT.jsChecked}(${code}, ${base}.self)`) : this.marks.unwrappedCode(`${RT.jsConverted}(${code}, to: ${base}.self)`);
 		// A native enum or option set read untyped (`textView.returnKeyType`): the number script holds, as that type's raw value.
 		if (unbox.composite === 'enum') return type.endsWith('?') ? `${RT.jsUnlessNullish}(${code}, { ${this.native.enumFromNumber(`${RT.jsToNumber}($0)`, base)} })` : this.native.enumFromNumber(`${RT.jsToNumber}(${code})`, base);
 		// A geometry struct the runtime gives script as an object (`{ origin, size }`): the struct again.

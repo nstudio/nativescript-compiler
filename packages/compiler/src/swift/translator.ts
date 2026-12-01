@@ -654,7 +654,8 @@ export class Translator implements AsyncTranslator {
 				nullishOf: (target, _into, code, isNull) => (isNull ? `${target}(null: ${code})` : `${target}(${code})`),
 				// `castThrows` counts these conversions as throwing (`nullishPlaced`).
 				nullishOfAny: (target, _into, code, entry) => this.marks.tryCode(`${target}(any: ${entry ? (this.marks.afterTry(code) ?? code) : code})`),
-				empty: (isNull) => (isNull ? '.null' : '.undefined'),
+				// Spelled whole where it may bind the callee's type parameter: `.null` gives Swift nothing to infer it from.
+				empty: (isNull, target) => `${target ?? ''}${isNull ? '.null' : '.undefined'}`,
 				nulled: (code) => {
 					const inner = this.marks.afterTry(code);
 					return inner !== null ? this.marks.tryCode(`${RT.jsNulled}(${inner})`) : `${RT.jsNulled}(${code})`;
