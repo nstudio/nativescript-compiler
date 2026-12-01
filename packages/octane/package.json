@@ -11,10 +11,12 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist/"
+    "dist/",
+    "kit-apple/",
+    "kit-android/"
   ],
   "scripts": {
-    "build": "ns-compiled-adapter build .",
+    "build": "ns-compiled-adapter build . && ns-compiled-adapter kit-fragment kit-apple",
     "prepack": "npm run build"
   },
   "license": "MIT",

@@ -18,6 +18,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
     swift: swiftHooks,
     kotlin: kotlinHooks,
     package: PACKAGE,
+    kit: { apple: 'kit-apple', android: 'kit-android' },
     frontEnd(app) {
       const tsx = app.files.filter((f) => f.endsWith('.tsx'));
       const octane = octaneApp(app.entry, new Map([app.entry, ...app.sources, ...tsx].map((f) => [f, readFileSync(f, 'utf8')])), app.platform);

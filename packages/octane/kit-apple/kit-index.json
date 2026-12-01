@@ -1,0 +1,25 @@
+{
+	"version": 1,
+	"core": "9.2.0-next.2",
+	"types": {
+		"OctaneRoot": {
+			"kind": "class",
+			"origin": "runtime",
+			"members": {
+				"init": [{"kind":"init","static":true,"type":"OctaneRoot","params":[{"label":"host","name":"host","type":"ViewBase"},{"label":"_","name":"render","type":"() throws -> ViewBase"}]}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsHasMember": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"key","type":"String"}]}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}],
+				"unmount": [{"kind":"func","type":"Void","params":[]}]
+			},
+			"names": ["unmount"]
+		}
+	},
+	"globals": {
+		"jsExternalStore": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"site","type":"String"},{"label":"subscribe","name":"subscribe","type":"Any?"},{"label":"snapshot","name":"snapshot","type":"() throws -> T"}],"origin":"runtime"}],
+		"octaneClassName": [{"kind":"func","static":true,"type":"String","params":[{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}],
+		"octaneItems": [{"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"JSArray<T>"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"JSArray<T>?"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"[T]"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"[T]?"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[Any]","params":[{"label":"_","name":"items","type":"Any?"}],"origin":"runtime"}],
+		"octaneValue": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}]
+	}
+}

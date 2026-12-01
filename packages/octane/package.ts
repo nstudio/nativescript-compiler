@@ -11,5 +11,5 @@ const ROOT = (() => {
 })();
 const { name, version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 
-/** The package the adapter ships as: its kit is Kotlin, read from the package's own kit-android/. */
+/** The package the adapter ships as: its kits are read from kit-apple/ (Swift) and kit-android/ (Kotlin). */
 export const PACKAGE: AdapterPackage = { name, version, root: ROOT };

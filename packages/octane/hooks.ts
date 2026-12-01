@@ -26,16 +26,21 @@ function rootArgs(t: TranslatorView, e: ts.CallExpression, arg: (prop: string, v
     }
     return [arg(p, v)];
   });
-  return { name, args, render: info.members.render };
+  return { name: info.className ?? name, args, render: info.members.render };
 }
 
 const declFile = (decl: ts.Declaration | undefined) => decl?.getSourceFile().fileName ?? '';
 
 export const swiftHooks: TranslatorHooks<SwiftTranslatorView> = {
+  throwsModel: { rethrowing: ['useSyncExternalStore'] },
   globalCall(t, name, e, decl) {
+    if (name === 'registerElement' && OCTANE.test(declFile(decl))) {
+      // Element registrations are collected at compile time by octane.ts.
+      return '()';
+    }
     if (name === 'renderNativeScriptApp' && OCTANE.test(declFile(decl))) {
       const root = rootArgs(t, e, (p, v) => `${core.swift.ident(p)}: ${t.coerce(v, t.typeOf(v))}`);
-      return `OctaneRoot(host: ${t.expr(e.arguments[0])}) { ${root.name}(${root.args.join(', ')}).${root.render}() }`;
+      return `OctaneRoot(host: ${t.expr(e.arguments[0])}) { try ${root.name}(${root.args.join(', ')}).${root.render}() }`;
     }
     if (name === 'useSyncExternalStore' && STORE.test(declFile(decl))) {
       // One subscription per call site: its listener bumps a version every reader tracks, then the snapshot is read.
@@ -48,8 +53,9 @@ export const swiftHooks: TranslatorHooks<SwiftTranslatorView> = {
       // A function declaration or literal that does not throw reads without `try`; a variable holding a function has Swift's throwing function type.
       const declared = t.resolve(bare)?.declarations?.find((d) => ts.isFunctionDeclaration(d) && !!d.body);
       const read = ts.isArrowFunction(bare) || ts.isFunctionExpression(bare) ? bare : declared;
-      const snap = read && !t.throwsInfo.fn(read) ? `{ () -> ${type} in ${t.expr(snapshot)}() }`
-        : `{ () throws -> ${type} in try ${t.expr(snapshot)}() }`;
+      const snapCall = declared && ts.isIdentifier(bare) ? `${t.topName(declared, bare.text)}()` : `${t.expr(snapshot)}()`;
+      const snap = read && !t.throwsInfo.fn(read) ? `{ () -> ${type} in ${snapCall} }`
+        : `{ () throws -> ${type} in try ${snapCall} }`;
       return `jsExternalStore(${core.swift.string(site)}, subscribe: ${t.convert(t.coerce(subscribe, subscribeType), subscribeType, 'Any?')}, snapshot: ${snap})`;
     }
     return undefined;
@@ -58,6 +64,10 @@ export const swiftHooks: TranslatorHooks<SwiftTranslatorView> = {
 
 export const kotlinHooks: TranslatorHooks<KotlinTranslatorView> = {
   globalCall(t, name, e, decl) {
+    if (name === 'registerElement' && OCTANE.test(declFile(decl))) {
+      // Element registrations are collected at compile time by octane.ts.
+      return 'Unit';
+    }
     if (name === 'renderNativeScriptApp' && OCTANE.test(declFile(decl))) {
       const root = rootArgs(t, e, (p, v) => `${core.kotlin.ident(p)} = ${t.coerce(v, t.typeOf(v))}`);
       return `OctaneRoot(${t.expr(e.arguments[0])}) { ${root.name}(${root.args.join(', ')}).${root.render}() }`;

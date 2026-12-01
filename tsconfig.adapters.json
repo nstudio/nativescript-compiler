@@ -15,10 +15,13 @@
   "include": [
     "packages/angular/*.ts",
     "packages/vue/*.ts",
+    "packages/vue/tests/*.ts",
     "packages/svelte/*.ts",
+    "packages/svelte/tests/*.ts",
     "packages/react/*.ts",
     "packages/solid/*.ts",
     "packages/octane/*.ts",
+    "packages/octane/tests/*.ts",
     "packages/effect-ui/*.ts",
     "packages/effect-ui/tests/*.ts",
     "packages/stubs-nativescript-ui/*.ts",
