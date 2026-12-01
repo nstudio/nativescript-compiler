@@ -26,10 +26,6 @@ NativeScript is particularly well positioned to address both challenges because 
 
 - **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across approximately 1,000 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests, and type-violation fuzzing.
 
-The distinguishing opportunity is not simply compiling TypeScript to native code. It is compiling an existing cross-platform native application ecosystem, *from framework-level application code through native UI infrastructure and platform API access*, without requiring a JavaScript execution engine in the resulting application.
-
-**NativeScript spent a decade making native platform APIs accessible to a dynamic language. That same architecture now makes it possible to retain the flexibility of a dynamic language during development while eliminating the need for a JavaScript engine in production.**
-
 See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-why-swift-and-kotlin-source) for a deeper comparison with related AOT compilers.
 
 ## Packages
