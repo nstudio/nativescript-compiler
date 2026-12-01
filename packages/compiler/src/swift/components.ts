@@ -138,7 +138,7 @@ export const componentMethods = {
 			}
 			if (ts.isPropertyDeclaration(m)) {
 				const name = (m.name as ts.Identifier).text;
-				if (this.states.nullishHeld(m)) {
+				if (this.states.nullishHeld(m) && !this.states.nullishProp(m, plainFields, this.props)) {
 					const held = nullishType(this.typeOf(m.name));
 					lines.push(`    var ${ident(name)}: ${held} = nil`);
 					if (m.initializer) {
@@ -198,10 +198,11 @@ export const componentMethods = {
 					continue;
 				}
 				if (!m.initializer) {
-					lines.push(`    let ${ident(name)}: Signal<${t}>`);
+					const pt = this.states.nullishHeld(m) ? nullishType(t) : t;
+					lines.push(`    let ${ident(name)}: Signal<${pt}>`);
 					// A callback prop is kept in its signal, so it outlives the initializer; a prop the parent may leave out is undefined.
-					propParams.push(`${ident(name)}: ${isFunctionType(t) ? '@escaping ' : ''}${t}${m.questionToken && t.endsWith('?') ? ' = nil' : ''}`);
-					inits.push(`        self.${ident(name)} = ${this.newSignal(t, ident(name), 'identity')}`);
+					propParams.push(`${ident(name)}: ${isFunctionType(pt) ? '@escaping ' : ''}${pt}${m.questionToken && (pt.endsWith('?') || pt.startsWith('JSNullish<')) ? ' = nil' : ''}`);
+					inits.push(`        self.${ident(name)} = ${this.newSignal(pt, ident(name), 'identity')}`);
 					continue;
 				}
 				// A field the class assigns after construction (a script's `let`) is a Swift `var`.
@@ -307,14 +308,10 @@ export const componentMethods = {
 
 	/** A child component's input held as `JSNullish<T>`: a binding's value (its method's result, or a static attribute's text) converted to it. */
 	propValue(this: Translator, cls: ts.ClassDeclaration, child: ts.ClassDeclaration | undefined, prop: string, method: string | null): PropValue | null {
-		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
-		const to = field && /^Signal<(JSNullish<.*>)>$/.exec(this.typeOf(field.name))?.[1];
-		if (!to) return null;
-		const m = method === null ? undefined : cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
-		const from = method === null ? 'String' : m ? this.returnTypeOf(m) : 'Any?';
-		if (from === to) return null;
-		if (isUntyped(spelledType(from))) return { convert: (v) => `try ${to}(any: ${v})`, throws: true };
-		return { convert: (v) => `${to}(${v})`, throws: false };
+		const conv = this.nullishPropConversion(cls, child, prop, method, nullishType);
+		if (!conv) return null;
+		if (isUntyped(spelledType(conv.from))) return { convert: (v) => `try ${conv.to}(any: ${v})`, throws: true };
+		return { convert: (v) => `${conv.to}(${v})`, throws: false };
 	},
 
 	/** Whether a component's method or getter throws, so its caller in `render()` reports what it throws. */

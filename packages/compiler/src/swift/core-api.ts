@@ -336,7 +336,7 @@ export class CoreAPI extends KitTypes {
 		const name = owner.isStatic ? this.kitStaticName(owner.name, e.name.text) : e.name.text;
 		// `a?.b`: Swift chains only on an optional, and lenient code types none; as optional, valid for an implicitly unwrapped one too.
 		const tt = t.typeOf(e.expression);
-		const chained = !owner.isStatic && !!e.questionDotToken;
+		const chained = !owner.isStatic && (!!e.questionDotToken || (ts.isOptionalChain(e) && tt.endsWith('?')));
 		const rawRecv = owner.isStatic ? owner.name : chained ? t.expr(e.expression) : '';
 		const recv = owner.isStatic ? owner.name : chained ? (tt.endsWith('?') ? `${rawRecv.endsWith('!') ? rawRecv.slice(0, -1) : rawRecv}?` : `(${rawRecv} as ${tt.replace(/!$/, '')}?)?`) : this.receiver(e.expression, name);
 		// Swift's chain, as script's, goes on to what follows (`a?.b.c`), reading the optional.
@@ -656,8 +656,8 @@ export class CoreAPI extends KitTypes {
 		if (name === 'toString' && !owner.isStatic && !e.arguments.length && !kitMember(this.index, owner.name, name)) return `${RT.jsToString}(${t.expr(e.expression.expression)})`;
 		this.member(owner.name, name, e.expression);
 		const m = this.callMember(owner.name, name, e.arguments.length)!;
-		// `this.hud?.animate(…)`: nothing runs where the object is missing.
-		const chained = !owner.isStatic && !!e.expression.questionDotToken && (t.typeOf(e.expression.expression).endsWith('?') || t.loose(e.expression.expression));
+		// `this.hud?.animate(…)` and `this.el?.nativeView.refresh()`: nothing runs where the object is missing.
+		const chained = !owner.isStatic && (!!e.expression.questionDotToken || (ts.isOptionalChain(e.expression) && t.typeOf(e.expression.expression).endsWith('?'))) && (t.typeOf(e.expression.expression).endsWith('?') || t.loose(e.expression.expression));
 		// A namespace of core's by its module (`path.join`), which a local of the name (`path: string`) would shadow.
 		const recv = owner.isStatic ? (/^[a-z]/.test(owner.name) ? `NativeScriptKit.${owner.name}` : owner.name) : chained ? `${t.expr(e.expression.expression)}?` : this.receiver(e.expression.expression, name);
 		if (name === 'navigate' && kitExtends(this.index, owner.name, 'Frame')) return this.navigate(recv, e);

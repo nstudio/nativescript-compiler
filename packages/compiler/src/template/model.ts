@@ -58,6 +58,8 @@ export interface ComponentInfo {
 	slots?: string[];
 	/** The names of its generated members (`componentMembersOf`); `COMPONENT_MEMBERS` where none are given. */
 	members?: ComponentMembers;
+	/** The disambiguated native class name (Swift/Kotlin) once module-level names are settled. */
+	className?: string;
 }
 
 /** A template that is not a single element: its views join the parent of the component's host. */

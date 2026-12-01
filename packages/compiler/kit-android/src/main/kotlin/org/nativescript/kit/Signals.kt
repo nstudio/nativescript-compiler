@@ -920,3 +920,41 @@ fun Emitter<Unit>.next() = emit(Unit)
 fun Emitter<Any?>.emit() = emit(null)
 @JvmName("nextNullableAny")
 fun Emitter<Any?>.next() = emit(null)
+
+/**
+ * A component effect (`useEffect` / `useLayoutEffect`): runs after mount and whenever [deps] change (compared with
+ * `Object.is`), invoking any cleanup function returned by the previous run and again when the enclosing [Owner] disposes.
+ */
+fun ComponentEffect(
+    @Suppress("UNUSED_PARAMETER") layout: Boolean,
+    deps: (() -> List<Any?>)?,
+    body: () -> Any?,
+): Effect {
+    var prevDeps: List<Any?>? = null
+    var cleanup: Any? = null
+    val runCleanup: () -> Unit = {
+        val fn = cleanup
+        cleanup = null
+        if (fn is Function0<*>) {
+            jsReport { fn.invoke() }
+        } else if (fn != null && fn !== Unit) {
+            jsReport { jsCall(fn) }
+        }
+    }
+    Owner.current?.onCleanup(runCleanup)
+    return Effect {
+        if (deps != null) {
+            var next: List<Any?>? = null
+            jsReport { next = deps() }
+            val current = next ?: return@Effect
+            val prev = prevDeps
+            if (prev != null && prev.size == current.size && prev.indices.all { jsSame(prev[it], current[it]) }) return@Effect
+            prevDeps = current
+        }
+        runCleanup()
+        jsReport {
+            val result = untrack { body() }
+            if (result != null && result !== Unit) cleanup = result
+        }
+    }
+}

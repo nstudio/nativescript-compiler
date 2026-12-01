@@ -1008,3 +1008,42 @@ extension Emitter where T == Any? {
     public func emit() { emit(nil) }
     public func next() { emit(nil) }
 }
+
+/// A component effect (`useEffect` / `useLayoutEffect`): runs after mount and whenever `deps` change (compared with
+/// `Object.is`), invoking any cleanup function returned by the previous run and again when the enclosing `Owner` disposes.
+@discardableResult
+public func ComponentEffect<R>(layout: Bool, deps: (() throws -> [Any?])?, _ body: @escaping () throws -> R) -> Effect {
+    var prevDeps: [Any?]? = nil
+    var cleanup: Any? = nil
+    let runCleanup = {
+        guard let fn = cleanup else { return }
+        cleanup = nil
+        if let f = fn as? () -> Void {
+            f()
+        } else if let f = fn as? () throws -> Void {
+            jsReport { try f() }
+        } else if !(fn is Void) {
+            jsReport { _ = try jsCall(fn) }
+        }
+    }
+    Owner.current?.onCleanup(runCleanup)
+    let invoke = {
+        runCleanup()
+        jsReport {
+            let result: Any = try untrack { try body() }
+            if !(result is Void) {
+                if let opt = jsFlat(result) { cleanup = opt }
+            }
+        }
+    }
+    return Effect {
+        if let readDeps = deps {
+            var next: [Any?]? = nil
+            jsReport { next = try readDeps() }
+            guard let next else { return }
+            if let prev = prevDeps, prev.count == next.count, zip(prev, next).allSatisfy({ jsSame($0, $1) }) { return }
+            prevDeps = next
+        }
+        invoke()
+    }
+}

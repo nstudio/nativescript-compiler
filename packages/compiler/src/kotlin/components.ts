@@ -89,7 +89,7 @@ export const componentMethods = {
 			if (isStatic(m)) continue;
 			if (ts.isPropertyDeclaration(m)) {
 				const name = (m.name as ts.Identifier).text;
-				if (this.states.nullishHeld(m)) {
+				if (this.states.nullishHeld(m) && !this.states.nullishProp(m, plainFields, this.props)) {
 					const held = nullishType(this.typeOf(m.name));
 					this.indent = '        ';
 					lines.push(`    var ${ident(name)}: ${held} = ${m.initializer ? this.stored(m.initializer, m, held) : 'JSNullish.Undefined'}`);
@@ -149,9 +149,10 @@ export const componentMethods = {
 					continue;
 				}
 				if (!m.initializer) {
+					const pt = this.states.nullishHeld(m) ? nullishType(t) : t;
 					// A prop the parent may leave out is undefined.
-					params.push(`${ident(name)}: ${t}${m.questionToken && isNullable(t) ? ' = null' : ''}`);
-					lines.push(`    val ${ident(name)}: Signal<${t}> = ${this.newSignal(t, ident(name), 'identity')}`);
+					params.push(`${ident(name)}: ${pt}${m.questionToken ? (pt.startsWith('JSNullish<') ? ' = JSNullish.Undefined' : isNullable(pt) ? ' = null' : '') : ''}`);
+					lines.push(`    val ${ident(name)}: Signal<${pt}> = ${this.newSignal(pt, ident(name), 'identity')}`);
 					continue;
 				}
 				this.indent = '        ';
@@ -308,13 +309,9 @@ export const componentMethods = {
 
 	/** A child component's input held as `JSNullish<T>`: a binding's value (its method's result, or a static attribute's text) converted to it. */
 	propValue(this: Translator, cls: ts.ClassDeclaration, child: ts.ClassDeclaration | undefined, prop: string, method: string | null): ((value: string) => string) | null {
-		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
-		const to = field && /^Signal<JSNullish<(.*)>>$/.exec(this.typeOf(field.name))?.[1];
-		if (!to) return null;
-		const m = method === null ? undefined : cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
-		const from = method === null ? 'String' : m ? this.returnTypeOf(m) : 'Any?';
-		if (from === `JSNullish<${to}>`) return null;
-		if (isUntyped(spelledType(from))) return (v) => this.nullishOfAny(v, to);
+		const conv = this.nullishPropConversion(cls, child, prop, method, nullishType);
+		if (!conv) return null;
+		if (isUntyped(spelledType(conv.from))) return (v) => this.nullishOfAny(v, conv.inner);
 		return (v) => `JSNullish.of(${v})`;
 	},
 

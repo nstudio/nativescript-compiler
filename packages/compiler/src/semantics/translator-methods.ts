@@ -725,5 +725,18 @@ export const frontMethods = traceMethods('front', {
 		const id = untypedNarrowedId(x, (n) => this.subst.has(n), (n) => isUntyped(spelledType(this.declaredTypeOf(n) ?? undefined)), (n) => isUntyped(spelledType(this.typeOf(n))));
 		return id ? this.refName(id) : null;
 	},
+
+	/** A child component's prop held as `JSNullish<T>`: its inner and full `JSNullish<T>` types plus the binding's source type, or null if no conversion is needed. */
+	nullishPropConversion(this: { readonly states: ValueStates; typeOf(n: ts.Node): string; returnTypeOf(d: ts.SignatureDeclaration): string }, cls: ts.ClassDeclaration, child: ts.ClassDeclaration | undefined, prop: string, method: string | null, wrapNullish: (t: string) => string): { inner: string; to: string; from: string } | null {
+		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
+		if (!field) return null;
+		const ft = this.typeOf(field.name);
+		const to = /^Signal<(JSNullish<.*>)>$/.exec(ft)?.[1] ?? (!field.initializer && this.states.nullishHeld(field) ? wrapNullish(ft) : undefined);
+		const inner = to && /^JSNullish<(.*)>$/.exec(to)?.[1];
+		if (!to || !inner) return null;
+		const m = method === null ? undefined : cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
+		const from = method === null ? 'String' : m ? this.returnTypeOf(m) : 'Any?';
+		return from === to ? null : { inner, to, from };
+	},
 });
 export type FrontMethods = typeof frontMethods;

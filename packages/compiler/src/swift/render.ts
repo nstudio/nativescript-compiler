@@ -1,6 +1,6 @@
 import type { ComponentIR } from '../api/ir.ts';
 import { DEFAULT_BEHAVIOUR, kitName, type ComponentInfo } from '../template/model.ts';
-import { regionHost, renderPlan, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
+import { regionHost, renderPlan, rootViewType, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
 import type { TemplateBehaviour, TemplateKit } from '../api/adapter-api.ts';
 import { SWIFT_LEDGER } from '../semantics/ledger.ts';
 import { ident, swiftString, RT } from './syntax.ts';
@@ -349,10 +349,10 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 		const after = hooks(passes.after);
 		const wrapRoot = (body: string, ret = false) => (behaviour.kit?.rootScope ? `${ret ? 'return ' : ''}try ${behaviour.kit.rootScope} { ${body} }` : body);
 		if (plan.fragment) say(1, `func ${m.render}(into region: Region) throws { ${wrapRoot(`let update = try self.${m.create}(into: region); ${before}; try update(); ${after}`)} }`);
-		else say(1, `func ${m.render}() throws -> View { ${wrapRoot(`let (view, update) = try self.${m.create}(); ${before}; try update(); ${after}; return view`, true)} }`);
-		say(1, plan.fragment ? `func ${m.create}(into region: Region) throws -> () throws -> Void {` : `func ${m.create}() throws -> (View, () throws -> Void) {`);
-	} else say(1, plan.fragment ? `func ${m.render}(into region: Region) throws {` : `func ${m.render}() throws -> View {`);
-	const result = passes ? (plan.fragment ? '() throws -> Void' : '(View, () throws -> Void)') : plan.fragment ? 'Void' : 'View';
+		else say(1, `func ${m.render}() throws -> ${rootViewType(plan)} { ${wrapRoot(`let (view, update) = try self.${m.create}(); ${before}; try update(); ${after}; return view`, true)} }`);
+		say(1, plan.fragment ? `func ${m.create}(into region: Region) throws -> () throws -> Void {` : `func ${m.create}() throws -> (${rootViewType(plan)}, () throws -> Void) {`);
+	} else say(1, plan.fragment ? `func ${m.render}(into region: Region) throws {` : `func ${m.render}() throws -> ${rootViewType(plan)} {`);
+	const result = passes ? (plan.fragment ? '() throws -> Void' : `(${rootViewType(plan)}, () throws -> Void)`) : plan.fragment ? 'Void' : rootViewType(plan);
 	const wrap = plan.scope ? scope(plan.scope, result) : null;
 	const d = wrap ? 3 : 2;
 	if (wrap) say(2, `return ${wrap}`);

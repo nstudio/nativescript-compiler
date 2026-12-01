@@ -19,6 +19,7 @@ export interface ComponentInfo {
 	name: string;
 	props: string[];
 	members: ComponentMembers;
+	className?: string;
 }
 
 /** Direct calls into the Android SDK (`android.*`, `java.*`), typed by @nativescript/types-android. */

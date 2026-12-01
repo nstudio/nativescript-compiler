@@ -333,6 +333,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	host.readFile = (name) => files.get(normPath(name)) ?? readFile(name);
 	const resolutions = new Map<string, string>();
 	const unfound = new Map<string, UnfoundImport>();
+	const typeOnlyPluginFallbacks = new Set<string>();
 	// A plugin's augmentations of other packages (`declare module '@nativescript/firebase-core'`), which its source keeps in
 	// the declarations beside it (`index.d.ts`), apply as its published typings apply them.
 	const augmenting = new Map<string, string | null>();
@@ -481,7 +482,8 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 				const js = runtimeFile(m, modules, platform, localPackages, appNodeModules);
 				// Node builtins, scheme-prefixed and `#subpath` specifiers name no installed package.
 				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containing.endsWith('.d.ts') && !containing.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containing}\0${m}`, { file: normPath(containing), specifier: m });
-				const allowTypeOnly = sharedRxjs || (!!js && plugins.hasOrShipsSource(js.packageDir));
+				const allowTypeOnly = sharedRxjs || (!!js && (plugins.hasOrShipsSource(js.packageDir) || plugins.has(js.packageDir)));
+				if (js && typeOnly && !allowTypeOnly) typeOnlyPluginFallbacks.add(js.packageDir);
 				if (js && (!containing.endsWith('.d.ts') || allowTypeOnly || augments) && (!typeOnly || allowTypeOnly)) {
 					plugins.get(js.packageDir);
 					const source = plugins.sourceOf(js.file);
@@ -526,13 +528,16 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	const rootNames = [...roots, ...virtual.keys(), '/__shims__/globals.d.ts', platformTypes, ...(otherTypes && existsSync(otherTypes) ? [otherTypes] : []), resolve(modules, '@nativescript/core/global-types.d.ts'), ...declarations];
 	// A copy: a program keeps the array it is given, and a later program with equal root names reuses its files.
 	let program = ts.createProgram([...rootNames], options, host);
+	// A type-only import resolved before a value import of the same plugin fell back to node_modules' .d.ts while the
+	// value import acquired its source; rebuild without reusing stale module resolutions so nominal classes stay one type.
+	const splitTypeOnlyPlugins = !!plugins && [...typeOnlyPluginFallbacks].some((dir) => plugins.has(dir));
 	// A plugin's sources use frameworks the default typings leave out (CoreLocation): every framework's, where the package has them.
 	const complete = platform === 'ios' ? resolve(dirname(platformTypes), 'complete.d.ts') : null;
 	if (pluginFiles.size && complete && existsSync(complete)) extraRoots.add(complete);
 	// A plugin's native API declarations (`typings/ios.d.ts`) are found as its sources are.
-	if (extraRoots.size) {
+	if (extraRoots.size || splitTypeOnlyPlugins) {
 		rootNames.push(...extraRoots);
-		program = ts.createProgram(rootNames, options, host, program);
+		program = ts.createProgram([...rootNames], options, host, splitTypeOnlyPlugins ? undefined : program);
 	}
 	// `import * as fs from '@nativescript/core/file-system'` then `fs.knownFolders`: each member read as it would be imported by name.
 	const named = coreNamespaceMembers(program, isSource);

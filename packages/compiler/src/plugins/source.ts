@@ -90,6 +90,11 @@ export class PluginSources {
 		return cached;
 	}
 
+	/** Whether `dir` has already been acquired by a value import in this build. */
+	has(dir: string): boolean {
+		return this.packages.has(resolve(dir));
+	}
+
 	/** Every package acquired so far. */
 	all(): PluginSource[] {
 		return [...this.packages.values()];

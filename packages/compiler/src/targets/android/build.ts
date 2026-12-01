@@ -49,7 +49,7 @@ export interface AndroidBuild {
 	checker: ts.TypeChecker;
 	/** The app's files and the components' virtual files, in translation order. */
 	files: readonly ts.SourceFile[];
-	infos: Map<string, { name: string; props: string[]; members: ComponentMembers; outputs?: string[]; outputFields?: Record<string, string>; setters?: string[]; propAliases?: Record<string, string>; changes?: boolean; slots?: string[] }>;
+	infos: Map<string, { name: string; props: string[]; members: ComponentMembers; outputs?: string[]; outputFields?: Record<string, string>; setters?: string[]; propAliases?: Record<string, string>; changes?: boolean; slots?: string[]; className?: string }>;
 	/** The app's classes its templates create as elements (registered elements). */
 	elementClasses: ReadonlySet<string>;
 	root: string;
@@ -179,6 +179,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	// Components whose class could not be written (`--keep-going`): a root view of one is left as it is.
 	const unwritten = new Set<string>();
 	const kotlinClass = (name: string) => programClassName(translator, name);
+	for (const [n, info] of b.infos) info.className = kotlinClass(n);
 	const componentClass = (name: string) => {
 		const c = b.components.find((x) => x.name === name);
 		const sf = c && b.program.getSourceFile(c.file);
@@ -424,6 +425,14 @@ android.useAndroidX=true
 nativescriptWidgetsAar=${slash(widgets)}
 ${overlay ? `kitOverlay=${slash(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY))}\nkitOverlayReplaces=${overlay.replaces.join(',')}\n` : ''}${adapterSources.length ? `kitAdapterSources=${adapterSources.map(slash).join(',')}\n` : ''}`,
 	);
+	const appGradlePath = join(appResources, 'app.gradle');
+	const appGradleMinSdk = existsSync(appGradlePath) ? /\bminSdk(?:Version)?\s*(?:=\s*|\s+)(\d+)/.exec(readFileSync(appGradlePath, 'utf8'))?.[1] : undefined;
+	if (appGradleMinSdk && Number(appGradleMinSdk) < native.minSdk) {
+		say(`${relative(b.app, appGradlePath)}: minSdkVersion ${appGradleMinSdk} raised to ${native.minSdk}, the oldest Android the native build runs on`);
+	}
+	const minSdkClamp = existsSync(appGradlePath)
+		? `\nif ((android.defaultConfig.minSdk ?: 0) < ${native.minSdk}) {\n    android.defaultConfig.minSdk = ${native.minSdk}\n}\n`
+		: '';
 	writeFileSync(
 		join(b.out, 'build.gradle.kts'),
 		`plugins {
@@ -488,7 +497,7 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 }
 `
 				: ''
-		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}`,
+		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}`,
 	);
 	// The app's members are reached by name through reflection, as the kit's are.
 	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}`);
@@ -510,7 +519,7 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 	const activity = 'com.tns.NativeScriptActivity';
 	writeFileSync(
 		join(b.out, 'src', 'main', 'AndroidManifest.xml'),
-		androidManifest({ app: b.app, applicationId, activity, application: `${pkg}.MainApplication` }) ??
+		androidManifest({ app: b.app, applicationId, activity, application: `${pkg}.MainApplication`, minSdk: native.minSdk, say }) ??
 			`<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application

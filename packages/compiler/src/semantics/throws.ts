@@ -556,8 +556,8 @@ export class Throws {
 		}
 		// A value the program holds, of a function type a declaration file names (`callback: ControlStateChangeListenerCallback`): a Swift function type, which throws.
 		if (file.isDeclarationFile && ts.isFunctionTypeNode(decl) && holder && !holder.getSourceFile().isDeclarationFile && !/[\\/]lib\.[\w.]*\.d\.ts$/.test(file.fileName)) return true;
-		// A shim that runs the callback it is given at once rethrows, as its Swift counterpart is declared.
-		if (file.fileName.startsWith('/__shims__/') && this.runsCallbackNow(decl)) return callbackThrows();
+		// A framework or shim function that runs its callback at once rethrows, as its Swift counterpart is declared.
+		if (file.isDeclarationFile && this.runsCallbackNow(decl)) return callbackThrows();
 		const compiled = file.isDeclarationFile ? this.implementation(decl) : null;
 		if (compiled) return (compiled as Fn).body ? this.fn(compiled) : false;
 		if (file.isDeclarationFile) {

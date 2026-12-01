@@ -381,6 +381,10 @@ export class ValueStates {
 	nullishHeld(d: ts.Node): boolean {
 		return this.nullish() && this.nullishHeldSet.has(d as ts.Declaration);
 	}
+	/** A component prop field (`!initializer`, not a plain field) held as `Signal<JSNullish<T>>` rather than a plain `var`. */
+	nullishProp(m: ts.PropertyDeclaration, plainFields: boolean, props: ReadonlySet<string>): boolean {
+		return !m.initializer && (!plainFields || (ts.isIdentifier(m.name) && props.has(m.name.text))) && this.nullishHeld(m);
+	}
 	optionalElementSet = new Map<ts.Node, boolean>();
 	optionalNestedElementSet = new Map<ts.Node, boolean>();
 	readonly optionalVars = new Map<ts.Declaration, boolean>();

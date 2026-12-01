@@ -32,6 +32,7 @@ export interface ComponentInfo {
 	name: string;
 	props: string[];
 	members: ComponentMembers;
+	className?: string;
 }
 
 /**

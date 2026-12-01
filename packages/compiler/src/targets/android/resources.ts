@@ -11,11 +11,18 @@ import { appResourcesDir, copiedAppFiles, productionPlugins, readConfig } from '
  * out (the native app has neither). The package attribute goes: the Gradle
  * project's namespace replaces it.
  */
-export function androidManifest(o: { app: string; applicationId: string; activity: string; application?: string }): string | null {
+export function androidManifest(o: { app: string; applicationId: string; activity: string; application?: string; minSdk?: number; say?: (m: string) => void }): string | null {
 	const file = join(appResourcesDir(o.app), 'Android', 'src', 'main', 'AndroidManifest.xml');
 	if (!existsSync(file)) return null;
 	let xml = readFileSync(file, 'utf8').replace(/__PACKAGE__/g, o.applicationId);
 	xml = xml.replace(/(<manifest\b[^>]*?)\s+package="[^"]*"/, '$1');
+	if (o.minSdk !== undefined) {
+		xml = xml.replace(/(<uses-sdk\b[^>]*?\bandroid:minSdkVersion=")(\d+)(")/, (m, pre, v, suf) => {
+			if (Number(v) >= o.minSdk!) return m;
+			o.say?.(`${relative(o.app, file)}: android:minSdkVersion ${v} raised to ${o.minSdk}, the oldest Android the native build runs on`);
+			return `${pre}${o.minSdk}${suf}`;
+		});
+	}
 	xml = xml.replace(/<activity\b[^>]*android:name="com\.tns\.ErrorReportActivity"[^>]*?(\/>|>[\s\S]*?<\/activity>)\s*/g, '');
 	xml = xml.replace(/android:name="com\.tns\.NativeScriptActivity"/g, `android:name="${o.activity}"`);
 	xml = xml.replace(/(<application\b[^>]*?)\s+android:name="com\.tns\.NativeScriptApplication"/, '$1');

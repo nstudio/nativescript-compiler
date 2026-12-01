@@ -272,6 +272,15 @@ export function componentMembersOf(cls: ts.ClassDeclaration, checker: ts.TypeChe
 	return componentMembers([...instance, ...statics]);
 }
 
+/** The native return type of a component's `render()`: `ViewBase` when its root element is a non-View `ViewBase` (`FormattedString`, `Span`, etc.), else `View`. */
+const NON_VIEW_ELEMENTS = new Set(['FormattedString', 'Span', 'ActionItem', 'NavigationButton', 'TabViewItem', 'SegmentedBarItem', 'ActionBar']);
+export function rootViewType(plan: RenderPlan): 'View' | 'ViewBase' {
+	if (plan.root.kind !== 'view') return 'View';
+	const rootView = plan.root.view;
+	const created = plan.root.body.steps.find((s): s is Extract<Step, { kind: 'create' }> => s.kind === 'create' && s.view === rootView);
+	return created && NON_VIEW_ELEMENTS.has(created.tag) ? 'ViewBase' : 'View';
+}
+
 /** Where a region's views go, as the kit spells it: a region already named, or one added to its parent now. */
 export const regionHost = (h: Host): string => ('region' in h ? h.region : `${h.parent}.kitAddRegion()`);
 

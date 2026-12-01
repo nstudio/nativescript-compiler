@@ -192,6 +192,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 	// Written to a scratch folder and mirrored into the project: Xcode recompiles a file whose mtime changed.
 	const sourcesDir = mkdtempSync(join(tmpdir(), 'ns-compiled-sources-'));
 	try {
+		for (const [n, info] of infos) info.className = swiftClass(n);
 		const header = (from: string) => `// Compiled by ns-compiled from ${shownSource(from)}; edit that file, not this one.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}${SDK_IMPORTS}\n`;
 		// A component's file declares more than the component (interfaces, constants): it is a module as well.
 		// The SDK frameworks beyond UIKit the program's code names (CoreSpotlight, SafariServices), imported by every file once all are known.

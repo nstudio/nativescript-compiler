@@ -1,6 +1,6 @@
 import type { ComponentIR } from '../api/ir.ts';
 import { DEFAULT_BEHAVIOUR, kitName, type ComponentInfo } from '../template/model.ts';
-import { regionHost, renderPlan, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
+import { regionHost, renderPlan, rootViewType, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
 import type { TemplateBehaviour, TemplateKit } from '../api/adapter-api.ts';
 import { KOTLIN_LEDGER } from '../semantics/ledger.ts';
 import { ident, kotlinString, RT } from './syntax.ts';
@@ -316,9 +316,9 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 		const after = hooks(passes.after);
 		const rs = behaviour.kit?.rootScope;
 		if (plan.fragment) say(1, `fun ${m.render}(into: Region) { ${rs ? `${rs} { val update = ${m.create}(into); ${before}; update(); ${after} }` : `val update = ${m.create}(into); ${before}; update(); ${after}`} }`);
-		else say(1, `fun ${m.render}(): View { ${rs ? `return ${rs} { val (view, update) = ${m.create}(); ${before}; update(); ${after}; view }` : `val (view, update) = ${m.create}(); ${before}; update(); ${after}; return view`} }`);
-		say(1, plan.fragment ? `fun ${m.create}(into: Region): () -> Unit {` : `fun ${m.create}(): Pair<View, () -> Unit> {`);
-	} else say(1, plan.fragment ? `fun ${m.render}(into: Region) {` : `fun ${m.render}(): View {`);
+		else say(1, `fun ${m.render}(): ${rootViewType(plan)} { ${rs ? `return ${rs} { val (view, update) = ${m.create}(); ${before}; update(); ${after}; view }` : `val (view, update) = ${m.create}(); ${before}; update(); ${after}; return view`} }`);
+		say(1, plan.fragment ? `fun ${m.create}(into: Region): () -> Unit {` : `fun ${m.create}(): Pair<${rootViewType(plan)}, () -> Unit> {`);
+	} else say(1, plan.fragment ? `fun ${m.render}(into: Region) {` : `fun ${m.render}(): ${rootViewType(plan)} {`);
 	const wrap = plan.scope ? scope(plan.scope) : null;
 	const d = wrap ? 3 : 2;
 	if (wrap) say(2, `return ${wrap}`);

@@ -18,8 +18,8 @@ export const NO_VITE_PLUGINS: ViteAppPlugins = {
 };
 
 /** Built-in Vite, @nativescript/vite, and framework bundler plugins skipped when running app-level hooks. */
-const BUILTIN_PLUGIN_PREFIX = /^(vite:|builtin:|native:|ns-|nsvite-|@analogjs\/|vite-plugin-static-copy)/;
-const BUILTIN_PLUGIN_NAMES = new Set([
+export const BUILTIN_PLUGIN_PREFIX = /^(vite:|builtin:|native:|ns-|nsvite-|@analogjs\/|vite-plugin-static-copy|vite-plugin-svelte\b|@sveltejs\/|@vitejs\/)/;
+export const BUILTIN_PLUGIN_NAMES = new Set([
 	'alias',
 	'replace',
 	'main-entry',
@@ -34,6 +34,9 @@ const BUILTIN_PLUGIN_NAMES = new Set([
 	'nativescript-worker-url-transform',
 	'nativescript-dynamic-import-fix',
 	'nativescript-cli-integration',
+	'octane',
+	'@octanejs/vite-plugin',
+	'solid',
 ]);
 
 type HookFn = (...args: any[]) => any;
