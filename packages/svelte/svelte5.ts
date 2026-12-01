@@ -1,5 +1,5 @@
 import { basename } from 'node:path';
-import type { Attr, ComponentIR, Event, Scope, TNode, Watcher } from '@nstudio/nativescript-compiler/adapter-api';
+import type { Attr, ComponentIR, Event, QueryHook, Scope, TNode, Watcher } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 import { svelteStyles, type SvelteCompile } from './styles.ts';
 
@@ -8,9 +8,10 @@ export type SvelteParse = (source: string, options: { modern: true }) => any;
 
 /**
  * A Svelte Native component in Svelte 5's runes mode (`$state`, `$derived`,
- * `$effect`, `$props`, snippets, event attributes, keyed `{#each}`) as a
- * virtual class: state is a ref (deep, compared with `Object.is`, as a `$state`
- * proxy is), derived values are getters, and `$effect`s are watchers.
+ * `$effect`, `$props`, snippets, event attributes/directives, `bind:`, `<listView>`
+ * with `<Template>`, keyed `{#each}`) as a virtual class: state is a ref (deep,
+ * compared with `Object.is`, as a `$state` proxy is), derived values are getters,
+ * and `$effect`s are watchers.
  */
 export function svelte5Component(path: string, text: string, parse: SvelteParse, platform: 'ios' | 'android' = 'ios', compile?: SvelteCompile): ComponentIR {
   const name = basename(path, '.svelte');
@@ -21,9 +22,12 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   const sf = ts.createSourceFile(path + '.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
   const imports: string[] = [];
+  const typeDecls: string[] = [];
   const fields: string[] = [];
   const props: string[] = [];
+  const optional: string[] = [];
   const components = new Set<string>();
+  let templateTag = '';
   const scope: Scope = { names: new Map() };
   const arity = new Map<string, number>();
   const later: (() => void)[] = [];
@@ -36,10 +40,12 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   };
 
   for (const st of sf.statements) {
-    if ((ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) && !ts.getModifiers(st)?.length) {
-      const literal = ts.isInterfaceDeclaration(st) ? ts.factory.createTypeLiteralNode(st.members) : st.type;
-      if (!ts.isTypeLiteralNode(literal)) throw new Error(`${path}: type ${st.name.text} is not supported in a component's script in a release build yet`);
-      types.set(st.name.text, literal as ts.TypeLiteralNode);
+    if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) {
+      typeDecls.push(st.getText());
+      if (!ts.getModifiers(st)?.length) {
+        const literal = ts.isInterfaceDeclaration(st) ? ts.factory.createTypeLiteralNode(st.members) : st.type;
+        if (ts.isTypeLiteralNode(literal)) types.set(st.name.text, literal);
+      }
     }
   }
   for (const st of sf.statements) {
@@ -52,7 +58,17 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
         imports.push(`import ${local} from '${from}';`);
         continue;
       }
-      if (from === '@nativescript-community/svelte-native/components') throw new Error(`${path}: svelte-native's components (Template) are not supported with Svelte 5 in a release build yet`);
+      if (from === '@nativescript-community/svelte-native/components') {
+        const nb = st.importClause?.namedBindings;
+        if (nb && ts.isNamedImports(nb)) {
+          for (const el of nb.elements) {
+            if ((el.propertyName ?? el.name).text === 'Template') templateTag = el.name.text;
+            else throw new Error(`${path}: ${el.getText()} from @nativescript-community/svelte-native/components is not supported in a release build yet`);
+          }
+          continue;
+        }
+        throw new Error(`${path}: unsupported import from @nativescript-community/svelte-native/components`);
+      }
       imports.push(st.getText());
       continue;
     }
@@ -88,14 +104,20 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
           if (!declared || !ts.isTypeLiteralNode(declared)) throw new Error(`${path}: $props() needs a type (an object type, or an interface the script declares)`);
           for (const e of d.name.elements) {
             const prop = (e.propertyName ?? e.name).getText();
-            if (e.initializer || e.dotDotDotToken || e.propertyName) throw new Error(`${path}: prop ${e.getText()} (defaults, renames, rest) is not supported in a release build yet`);
+            if (e.dotDotDotToken || e.propertyName) throw new Error(`${path}: prop ${e.getText()} (renames, rest) is not supported in a release build yet`);
             const member = declared.members.find((m): m is ts.PropertySignature => ts.isPropertySignature(m) && m.name.getText() === prop);
             if (!member?.type) throw new Error(`${path}: prop "${prop}" needs a type`);
-            if (member.questionToken) throw new Error(`${path}: optional prop "${prop}" is not supported in a release build yet`);
             if (ts.isFunctionTypeNode(member.type)) arity.set(prop, member.type.parameters.length);
             props.push(prop);
-            fields.push(`  ${prop}!: ${member.type.getText()};`);
-            scope.names.set(prop, `this.${prop}`);
+            const isOpt = !!member.questionToken || !!e.initializer;
+            if (isOpt) optional.push(prop);
+            fields.push(`  ${prop}${isOpt ? '?' : '!'}: ${member.type.getText()};`);
+            if (e.initializer) {
+              const defText = e.initializer.getText();
+              scope.names.set(prop, `(this.${prop} ?? ${defText})`);
+            } else {
+              scope.names.set(prop, `this.${prop}`);
+            }
           }
           continue;
         }
@@ -144,7 +166,7 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
     methods.push(`  ${m}(${params(c)}) { return ${core.rewrite(code, local(c))}; }`);
     return m;
   };
-  const handler = (e: any, c: Ctx) => {
+  const handler = (e: any, c: Ctx, once = false) => {
     const m = `$e${next++}`;
     let body: string;
     if (e.type === 'ArrowFunctionExpression' || e.type === 'FunctionExpression') {
@@ -156,8 +178,42 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
       const code = src(e);
       body = `${core.rewrite(code, local(c)).slice(1, -1)}(${arity.get(code) === 0 ? '' : '$event'});`;
     }
+    if (once) {
+      const flag = `$once${next++}`;
+      fields.push(`  private ${flag} = false;`);
+      body = `if (this.${flag}) return; this.${flag} = true; ${body}`;
+    }
     methods.push(`  ${m}(${[params(c), '$event: $EventData'].filter(Boolean).join(', ')}) { ${body} }`);
     return m;
+  };
+  const bindPropType = (tag: string, prop: string) => {
+    const model = core.MODELS[tag];
+    if (model && model.prop === prop) return model.type;
+    if (prop === 'checked') return 'boolean';
+    if (prop === 'value' || prop === 'selectedIndex') return 'number';
+    return 'string';
+  };
+  const bindHandler = (exprNode: any, propType: string, c: Ctx) => {
+    const m = `$e${next++}`;
+    let body: string;
+    if (exprNode.type === 'SequenceExpression') {
+      const setter = exprNode.expressions[1];
+      body = `(${core.rewrite(src(setter), local(c))})($event.value as ${propType});`;
+    } else {
+      body = `${core.rewrite(`${src(exprNode)} = $event.value as ${propType}`, local(c), 'statements')}`;
+    }
+    methods.push(`  ${m}(${[params(c), '$event: $EventData'].filter(Boolean).join(', ')}) { ${body} }`);
+    return m;
+  };
+  const bindThisHook = (exprNode: any, c: Ctx): QueryHook => {
+    const set = `$q${next++}`;
+    const unset = `$q${next++}`;
+    const target = src(exprNode);
+    const setBody = core.rewrite(`${target} = { nativeView: $v } as any`, local(c, { $v: '$v' }), 'statements');
+    const unsetBody = core.rewrite(`${target} = null`, local(c), 'statements');
+    methods.push(`  ${set}(${[params(c), '$v: any'].filter(Boolean).join(', ')}) { ${setBody} }`);
+    methods.push(`  ${unset}(${[params(c), '$v: any'].filter(Boolean).join(', ')}) { ${unsetBody} }`);
+    return { set, unset, on: 'view' };
   };
   const value = (a: any, c: Ctx): Attr => {
     if (a.value === true) return { name: a.name, value: 'true' };
@@ -171,6 +227,8 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   const snippets = new Map<string, any>();
   const collect = (n: any) => {
     if (!n || typeof n !== 'object') return;
+    // `<Template>` owns its own `children` snippet; do not register it as a component-wide snippet.
+    if (n.type === 'Component' && templateTag && n.name === templateTag) return;
     if (n.type === 'SnippetBlock') {
       if (snippets.has(n.expression.name)) throw new Error(`${path}: two snippets named ${n.expression.name}`);
       snippets.set(n.expression.name, n);
@@ -179,6 +237,59 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   };
   collect(ast.fragment);
 
+  const listTemplates = (n: any, attrs: Attr[], c: Ctx): TNode[] => {
+    const items = attrs.find((a) => a.name === 'items');
+    if (!items || !('method' in items)) throw new Error(`${path}: <listView> needs items={…}`);
+    const list = `this.${items.method}(${args(c)})`;
+    const selector = n.attributes.find((a: any) => a.type === 'Attribute' && a.name === 'itemTemplateSelector');
+    if (selector) {
+      if (selector.value === true || Array.isArray(selector.value)) throw new Error(`${path}: itemTemplateSelector={…} needs a function`);
+      const selExpr = selector.value.expression;
+      const selArgs = selExpr.type === 'ArrowFunctionExpression' || selExpr.type === 'FunctionExpression'
+        ? ['$item', '$index', list].slice(0, selExpr.params.length)
+        : ['$item', '$index', list];
+      const m = `$b${next++}`;
+      const p = [params(c), `$item = ${list}[0]`, '$index = 0'].filter(Boolean).join(', ');
+      methods.push(`  ${m}(${p}): string { return (${core.rewrite(src(selExpr), local(c))})(${selArgs.join(', ')}); }`);
+      attrs.push({ name: 'itemTemplateSelector', method: m });
+    }
+    const out: TNode[] = [];
+    for (const t of n.fragment.nodes) {
+      if (t.type === 'Text' || t.type === 'Comment') continue;
+      if (t.type !== 'Component' || !templateTag || t.name !== templateTag) throw new Error(`${path}: a listView's children are <Template> item templates`);
+      let key = 'default';
+      let item = `$item${c.loops.length}`;
+      let index = `$i${c.loops.length}`;
+      for (const a of t.attributes) {
+        if (a.type === 'LetDirective' && a.name === 'item') item = a.expression ? src(a.expression) : 'item';
+        else if (a.type === 'LetDirective' && a.name === 'index') index = a.expression ? src(a.expression) : 'index';
+        else if (a.type === 'Attribute' && a.name === 'key' && Array.isArray(a.value) && a.value.length === 1 && a.value[0].type === 'Text') key = a.value[0].data;
+        else throw new Error(`${path}: <${templateTag} ${a.type === 'LetDirective' ? 'let:' : ''}${a.name}> is not supported in a release build yet`);
+      }
+      // Svelte 5 `{#snippet children({ item, index })}` inside `<Template>`.
+      const snippet = t.fragment.nodes.find((x: any) => x.type === 'SnippetBlock' && x.expression?.name === 'children');
+      let bodyNodes = t.fragment.nodes;
+      if (snippet) {
+        const param = snippet.parameters?.[0];
+        if (param?.type === 'ObjectPattern') {
+          for (const prop of param.properties) {
+            if (prop.type === 'Property' && prop.key?.type === 'Identifier' && prop.value?.type === 'Identifier') {
+              if (prop.key.name === 'item') item = prop.value.name;
+              else if (prop.key.name === 'index') index = prop.value.name;
+            }
+          }
+        } else if (param?.type === 'Identifier') {
+          item = param.name;
+        }
+        bodyNodes = snippet.body.nodes;
+      }
+      const loop: Loop = { item, index, param: `${item} = ${list}[0], ${index} = 0` };
+      const inner: Ctx = { loops: [...c.loops, loop], names: withoutNames(c.names, [item, index]) };
+      out.push({ kind: 'template', key, item, index, body: nodes(bodyNodes, inner) });
+    }
+    return out;
+  };
+
   const nodes = (list: any[], c: Ctx): TNode[] => {
     const out: TNode[] = [];
     for (const n of list) {
@@ -186,17 +297,38 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
       if (n.type === 'RegularElement' || n.type === 'Component') {
         const attrs: Attr[] = [];
         const events: Event[] = [];
+        const queries: QueryHook[] = [];
+        const canonicalTag = n.type === 'RegularElement' ? core.canonical(n.name) : null;
+        const isList = canonicalTag === 'ListView';
         for (let a of n.attributes) {
+          if (isList && a.type === 'Attribute' && a.name === 'itemTemplateSelector') continue;
+          if (a.type === 'OnDirective') {
+            if (!a.expression) throw new Error(`${path}: event forwarding (on:${a.name} without handler) is not supported in a release build yet`);
+            const unsupportedMod = (a.modifiers ?? []).find((m: string) => m !== 'once');
+            if (unsupportedMod) throw new Error(`${path}: on:${a.name}|${unsupportedMod} is not supported in a release build yet`);
+            events.push({ name: a.name, method: handler(a.expression, c, (a.modifiers ?? []).includes('once')) });
+            continue;
+          }
+          if (a.type === 'BindDirective') {
+            if (a.name === 'this') {
+              queries.push(bindThisHook(a.expression, c));
+              continue;
+            }
+            const prop = a.name;
+            const propType = bindPropType(canonicalTag ?? '', prop);
+            if (a.expression.type === 'SequenceExpression') {
+              attrs.push({ name: prop, method: expr(`(${src(a.expression.expressions[0])})()`, c) });
+            } else {
+              attrs.push({ name: prop, method: expr(src(a.expression), c) });
+            }
+            events.push({ name: `${prop}Change`, method: bindHandler(a.expression, propType, c) });
+            continue;
+          }
           if (a.type !== 'Attribute') throw new Error(`${path}: ${a.type} ${a.name ?? ''} is not supported in a release build yet`);
           // svelte-native sets `ios:x` on iOS and `android:x` on Android only.
           const prefix = /^(ios|android):/.exec(a.name)?.[1];
           if (prefix && prefix !== platform) continue;
           if (prefix) a = { ...a, name: a.name.slice(prefix.length + 1) };
-          else if (n.type === 'RegularElement' && a.name === 'checked' && a.value !== true && !Array.isArray(a.value)) {
-            // Svelte 5's renderer API sets `checked` as an HTML boolean attribute: '' when true, removed (null) when
-            // false. NativeScript's Switch rejects '' (core's booleanConverter throws), so the binding stops updating.
-            throw new Error(`${path}: checked={…} under Svelte 5's custom renderer sets checked to '' or null, which a NativeScript Switch rejects; bind ios:checked and android:checked`);
-          }
           // `ontap={…}` on an element listens to `tap`; on a component it is a callback prop.
           if (n.type === 'RegularElement' && /^on/.test(a.name)) {
             if (a.value === true || Array.isArray(a.value)) throw new Error(`${path}: ${a.name} needs a function`);
@@ -206,13 +338,12 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
         if (n.type === 'Component') {
           if (!components.has(n.name)) throw new Error(`${path}: <${n.name}> is not an imported component`);
           if (n.fragment.nodes.some((x: any) => x.type !== 'Text' && x.type !== 'Comment')) throw new Error(`${path}: children of <${n.name}> are not supported in a release build yet`);
-          out.push({ kind: 'component', name: n.name, props: attrs, events });
+          out.push({ kind: 'component', name: n.name, props: attrs, events, ...(queries.length ? { queries } : {}) });
           continue;
         }
-        const tag = core.canonical(n.name);
+        const tag = canonicalTag;
         if (!tag) throw new Error(`${path}: <${n.name}> is not a @nativescript/core element the release build knows`);
-        if (tag === 'ListView') throw new Error(`${path}: <listView> with Svelte 5 is not supported in a release build yet`);
-        out.push({ kind: 'element', tag, attrs, events, children: nodes(n.fragment.nodes, c) });
+        out.push({ kind: 'element', tag, attrs, events, ...(queries.length ? { queries } : {}), children: isList ? listTemplates(n, attrs, c) : nodes(n.fragment.nodes, c) });
         continue;
       }
       if (n.type === 'IfBlock') {
@@ -264,6 +395,7 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
   const source = [
     `import { $ref, type EventData as $EventData } from '@nativescript/release';`,
     ...imports,
+    ...typeDecls,
     '',
     `export default class ${name} {`,
     ...fields,
@@ -272,7 +404,7 @@ export function svelte5Component(path: string, text: string, parse: SvelteParse,
     '',
   ].join('\n');
   const { styles, scope: styleScope } = compile ? svelteStyles(path, text, compile, 'client') : { styles: [], scope: null };
-  return { name, file: path + '.ts', source, props, template: styleScope ? core.scopeTemplate(template, styleScope) : template, styles, watchers: watchers.length ? watchers : undefined };
+  return { name, file: path + '.ts', source, props, ...(optional.length ? { optional } : {}), template: styleScope ? core.scopeTemplate(template, styleScope) : template, styles, watchers: watchers.length ? watchers : undefined };
 }
 
 function derivedBody(init: ts.CallExpression, kind: string, scope: Scope, path: string): string {

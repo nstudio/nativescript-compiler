@@ -5,6 +5,7 @@ import type { FrameworkModel, KotlinTranslatorView, SwiftTranslatorView, Transla
 const model: FrameworkModel = {
   signalTypes: { Writable: 'store' },
   signalConstructors: { writable: 'always-changed' },
+  typeMap: { NativeViewElementNode: { type: 'Any?', shim: true } },
   pure: ['writable'],
   throwsModel: { rethrowing: ['Writable.update'] },
 };
