@@ -1,6 +1,9 @@
 // Unit tests for the @nstudio/nativescript-compiler-effect-ui adapter transform.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import ts from 'typescript';
 import { useCore } from '../core-api.ts';
 import { transformEffectSource } from '../transform.ts';
@@ -38,6 +41,20 @@ test('transformEffectSource rewrites dynamic @nativescript/core imports in nativ
 	const out = transformEffectSource(src, '/node_modules/@nstudio/nativescript-effect-ui/src/host.ts');
 	assert.ok(out.startsWith("import { Application, Utils } from '@nativescript/core';"));
 	assert.ok(!out.includes("import('@nativescript/core')"));
+
+	// A workspace package linked outside node_modules (e.g. packages/effect-ui/src/...) is recognized by its package.json name.
+	const dir = mkdtempSync(join(tmpdir(), 'ns-effect-ui-ws-'));
+	try {
+		mkdirSync(join(dir, 'packages/effect-ui/src/keyboard'), { recursive: true });
+		writeFileSync(join(dir, 'packages/effect-ui/package.json'), JSON.stringify({ name: '@nstudio/nativescript-effect-ui' }));
+		const wsFile = join(dir, 'packages/effect-ui/src/keyboard/index.ts');
+		writeFileSync(wsFile, src);
+		const wsOut = transformEffectSource(src, wsFile);
+		assert.ok(wsOut.startsWith("import { Application, Utils } from '@nativescript/core';"));
+		assert.ok(!wsOut.includes("import('@nativescript/core')"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test('transformEffectSource types NSObject.mason_addEventListener in masonkit common.js/common.ts', () => {

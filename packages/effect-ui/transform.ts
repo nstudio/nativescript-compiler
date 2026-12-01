@@ -1,4 +1,36 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { ts } from './core-api.ts';
+
+const packageNameCache = new Map<string, string | null>();
+
+/** Package name declared by the nearest enclosing package.json of `fileName`, cached by folder. */
+function packageNameOf(fileName: string): string | null {
+  let dir = dirname(fileName);
+  const visited: string[] = [];
+  for (let i = 0; i < 6 && dir && dirname(dir) !== dir; i++, dir = dirname(dir)) {
+    const cached = packageNameCache.get(dir);
+    if (cached !== undefined) {
+      for (const v of visited) packageNameCache.set(v, cached);
+      return cached;
+    }
+    visited.push(dir);
+    const manifest = join(dir, 'package.json');
+    if (existsSync(manifest)) {
+      let name: string | null = null;
+      try {
+        const parsed = JSON.parse(readFileSync(manifest, 'utf8'));
+        if (typeof parsed?.name === 'string') name = parsed.name;
+      } catch {
+        /* ignore malformed manifest */
+      }
+      for (const v of visited) packageNameCache.set(v, name);
+      return name;
+    }
+  }
+  for (const v of visited) packageNameCache.set(v, null);
+  return null;
+}
 
 interface TextEdit {
   start: number;
@@ -78,7 +110,7 @@ export function transformEffectSource(code: string, fileName: string): string {
           '{ toDevicePixels: coreLayout.toDevicePixels, toDeviceIndependentPixels: coreLayout.toDeviceIndependentPixels, getDisplayDensity: coreLayout.getDisplayDensity, makeMeasureSpec: coreLayout.makeMeasureSpec, getMeasureSpecMode: coreLayout.getMeasureSpecMode, getMeasureSpecSize: coreLayout.getMeasureSpecSize, round: coreLayout.round, ...masonLayout }',
         );
     }
-  } else if (norm.includes('/nativescript-effect-ui/')) {
+  } else if (norm.includes('/nativescript-effect-ui/') || packageNameOf(fileName) === '@nstudio/nativescript-effect-ui') {
     if (out.includes("import('@nativescript/core')")) {
       out =
         `import { Application, Utils } from '@nativescript/core';\n` +
