@@ -142,4 +142,26 @@ describe('semantics regressions (alpha.18)', () => {
 		assert.deepEqual(erased('held'), [[true, true], [false, false]]);
 		assert.deepEqual(erased('either'), [[false, false], [true, true]]);
 	});
+
+	it('erasesTypeParameter erases every type parameter of a function literal under structural erasure', () => {
+		const { checker, fn } = functions(`
+			class Named { name = ''; }
+			function host(): void {
+				const same = <V>(b: { value: V }, d: V): boolean => b.value === d;
+				const pick = function <V extends Named>(a: V, b: V): V { return a; };
+			}
+		`);
+		const literals: ts.SignatureDeclaration[] = [];
+		const visit = (n: ts.Node): void => {
+			if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) literals.push(n);
+			ts.forEachChild(n, visit);
+		};
+		visit(fn('host'));
+		assert.equal(literals.length, 2);
+		for (const literal of literals) {
+			const tp = literal.typeParameters![0];
+			assert.equal(erasesTypeParameter(tp, { structuralGenericsErased: true }, checker), true);
+			assert.equal(erasesTypeParameter(tp, { structuralGenericsErased: false }, checker), false);
+		}
+	});
 });

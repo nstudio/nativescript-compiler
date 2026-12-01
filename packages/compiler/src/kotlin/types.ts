@@ -64,11 +64,12 @@ export const typesMethods = {
 		// included: its constraint.
 		if (decl && !this.library && (ts.isArrowFunction(decl.parent) || ts.isFunctionExpression(decl.parent) || ts.isInterfaceDeclaration(decl.parent) || ts.isTypeAliasDeclaration(decl.parent) || (ts.isTypeParameterDeclaration(decl) && outerTypeParameterOfFunctionType(decl, where, this.checker)))) {
 			const base = this.checker.getBaseConstraintOfType(t);
-			// Bound to an object type other than a class, or to primitives, an object type's field holds what a function's
-			// parameter of that bound holds: any value (`generics` bounds it by neither), read by name, or as the primitive
-			// (`primitiveBoundRead`).
-			const primitive = !!base && (base.isUnion() ? base.types : [base]).every((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike));
-			if (!ts.isArrowFunction(decl.parent) && !ts.isFunctionExpression(decl.parent) && ts.isTypeParameterDeclaration(decl) && decl.constraint && !this.classConstraint(decl) && (primitive || this.checker.getTypeFromTypeNode(decl.constraint).flags & F.Object)) return 'Any?';
+			// Bound to an object type other than a class, an object type's field and a lambda's parameter hold what a function's
+			// parameter of that bound holds: any value (`generics` bounds it by no shape), its members read by name. Bound to
+			// primitives, an object type's field also holds any value (`primitiveBoundRead`).
+			const isLambda = ts.isArrowFunction(decl.parent) || ts.isFunctionExpression(decl.parent);
+			const primitive = !isLambda && !!base && (base.isUnion() ? base.types : [base]).every((u) => u.flags & (F.StringLike | F.NumberLike | F.BooleanLike));
+			if (ts.isTypeParameterDeclaration(decl) && decl.constraint && !this.classConstraint(decl) && (primitive || this.checker.getTypeFromTypeNode(decl.constraint).flags & F.Object)) return 'Any?';
 			return base && base !== t && !(base.flags & F.Unknown) ? optionalType(this.type(base, where)) : 'Any?';
 		}
 		// Library mode: a type parameter of the library's own signatures (ClassDecorator's `TFunction`), which no Kotlin declaration has.

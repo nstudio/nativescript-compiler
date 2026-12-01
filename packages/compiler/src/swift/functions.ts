@@ -271,7 +271,10 @@ export const functionsMethods = {
 		return decl && ts.isFunctionDeclaration(decl) && decl.body ? this.functionValueType(decl) : this.typeOf(e);
 	},
 
-	/** A function declaration's Swift type as a value: lenient code's object results and parameters may be undefined. */
+	/**
+	 * A function declaration's Swift type as a value: lenient code's object results and parameters may be undefined. A
+	 * value names none of the function's type parameters, which only its own signature has in scope (`boxedGeneric`).
+	 */
 	functionValueType(this: Translator, fn: ts.FunctionDeclaration | ts.MethodDeclaration): string {
 		const impl = implementationOf(fn);
 		if (impl && (ts.isFunctionDeclaration(impl) || ts.isMethodDeclaration(impl))) fn = impl;
@@ -286,13 +289,14 @@ export const functionsMethods = {
 					)
 				: [];
 		const ret = this.returnTypeOf(fn);
-		return `(${params.join(', ')}) throws -> ${
+		const type = `(${params.join(', ')}) throws -> ${
 			ret === 'Void'
 				? ret
 				: this.lenientRef(ret)
 						.replace(/!$/, '?')
 						.replace(/^\((.*)\)\?$/, '($1)?')
 		}`;
+		return this.boxedGeneric(fn, type);
 	},
 
 	/** A method's Swift signature as declared: each parameter's type, and the result. */

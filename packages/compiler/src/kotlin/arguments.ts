@@ -21,7 +21,10 @@ export const argumentsMethods = {
 		// An overloaded or held function value (`cancelAnimationFrame`, `invalidates?.(args)`, `this[setVal](x)`) takes its Kotlin function type's parameter.
 		const heldFnType = ts.isCallExpression(e) && (!appDeclared || this.isHeldFunctionValue(e.expression) || ts.isElementAccessExpression(e.expression)) ? (this.declaredTypeOf(e.expression) ?? this.typeOf(e.expression)).replace(/^\((.*)\)\?$/, '$1') : '';
 		const calleeParam = heldFnType ? functionTypeParts(heldFnType)?.params[k] : undefined;
-		const pinnedByCallee = !!calleeParam && !calleeParam.startsWith('JSArray<') && (!appDeclared || isUntyped(spelledType(pt)) || isFunctionType(heldFnType));
+		// A generic lambda's parameter is its type parameters' constraints, whatever this call instantiates them to.
+		const target = sig?.getDeclaration();
+		const genericLambda = !!target && (ts.isArrowFunction(target) || ts.isFunctionExpression(target)) && !!target.typeParameters?.length;
+		const pinnedByCallee = !!calleeParam && (genericLambda || (!calleeParam.startsWith('JSArray<') && (!appDeclared || isUntyped(spelledType(pt)) || isFunctionType(heldFnType))));
 		if (pinnedByCallee) pt = calleeParam!;
 		// A generic implementation's parameter is not instantiated by an overload's call: the overload's, as this call instantiates it.
 		const implTypes = impl && impl !== sig?.getDeclaration() ? (impl.typeParameters?.map((t) => t.name.text) ?? []) : [];

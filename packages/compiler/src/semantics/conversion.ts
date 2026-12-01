@@ -362,14 +362,16 @@ export function functionShaped(t: ts.TypeNode): boolean {
 /**
  * A type parameter the translation erases to any value: an interface's or a type alias's (one class of fields serves
  * every instantiation), or a function's its parameters' native types don't name (`nativelyNames`: no call could infer
- * it). Where `Ledger.structuralGenericsErased`, also a function literal's, one bound to a shape (a type literal, or an
- * interface or type-literal alias the program declares), and one the parameters name only inside function types.
+ * it). Where `Ledger.structuralGenericsErased`, also every function literal's (a closure takes no type parameters), one
+ * bound to a shape (a type literal, or an interface or type-literal alias the program declares), and one the parameters
+ * name only inside function types.
  */
 export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick<Ledger, 'structuralGenericsErased'>, checker: ts.TypeChecker): boolean {
 	const fn = p.parent;
 	if (ts.isInterfaceDeclaration(fn) || ts.isTypeAliasDeclaration(fn)) return true;
 	const structural = ledger.structuralGenericsErased;
-	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn) && !(structural && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)))) return false;
+	if (structural && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return true;
+	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn)) return false;
 	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)) || declaredShape(p.constraint, checker))) return true;
 	const named = new RegExp(`\\b${p.name.text}\\b`);
 	return !fn.parameters.some((q) => {
