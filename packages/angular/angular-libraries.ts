@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { angularDirectives, componentOf, declarablesIn, packagePath, type DirectiveDecl, type Packages } from './angular.ts';
 import type { PluginSources } from '@nstudio/nativescript-compiler/adapter-api';
@@ -7,15 +7,21 @@ import { core, ts } from './core-api.ts';
 /** A wrapper written against Angular's view internals (ViewContainerRef) is not compiled: a compiled template replaces it. */
 const viewInternals = (text: string) => /\b(ViewContainerRef|DetachedContainer)\b/.test(text);
 
-/** The folder of a plugin's Angular entry (`<package>/angular`) in its source, beside its main module's source. */
-function angularSourceDir(pkg: string, modulesDir: Packages, plugins: PluginSources): string | undefined {
+/**
+ * The folder of a plugin's Angular entry (`<package>/angular`) in its source, beside its main module's source. A package
+ * that is its TypeScript source (a workspace package an app links) has no built main: its source is the package.
+ */
+function angularSourceDir(pkg: string, modulesDir: Packages, plugins: PluginSources, sources: string[]): string | undefined {
   const dir = packagePath(modulesDir, pkg);
-  const main = dir ? ['index.ios.js', 'index.js'].map((x) => join(dir, x)).find(existsSync) : undefined;
+  const main = dir ? ['index.ios.js', 'index.js', 'index.ios.ts', 'index.android.ts', 'index.ts'].map((x) => join(dir, x)).find(existsSync) : undefined;
   if (!dir || !main) return undefined;
   plugins.get(dir);
   const mainSource = plugins.sourceOf(main);
   const angular = mainSource && join(dirname(mainSource), 'angular');
-  return angular && existsSync(angular) ? angular : undefined;
+  if (!angular || !existsSync(angular)) return undefined;
+  // An entry the app maps to its source (tsconfig `paths`) is among the app's own sources already.
+  const entry = join(angular, 'index.ts');
+  return existsSync(entry) && sources.some((f) => realpathSync(f) === realpathSync(entry)) ? undefined : angular;
 }
 
 /** The TypeScript of each `<package>/angular` entry the app imports, from the plugin's source beside its main module. */
@@ -29,7 +35,7 @@ export function angularLibraries(sources: string[], modulesDir: Packages, plugin
       // an Angular wrapper of its own compiled.
       if (seen.has(m[2]) || core.stubbedPlugins.has(m[2]) || replaced.has(m[2])) continue;
       seen.add(m[2]);
-      const angular = angularSourceDir(m[2], modulesDir, plugins);
+      const angular = angularSourceDir(m[2], modulesDir, plugins, sources);
       // A wrapper written against Angular's view internals (ElementRef, ViewContainerRef) has no components of its own the build reads.
       if (!angular) continue;
       const components = new Map<string, string>();
@@ -112,22 +118,11 @@ export function libraryDirectives(sources: string[], modulesDir: Packages, plugi
       const pkg = m[1];
       if (seen.has(pkg) || core.stubbedPlugins.has(pkg) || replaced.has(pkg)) continue;
       seen.add(pkg);
-      const angular = angularSourceDir(pkg, modulesDir, plugins);
+      const angular = angularSourceDir(pkg, modulesDir, plugins, sources);
       if (!angular || compiled.some((c) => c.startsWith(angular + '/'))) continue;
       const entry = join(angular, 'index.ts');
       if (!existsSync(entry)) continue;
-      const files = new Set<string>();
-      const queue = [entry];
-      while (queue.length) {
-        const file = queue.pop()!;
-        if (files.has(file)) continue;
-        files.add(file);
-        for (const r of read(file).matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
-          const target = [resolve(dirname(file), r[1]) + '.ts', join(resolve(dirname(file), r[1]), 'index.ts')].find(existsSync);
-          if (target) queue.push(target);
-        }
-      }
-      for (const file of [...files].sort()) {
+      for (const file of entrySources(entry, read).sort()) {
         const text = read(file);
         for (const [name, names] of declarablesIn(file, text).modules) modules.set(name, names);
         if (viewInternals(text)) continue;
@@ -258,6 +253,22 @@ function scanPluginElementTable(pkg: string, helperSubpath: string, modulesDir: 
     ts.forEachChild(n, visitTuples);
   };
   visitTuples(helperSf);
+}
+
+/** An entry's TypeScript file and those it reaches through relative imports. */
+function entrySources(entry: string, read: (file: string) => string = (f) => readFileSync(f, 'utf8')): string[] {
+  const files = new Set<string>();
+  const queue = [entry];
+  while (queue.length) {
+    const file = queue.pop()!;
+    if (files.has(file)) continue;
+    files.add(file);
+    for (const r of read(file).matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+      const target = [resolve(dirname(file), r[1]) + '.ts', join(resolve(dirname(file), r[1]), 'index.ts')].find(existsSync);
+      if (target) queue.push(target);
+    }
+  }
+  return [...files];
 }
 
 /**
@@ -394,6 +405,8 @@ export function registeredElements(sources: string[], modulesDir: Packages): Map
       const dir = packagePath(modulesDir, `${m[1]}/angular`);
       const entry = dir && existsSync(dir) ? readdirSync(dir).flatMap((d) => (/^fesm/.test(d) ? readdirSync(join(dir, d)).filter((x) => x.endsWith('.mjs')).map((x) => join(dir, d, x)) : [])).sort().reverse()[0] : undefined;
       if (entry) scan(readFileSync(entry, 'utf8'), null, m[1]);
+      // An entry that is its TypeScript (no bundle): its registrations run as the app's do, from the source the build compiles.
+      else if (dir && existsSync(join(dir, 'index.ts'))) for (const file of entrySources(realpathSync(join(dir, 'index.ts')))) scan(readFileSync(file, 'utf8'), file);
     }
   }
   return found;

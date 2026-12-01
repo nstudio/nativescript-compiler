@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { installedPackageDir } from '../adapters/framework.ts';
 
 /** The package a bare module specifier names (`@scope/name/deep` → `@scope/name`). */
@@ -12,16 +12,20 @@ export function packageOf(specifier: string): string {
  * The file NativeScript's bundler loads for a module specifier: a package's
  * `main` (or a deep path into it), with the platform's `.ios`/`.android`
  * variant before the plain one, then the directory's index; for a package
- * with neither, the ES module its `exports` or `module` names. A package in
- * neither `extraModules` (the app's node_modules) nor `modules` is found as
- * Node resolves it, in the node_modules of the folders above them.
+ * with neither, the ES module its `exports` or `module` names, and last the
+ * TypeScript the bundler compiles in their place (a workspace package linked
+ * as its source). A package in neither `extraModules` (the app's node_modules)
+ * nor `modules` is found as Node resolves it, in the node_modules of the
+ * folders above them. A package linked from outside any node_modules is its
+ * folder in the workspace, as the bundler follows the link.
  */
 export function runtimeFile(specifier: string, modules: string, platform: 'ios' | 'android', localPackages?: ReadonlyMap<string, string>, extraModules?: string): { packageDir: string; file: string } | null {
 	const name = packageOf(specifier);
 	const inExtra = extraModules ? join(extraModules, name) : undefined;
 	const inModules = join(modules, name);
-	const packageDir = inExtra && existsSync(join(inExtra, 'package.json')) ? inExtra : existsSync(join(inModules, 'package.json')) ? inModules : (localPackages?.get(name) ?? installedPackageDir(dirname(extraModules ?? modules), name));
-	if (!packageDir || !existsSync(join(packageDir, 'package.json'))) return null;
+	const found = inExtra && existsSync(join(inExtra, 'package.json')) ? inExtra : existsSync(join(inModules, 'package.json')) ? inModules : (localPackages?.get(name) ?? installedPackageDir(dirname(extraModules ?? modules), name));
+	if (!found || !existsSync(join(found, 'package.json'))) return null;
+	const packageDir = workspaceTarget(found);
 	const deep = specifier.slice(name.length).replace(/^\//, '');
 	const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
 	const base = deep ? join(packageDir, deep) : resolve(packageDir, (pkg.main ?? 'index').replace(/\.js$/, ''));
@@ -33,8 +37,40 @@ export function runtimeFile(specifier: string, modules: string, platform: 'ios' 
 	const esmExt = esm?.endsWith('.tsx') ? '.tsx' : esm?.endsWith('.ts') ? '.ts' : esm?.endsWith('.mjs') ? '.mjs' : '.js';
 	const esmTarget = esm ? runtimeCandidate(resolve(packageDir, esm), platform, esmExt) : null;
 	if (esmTarget) return { packageDir, file: esmTarget };
-	const file = (deep ? (asFile(base, platform) ?? entryOf(base, platform)) : null) ?? runtimeCandidate(base, platform);
+	const file = (deep ? (asFile(base, platform) ?? entryOf(base, platform)) : null) ?? runtimeCandidate(base, platform) ?? runtimeCandidate(base, platform, '.ts') ?? runtimeCandidate(base, platform, '.tsx');
 	if (file) return { packageDir, file };
+	return null;
+}
+
+const inNodeModules = (dir: string) => dir.includes(`${sep}node_modules${sep}`);
+
+/** A node_modules entry's real location when it links to a folder outside any node_modules: the workspace's copy. */
+export function workspaceTarget(dir: string): string {
+	if (!inNodeModules(dir)) return dir;
+	try {
+		const real = realpathSync(dir);
+		return inNodeModules(real + sep) ? dir : real;
+	} catch {
+		return dir;
+	}
+}
+
+/**
+ * The folder of the workspace package `name` that `file` (a source a tsconfig `paths` entry or alias maps a specifier
+ * to) belongs to: the nearest folder above it whose package.json names that package. Null when none does, or the file
+ * is inside a node_modules.
+ */
+export function workspacePackageDir(file: string, name: string): string | null {
+	if (inNodeModules(file)) return null;
+	for (let dir = dirname(file); dirname(dir) !== dir; dir = dirname(dir)) {
+		const manifest = join(dir, 'package.json');
+		if (!existsSync(manifest)) continue;
+		try {
+			if (JSON.parse(readFileSync(manifest, 'utf8')).name === name) return dir;
+		} catch {
+			/* not JSON */
+		}
+	}
 	return null;
 }
 

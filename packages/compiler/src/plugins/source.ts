@@ -9,6 +9,7 @@ import { byName, compareVersions } from '../program/order.ts';
 import { buildCache } from '../program/build-caches.ts';
 import { cacheDir } from '../driver/paths.ts';
 import { compiledEnv } from '../program/env.ts';
+import { workspaceTarget } from './resolve.ts';
 
 /**
  * A plugin's TypeScript source, as the release build compiles it instead of
@@ -94,9 +95,9 @@ export class PluginSources {
 		return [...this.packages.values()];
 	}
 
-	/** The package installed at `dir`, acquired on first use. */
+	/** The package installed at `dir`, acquired on first use. A link to a workspace package is that package's folder. */
 	get(dir: string): PluginSource {
-		const key = resolve(dir);
+		const key = workspaceTarget(resolve(dir));
 		let source = this.packages.get(key);
 		if (!source) {
 			source = acquire(key, this.options);
@@ -288,11 +289,9 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 		say(`${name}: ${relative(options.app, patch)} applied to its source`);
 	}
 
-	const typings = typingsNear(
-		[...files.values()].filter((f): f is string => !!f),
-		options.platform,
-		root,
-	);
+	const mapped = [...files.values()].filter((f): f is string => !!f);
+	// A package that is only its source (a workspace package) has no installed files to map: its typings are beside its source.
+	const typings = typingsNear(mapped.length || !shipped ? mapped : repoFiles.filter((f) => /\.tsx?$/.test(f) && !f.endsWith('.d.ts')), options.platform, root);
 	say(`${name}@${version}: source from ${override ? `${override} (not verified: a configured source)` : shipped ? 'the package (it ships its TypeScript)' : shippedJs ? 'the package (pure JavaScript ES modules)' : workspaceRoot ? `${workspaceRoot} (local workspace source)` : fromMaps ? 'installed source maps (sourcesContent)' : `${repo} @ ${rev!.slice(0, 7)}`}`);
 	return { name, version, dir, root, repo, rev, files, bundles, typings, checked: new Set(), verified: override ? 'override' : shipped || shippedJs || workspaceRoot ? 'shipped' : 'published' };
 }
@@ -419,7 +418,7 @@ function shipsSource(dir: string, pkg: any): boolean {
 	const rel = relative(dir, main).replace(/\.m?js$/, '');
 	const stripped = rel.replace(/^(?:dist|lib|build|out|esm|cjs|mjs)(?:[\\/](?:esm|esm5|cjs|mjs|es|es5|es2015|es2020|es2022|node|browser|src))?[\\/]/, '');
 	const candidates = stripped !== rel ? [rel, join('src', stripped), stripped] : [rel, join('src', rel)];
-	return candidates.some((base) => ['.ts', '.tsx'].some((ext) => {
+	return candidates.some((base) => ['.ts', '.tsx', '.ios.ts', '.android.ts'].some((ext) => {
 		const p = join(dir, base + ext);
 		return !p.endsWith('.d.ts') && existsSync(p) && lstatSync(p).isFile();
 	}));

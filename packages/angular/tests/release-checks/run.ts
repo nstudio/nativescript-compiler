@@ -293,6 +293,42 @@ export class Glowing {}
   }
 })();
 
+// ---- A workspace plugin linked as its TypeScript source: its Angular entry's registrations and directives ----
+(() => {
+  const dir = mkdtempSync(join(tmpdir(), 'ns-release-checks-workspace-plugin-'));
+  const w = (f: string, text: string) => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); return join(dir, f); };
+  const read = (f: string) => readFileSync(f, 'utf8');
+  try {
+    const app = join(dir, 'apps/demo');
+    w('packages/charts/package.json', JSON.stringify({ name: '@ws/charts', version: '1.0.0', main: 'index', nativescript: {} }));
+    w('packages/charts/index.ios.ts', "import { View } from '@nativescript/core';\nexport class BarChart extends View {}\n");
+    w('packages/charts/index.android.ts', "import { View } from '@nativescript/core';\nexport class BarChart extends View {}\n");
+    w('packages/charts/angular/package.json', JSON.stringify({ name: '@ws/charts-angular' }));
+    w('packages/charts/angular/register.ts', "import { registerElement } from '@nativescript/angular';\nimport { BarChart } from '@ws/charts';\nexport function registerCharts(): void {\n  registerElement('BarChart', () => BarChart);\n}\n");
+    w('packages/charts/angular/bar.directive.ts', "import { Directive, input } from '@angular/core';\n@Directive({ selector: 'BarChart', standalone: true })\nexport class BarChartDirective {\n  data = input<number[]>();\n}\n");
+    w('packages/charts/angular/index.ts', "export { registerCharts } from './register';\nexport { BarChartDirective } from './bar.directive';\n");
+    w('apps/demo/package.json', JSON.stringify({ name: 'demo', dependencies: { '@ws/charts': 'file:../../packages/charts' } }));
+    mkdirSync(join(app, 'node_modules/@ws'), { recursive: true });
+    symlinkSync('../../../../packages/charts', join(app, 'node_modules/@ws/charts'));
+    const main = w('apps/demo/src/main.ts', "import { registerCharts } from '@ws/charts/angular';\nregisterCharts();\n");
+    const user = w('apps/demo/src/bars.component.ts', "import { Component } from '@angular/core';\nimport { BarChartDirective } from '@ws/charts/angular';\n@Component({ selector: 'Bars', imports: [BarChartDirective], template: '<BarChart [data]=\"[1, 2]\"></BarChart>' })\nexport class Bars {}\n");
+    const packages = (pkg: string) => installedPackageDir(app, pkg);
+    const found = registeredElements([main, user], packages);
+    const bar = found.get('BarChart');
+    check(bar?.name === 'BarChart' && bar.from === '@ws/charts' && !!bar.fromApp, `a workspace plugin linked as its source registers the tags of its Angular entry's source${bar ? '' : `: ${JSON.stringify([...found])}`}`);
+    const plugins = new PluginSources({ app, platform: 'ios' });
+    const directives = libraryDirectives([user], packages, plugins, new Set(), [], read).directives;
+    check(directives.some((d: { className: string; file: string }) => d.className === 'BarChartDirective' && d.file === '@ws/charts/angular') && plugins.all().map((p) => p.name).join() === '@ws/charts',
+      "a workspace plugin linked as its source has its Angular entry's directives, and is acquired as its package");
+    // Mapped by tsconfig `paths`, the entry is the app's own source: not read a second time as the plugin's.
+    const entry = join(dir, 'packages/charts/angular/index.ts');
+    check(!libraryDirectives([user, entry], packages, new PluginSources({ app, platform: 'ios' }), new Set(), [], read).directives.length,
+      "a plugin's Angular entry among the app's sources is not also read as the plugin's");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 // ---- A stubbed plugin's element in an Angular template ----
 (() => {
   const dir = mkdtempSync(join(tmpdir(), 'ns-release-checks-stubs-'));

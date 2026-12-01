@@ -10,7 +10,7 @@ import { expandImportMetaGlob } from './glob.ts';
 import { NO_VITE_PLUGINS, type ViteAppPlugins } from './vite-plugins.ts';
 import { NATIVE_CONTROLLERS, NATIVE_VIEWS, nativeViewOf } from './core-facts.ts';
 import type { PluginSources } from '../plugins/source.ts';
-import { packageOf, resolvePackageImport, runtimeFile } from '../plugins/resolve.ts';
+import { packageOf, resolvePackageImport, runtimeFile, workspacePackageDir } from '../plugins/resolve.ts';
 import { localFilePackages } from '../targets/resources.ts';
 import { NATIVE_VIEWS_ANDROID } from '../kotlin/core-api.ts';
 import { BuildContext } from './build-context.ts';
@@ -442,6 +442,9 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 						// (not already compiled as an app/component root) are compiled through closed-world reachability.
 						const isCompiledRoot = rootSet.has(candidate) || virtualNorm.has(candidate) || virtualNorm.has(candidate.replace(/\.ts$/, '.release.ts'));
 						if (!isCompiledRoot && (pluginFiles.has(containingNorm) || substituted.has(candidate) || (aliasTarget && appRoot && !candidate.startsWith(appRoot + '/')))) pluginFiles.add(candidate);
+						// A specifier the app maps to a workspace package's source names the package an install would: its native code is the app's.
+						const workspacePackage = plugins && aliasTarget && appRoot && !candidate.startsWith(appRoot + '/') && !notPlugin(packageOf(lit.text)) ? workspacePackageDir(candidate, packageOf(lit.text)) : null;
+						if (workspacePackage) plugins!.get(workspacePackage);
 						const extension = candidate.endsWith('.tsx') ? ts.Extension.Tsx : candidate.endsWith('.mjs') ? ts.Extension.Mjs : candidate.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts;
 						return { resolvedModule: { resolvedFileName: candidate, extension } };
 					}
