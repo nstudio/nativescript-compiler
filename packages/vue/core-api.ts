@@ -21,6 +21,7 @@ export declare namespace ts {
   export type PropertyAssignment = TypeScript.PropertyAssignment;
   export type Statement = TypeScript.Statement;
   export type StringLiteral = TypeScript.StringLiteral;
+  export type TypeLiteralNode = TypeScript.TypeLiteralNode;
 }
 
 export function useCore(api: CoreApi): void {

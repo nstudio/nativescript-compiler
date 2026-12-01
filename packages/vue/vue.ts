@@ -11,8 +11,13 @@ const VUE_KEPT = new Set(['$navigateTo', '$navigateBack', '$showModal', '$closeM
 interface Bindings {
   path: string;
   imports: string[];
+  types: string[];
   fields: string[];
   props: string[];
+  optional: string[];
+  emits: Map<string, string>;
+  emitName: string;
+  localTypes: Map<string, ts.TypeLiteralNode>;
   components: Set<string>;
   /** How a binding reads from script code, and from template expressions (where refs unwrap). */
   inScript: Scope;
@@ -25,7 +30,77 @@ interface Bindings {
 }
 
 function bindings(path: string): Bindings {
-  return { path, imports: [], fields: [], props: [], components: new Set(), inScript: { names: new Map(), unwrapValue: new Map() }, inTemplate: { names: new Map() }, arity: new Map(), later: [], propsName: '' };
+  return { path, imports: [], types: [], fields: [], props: [], optional: [], emits: new Map(), emitName: '', localTypes: new Map(), components: new Set(), inScript: { names: new Map(), unwrapValue: new Map() }, inTemplate: { names: new Map() }, arity: new Map(), later: [], propsName: '' };
+}
+
+function emitRewrite(path: string, emits: Map<string, string>, code: string, emitName: string): string {
+  if (!emits.size) return code;
+  const names = [emitName, '$emit'].filter(Boolean);
+  if (!names.length) return code;
+  const pattern = new RegExp(`(?<![\\w.$])(?:this\\.)?(?:${names.map((n) => n.replace(/\$/g, '\\$')).join('|')})\\(\\s*['"]([\\w-]+)['"]\\s*(,\\s*)?`, 'g');
+  return code.replace(pattern, (_, event: string) => {
+    if (!emits.has(event)) throw new Error(`${path}: emits "${event}", which defineEmits does not declare`);
+    return `this.$emit_${event}.emit(`;
+  });
+}
+
+function readDefineProps(b: Bindings, init: ts.CallExpression): void {
+  const { path, props, optional, fields, inTemplate, arity, localTypes } = b;
+  const arg = init.typeArguments?.[0];
+  const literal = arg && ts.isTypeReferenceNode(arg) && ts.isIdentifier(arg.typeName) ? localTypes.get(arg.typeName.text) : arg;
+  if (!literal || !ts.isTypeLiteralNode(literal)) throw new Error(`${path}: defineProps needs a type literal`);
+  for (const m of literal.members) {
+    if (!ts.isPropertySignature(m) || !m.type) continue;
+    const p = (m.name as ts.Identifier).text;
+    props.push(p);
+    if (m.questionToken) optional.push(p);
+    if (ts.isFunctionTypeNode(m.type)) arity.set(p, m.type.parameters.length);
+    fields.push(`  ${p}${m.questionToken ? '?' : '!'}: ${m.type.getText()};`);
+    inTemplate.names.set(p, `this.${p}`);
+  }
+}
+
+function readDefineEmits(b: Bindings, init: ts.CallExpression, allCode: string): void {
+  const { path, emits, localTypes } = b;
+  const arg = init.typeArguments?.[0];
+  if (arg) {
+    const literal = ts.isTypeReferenceNode(arg) && ts.isIdentifier(arg.typeName) ? localTypes.get(arg.typeName.text) : arg;
+    if (!literal || !ts.isTypeLiteralNode(literal)) throw new Error(`${path}: defineEmits needs a type literal`);
+    for (const m of literal.members) {
+      if (ts.isCallSignatureDeclaration(m)) {
+        const eventParam = m.parameters[0]?.type;
+        const event = eventParam && ts.isLiteralTypeNode(eventParam) && ts.isStringLiteral(eventParam.literal) ? eventParam.literal.text : '';
+        if (!event) throw new Error(`${path}: defineEmits call signature needs a string literal event name`);
+        if (m.parameters.length > 2) throw new Error(`${path}: defineEmits("${event}") with multiple payload arguments is not supported in a release build yet`);
+        const payload = m.parameters[1]?.type?.getText() ?? 'void';
+        emits.set(event, payload);
+        continue;
+      }
+      if (ts.isPropertySignature(m) && m.type) {
+        const event = m.name.getText().replace(/^['"]|['"]$/g, '');
+        if (ts.isTupleTypeNode(m.type)) {
+          if (m.type.elements.length > 1) throw new Error(`${path}: defineEmits("${event}") with multiple payload arguments is not supported in a release build yet`);
+          const el = m.type.elements[0];
+          const payload = !el ? 'void' : ts.isNamedTupleMember(el) ? el.type.getText() : el.getText();
+          emits.set(event, payload);
+          continue;
+        }
+        throw new Error(`${path}: defineEmits("${event}") expects a tuple of arguments`);
+      }
+    }
+    return;
+  }
+  const runtime = init.arguments[0];
+  if (runtime && ts.isArrayLiteralExpression(runtime)) {
+    for (const el of runtime.elements) {
+      if (!ts.isStringLiteral(el)) throw new Error(`${path}: defineEmits array entries must be string literals`);
+      const event = el.text;
+      const payload = new RegExp(`emit\\(\\s*['"]${event}['"]\\s*,`).test(allCode) ? 'any' : 'void';
+      emits.set(event, payload);
+    }
+    return;
+  }
+  throw new Error(`${path}: defineEmits needs a type literal or string literal array`);
 }
 
 /**
@@ -41,18 +116,51 @@ export function vueComponent(path: string, text: string): ComponentIR {
   const script = descriptor.scriptSetup?.content ?? '';
   const sf = ts.createSourceFile(path + '.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const b = bindings(path);
+  const allCode = script + (descriptor.template?.content ?? '');
 
   for (const st of sf.statements) {
+    if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) {
+      b.types.push(st.getText());
+      const literal = ts.isInterfaceDeclaration(st) ? ts.factory.createTypeLiteralNode(st.members) : st.type;
+      if (ts.isTypeLiteralNode(literal)) b.localTypes.set(st.name.text, literal);
+    }
+  }
+  for (const st of sf.statements) {
     if (ts.isImportDeclaration(st)) { importOf(b, st); continue; }
-    if (binding(b, st)) continue;
+    if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) continue;
+    if (ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && ts.isIdentifier(st.expression.expression)) {
+      const callee = st.expression.expression.text;
+      if (callee === 'defineProps') { readDefineProps(b, st.expression); continue; }
+      if (callee === 'defineEmits') { readDefineEmits(b, st.expression, allCode); continue; }
+    }
+    if (binding(b, st, allCode)) continue;
     throw new Error(`${path}: unsupported top-level statement in <script setup>: ${st.getText().slice(0, 60)}`);
+  }
+  const outputFields: Record<string, string> = {};
+  for (const [event, payload] of b.emits) {
+    outputFields[event] = `$emit_${event}`;
+    b.fields.push(`  readonly $emit_${event} = output<${payload || 'void'}>();`);
+    b.inTemplate.names.set(`$emit_${event}`, `this.$emit_${event}`);
   }
   if (b.propsName) b.inScript.names.set(b.propsName, 'this');
   for (const f of b.later) f();
+  if (b.emits.size) {
+    for (let i = 0; i < b.fields.length; i++) b.fields[i] = emitRewrite(path, b.emits, b.fields[i], b.emitName);
+  }
 
-  const { members, template } = vueTemplate(path, descriptor, b);
+  const { members, template } = vueTemplate(path, descriptor, b, (code) => emitRewrite(path, b.emits, code, b.emitName));
+  const preamble = [...(b.emits.size ? [`import { output } from '@nativescript/release';`] : []), ...b.types];
   const { styles, scope } = vueStyles(path, descriptor);
-  return { name, file: path + '.ts', source: classSource(name, descriptor, b, members), props: b.props, template: scope ? core.scopeTemplate(template, scope) : template, styles };
+  return {
+    name,
+    file: path + '.ts',
+    source: classSource(name, descriptor, b, members, preamble),
+    props: b.props,
+    ...(b.optional.length ? { optional: b.optional } : {}),
+    ...(b.emits.size ? { outputs: [...b.emits.keys()], outputFields } : {}),
+    template: scope ? core.scopeTemplate(template, scope) : template,
+    styles,
+  };
 }
 
 /**
@@ -94,9 +202,9 @@ function importOf(b: Bindings, st: ts.ImportDeclaration) {
   }
 }
 
-/** A `<script setup>` (or `setup()`) statement declaring a function, a ref, a computed, the props or a constant; false for anything else. */
-function binding(b: Bindings, st: ts.Statement): boolean {
-  const { path, fields, props, inScript, inTemplate, arity, later } = b;
+/** A `<script setup>` (or `setup()`) statement declaring a function, a ref, a computed, the props, emits or a constant; false for anything else. */
+function binding(b: Bindings, st: ts.Statement, allCode = ''): boolean {
+  const { path, fields, inScript, inTemplate, arity, later } = b;
   if (ts.isFunctionDeclaration(st) && st.name) {
     const fn = st.name.text;
     arity.set(fn, st.parameters.length);
@@ -112,7 +220,7 @@ function binding(b: Bindings, st: ts.Statement): boolean {
   if (!ts.isVariableStatement(st)) return false;
   const mutable = !!(st.declarationList.flags & ts.NodeFlags.Let);
   for (const d of st.declarationList.declarations) {
-    if (mutable && ts.isIdentifier(d.name) && !(d.initializer && ts.isCallExpression(d.initializer) && ts.isIdentifier(d.initializer.expression) && ['ref', 'computed', 'defineProps'].includes(d.initializer.expression.text))) {
+    if (mutable && ts.isIdentifier(d.name) && !(d.initializer && ts.isCallExpression(d.initializer) && ts.isIdentifier(d.initializer.expression) && ['ref', 'computed', 'defineProps', 'defineEmits'].includes(d.initializer.expression.text))) {
       // A plain `let`: per-instance state no template reads reactively.
       const id = d.name.text;
       const init = d.initializer;
@@ -127,15 +235,12 @@ function binding(b: Bindings, st: ts.Statement): boolean {
     const callee = ts.isCallExpression(init) && ts.isIdentifier(init.expression) ? init.expression.text : '';
     if (callee === 'defineProps' && ts.isCallExpression(init)) {
       b.propsName = id;
-      const literal = init.typeArguments?.[0];
-      if (!literal || !ts.isTypeLiteralNode(literal)) throw new Error(`${path}: defineProps needs a type literal`);
-      for (const m of literal.members) {
-        if (!ts.isPropertySignature(m) || !m.type) continue;
-        const p = (m.name as ts.Identifier).text;
-        props.push(p);
-        fields.push(`  ${p}!: ${m.type.getText()};`);
-        inTemplate.names.set(p, `this.${p}`);
-      }
+      readDefineProps(b, init);
+      continue;
+    }
+    if (callee === 'defineEmits' && ts.isCallExpression(init)) {
+      b.emitName = id;
+      readDefineEmits(b, init, allCode);
       continue;
     }
     if (callee === 'ref' && ts.isCallExpression(init)) {
@@ -197,10 +302,10 @@ function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, prepr
     members.push(`  ${m}(${params(loops)}) { return ${core.rewrite(preprocess(code), scope)}; }`);
     return m;
   };
-  const handler = (code: string, loops: Loop[]) => {
+  const handler = (code: string, loops: Loop[], eventType = '$EventData') => {
     const scope = withLoops(inTemplate, loops);
     const m = `$e${next++}`;
-    const p = [params(loops), '$event: $EventData'].filter(Boolean).join(', ');
+    const p = [params(loops), `$event: ${eventType}`].filter(Boolean).join(', ');
     code = preprocess(code);
     // A method path (`onPlan`, `store.save`) is called with the event; anything else is a statement.
     const isPath = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(code.trim());
@@ -250,10 +355,11 @@ function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, prepr
   const element = (c: any, loops: Loop[]): TNode => {
     const attrs: Attr[] = [];
     const events: Event[] = [];
+    const isComponent = components.has(c.tag);
     for (const p of c.props) {
       if (p.type === 6) { if (p.name !== 'key') attrs.push({ name: p.name, value: p.value?.content ?? '' }); continue; }
       if (p.name === 'bind' && p.arg) { if (p.arg.content !== 'key') attrs.push({ name: p.arg.content, method: expr(p.exp.content, loops) }); continue; }
-      if (p.name === 'on' && p.arg) { events.push({ name: p.arg.content, method: handler(p.exp.content, loops) }); continue; }
+      if (p.name === 'on' && p.arg) { events.push({ name: p.arg.content, method: handler(p.exp.content, loops, isComponent ? 'any' : '$EventData'), ...(isComponent ? { payload: true } : {}) }); continue; }
       if (p.name === 'model') {
         const model = core.MODELS[c.tag];
         if (!model) throw new Error(`${path}: v-model on <${c.tag}>`);
