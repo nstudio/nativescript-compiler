@@ -656,3 +656,19 @@ export function prototypeMethodList(cls: ts.ClassDeclaration, options: { skip: (
 	}
 	return out;
 }
+
+export { isMemoizeDecorator, isMemoizeDecoratorFn } from '../program/patterns.ts';
+
+/**
+ * Whether `target` in `delete target` is an optional property of a program interface or object type literal
+ * (`delete options.overflowWidgetsDomNode`): returns `{ prop, readonly, receiver }` when deletable via `JSDeletable`, else null.
+ */
+export function optionalInterfaceDelete(checker: ts.TypeChecker, target: ts.Expression): { prop: string; readonly: boolean; receiver: ts.Expression } | null {
+	if (!ts.isPropertyAccessExpression(target)) return null;
+	const sym = checker.getSymbolAtLocation(target.name);
+	if (!sym || !(sym.flags & ts.SymbolFlags.Optional)) return null;
+	const decl = sym.valueDeclaration ?? sym.declarations?.[0];
+	if (!decl || !ts.isPropertySignature(decl) || decl.getSourceFile().isDeclarationFile) return null;
+	const readonly = !!(ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Readonly);
+	return { prop: target.name.text, readonly, receiver: target.expression };
+}

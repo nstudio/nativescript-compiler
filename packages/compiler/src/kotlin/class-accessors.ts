@@ -7,7 +7,7 @@ import type { AccessorPair } from '../semantics/class-plan.ts';
 import { forwardedSetter } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import { getterOnlyOverride, isStatic } from '../semantics/throws.ts';
-import { programBase } from '../semantics/classes.ts';
+import { isMemoizeDecorator, programBase } from '../semantics/classes.ts';
 import { accessorDefinable, implementedOptionalMembers } from '../semantics/shapes.ts';
 import { isKit, spelledType } from '../semantics/types.ts';
 
@@ -86,7 +86,12 @@ export const classAccessorsMethods = {
 			target.push(`${pad}${k.overridden.has(n) ? 'override ' : ''}abstract ${a.set ? 'var' : 'val'} ${ident(n)}: ${t}`);
 			return;
 		}
-		if (a.get) parts.push(`${pad}    get() ${this.functionBody(a.get, t, pad + '    ')}`);
+		if (a.get && !a.set && !isStatic(a.get) && isMemoizeDecorator(a.get, this.checker)) {
+			const safe = n.replace(/\W/g, '_');
+			const readSlot = isNullable(t) ? `this.__memo_${safe}` : `this.__memo_${safe}!!`;
+			lines.push(`    private var __memo_${safe}: ${optionalType(t)} = null`, `    private var __memo_${safe}_set = false`, `    private fun __memo_compute_${safe}(): ${t} ${this.functionBody(a.get, t, '    ')}`);
+			parts.push(`${pad}    get() { if (!this.__memo_${safe}_set) { this.__memo_${safe} = this.__memo_compute_${safe}(); this.__memo_${safe}_set = true }; return ${readSlot} }`);
+		} else if (a.get) parts.push(`${pad}    get() ${this.functionBody(a.get, t, pad + '    ')}`);
 		else parts.push(`${pad}    get() = null`);
 		const takes = a.get && a.set ? this.setterTakes(a.set, t) : null;
 		if (a.set) this.accessorSetterCode(k, n, a.set, { t, takes, hasGet: !!a.get, target, pad }, parts);

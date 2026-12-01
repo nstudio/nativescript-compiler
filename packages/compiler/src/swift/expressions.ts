@@ -2,7 +2,8 @@
 import ts from 'typescript';
 import { propertyKeyCode, templateSubstitution } from '../semantics/apis/operators.ts';
 import { awaitedCell, conditionCell, nullishField, type ConditionCell } from '../semantics/placement.ts';
-import { assignmentValue, functionParts, hasTopLevelArrow, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
+import { assignmentValue, functionParts, hasTopLevelArrow, ident, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
+import { optionalInterfaceDelete } from '../semantics/classes.ts';
 import type { Translator } from './translator.ts';
 import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr, templateParts, isSelf } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
@@ -421,6 +422,12 @@ export const expressionsMethods = {
 					return `{ () -> Bool in if ${o}.__has_${target.name.text} { ${this.lvalue(target)} = nil; ${o}.__has_${target.name.text} = false }; return true }()`;
 				}
 				if (field?.endsWith('?')) return `{ () -> Bool in ${this.lvalue(target)} = nil; return true }()`;
+			}
+			const del = optionalInterfaceDelete(this.checker, target);
+			if (del) {
+				const recvType = this.typeOf(del.receiver).replace(/[?!]$/, '');
+				if (this.isObjectShape(recvType) && !this.namesKitType(recvType) && this.declaredTypeOf(target)?.endsWith('?')) return `${this.expr(del.receiver)}.jsDeleteOwn(${swiftString(del.prop)})`;
+				if (this.protocols.has(recvType)) return `{ let __o = ${this.expr(del.receiver)}; if let __d = __o as? JSDeletable { return __d.jsDeleteOwn(${swiftString(del.prop)}) }; ${del.readonly ? '' : `__o.${ident(del.prop)} = nil; `}return true }()`;
 			}
 			// Library mode: what script added to an instance of a compiled class, or to an object used as a map.
 			if (this.quietDelete(e) && ts.isElementAccessExpression(target)) return `((try? ${RT.jsDelete}(${this.expr(target.expression)}, ${this.propertyKey(target.argumentExpression)})) ?? false)`;

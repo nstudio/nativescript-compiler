@@ -1,6 +1,7 @@
 // A class declaration's methods as Swift: computed and symbol-named methods, native setters, methods and their entries by name.
 import ts from 'typescript';
-import { ident, isFunctionType, metatype, optionalType, scriptLength, splitTopLevel, swiftString, RT } from './syntax.ts';
+import { ident, isFunctionType, isOptional, metatype, optionalType, scriptLength, splitTopLevel, swiftString, RT } from './syntax.ts';
+import { isMemoizeDecorator } from '../program/patterns.ts';
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { hasModifier, nonVirtualName } from '../semantics/ast.ts';
@@ -243,7 +244,17 @@ export const classMethodsMethods = {
 			return x.length === y.length && x.every((p, k) => p.type === y[k].type);
 		};
 		const modifiers = isStatic(m) ? (overriddenStatic && sameParams(m, overriddenStatic) ? 'override class ' : 'class ') : (inherited.has(n) && (!!overridden || !kitRoot || !!kit)) || overridesCollection ? 'override ' : '';
-		lines.push('    ' + this.memberFunc(m, ident(n), modifiers, extra));
+		if (!isStatic(m) && !generic && !extra.length && isMemoizeDecorator(m, this.checker)) {
+			const ret = this.signatureOf(m).ret;
+			const thr = this.throwsInfo.fn(m);
+			const safe = n.replace(/\W/g, '_');
+			const slot = ret === 'Void' ? '' : optionalType(ret.replace(/!$/, '?'));
+			const readSlot = isOptional(ret) || ret.endsWith('!') ? `self.__memo_${safe}` : `self.__memo_${safe}!`;
+			if (slot) lines.push(`    private var __memo_${safe}: ${slot} = nil`);
+			lines.push(`    private var __memo_${safe}_set = false`, `    private func __memo_compute_${safe}()${thr ? ' throws' : ''}${ret === 'Void' ? '' : ` -> ${ret}`} ${this.functionBody(m, ret, '    ')}`);
+			lines.push(`    ${modifiers}func ${ident(n)}()${thr ? ' throws' : ''}${ret === 'Void' ? '' : ` -> ${ret}`} { if !self.__memo_${safe}_set { ${slot ? `self.__memo_${safe} = ` : ''}${thr ? 'try ' : ''}self.__memo_compute_${safe}(); self.__memo_${safe}_set = true }${slot ? `; return ${readSlot}` : ''} }`);
+			this.declare(n, { kind: 'func', mods: modifiers, params: '', throws: thr, type: ret });
+		} else lines.push('    ' + this.memberFunc(m, ident(n), modifiers, extra));
 		if (!isStatic(m) && !generic && this.nonVirtualEntry(m)) lines.push('    ' + this.memberFunc(m, ident(nonVirtualName(n, cls.name?.text ?? k.name)), 'final '));
 		// A plugin's objects are read untyped too (`handler.attachToView(view)` on an `any`): their methods by name.
 		const restAt = m.parameters.findIndex((p) => p.dotDotDotToken);

@@ -135,7 +135,8 @@ export function scriptCalledFunction(trust: TrustScope): (sig: ts.Node) => boole
 		return !!decl && !ts.isJSDocSignature(decl) && decl !== own && scriptCalled(decl);
 	};
 	const scriptCalled = (sig: ts.Node): boolean => {
-		if (sig.getSourceFile().isDeclarationFile || !trust.strictFile(sig.getSourceFile())) return false;
+		const sf = sig.getSourceFile();
+		if (!sf || sf.isDeclarationFile || !trust.strictFile(sf)) return false;
 		if (!(ts.isFunctionTypeNode(sig) || ts.isArrowFunction(sig) || ts.isFunctionExpression(sig) || (ts.isFunctionDeclaration(sig) && sig.body && sig.name))) return false;
 		let found = known.get(sig);
 		if (found !== undefined) return found;

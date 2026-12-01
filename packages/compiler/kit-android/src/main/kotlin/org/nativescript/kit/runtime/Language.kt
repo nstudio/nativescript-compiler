@@ -263,9 +263,13 @@ class JSWeakSet<T>() : JSWeakCollection {
 /** `delete object[key]`. */
 fun jsDelete(target: Any?, key: String): Boolean = when (val v = jsIdentity(jsBox(target))) {
     is JSObject -> if (v.delete(key)) true else throw JSException(JSTypeError("Cannot delete property '$key' of #<Object>"))
+    is JSDynamic -> when {
+        jsRestriction(v) >= 2 && key in v.jsKeys -> throw JSException(JSTypeError("Cannot delete property '$key' of #<Object>"))
+        v is JSDeletable -> v.jsDelete(key)
+        else -> true
+    }
     is JSDeletable -> v.jsDelete(key)
     is JSArray<*> -> v.jsDeleteKey(key)
-    is JSDynamic -> if (jsRestriction(v) >= 2 && key in v.jsKeys) throw JSException(JSTypeError("Cannot delete property '$key' of #<Object>")) else true
     else -> true
 }
 

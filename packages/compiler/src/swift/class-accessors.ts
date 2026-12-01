@@ -7,6 +7,7 @@ import type { AccessorPair } from '../semantics/class-plan.ts';
 import { getterOnlyOverride, isStatic } from '../semantics/throws.ts';
 import { isKit, spelledType } from '../semantics/types.ts';
 import { accessorDefinable } from '../semantics/shapes.ts';
+import { isMemoizeDecorator } from '../program/patterns.ts';
 
 export const classAccessorsMethods = {
 	accessorMembers(this: Translator, k: ClassParts): void {
@@ -46,7 +47,19 @@ export const classAccessorsMethods = {
 		const overNonThrowingGetter = !a.set && !!a.get && !isStatic(a.get) && inherited.has(n) && this.baseGetterNonThrowing(cls, n);
 		// What an accessor of a pair throws is reported, as the JavaScript runtime reports what nothing catches; Swift's setters cannot throw.
 		const reported = ((!!a.set || ignoredSet) && ((!!a.get && this.throwsInfo.fn(a.get)) || (!!a.set && this.throwsInfo.fn(a.set)))) || (!!a.get && !isStatic(a.get) && (k.required.has(n) || (overKit && !kitVar!.throws) || overNonThrowingGetter) && this.throwsInfo.fn(a.get));
-		if (a.get && reported && this.throwsInfo.fn(a.get)) {
+		const memoized = !!a.get && !a.set && !isStatic(a.get) && isMemoizeDecorator(a.get, this.checker);
+		if (memoized && a.get) {
+			const safe = n.replace(/\W/g, '_');
+			const slot = optionalType(declared.replace(/!$/, '?'));
+			const readSlot = isOptional(declared) || declared.endsWith('!') ? `self.__memo_${safe}` : `self.__memo_${safe}!`;
+			const thr = this.throwsInfo.fn(a.get);
+			lines.push(`    private var __memo_${safe}: ${slot} = nil`, `    private var __memo_${safe}_set = false`, `    private func __memo_compute_${safe}()${thr ? ' throws' : ''} -> ${t} ${this.functionBody(a.get, t, '    ')}`);
+			if (reported && thr) {
+				const got = declared.endsWith('!') ? declared.replace(/!$/, '?') : isOptional(declared) ? declared : t;
+				const or = (isOptional(got) ? 'nil' : this.zero(t)) ?? `${RT.jsNativeZero}(${metatype(got)})`;
+				parts.push(`        get { if !self.__memo_${safe}_set { self.__memo_${safe} = ${RT.jsReported} { try self.__memo_compute_${safe}() } ?? ${or}; self.__memo_${safe}_set = true }; return ${readSlot} }`);
+			} else parts.push(`        get${thr ? ' throws' : ''} { if !self.__memo_${safe}_set { self.__memo_${safe} = ${thr ? 'try ' : ''}self.__memo_compute_${safe}(); self.__memo_${safe}_set = true }; return ${readSlot} }`);
+		} else if (a.get && reported && this.throwsInfo.fn(a.get)) {
 			// An implicitly unwrapped property's getter gives nothing where it throws, or where it gives nothing.
 			const got = declared.endsWith('!') ? declared.replace(/!$/, '?') : isOptional(declared) ? declared : t;
 			const fallback = isOptional(got) ? 'nil' : (this.zero(t) ?? null);

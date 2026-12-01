@@ -13,6 +13,7 @@ import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isMemoizeDecoratorFn } from '../program/patterns.ts';
 import { functionObjectTypes } from '../semantics/top-names.ts';
 
 export const modulesMethods = {
@@ -91,7 +92,7 @@ export const modulesMethods = {
 				}
 				if (ts.isFunctionDeclaration(st) && st.name && this.library?.counterpart(sf.fileName, st.name.text)) continue;
 				if (ts.isFunctionDeclaration(st)) {
-					if (st.name && st.body) members.push(this.func(st, ident(this.topName(st, st.name.text))));
+					if (st.name && st.body && !isMemoizeDecoratorFn(st)) members.push(this.func(st, ident(this.topName(st, st.name.text))));
 					continue;
 				}
 				if (ts.isClassDeclaration(st)) {

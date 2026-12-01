@@ -1,13 +1,13 @@
 // A class declaration's methods as Kotlin: native setters and setProperty, symbol-named and abstract methods, methods and their entries by name.
 import ts from 'typescript';
-import { OBJECT_TO_STRING, ident, isThisParameter, kotlinString, substituteTypes, RT } from './syntax.ts';
+import { OBJECT_TO_STRING, ident, isNullable, isThisParameter, kotlinString, optionalType, substituteTypes, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { hasModifier, nonVirtualName } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { kitMember } from '../kit/kit-index.ts';
 import { runtimeKitIndex } from './core-index.ts';
-import { inheritsToString, programBase, toStringGivesNonString, uncheckedIteratorResult } from '../semantics/classes.ts';
+import { inheritsToString, isMemoizeDecorator, programBase, toStringGivesNonString, uncheckedIteratorResult } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { isDirectSymbolMethod, literalKey } from '../semantics/lang.ts';
 
@@ -138,7 +138,15 @@ export const classMethodsMethods = {
 		// A template's own bindings and handlers (`$b0`, `$e1`) are read only by the module's generated views.
 		const own = !overridden.has(n) && /^\$[be]\d+$/.test(n) ? 'internal ' : '';
 		const missingKitOverride = overridden.has(n) && !base && !!kitRoot && !kit;
-		lines.push('    ' + this.func(m, this.methodIdent(n), (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : '') + own + (kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n))));
+		const methodMod = (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : '') + own + (kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n));
+		if (!this.generics(m) && isMemoizeDecorator(m, this.checker)) {
+			const ret = this.returnTypeOf(m);
+			const safe = n.replace(/\W/g, '_');
+			const readSlot = isNullable(ret) ? `this.__memo_${safe}` : `this.__memo_${safe}!!`;
+			if (ret !== 'Unit') lines.push(`    private var __memo_${safe}: ${optionalType(ret)} = null`);
+			lines.push(`    private var __memo_${safe}_set = false`, `    private fun __memo_compute_${safe}()${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(m, ret, '    ')}`);
+			lines.push(`    ${methodMod}fun ${this.methodIdent(n)}()${ret === 'Unit' ? '' : `: ${ret}`} { if (!this.__memo_${safe}_set) { ${ret !== 'Unit' ? `this.__memo_${safe} = ` : ''}this.__memo_compute_${safe}(); this.__memo_${safe}_set = true }${ret !== 'Unit' ? `; return ${readSlot}` : ''} }`);
+		} else lines.push('    ' + this.func(m, this.methodIdent(n), methodMod));
 		// A plugin's objects are read untyped too (`handler.attachToView(view)` on an `any`): their methods by name.
 		if (plugin && !this.generics(m)) {
 			const rest = m.parameters.some((p) => p.dotDotDotToken);

@@ -123,3 +123,28 @@ export function isNativePropertyDecorator(fn: ts.FunctionDeclaration): boolean {
 	const bodyOf = (name?: string) => file.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name)?.body?.getText() ?? '';
 	return /this\.native\[nativeGetterName\]\(\)/.test(bodyOf(getter)) && /this\.options\[key\] = newVal/.test(bodyOf(setter)) && fn.body.getText().includes(generator.name!.text);
 }
+
+/** Whether `fn` is a per-instance `@memoize` decorator implementation (`hasOwnProperty` + `Object.defineProperty` on `descriptor`). */
+export function isMemoizeDecoratorFn(fn: ts.FunctionDeclaration): boolean {
+	if (!fn.body) return false;
+	const text = fn.body.getText();
+	return text.includes('Object.defineProperty') && text.includes('hasOwnProperty') && /\bdescriptor\b/.test(text);
+}
+
+/**
+ * Whether a non-static getter or 0-argument method carries a per-instance `@memoize` decorator (such as VS Code's
+ * `memoize` in `vs/base/common/decorators.ts`): a decorator function whose body caches the first return value on `this`
+ * with `hasOwnProperty` + `Object.defineProperty`.
+ */
+export function isMemoizeDecorator(m: ts.GetAccessorDeclaration | ts.MethodDeclaration, checker: ts.TypeChecker): boolean {
+	if (ts.isMethodDeclaration(m) && m.parameters.length > 0) return false;
+	const ds = ts.getDecorators(m);
+	if (!ds?.length) return false;
+	return ds.some((d) => {
+		if (ts.isCallExpression(d.expression)) return false;
+		let sym = checker.getSymbolAtLocation(d.expression);
+		if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+		const fn = sym?.declarations?.find((x): x is ts.FunctionDeclaration => ts.isFunctionDeclaration(x) && !!x.body);
+		return !!fn && isMemoizeDecoratorFn(fn);
+	});
+}

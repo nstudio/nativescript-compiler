@@ -14,6 +14,8 @@ import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { optionalContext } from '../semantics/spelled.ts';
 import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
+import { optionalInterfaceDelete } from '../semantics/classes.ts';
+import { isStatic } from '../semantics/throws.ts';
 
 /** A string, number or boolean's null as JavaScript converts it: 0, "null", false. */
 export const nullAs = (code: string, type: string): string => {
@@ -361,6 +363,15 @@ export const expressionsMethods = {
 				const o = this.expr(t.expression),
 					n = t.name.text;
 				return `kotlin.run { if (${o}.__has_${n}) { ${o}.${ident(n)} = null; ${o}.__has_${n} = false }; true }`;
+			}
+			if (decl && ts.isPropertyDeclaration(decl) && ts.isClassLike(decl.parent) && !decl.getSourceFile().isDeclarationFile && !isStatic(decl) && this.declaredTypeOf(target)?.endsWith('?')) {
+				return `kotlin.run { ${this.lvalue(target)} = null; true }`;
+			}
+			const optDel = optionalInterfaceDelete(this.checker, target);
+			if (optDel) {
+				const recvBase = this.typeOf(optDel.receiver).replace(/\?$/, '');
+				if ((this.interfaces.has(recvBase) || !!this.shapes.named(recvBase)) && !this.protocols.has(recvBase) && this.declaredTypeOf(target)?.endsWith('?')) return `${this.expr(optDel.receiver)}.jsDelete(${kotlinString(optDel.prop)})`;
+				if (this.protocols.has(recvBase)) return `(${this.expr(optDel.receiver)}).let { __o -> if (__o is JSDeletable) __o.jsDelete(${kotlinString(optDel.prop)}) else { ${optDel.readonly ? '' : `__o.${ident(optDel.prop)} = null; `}true } }`;
 			}
 			throw this.error(e, 'delete of this member', 'delete-member');
 		}

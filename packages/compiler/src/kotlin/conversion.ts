@@ -44,7 +44,7 @@ export const conversionMethods = {
 		const through = new Set(this.library || symbolic ? [] : fields.filter((f) => !jvmField(f) && this.membersSetLater().has(f.name)).map((f) => f.name));
 		const own = (f: ShapeField) => tracked.has(f.name) || through.has(f.name);
 		const params = [...fields, ...allFields.filter((f) => f.symbol)].map((f) => (view ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : loose(f) ? `${ident(memberOf(f))}: ${optionalType(f.type)}` : `${own(f) ? '' : `${modifiers(f)}var `}${ident(memberOf(f))}: ${f.type}${holdsNil(heldOf(spelledType(f.type))) ? ' = null' : ''}`));
-		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(view ? ['JSViewing'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
+		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
 		const writes = (f: ShapeField) => (through.has(f.name) ? `; jsWriteThrough(${kotlinString(f.name)})` : '');
 		// Library mode: a class-typed field a caller fills with another class's object (core's application as an event's `object`): none.
 		// A string, number or boolean the object lacks (parsed JSON missing a field) reads as its zero, as on iOS.
@@ -107,7 +107,11 @@ export const conversionMethods = {
 		if (view) lines.push(`        fun jsView(o: Any?): ${name} { val root = ${RT.jsViewRootOf}(o) ?: return fromJS(o); return ${RT.jsViewOf}(root, ${name}::class.java) { r -> ${name}().also { it.jsRoot = r } } }`);
 		else if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
 		lines.push('    }');
-		if (optional.length) lines.push(`    private fun jsHas(key: String): Boolean = when (key) { ${optional.map((f) => `${kotlinString(f.name)} -> this.${ident(memberOf(f))} != null || jsNulls?.contains(${kotlinString(f.name)}) == true || jsUnset?.contains(${kotlinString(f.name)}) == true`).join('; ')}; else -> true }`);
+		if (optional.length) {
+			lines.push(`    private fun jsHas(key: String): Boolean = when (key) { ${optional.map((f) => `${kotlinString(f.name)} -> this.${ident(memberOf(f))} != null || jsNulls?.contains(${kotlinString(f.name)}) == true || jsUnset?.contains(${kotlinString(f.name)}) == true`).join('; ')}; else -> true }`);
+			const delCases = optional.map((f) => `${kotlinString(f.name)} -> { this.${ident(memberOf(f))} = null; jsNulls?.remove(${kotlinString(f.name)}); jsUnset?.remove(${kotlinString(f.name)}); true }`).join('; ');
+			lines.push(`    override fun jsDelete(key: String): Boolean = ${view ? `jsRoot?.let { ${RT.jsDelete}(it, key) } ?: ` : ''}when (key) { ${delCases}; else -> jsExtra?.let { ${RT.jsDelete}(it, key) } ?: true }`);
+		}
 		lines.push(`    override val jsKeys: List<String>`);
 		lines.push(`        get() = ${view ? 'jsRoot?.jsKeys ?: ' : ''}(jsOrder ?: ${declared}).let { order -> order + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in order } }${optional.length ? '.filter(::jsHas)' : ''}`);
 		// Keys set beyond the type's (`Object.assign(shape, more)`) are kept with the extra ones.

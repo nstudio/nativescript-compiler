@@ -15,7 +15,7 @@ import { intersectionAliasMembers, protocolMethodName, prototypeAlias } from '..
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
-import { prototypeDecorated } from '../semantics/classes.ts';
+import { isMemoizeDecoratorFn, prototypeDecorated } from '../semantics/classes.ts';
 import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { functionObjectTypes } from '../semantics/top-names.ts';
@@ -125,7 +125,7 @@ export const modulesMethods = {
 				// A function the kit implements in its place (core calling an npm package): references call the kit's.
 				if (ts.isFunctionDeclaration(st) && st.name && this.library?.counterpart?.(sf.fileName, st.name.text) && !this.functionCounterpart(st)) continue;
 				if (ts.isFunctionDeclaration(st)) {
-					if (st.name && st.body) member([...this.docLines(st, ''), this.memberFunc(st, ident(library ? st.name.text : this.topName(st, st.name.text)), library ? 'static ' : '')].join('\n'));
+					if (st.name && st.body && !isMemoizeDecoratorFn(st)) member([...this.docLines(st, ''), this.memberFunc(st, ident(library ? st.name.text : this.topName(st, st.name.text)), library ? 'static ' : '')].join('\n'));
 					continue;
 				}
 				if (ts.isClassDeclaration(st)) {

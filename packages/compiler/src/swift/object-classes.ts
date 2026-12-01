@@ -32,9 +32,11 @@ export const objectClassesMethods = {
 				return f.name === 'toJSON' || base === 'Any' || isFunctionType(base.replace(/^\((.*)\)$/, '$1')) || /^JS(Nullish|BigInt)\b/.test(base);
 			});
 		this.shapesWritten.add(name);
-		const lines = [`final class ${name}: ${['JSDynamic', 'JSMemberKeyed', ...this.shapeProtocols(allFields).map((x) => x.conformance), ...(symbolic.length ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(keyed.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
 		const protoObject = name.endsWith('Object') && this.protocols.has(name.slice(0, -6));
 		const held = (f: ShapeField) => (protoObject ? f.type : this.shapeHeld(f));
+		// Only a field Swift holds as optional can be missing.
+		const optional = symbolic.length ? [] : fields.filter((f) => spelledOptional(heldOf(spelledType(f.type))) && holdsNilOrUnwrapped(heldOf(spelledType(held(f)))));
+		const lines = [`final class ${name}: ${['JSDynamic', 'JSMemberKeyed', ...this.shapeProtocols(allFields).map((x) => x.conformance), ...(symbolic.length ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length ? ['JSDeletable'] : []), ...(keyed.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
 		// A field the object lacks, or holds of another type (JSON without an optional field), reads as JavaScript converts it where used.
 		const fieldType = (f: ShapeField) => (this.lenient ? held(f).replace(/^\((.*)\)!$/, '($1)?') : held(f).endsWith('!') ? optionalType(f.type) : f.type);
 		const safeKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
@@ -45,8 +47,6 @@ export const objectClassesMethods = {
 		};
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
 		const through = new Set(this.library || symbolic.length ? [] : fields.filter((f) => this.membersWritten().has(f.name)).map((f) => f.name));
-		// Only a field Swift holds as optional can be missing.
-		const optional = symbolic.length ? [] : fields.filter((f) => spelledOptional(heldOf(spelledType(f.type))) && holdsNilOrUnwrapped(heldOf(spelledType(held(f)))));
 		const observer = (f: ShapeField) => [...(optional.includes(f) ? [`jsWrote(${swiftString(f.name)}, oldValue != nil, self.${ident(memberOf(f))} == nil)`] : []), ...(through.has(f.name) ? [`jsWriteThrough(${swiftString(f.name)})`] : [])].join('; ');
 		if (view) {
 			lines.push(`    private struct JSOwnFields { ${fields.map((f, k) => `var f${k}: ${held(f)}`).join('; ')} }`, '    private var jsOwn: JSOwnFields!', '    private let jsRoot: JSDynamic?', '    var jsViewRoot: JSDynamic? { jsRoot }');
@@ -136,6 +136,9 @@ export const objectClassesMethods = {
 			lines.push(`        let was = had${nullable.length ? ' || jsNulls?.contains(key) == true' : ''} || jsUnset?.contains(key) == true`);
 			lines.push(`        if unset { ${nullable.length ? 'jsNulls?.remove(key); ' : ''}jsUnset = (jsUnset ?? []).union([key]) } else { jsUnset?.remove(key) }`);
 			lines.push(`        if !was { jsOrder = (jsOrder ?? ${declared}).filter { $0 != key && jsHas($0) } + [key] }`, '    }');
+			const delCases = optional.map((f) => `case ${swiftString(f.name)}: self.${ident(memberOf(f))} = nil; ${nullable.length ? `jsNulls?.remove(${swiftString(f.name)}); ` : ''}jsUnset?.remove(${swiftString(f.name)}); return true`).join('; ');
+			lines.push(`    func jsDeleteOwn(_ key: String) -> Bool { ${view ? `if let __r = jsRoot { return (try? ${RT.jsDelete}(__r, key)) ?? true }; ` : ''}switch key { ${delCases}; default: return jsExtra.map { (try? ${RT.jsDelete}($0, key)) ?? true } ?? true } }`);
+			this.declare('jsDeleteOwn', { kind: 'func', params: '_ key: String', type: 'Bool' });
 		}
 		if (view) {
 			const at = (head: string) => members.findIndex((m) => m === head);

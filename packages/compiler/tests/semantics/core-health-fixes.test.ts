@@ -10,6 +10,7 @@ import { createProgram } from '../../src/program/program.ts';
 import { PluginSources } from '../../src/plugins/source.ts';
 import { androidManifest } from '../../src/targets/android/resources.ts';
 import { undeclaredReadOf } from '../../src/semantics/lang.ts';
+import { preflight } from '../../src/driver/preflight.ts';
 
 const modulesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
 const skip = !existsSync(join(modulesDir, '@nativescript/types-ios')) ? 'needs the suite modules (npm ci --prefix tests)' : false;
@@ -110,6 +111,28 @@ export function run() {
 		visit(sf);
 		assert.ok(found);
 		assert.equal(undeclaredReadOf(found, checker), true);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('preflight does not flag interface extends Function as function-constructor', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-preflight-iface-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export interface ServiceCtor extends Function {
+	id: string;
+}
+export function describe(c: ServiceCtor): string {
+	return c.id;
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const findings = preflight(program.getTypeChecker(), [program.getSourceFile(f)!]);
+		assert.deepEqual(findings, []);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
