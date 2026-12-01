@@ -17,10 +17,27 @@ export function holdsGenericResult(fn: ts.SignatureDeclaration, checker: ts.Type
 }
 
 /** Whether the type `node`, in `fn`'s signature, names a type parameter of `fn`'s own that the backend keeps (`kept`). */
-export function namesKeptTypeParameter(fn: ts.SignatureDeclaration, node: ts.TypeNode, kept: (p: ts.TypeParameterDeclaration) => boolean, checker: ts.TypeChecker): boolean {
+export function namesKeptTypeParameter(fn: ts.SignatureDeclaration | ts.ClassLikeDeclaration, node: ts.TypeNode, kept: (p: ts.TypeParameterDeclaration) => boolean, checker: ts.TypeChecker): boolean {
 	const own = new Set((fn.typeParameters ?? []).filter(kept).map((p) => checker.getSymbolAtLocation(p.name)));
 	const names = (n: ts.Node): boolean => (ts.isTypeReferenceNode(n) && own.has(checker.getSymbolAtLocation(n.typeName))) || !!ts.forEachChild(n, names);
 	return own.size > 0 && names(node);
+}
+
+/**
+ * The parameter of `sig`, a call's resolved signature, taking the arguments from `restAt` on, where it is the rest
+ * parameter `rest` of a program function or method, typed by a type parameter of the function's or its class's that
+ * the backend keeps (`kept`, `...xs: V[]`): the call packs its arguments as an array of the type it binds, which the
+ * backend binds the parameter from (the declared type names the parameter, out of scope at the call). Undefined for any
+ * other parameter.
+ */
+export function boundRestParameter(sig: ts.Signature | undefined, restAt: number, rest: ts.Declaration | undefined, kept: (p: ts.TypeParameterDeclaration) => boolean, checker: ts.TypeChecker): ts.Symbol | undefined {
+	const p = sig?.getParameters()[restAt];
+	const d = p?.valueDeclaration;
+	if (!d || d !== rest || !ts.isParameter(d) || !d.dotDotDotToken || !d.type || d.getSourceFile().isDeclarationFile) return undefined;
+	const fn = d.parent;
+	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn)) return undefined;
+	const owners = ts.isMethodDeclaration(fn) && ts.isClassLike(fn.parent) ? [fn, fn.parent] : [fn];
+	return owners.some((o) => namesKeptTypeParameter(o, d.type!, kept, checker)) ? p : undefined;
 }
 
 /**

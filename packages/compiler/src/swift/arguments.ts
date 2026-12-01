@@ -7,7 +7,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { baseMethod, resolvedCallImplementation } from '../semantics/classes.ts';
-import { namesKeptTypeParameter } from '../semantics/shapes.ts';
+import { boundRestParameter, namesKeptTypeParameter } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 
 export const argumentsMethods = {
@@ -155,13 +155,16 @@ export const argumentsMethods = {
 		// A function type's rest parameter too (`mainThreadify(fn)` gives `(...args) => void`, or `String.fromCharCode.bind(String)`): Swift's function type takes it as `JSRest`.
 		const calleeRest = !this.library && ts.isCallExpression(e) && restAt >= 0 && !isCoreDeclaration(sig?.getDeclaration()) && functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.rest === restAt;
 		const appDeclared = (!!sig?.getDeclaration() && (!sig!.getDeclaration().getSourceFile().isDeclarationFile || (!this.library && ts.isFunctionTypeNode(sig!.getDeclaration())))) || (!!impl && !impl.getSourceFile().isDeclarationFile) || calleeRest;
+		// A rest parameter typed by a kept type parameter (`boundRestParameter`): an array of the type this call binds.
+		const bound = restAt >= 0 ? boundRestParameter(sig, restAt, params[restAt].valueDeclaration, (tp) => !this.erasesTypeParameter(tp), this.checker) : undefined;
+		const boundRest = bound && !this.erasedParam(bound.valueDeclaration) && !this.erasesGenerics(bound.valueDeclaration!.parent) ? this.type(this.checker.getTypeOfSymbolAtLocation(bound, e), e) : undefined;
 		let covered = list.length;
 		for (let k = 0; k < list.length; k++) {
 			const a = list[k];
 			if (restAt >= 0 && k >= restAt && appDeclared) {
 				// An app function's rest parameter is one array: the arguments packed, spreads included.
 				const calleeParam = !this.erasedParam(params[restAt].valueDeclaration) && ts.isCallExpression(e) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.params[restAt]?.replace(/^JSRest<(.*)>$/, 'JSArray<$1>') : undefined;
-				const rest = calleeParam && /^JSArray<.*>$/.test(calleeParam) ? calleeParam : this.restType(params[restAt]);
+				const rest = boundRest ?? (calleeParam && /^JSArray<.*>$/.test(calleeParam) ? calleeParam : this.restType(params[restAt]));
 				out.push(this.packed(list.slice(k), rest, this.restSlot(e, rest.replace(/^JSArray<(.*)>$/, '$1'), params[restAt].valueDeclaration)));
 				break;
 			}
@@ -178,7 +181,7 @@ export const argumentsMethods = {
 						const slot = this.spreadSlot(e, params[k + i], k + i, this.type(this.checker.getTypeOfSymbolAtLocation(params[k + i], e), e).replace(/^@escaping /, ''));
 						out.push(this.presentFromAny(`${RT.jsArg}(${arr}.storage, ${i})`, slot.target, true));
 					}
-					out.push(this.presentFromAny(`JSArray<Any?>(Array(${arr}.storage.dropFirst(${restAt - k})))`, this.restType(params[restAt])));
+					out.push(this.presentFromAny(`JSArray<Any?>(Array(${arr}.storage.dropFirst(${restAt - k})))`, boundRest ?? this.restType(params[restAt])));
 					covered = params.length;
 					break;
 				}
@@ -206,7 +209,7 @@ export const argumentsMethods = {
 			const slot = this.paramSlot(e, p, k, a);
 			out.push(this.inferredNumber(a, slot, place(this.placement, a, slot)));
 		}
-		if (restAt >= 0 && appDeclared && out.length <= restAt) out.push(`${this.restType(params[restAt])}()`);
+		if (restAt >= 0 && appDeclared && out.length <= restAt) out.push(`${boundRest ?? this.restType(params[restAt])}()`);
 		// A function declaring `this`, called plainly: its `this` is undefined; called as a namespace's member, the namespace.
 		const own = sig?.getDeclaration();
 		if (own && ts.isFunctionDeclaration(own) && this.takesThis(own) && ts.isCallExpression(e)) {

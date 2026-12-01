@@ -10,7 +10,7 @@ import { implementedOptionalMembers } from './shape-instance-keys.ts';
 export { accessorDefinable, declaredFieldOf, definedKeysOf, restrictsField, definedFieldOf, readByKey, definedKeysIn, definedNamesOf, definedFieldNames, definesDuringConstruction, assignsArrayIntoObject, literalOverArray } from './shape-defined-keys.ts';
 export type { DefinedKeys } from './shape-defined-keys.ts';
 export { implementedOptionalMembers, instanceKeysOf, replaceableMethod, expandoRootsOf, definesRunTimeKey, classesGivenUndeclaredMembers, membersOverTypeParameter } from './shape-instance-keys.ts';
-export { holdsGenericResult, bindsByResult, namesKeptTypeParameter, classOverHeldResult, classOverHeldResultMessage, resultShapesOf, definedField, untypedResultField, untypedResultBinding, resultShapeNamed } from './result-shapes.ts';
+export { holdsGenericResult, bindsByResult, namesKeptTypeParameter, boundRestParameter, classOverHeldResult, classOverHeldResultMessage, resultShapesOf, definedField, untypedResultField, untypedResultBinding, resultShapeNamed } from './result-shapes.ts';
 export type { ResultFields } from './result-shapes.ts';
 export { ShapeMap } from './shape-map.ts';
 

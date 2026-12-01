@@ -7,6 +7,7 @@ import { isLibDeclaration } from '../semantics/ast.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { constructorOf, resolvedCallImplementation } from '../semantics/classes.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
+import { boundRestParameter } from '../semantics/shapes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const argumentsMethods = {
@@ -129,6 +130,9 @@ export const argumentsMethods = {
 		const appDeclared = (!!sig?.getDeclaration() && !sig!.getDeclaration().getSourceFile().isDeclarationFile) || (!!impl && !impl.getSourceFile().isDeclarationFile) || (!this.library && !!sig?.getDeclaration() && ts.isFunctionTypeNode(sig!.getDeclaration()));
 		const call: CallParams = { sig, impl, params, appDeclared };
 		const slot = (k: number, a?: ts.Expression) => this.paramSlot(e, call, k, a);
+		// The rest array of the type this call binds, where a kept type parameter types the rest (`boundRestParameter`).
+		const boundAt = restAt >= 0 && !this.library ? boundRestParameter(sig, restAt, params[restAt].valueDeclaration, (tp) => !this.erasesTypeParameter(tp), this.checker) : undefined;
+		const restArray = boundAt && !this.pluginFiles.has(boundAt.valueDeclaration!.getSourceFile().fileName) ? this.type(this.checker.getTypeOfSymbolAtLocation(boundAt, e), e) : undefined;
 		let covered = list.length;
 		for (let k = 0; k < list.length; k++) {
 			const a = list[k];
@@ -144,7 +148,7 @@ export const argumentsMethods = {
 					out.push(`${ctor}(${kinds.map((kt, idx) => (idx < items.length ? this.coerce(items[idx], kt) : 'null')).join(', ')})`);
 					break;
 				}
-				const rest = calleeParam?.startsWith('JSArray<') && calleeParam.endsWith('>') ? calleeParam : this.restType(params[restAt]);
+				const rest = restArray ?? (calleeParam?.startsWith('JSArray<') && calleeParam.endsWith('>') ? calleeParam : this.restType(params[restAt]));
 				out.push(this.packed(list.slice(k), rest, this.restSlot(e, rest.replace(/^JSArray<(.*)>$/, '$1'), restDecl)));
 				break;
 			}
@@ -154,7 +158,7 @@ export const argumentsMethods = {
 					covered = list.length;
 					break;
 				}
-				const spread = k === list.length - 1 ? this.spreadArgs(a, k, params, restAt, appDeclared, slot) : null;
+				const spread = k === list.length - 1 ? this.spreadArgs(a, k, params, restAt, appDeclared, slot, restArray) : null;
 				if (!spread) throw this.error(a, 'a spread argument');
 				out.push(...spread);
 				covered = k + spread.length;
@@ -169,7 +173,7 @@ export const argumentsMethods = {
 			}
 			out.push(place(this.placement, a, slot(k, a)));
 		}
-		if (restAt >= 0 && appDeclared && covered <= restAt) out.push(`${this.restType(params[restAt])}()`);
+		if (restAt >= 0 && appDeclared && covered <= restAt) out.push(`${restArray ?? this.restType(params[restAt])}()`);
 		const decl = sig?.getDeclaration();
 		// A function value takes every parameter; a plugin's call (its code unchecked) may leave out one the callee requires.
 		const missing = count !== undefined || restAt >= 0 || !decl || ts.isJSDocSignature(decl) ? undefined : ts.isFunctionTypeNode(decl) || ts.isCallSignatureDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl) || (ts.isCallExpression(e) && this.isHeldFunctionValue(e.expression)) ? 'empty' : !this.library && this.inPluginFile(e) ? 'undefined' : undefined;
@@ -318,9 +322,9 @@ export const argumentsMethods = {
 	/**
 	 * The arguments a name spread last gives the parameters from `k` on, each element read in place: a tuple's into fixed
 	 * parameters, or (an app function) the leading elements into fixed parameters and the others as the rest parameter's
-	 * array; null for any other spread.
+	 * array (`restArray` where the call binds its type); null for any other spread.
 	 */
-	spreadArgs(this: Translator, a: ts.SpreadElement, k: number, params: ts.Symbol[], restAt: number, appDeclared: boolean, slot: (k: number) => ParamSlot): string[] | null {
+	spreadArgs(this: Translator, a: ts.SpreadElement, k: number, params: ts.Symbol[], restAt: number, appDeclared: boolean, slot: (k: number) => ParamSlot, restArray?: string): string[] | null {
 		const x = a.expression;
 		if (!ts.isIdentifier(x)) return null;
 		const st = this.checker.getTypeAtLocation(x);
@@ -355,7 +359,7 @@ export const argumentsMethods = {
 			else out.push(this.convert(el.code, el.type, s.target));
 		}
 		if (restAt < 0) return out;
-		const rest = this.restType(params[restAt]),
+		const rest = restArray ?? this.restType(params[restAt]),
 			element = rest.replace(/^JSArray<(.*)>$/, '$1');
 		const from = restAt - k;
 		if (pair)
