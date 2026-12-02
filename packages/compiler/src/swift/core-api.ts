@@ -288,7 +288,7 @@ export class CoreAPI extends KitTypes {
 		}
 		const weak = ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ['get', 'deref'].includes(e.expression.name.text) && isKit(spelledType(this.t.typeOf(e.expression.expression).replace(/[?!]$/, '')), 'JSWeakRef');
 		const optVar = ts.isIdentifier(e) && !!this.t.undefinedVars.get(this.t.resolve(e)!)?.endsWith('?');
-		return (weak && !this.t.typeOf(e).endsWith('?')) || optVar || this.t.givesUndefined(e) ? this.t.marks.unwrappedCode(code) : code;
+		return !this.t.marks.isUnwrap(code) && ((weak && !this.t.typeOf(e).endsWith('?')) || optVar || this.t.givesUndefined(e)) ? this.t.marks.unwrappedCode(code) : code;
 	}
 
 	/** The kit's method a call of `count` unlabeled arguments reaches, among overloads of its name (core's `bind(options)` beside the kit's own `bind(items:)`). */

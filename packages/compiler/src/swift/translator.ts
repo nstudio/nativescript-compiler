@@ -43,6 +43,14 @@ export class Translator implements AsyncTranslator {
 	props = new Set<string>();
 	/** Named types translated code uses: an interface becomes a class only if something does. */
 	readonly used = new Set<string>();
+	/** Interface/type-literal declarations referenced from type-only files outside `facts.files`. */
+	readonly usedInterfaces = new Set<ts.InterfaceDeclaration | ts.TypeAliasDeclaration>();
+	noteUsed(name: string, sym: ts.Symbol | undefined): void {
+		this.used.add(name);
+		if (sym && !(sym.flags & ts.SymbolFlags.Class)) {
+			for (const d of sym.declarations ?? []) if (ts.isInterfaceDeclaration(d) && !d.getSourceFile().isDeclarationFile) this.usedInterfaces.add(d);
+		}
+	}
 	interfaces = new Map<string, { file: string; code: () => string }>();
 	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>();
 	shaping = new Set<ts.Type>();

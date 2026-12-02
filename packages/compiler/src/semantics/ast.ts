@@ -360,3 +360,21 @@ export function tupleSpreadTypes(x: ts.SpreadElement, checker: ts.TypeChecker): 
 	const st = checker.getNonNullableType(checker.getTypeAtLocation(x.expression));
 	return checker.isTupleType(st) ? checker.getTypeArguments(st as ts.TypeReference) : null;
 }
+
+/** Whether `name` is declared as a type parameter on an enclosing function, method, or class around `node`. */
+export function hasEnclosingTypeParameter(node: ts.Node, name: string): boolean {
+	for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+		if ((ts.isFunctionLike(p) || ts.isClassLike(p)) && p.typeParameters?.some((tp) => tp.name.text === name)) return true;
+	}
+	return false;
+}
+
+/** Whether `node` needs a cast from `from` to an in-scope kept type parameter `toBase` (non-matching types and enclosed by `<toBase>`). */
+export function inScopeTypeParamCast(node: ts.Node, from: string, to: string, toBase: string, isParam: (name: string) => boolean): boolean {
+	return from !== to && isParam(toBase) && hasEnclosingTypeParameter(node, toBase);
+}
+
+/** Whether `callee` is a worker global (`postMessage` or `close`) declared in the compiler shims or TypeScript lib typings. */
+export function isWorkerGlobalCall(callee: ts.Identifier, decl: ts.Declaration | undefined): boolean {
+	return (callee.text === 'postMessage' || callee.text === 'close') && !!decl && (decl.getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(decl));
+}

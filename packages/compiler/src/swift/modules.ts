@@ -694,7 +694,8 @@ export const modulesMethods = {
 
 	/** The interfaces the code uses that files the build leaves out declare (a plugin's `RenderingContext`, implemented elsewhere). */
 	interfacesOutside(this: Translator, files: ReadonlySet<string>): string {
-		return emitExternalInterfaces(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? this.interfaceMembers(d) : m));
+		const decls = this.usedInterfaces.size ? [...this.facts.interfaceDecls(), ...this.usedInterfaces] : this.facts.interfaceDecls();
+		return emitExternalInterfaces(decls, files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? this.interfaceMembers(d) : m));
 	},
 
 	/**

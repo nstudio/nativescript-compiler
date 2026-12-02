@@ -4,7 +4,7 @@ import { ERRORS } from '../semantics/globals.ts';
 import { functionParts, ident, isFunctionType, isOptional, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { Store } from '../semantics/placement.ts';
-import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, shadowedByMember } from '../semantics/ast.ts';
+import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
@@ -36,11 +36,7 @@ export const globalCallsMethods = {
 		if (mixed) return mixed.map((c) => `__install_${c.name!.text}()`).join('; ');
 		const decl = this.resolve(callee)?.declarations?.[0];
 		// Worker globals (`postMessage`, `close`): checked before `native.call` so Darwin's C `close(_:)` does not shadow `close()`.
-		if ((callee.text === 'postMessage' || callee.text === 'close') && decl && (decl.getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(decl))) {
-			if (callee.text === 'close') return `${RT.jsClose}()`;
-			const args = e.arguments;
-			return `${RT.jsPostMessage}(${args[0] ? this.coerce(args[0], 'Any?') : 'nil'}${args[1] ? `, ${this.coerce(args[1], 'Any?')}` : ''})`;
-		}
+		if (isWorkerGlobalCall(callee, decl)) return callee.text === 'close' ? `${RT.jsClose}()` : `${RT.jsPostMessage}(${e.arguments[0] ? this.coerce(e.arguments[0], 'Any?') : 'nil'}${e.arguments[1] ? `, ${this.coerce(e.arguments[1], 'Any?')}` : ''})`;
 		const native = this.native.call(e);
 		if (native) return native;
 		// A core function imported under another name (`timer.setTimeout`, read as `__timer_setTimeout`): by its own.

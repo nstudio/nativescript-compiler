@@ -287,6 +287,8 @@ export const classFieldsMethods = {
 	deferredNullableField(this: Translator, m: ts.PropertyDeclaration, t: string): boolean {
 		if (m.initializer || isStatic(m) || m.getSourceFile().isDeclarationFile || !ts.isClassLike(m.parent) || isNullable(t) || isUntyped(spelledType(t)) || t === 'Unit') return false;
 		const cls = m.parent;
+		// Component and service classes emit fields via `componentMembers`, not `ownFieldCode`.
+		if ((cls.name && this.components.has(cls.name.text)) || (ts.isClassDeclaration(cls) && !!this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service')) return false;
 		const n = literalKey(m.name, this.checker) ?? m.name.getText();
 		const readEarly = !this.library && !cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) && !this.facts.definiteFields(cls).has(m) && this.deferredDeclaration('x', t).startsWith('lateinit ');
 		const lateSetter = this.keySetter(cls, n).length > 0 && this.deferredDeclaration('x', t).startsWith('lateinit ');

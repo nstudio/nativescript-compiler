@@ -314,7 +314,8 @@ export const accessMethods = {
 		}
 		const unwrap = (this.continuesOptional(target) || (ts.isCallExpression(target) && this.maybeUndefined(target))) && !e.questionDotToken && this.looseReceiverKey(target) === null;
 		const anyChain = !unwrap && !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && this.isAny(target.expression) && !isUntyped(spelledType(this.typeOf(target)));
-		const recv = unwrap ? this.marks.unwrappedCode(this.expr(target)) : anyChain ? this.expr(target) : null;
+		const recvExpr = unwrap ? this.expr(target) : null;
+		const recv = unwrap ? (this.marks.isUnwrap(recvExpr!) ? recvExpr! : this.marks.unwrappedCode(recvExpr!)) : anyChain ? this.expr(target) : null;
 		// A receiver checked present (`jsUnwrap(x, "k")`) is no optional: a `?.` after it would make the read one.
 		const chainedAnyCast = anyChain && !(recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1)));
 		if (!unwrap && !chainedAnyCast) {

@@ -10,7 +10,7 @@ import type { Translator } from './translator.ts';
 import { structural } from '../semantics/conversion.ts';
 import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, parseNativeType, spelledType } from '../semantics/types.ts';
 import type { Value } from '../semantics/conversion.ts';
-import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
+import { hasEnclosingTypeParameter, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { holdsNil, notedField, resultShapeNamed } from '../semantics/shapes.ts';
 import { implementedInterfaces, isUntypedFunctionCoalesce, isUntypedFunctionElementRead, literalKey, takesReceiver } from '../semantics/lang.ts';
 import { slotOf } from '../semantics/trust.ts';
@@ -610,7 +610,7 @@ export const placementMethods = {
 				const fromFn = lenientOptFn ? optionalType(source) : source;
 				return this.convert(this.expr(e), d ? this.boxedGeneric(d, ts.isFunctionDeclaration(d) && d.body && !d.getSourceFile().isDeclarationFile ? escapingFunction(functionParts(this.functionValueType(d))!) : fromFn) : fromFn, 'Any?');
 			}
-			if (/^\(.*\)$/.test(source) && !functionParts(source)) return this.convert(this.expr(e), source, 'Any?');
+			if (/^\(.*\)[?!]?$/.test(source) && !functionParts(source.replace(/[?!]$/, ''))) return this.convert(this.expr(e), source, 'Any?');
 			// An object read with an unwrap (`view.parent!`) is undefined where it is missing, as an untyped value can be.
 			const code = this.expr(e);
 			return this.marks.isUnwrap(code) && this.isObjectRef(e) ? this.marks.unwrapInner(code)! : code;
@@ -696,7 +696,8 @@ export const placementMethods = {
 			const el = target.replace(/^JS(?:Set|Array)<(.*)>\??$/, '$1');
 			if (!isUntyped(spelledType(el))) {
 				const kind = target.startsWith('JSSet<') ? 'JSSet' : 'JSArray';
-				return `${kind}<${el}>(${this.expr(e)}.map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
+				const code = this.expr(e);
+				return code.startsWith(`${kind}<${el}>(`) ? code : `${kind}<${el}>(${code}.map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
 			}
 		}
 		if (/^JSPromise<(Any\?|JSArray<Any\?>)>$/.test(source) && /^JSPromise<.*>[?!]?$/.test(target) && source !== target.replace(/[?!]$/, '')) {
@@ -782,7 +783,7 @@ export const placementMethods = {
 		const object = source.replace(/[?!]$/, '');
 		const primitive = target.replace(/\?$/, '');
 		if ((primitive === 'Double' || primitive === 'String') && (this.isObjectShape(object) || this.classNamed(object))) return `${primitive === 'Double' ? RT.jsToNumber : RT.jsToString}(${this.expr(e)})`;
-		if (object !== primitive && this.genericNames.has(primitive)) return this.convert(this.expr(e), source, target);
+		if (object !== primitive && this.genericNames.has(primitive) && hasEnclosingTypeParameter(e, primitive)) return isOptional(target) ? this.marks.castCode(this.expr(e), primitive, 'as?') : this.marks.castCode(this.expr(e), primitive, 'as!');
 		return this.expr(e);
 	},
 

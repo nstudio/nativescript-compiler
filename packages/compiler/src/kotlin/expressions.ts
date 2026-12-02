@@ -9,7 +9,7 @@ import { awaitedCell, isEnumObject, nullishField } from '../semantics/placement.
 import { globalProxyUse, isStringRaw, nullableTypeNode, readWrite, statementLevel, templateParts } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
 import { assertsNullable, convertedRead, onlyNull } from '../semantics/states/predicates.ts';
-import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
+import { inScopeTypeParamCast, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { optionalContext } from '../semantics/spelled.ts';
@@ -275,7 +275,7 @@ export const expressionsMethods = {
 				const result = g.ret !== 'Unit' ? this.convert(call, f.ret, g.ret) : f.ret === 'Unit' ? call : `${call}; Unit`;
 				return `${this.expr(e.expression)}${from.endsWith('?') ? '?' : ''}.let { __f -> { ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${result} } }`;
 			}
-			if (from !== to && this.isTypeParameterName(to.replace(/\?$/, ''))) return this.unchecked(to, this.expr(e.expression));
+			if (inScopeTypeParamCast(e, from, to, to.replace(/\?$/, ''), (n) => this.isTypeParameterName(n))) return this.unchecked(to, this.expr(e.expression));
 			return this.expr(e.expression);
 		}
 		// `f<T>`: the function, its type arguments only TypeScript's.

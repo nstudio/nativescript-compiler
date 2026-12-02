@@ -8,7 +8,7 @@ import type { Translator } from './translator.ts';
 import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr, templateParts, isSelf } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
 import { notedField } from '../semantics/shapes.ts';
-import { isWriteTarget } from '../semantics/ast.ts';
+import { inScopeTypeParamCast, isWriteTarget } from '../semantics/ast.ts';
 import { assertsNullable, convertedRead } from '../semantics/states/predicates.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { optionalContext } from '../semantics/spelled.ts';
@@ -309,8 +309,7 @@ export const expressionsMethods = {
 				const fromHeld = this.loose(e.expression) && this.looseTolerated(e.expression) ? optionalType(from) : from;
 				return this.convert(this.expr(e.expression), fromHeld, to);
 			}
-			const toBase = to.replace(/[?!]$/, '');
-			if (from !== to && this.genericNames.has(toBase)) return isOptional(to) ? this.marks.castCode(this.expr(e.expression), toBase, 'as?') : this.marks.castCode(this.expr(e.expression), toBase, 'as!');
+			if (inScopeTypeParamCast(e, from, to, to.replace(/[?!]$/, ''), (n) => this.genericNames.has(n))) return isOptional(to) ? this.marks.castCode(this.expr(e.expression), to.replace(/[?!]$/, ''), 'as?') : this.marks.castCode(this.expr(e.expression), to.replace(/[?!]$/, ''), 'as!');
 			return this.expr(e.expression);
 		}
 		// `f<T>`: the function, its type arguments only TypeScript's.

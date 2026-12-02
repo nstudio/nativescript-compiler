@@ -7,7 +7,7 @@ import type { Store } from '../semantics/placement.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
 import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
-import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
+import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -59,10 +59,11 @@ export const globalCallsMethods = {
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 		}
+		const decl = this.resolve(callee)?.declarations?.[0];
+		if (isWorkerGlobalCall(callee, decl)) return callee.text === 'close' ? 'org.nativescript.kit.close()' : `org.nativescript.kit.postMessage(${e.arguments[0] ? this.coerce(e.arguments[0], 'Any?') : 'null'}${e.arguments[1] ? `, ${this.coerce(e.arguments[1], 'Any?')}` : ''})`;
 		const native = this.native?.call(e);
 		if (native) return native;
 		const arg = (k: number) => e.arguments[k];
-		const decl = this.resolve(callee)?.declarations?.[0];
 		// Core's timers imported from their module under another name (`setTimeout as __timer_setTimeout`): the runtime's.
 		const timer = decl && /[\\/]timer[\\/]index(\.d)?(\.android)?\.ts$/.test(decl.getSourceFile().fileName) ? this.resolve(callee)!.name : undefined;
 		const name = timer && ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'].includes(timer) ? timer : callee.text;

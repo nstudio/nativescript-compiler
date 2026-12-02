@@ -9,7 +9,7 @@ import { conditionCell } from '../semantics/placement.ts';
 import type { ConditionCell } from '../semantics/placement.ts';
 import { isFunctionHeld, notedField, spelledOptional } from '../semantics/shapes.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
-import { thisNodes, isWriteTarget, notIterable } from '../semantics/ast.ts';
+import { hasEnclosingTypeParameter, thisNodes, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isUntypedFunctionCoalesce, isUntypedFunctionElementRead, takesReceiver } from '../semantics/lang.ts';
 import { observers } from '../semantics/observers.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
@@ -221,7 +221,9 @@ export const placementMethods = {
 		}
 		if (!this.library && array && /^(Pair|Triple)</.test(source)) {
 			const parts = source.startsWith('Triple') ? ['first', 'second', 'third'] : ['first', 'second'];
-			return `(${this.expr(e)})${isNullable(source) ? '?' : ''}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${parts.map((p) => `__t.${p}`).join(', ')}) }`;
+			const nullable = isNullable(source) || isNullable(this.declaredTypeOf(e) ?? '');
+			const converted = `(${this.expr(e)})${nullable ? '?' : ''}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${parts.map((p) => `__t.${p}`).join(', ')}) }`;
+			return nullable && !isNullable(target) ? this.asserted(converted) : converted;
 		}
 		// A branch giving nothing where a value or nothing goes (`c ? doInnerSub(v) : buffer.push(v)` as `number | void`): undefined.
 		const gives = (x: ts.Expression) => {
@@ -624,7 +626,7 @@ export const placementMethods = {
 			if (head(lb) && head(lb) === head(tb) && lb !== tb) return cast(this.functionValue(e), target);
 		}
 		if (sb !== tb && anyArguments(sb, tb)) return this.unchecked(target, this.functionValue(e));
-		if (sb !== tb && this.isTypeParameterName(tb)) return this.unchecked(target, this.functionValue(e));
+		if (sb !== tb && this.isTypeParameterName(tb) && hasEnclosingTypeParameter(e, tb)) return this.unchecked(target, this.functionValue(e));
 		// An object given where an object type of the program's is declared, which it meets without naming it (`btn` as a `MeasuredView`): read through it by name.
 		const wanted = this.checker.getContextualType(e)?.getSymbol();
 		const programInterface = !!wanted && !!(wanted.flags & ts.SymbolFlags.Interface) && !(wanted.flags & ts.SymbolFlags.Class) && !!wanted.declarations?.every((d) => !d.getSourceFile().isDeclarationFile) && wanted.name === tb;
