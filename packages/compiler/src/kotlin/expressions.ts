@@ -135,6 +135,21 @@ export const expressionsMethods = {
 			if (ts.isArrayLiteralExpression(last) && !last.elements.length && t === 'JSArray<Any?>' && isKit(spelledType(target), 'JSArray')) t = target;
 			// `(entry = [new Map(), new Set()])`: a tuple literal whose empty elements take their types from the target's tuple.
 			if (ts.isArrayLiteralExpression(last) && /^(Pair|Triple)</.test(t) && /^(Pair|Triple)</.test(target.replace(/\?$/, '')) && target.replace(/\?$/, '') !== t) t = target.replace(/\?$/, '');
+			const nullishLeft = ts.isIdentifier(e.left) ? this.states.nullishRead(e.left) : null;
+			const nullishRight = !nullishLeft ? this.states.nullishRead(e.right) : null;
+			if (nullishLeft || nullishRight) {
+				const v = this.fresh('__assigned');
+				const nt = this.nullishSlotType((nullishLeft ?? nullishRight)!);
+				const value = nullishLeft ? this.stored(e.right, e.left, nt) : this.nullishCode(e.right);
+				const out = nt === 'Any?' ? v : `${v}.optional`;
+				if (nullishLeft) return `kotlin.run { val ${v}: ${nt} = ${value}; ${this.refName(e.left as ts.Identifier)} = ${v}; ${out} }`;
+				this.subst.set(e.right, v);
+				try {
+					return `kotlin.run { val ${v}: ${nt} = ${value}; ${this.binary(e)}; ${out} }`;
+				} finally {
+					this.subst.delete(e.right);
+				}
+			}
 			const v = this.fresh('__assigned');
 			const value = this.stored(e.right, e.left, t);
 			this.subst.set(e.right, v);

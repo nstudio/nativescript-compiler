@@ -692,11 +692,108 @@ fun JSDate.toLocaleTimeString(locales: Any? = null, options: Any? = null): Strin
     return JSDateTimeFormat(locales, options, "time", "time").formatTime(time)
 }
 
+/** `Intl.Segments`: iterable over `{ segment, index, input, isWordLike? }` objects from `Intl.Segmenter.segment`. */
+class JSSegments(input: String, granularity: String, jLocale: Locale) : JSIterable<Any?>(null), JSDynamic {
+    private val items: List<Triple<Int, Int, JSObject>> = buildList {
+        val bi = when (granularity) {
+            "word" -> java.text.BreakIterator.getWordInstance(jLocale)
+            "sentence" -> java.text.BreakIterator.getSentenceInstance(jLocale)
+            else -> java.text.BreakIterator.getCharacterInstance(jLocale)
+        }
+        bi.setText(input)
+        var start = bi.first()
+        var end = bi.next()
+        while (end != java.text.BreakIterator.DONE) {
+            val seg = input.substring(start, end)
+            val entries = mutableListOf<Pair<String, Any?>>("segment" to seg, "index" to start.toDouble(), "input" to input)
+            if (granularity == "word") entries += "isWordLike" to seg.any { Character.isLetterOrDigit(it) }
+            add(Triple(start, end, JSObject(entries)))
+            start = end
+            end = bi.next()
+        }
+    }
+
+    override fun jsIterator(): JSIterator<Any?> {
+        var i = 0
+        return JSIterator {
+            if (i >= items.size) JSIterator.END else items[i++].third
+        }
+    }
+
+    fun jsSymbolIterator(): JSIterator<Any?> = jsIterator()
+
+    fun containing(codeUnitIndex: Double = 0.0): Any? {
+        if (!codeUnitIndex.isFinite()) return null
+        val idx = codeUnitIndex.toInt()
+        if (idx < 0) return null
+        return items.firstOrNull { idx >= it.first && idx < it.second }?.third
+    }
+
+    override fun jsGet(key: String): Any? = null
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "Segments"
+}
+
+/** `Intl.Segmenter`. */
+class JSSegmenter(locales: Any? = null, options: Any? = null) : JSDynamic {
+    private val requested: String = jsRequestedLocale(locales)
+    private val locale: String = if (jsIsEnUS(requested)) (if (requested.lowercase() == "en") "en" else "en-US") else requested
+    private val granularity: String = stringOption(options, "granularity", listOf("grapheme", "word", "sentence"), "grapheme")!!
+    private val jLocale: Locale = if (jsBox(locales) == null) Locale.ENGLISH else Locale.forLanguageTag(requested)
+
+    fun segment(input: String): JSSegments = JSSegments(input, granularity, jLocale)
+    fun resolvedOptions(): JSObject = JSObject("locale" to locale, "granularity" to granularity)
+    override fun jsGet(key: String): Any? = null
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "Segmenter"
+}
+
+/** `Intl.Locale`. */
+class JSLocale(tag: Any? = null, options: Any? = null) : JSDynamic {
+    val language: String
+    val script: String?
+    val region: String?
+    val baseName: String
+
+    init {
+        val raw = jsBox(tag)?.let { jsToString(it) } ?: ""
+        if (raw.isEmpty()) throw JSException(JSRangeError("Incorrect locale information provided"))
+        val parts = raw.replace('_', '-').split('-').filter { it.isNotEmpty() }
+        val lang = (option(options, "language")?.let { jsToString(it) } ?: parts.firstOrNull() ?: raw).lowercase()
+        var scr: String? = option(options, "script")?.let { jsToString(it) }
+        var reg: String? = option(options, "region")?.let { jsToString(it) }
+        for (p in parts.drop(1)) {
+            if (scr == null && p.length == 4 && p.all { it.isLetter() }) scr = p.replaceFirstChar { it.uppercase() }.let { it.first() + it.drop(1).lowercase() }
+            else if (reg == null && ((p.length == 2 && p.all { it.isLetter() }) || (p.length == 3 && p.all { it.isDigit() }))) reg = p.uppercase()
+        }
+        language = lang
+        script = scr
+        region = reg
+        baseName = listOfNotNull(lang, scr, reg).joinToString("-")
+    }
+
+    override fun toString(): String = baseName
+    override fun jsGet(key: String): Any? = when (key) {
+        "baseName" -> baseName
+        "language" -> language
+        "script" -> script
+        "region" -> region
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "Locale"
+}
+
 /** The `Intl` object read as a value (`typeof Intl`, `Intl.DateTimeFormat` tested before use). */
 val jsIntl: JSObject by lazy {
     JSObject(
         "Collator" to jsFunction { args -> JSCollator(args.getOrNull(0), args.getOrNull(1)) },
         "DateTimeFormat" to jsFunction { args -> JSDateTimeFormat(args.getOrNull(0), args.getOrNull(1)) },
         "NumberFormat" to jsFunction { args -> JSNumberFormat(args.getOrNull(0), args.getOrNull(1)) },
+        "Segmenter" to jsFunction { args -> JSSegmenter(args.getOrNull(0), args.getOrNull(1)) },
+        "Locale" to jsFunction { args -> JSLocale(args.getOrNull(0), args.getOrNull(1)) },
     )
 }

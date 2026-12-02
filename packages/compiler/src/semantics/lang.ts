@@ -42,7 +42,7 @@ export function nullableTypeNode(t: ts.TypeNode | undefined): boolean {
 }
 
 /** The `Intl` constructors both runtimes have, each with the members its instances have. */
-export const INTL_MODELLED = { NumberFormat: ['format', 'resolvedOptions'], DateTimeFormat: ['format', 'resolvedOptions'], Collator: ['compare', 'resolvedOptions'] } as const satisfies Record<string, readonly string[]>;
+export const INTL_MODELLED = { NumberFormat: ['format', 'resolvedOptions'], DateTimeFormat: ['format', 'resolvedOptions'], Collator: ['compare', 'resolvedOptions'], Segmenter: ['segment', 'resolvedOptions'], Locale: ['baseName', 'language', 'script', 'region', 'toString'] } as const satisfies Record<string, readonly string[]>;
 
 /** `Intl.NumberFormat` or `Intl.DateTimeFormat`, as the library declares `Intl`: which one. */
 export function intlConstructor(e: ts.Expression, checker: ts.TypeChecker): keyof typeof INTL_MODELLED | null {

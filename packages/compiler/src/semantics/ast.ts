@@ -383,9 +383,11 @@ export function isWorkerGlobalCall(callee: ts.Identifier, decl: ts.Declaration |
 function isSelfIteratorMember(p: ts.ObjectLiteralElementLike, literal: ts.ObjectLiteralExpression, async: boolean, checker: ts.TypeChecker): boolean {
 	if (!p.name || !ts.isComputedPropertyName(p.name)) return false;
 	const k = p.name.expression;
-	if (!ts.isPropertyAccessExpression(k) || !ts.isIdentifier(k.expression) || k.expression.text !== 'Symbol' || k.name.text !== (async ? 'asyncIterator' : 'iterator')) return false;
+	if (!ts.isPropertyAccessExpression(k) || !ts.isIdentifier(k.expression) || k.expression.text !== 'Symbol') return false;
 	const fn = ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer)) ? p.initializer : null;
 	if (!fn || fn.parameters.some((param) => !(ts.isIdentifier(param.name) && param.name.text === 'this')) || !fn.body) return false;
+	if ((k.name.text === 'dispose' || (async && k.name.text === 'asyncDispose')) && ts.isBlock(fn.body) && !fn.body.statements.length) return true;
+	if (k.name.text !== (async ? 'asyncIterator' : 'iterator')) return false;
 	const ret = ts.isBlock(fn.body) ? (fn.body.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]) ? fn.body.statements[0].expression : undefined) : fn.body;
 	if (!ret) return false;
 	const inner = ts.skipOuterExpressions(ret);

@@ -791,9 +791,135 @@ extension JSDate {
     }
 }
 
+/// `Intl.Segments`: iterable over `{ segment, index, input, isWordLike? }` objects from `Intl.Segmenter.segment`.
+public final class JSSegments: JSIterable<Any?>, JSDynamic {
+    private let items: [(range: NSRange, obj: JSObject)]
+
+    init(_ input: String, granularity: String) {
+        let ns = input as NSString
+        var out: [(NSRange, JSObject)] = []
+        let opts: NSString.EnumerationOptions = granularity == "word" ? .byWords : granularity == "sentence" ? .bySentences : .byComposedCharacterSequences
+        if granularity == "word" {
+            // Enumerate word tokens plus intervening non-word segments so every code unit is covered.
+            var cursor = 0
+            ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byWords) { sub, range, _, _ in
+                if range.location > cursor {
+                    let gapRange = NSRange(location: cursor, length: range.location - cursor)
+                    let gap = ns.substring(with: gapRange)
+                    out.append((gapRange, JSObject([("segment", gap), ("index", Double(gapRange.location)), ("input", input), ("isWordLike", false)])))
+                }
+                let seg = sub ?? ns.substring(with: range)
+                out.append((range, JSObject([("segment", seg), ("index", Double(range.location)), ("input", input), ("isWordLike", true)])))
+                cursor = range.location + range.length
+            }
+            if cursor < ns.length {
+                let tailRange = NSRange(location: cursor, length: ns.length - cursor)
+                out.append((tailRange, JSObject([("segment", ns.substring(with: tailRange)), ("index", Double(tailRange.location)), ("input", input), ("isWordLike", false)])))
+            }
+        } else {
+            ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: opts) { sub, range, _, _ in
+                let seg = sub ?? ns.substring(with: range)
+                out.append((range, JSObject([("segment", seg), ("index", Double(range.location)), ("input", input)])))
+            }
+        }
+        self.items = out
+        super.init()
+    }
+
+    public override func jsIterator() throws -> JSIterator<Any?> {
+        var i = 0
+        let list = self.items
+        return JSIterator<Any?> {
+            guard i < list.count else { return nil }
+            let v: Any? = list[i].obj
+            i += 1
+            return v
+        }
+    }
+
+    public func jsSymbolIterator() throws -> JSIterator<Any?> { try jsIterator() }
+
+    public func containing(_ codeUnitIndex: Double = 0) -> Any? {
+        guard codeUnitIndex.isFinite else { return nil }
+        let idx = Int(codeUnitIndex.rounded(.towardZero))
+        if idx < 0 { return nil }
+        for item in items where idx >= item.range.location && idx < item.range.location + item.range.length {
+            return item.obj
+        }
+        return nil
+    }
+
+    public subscript(jsKey key: String) -> Any? { get { nil } set {} }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "Segments" }
+}
+
+/// `Intl.Segmenter`.
+public final class JSSegmenter: JSDynamic {
+    nonisolated deinit {}
+    let locale: String
+    let granularity: String
+
+    public init(_ locales: Any? = nil, _ options: Any? = nil) throws {
+        let req = jsRequestedLocale(locales)
+        self.locale = jsIsEnUS(req) ? (req.lowercased() == "en" ? "en" : "en-US") : req
+        self.granularity = try jsStringOption(options, "granularity", ["grapheme", "word", "sentence"], "grapheme")!
+    }
+
+    public func segment(_ input: String) -> JSSegments { JSSegments(input, granularity: granularity) }
+    public func resolvedOptions() -> JSObject { JSObject([("locale", locale), ("granularity", granularity)]) }
+    public subscript(jsKey key: String) -> Any? { get { nil } set {} }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "Segmenter" }
+}
+
+/// `Intl.Locale`.
+public final class JSLocale: JSDynamic {
+    nonisolated deinit {}
+    public let baseName: String
+    public let language: String
+    public let script: String?
+    public let region: String?
+
+    public init(_ tag: Any? = nil, _ options: Any? = nil) throws {
+        let raw = jsFlat(tag).map(jsToString) ?? ""
+        if raw.isEmpty { throw JSException(JSRangeError("Incorrect locale information provided")) }
+        let parts = raw.replacingOccurrences(of: "_", with: "-").split(separator: "-").map(String.init)
+        let lang = (jsFlat(jsOption(options, "language")).map(jsToString) ?? parts.first ?? raw).lowercased()
+        var scr: String? = jsFlat(jsOption(options, "script")).map(jsToString)
+        var reg: String? = jsFlat(jsOption(options, "region")).map(jsToString)
+        for p in parts.dropFirst() {
+            if scr == nil && p.count == 4 && p.allSatisfy({ $0.isLetter }) { scr = p.prefix(1).uppercased() + p.dropFirst().lowercased() }
+            else if reg == nil && ((p.count == 2 && p.allSatisfy({ $0.isLetter })) || (p.count == 3 && p.allSatisfy({ $0.isNumber }))) { reg = p.uppercased() }
+        }
+        self.language = lang
+        self.script = scr
+        self.region = reg
+        self.baseName = [Optional(lang), scr, reg].compactMap { $0 }.joined(separator: "-")
+    }
+
+    public func toString() -> String { baseName }
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "baseName": return baseName
+            case "language": return language
+            case "script": return script
+            case "region": return region
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "Locale" }
+}
+
 /// `Intl` read as a value (`typeof Intl.DateTimeFormat`, `(Intl as any).NumberFormat`): its constructors by name.
 public let jsIntl = JSObject([
     ("Collator", { (args: [Any?]) throws -> Any? in try JSCollator(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
     ("DateTimeFormat", { (args: [Any?]) throws -> Any? in try JSDateTimeFormat(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
     ("NumberFormat", { (args: [Any?]) throws -> Any? in try JSNumberFormat(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+    ("Segmenter", { (args: [Any?]) throws -> Any? in try JSSegmenter(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+    ("Locale", { (args: [Any?]) throws -> Any? in try JSLocale(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
 ])

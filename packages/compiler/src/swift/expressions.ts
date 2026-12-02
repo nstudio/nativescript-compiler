@@ -130,7 +130,7 @@ export const expressionsMethods = {
 		if (s) return s;
 		const rw = readWrite(e, this.checker);
 		if (rw && ((rw.value && !rw.stored) || rw.held.length) && !rw.held.some((h) => this.subst.has(h))) return this.readWriteCode(e, rw);
-		if (ts.isParenthesizedExpression(e) && ts.isBinaryExpression(e.expression) && e.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(e.expression.left)) {
+		if (ts.isParenthesizedExpression(e) && ts.isBinaryExpression(e.expression) && e.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(e.expression.left) && !this.states.nullishRead(e.expression.left)) {
 			// `(match = re.exec(s)) !== null`: the assignment's value is the variable after it (Swift's assignment has none).
 			const a = e.expression;
 			// Lenient code holds an object variable implicitly unwrapped, which `(x = null)` leaves nil; `(x = new C())` never.

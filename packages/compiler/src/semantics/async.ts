@@ -515,6 +515,7 @@ export class AsyncLowering {
 				if ((ts.isPropertyAccessExpression(p) || ts.isPropertyAssignment(p)) && c === p.name) continue;
 				// A method call's receiver, not the method value, is what is read early.
 				if (ts.isCallExpression(p) && c === p.expression && ts.isPropertyAccessExpression(c)) e = c.expression;
+				if (ts.isSpreadElement(e)) e = e.expression;
 				if (ts.isBinaryExpression(p) && c === p.left && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) continue;
 				if (!t.subst.has(e) && !this.stable(e)) out.push(e);
 			}
