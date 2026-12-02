@@ -548,8 +548,8 @@ export const placementMethods = {
 		const timer = box ? this.timerFunction(bare) : null;
 		if (timer) return timer;
 		if (box) {
-			// Null kept as untyped values hold it, apart from undefined.
-			if (bare.kind === ts.SyntaxKind.NullKeyword) return 'jsNull';
+			// Null kept as untyped values hold it, apart from undefined (`null`, `null!`, `<T>null`).
+			if (ts.skipOuterExpressions(bare).kind === ts.SyntaxKind.NullKeyword) return 'jsNull';
 			if (box.composite === 'void' && source === 'Void' && !isNullish(bare)) return `${RT.jsUndefined}(${this.expr(e)})`;
 			// A function with a rest parameter (`function count(...args)` or `const gen: Overloads = (...args) => …`) held untyped: called by script, it takes the rest of the arguments.
 			const fnType = box.composite === 'function' && !isOptional(source) && hasTopLevelArrow(source) ? functionParts(source.replace(/^\((.*)\)!?$/, '$1')) : null;
