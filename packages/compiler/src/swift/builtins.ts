@@ -315,11 +315,12 @@ export const builtinMethods = {
 					const literal = isLiteral && isUntyped(spelledType(el)) ? this.literalCallbackAdapter(callback, [el, 'Double', `JSArray<${el}>`], ['__e', '__i', '__a']) : null;
 					if (literal) return `${t}.${name}(${literal})`;
 					const held = isLiteral ? null : !(ts.isIdentifier(callback) && this.builtinConstructorValue(callback, this.resolve(callback)?.declarations?.[0])) ? functionParts(this.functionValueOf(callback)) : null;
-					const want = held && !isLiteral && name === 'map' ? this.typeOf(e).replace(/^JSArray<(.*)>$/, '$1') : held?.result;
+					const want = held && !isLiteral ? (name === 'map' ? this.typeOf(e).replace(/^JSArray<(.*)>$/, '$1') : name === 'forEach' ? 'Void' : held.result) : held?.result;
 					if (held?.params.length === 1 && (held.params[0] !== el || held.result !== want)) {
 						// Throwing only as the function it calls does: a call given a throwing closure throws, and is tried.
 						const throwing = isLiteral ? this.throwsInfo.fn(callback) : this.valueThrows(callback);
-						return `${t}.${name}({ (__e: ${el}) ${throwing ? 'throws ' : ''}-> ${want} in ${held.result === 'Void' ? '' : 'return '}${this.convert(this.marks.tryIf(throwing, `(${this.fn(callback)})(${isUntyped(spelledType(el)) && isUntyped(spelledType(heldType(held.params[0].replace(/^@escaping /, '')))) && !isOptional(held.params[0]) ? this.presentFromAny('__e', held.params[0].replace(/^@escaping /, '')) : this.convert('__e', el, held.params[0])})`), held.result, want!)} })`;
+						const body = this.marks.tryIf(throwing, `(${this.fn(callback)})(${isUntyped(spelledType(el)) && isUntyped(spelledType(heldType(held.params[0].replace(/^@escaping /, '')))) && !isOptional(held.params[0]) ? this.presentFromAny('__e', held.params[0].replace(/^@escaping /, '')) : this.convert('__e', el, held.params[0])})`);
+						return `${t}.${name}({ (__e: ${el}) ${throwing ? 'throws ' : ''}-> ${want} in ${want === 'Void' ? (held.result === 'Void' ? body : `_ = ${body}`) : `return ${this.convert(body, held.result, want!)}`} })`;
 					}
 					if (isLiteral && name === 'map') {
 						const mapOut = /^JSArray<(.*)>[?!]?$/.exec(this.typeOf(e))?.[1];
@@ -509,6 +510,8 @@ export const builtinMethods = {
 				return `(${[t, ...e.arguments.map((x) => this.str(x))].join(' + ')})`;
 			case 'localeCompare':
 				return e.arguments.length > 1 ? `${RT.jsLocaleCompare}(${[t, a[0], ...e.arguments.slice(1).map((x) => this.coerce(x, 'Any?'))].join(', ')})` : `${RT.jsLocaleCompare}(${t}, ${a[0]})`;
+			case 'normalize':
+				return `${RT.jsNormalize}(${t}${first ? `, ${this.coerce(first, 'Any?')}` : ''})`;
 			case 'toString':
 			case 'valueOf':
 				return t;
@@ -791,7 +794,10 @@ export const builtinMethods = {
 				const f = e.arguments[0];
 				const adapted = this.optionalElementCallback(f, target, v || k, v ? [v, k] : [k, k], v ? [0] : [0, 1]);
 				if (adapted) return this.ignoringThisArg(e, target, () => `${t}.forEach(${adapted})`);
-				if (!(ts.isArrowFunction(f) || ts.isFunctionExpression(f))) return this.ignoringThisArg(e, target, () => `${t}.forEach(${this.expr(f)})`);
+				if (!(ts.isArrowFunction(f) || ts.isFunctionExpression(f))) {
+					const types = v ? [v, k] : [k, k];
+					return this.ignoringThisArg(e, target, () => `${t}.forEach(${this.coerce(f, `(${types.join(', ')}) throws -> Void`)})`);
+				}
 				// The map passes (value, key); a callback declaring fewer parameters ignores the rest.
 				const params = f.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p) => `${ident((p.name as ts.Identifier).text)}: ${this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : this.typeOf(p.name)}`);
 				const types = v ? [v, k] : [k, k];

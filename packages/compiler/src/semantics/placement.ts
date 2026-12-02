@@ -264,6 +264,15 @@ export function nullishPlacement(b: PlacementBackend, e: ts.Expression, target: 
 	return b.cells.nullishOf(target, into, code, b.states.nilIsNull(e));
 }
 
+/** A `nullishHeld` variable's, binding's, parameter's or function result's `JSNullish<T>`. */
+export function nullishSlotTypeOf(d: ts.Declaration, typeOf: (n: ts.Node) => string, nullish: (t: string) => string, paramType: (p: ts.ParameterDeclaration) => string, returnType: (fn: ts.SignatureDeclaration) => string): string {
+	const signal = /^Signal<(JSNullish<.*>)>$/.exec(ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isParameter(d) || ts.isVariableDeclaration(d) ? typeOf(d.name) : '');
+	if (signal) return signal[1];
+	if (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) return nullish(typeOf(d.name));
+	if (ts.isVariableDeclaration(d) || ts.isBindingElement(d)) return typeOf(d.name);
+	return ts.isParameter(d) ? paramType(d) : returnType(d as ts.SignatureDeclaration);
+}
+
 /** A destructuring assignment's target that is a variable held as `JSNullish<T>` (`ValueStates.nullishHeld`): its declaration. */
 function nullishTarget(b: PlacementBackend, target: ts.Expression): ts.Declaration | null {
 	const x = ts.skipOuterExpressions(target, ts.OuterExpressionKinds.Parentheses);

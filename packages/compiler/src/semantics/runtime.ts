@@ -155,6 +155,7 @@ const SHARED = [
 	'jsLastIndexOf',
 	'jsLiteralKeyOrder',
 	'jsLocaleCompare',
+	'jsNormalize',
 	'jsLog',
 	'jsLooseEquals',
 	'jsMadeKeys',

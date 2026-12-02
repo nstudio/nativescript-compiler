@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { VALUE_TYPES, assignsTo, declOf, isFunctionType, isNullable, nullishType, optionalType, refersTo } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { accessedDeclaration, evolvingArrayType, wellKnownMember, methodValues } from '../semantics/lang.ts';
-import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
+import { hasEnclosingTypeParameter, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
@@ -351,8 +351,9 @@ export const typeFactsMethods = {
 		const f = sequence(rest.slice(rest.indexOf(statement) + 1));
 		return f.kind === 'read' ? null : f.kind === 'assigned' && f.once ? 'once' : 'more';
 	},
-	/** A one-letter Kotlin type that is not one of the program's classes, interfaces or enums. */
+	/** A Kotlin type parameter in scope (multi-letter from an enclosing declaration, or one-letter not naming a class/interface/enum). */
 	isTypeParameterName(this: Translator, t: string): boolean {
+		if (this.translating && hasEnclosingTypeParameter(this.translating, t)) return true;
 		if (!/^[A-Z]$/.test(t)) return false;
 		if (!this.letterTypes) {
 			this.letterTypes = new Set();

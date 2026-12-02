@@ -10,7 +10,7 @@ import { droppedProtocolMemberNames, implementedInterfaces, initializedNull, mem
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprCaptures, classExprScriptName, programBase, prototypeMethodList, sourceParamDecorators } from '../semantics/classes.ts';
+import { classExprScriptName, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -53,18 +53,18 @@ export interface ClassParts {
 }
 
 export const classDeclMethods = {
-	emitClassExprCode(this: Translator, cls: ts.ClassExpression): string {
-		if (classExprCaptures(cls, this.checker)) throw this.error(cls, 'class expression capturing outer locals', 'class-expression');
+	emitClassExprCode(this: Translator, cls: ts.ClassExpression, allowCapture = false): string {
 		const name = this.classExprs.name(cls);
 		if (!this.classExprs.emitted.has(cls)) {
-			this.classExprs.emitted.add(cls);
 			const prevIndent = this.indent;
 			const prevInits = this.staticInits;
 			this.indent = '';
 			this.staticInits = [];
 			let addedInits: string[];
 			try {
-				this.hoisted.push(this.classDeclCode(cls, name));
+				const built = withClassExprCaptures(cls, allowCapture, this.checker, this.classExprs.emitted, this.subst, (k) => `__cap_${k}()`, (c, k) => `    lateinit var __cap_${k}: () -> ${this.typeOf(c.decl.name)}`, () => this.classDeclCode(cls, name));
+				if (built === null) throw this.error(cls, 'class expression capturing outer locals', 'class-expression');
+				this.hoisted.push(built);
 			} finally {
 				addedInits = this.staticInits;
 				this.staticInits = prevInits;

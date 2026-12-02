@@ -10,7 +10,7 @@ import { UNKEYED, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../
 import { droppedProtocolMemberNames, initializedNull, membersReadThroughInterfaces } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprCaptures, classExprScriptName, programBase, rootErrorBase } from '../semantics/classes.ts';
+import { classExprScriptName, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -58,11 +58,9 @@ export const classDeclMethods = {
 		}
 	},
 
-	emitClassExpr(this: Translator, cls: ts.ClassExpression): string {
-		if (classExprCaptures(cls, this.checker)) throw this.error(cls, 'expression', 'class-expression');
+	emitClassExpr(this: Translator, cls: ts.ClassExpression, allowCapture = false): string {
 		const name = this.classExprs.name(cls);
 		if (this.classExprs.emitted.has(cls)) return name;
-		this.classExprs.emitted.add(cls);
 		const savedIndent = this.indent;
 		const savedInits = this.staticInits;
 		const owner = this.declOwner;
@@ -70,8 +68,11 @@ export const classDeclMethods = {
 		this.staticInits = [];
 		this.declOwner = name;
 		let extraInits: string[];
+		let code: string | null;
 		try {
-			this.hoisted.push(this.classDeclaration(cls, name));
+			code = withClassExprCaptures(cls, allowCapture, this.checker, this.classExprs.emitted, this.subst, (k) => `self.__cap_${k}()`, (c, k) => `    var __cap_${k}: (() -> ${this.typeOf(c.decl.name)})!`, () => this.classDeclaration(cls, name));
+			if (code === null) throw this.error(cls, 'expression', 'class-expression');
+			this.hoisted.push(code);
 		} finally {
 			extraInits = this.staticInits;
 			this.staticInits = savedInits;

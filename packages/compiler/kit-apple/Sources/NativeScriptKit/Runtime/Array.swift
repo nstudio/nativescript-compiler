@@ -148,8 +148,11 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         MemoryLayout<Element>.size == MemoryLayout<String>.size && !_isPOD(Element.self) && Element.self == String.self
     }
 
-    /// `new Array(n)`: n empty slots, where the element type has a way to hold them.
+    /// `new Array(n)`: n empty slots, where the element type has a way to hold them (or backed by an untyped holey array for reference types).
     public static func holes(_ n: Double) -> JSArray<Element> {
+        if JSArray.hole == nil && JSArray.viewable {
+            return JSArray<Any?>.holes(n).jsView(as: Element.self)
+        }
         let array = JSArray<Element>()
         array.length = n
         return array

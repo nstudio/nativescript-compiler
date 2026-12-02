@@ -381,8 +381,14 @@ export const callsMethods = {
 					for (let k = args.length; k < params.length; k++) args.push(/=\s*(.+)$/.exec(params[k])?.[1].trim() ?? 'null');
 				} else {
 					const sd = this.checker.getResolvedSignature(e)?.getDeclaration();
-					const impl = sd && !ts.isJSDocSignature(sd) ? (implementationOf(sd) ?? sd) : undefined;
+					let impl = sd && !ts.isJSDocSignature(sd) ? (implementationOf(sd) ?? sd) : undefined;
 					if (impl && ts.isMethodDeclaration(impl) && !impl.getSourceFile().isDeclarationFile && !this.readsArguments(impl)) {
+						// A subclass override may omit base trailing parameters that Kotlin's override still declares.
+						if (ts.isClassLike(impl.parent)) {
+							for (let b = this.inheritedMethod(impl.parent, method); b; b = this.inheritedMethod(b.parent as ts.ClassLikeDeclaration, method)) {
+								if (b.parameters.length > impl.parameters.length) impl = b;
+							}
+						}
 						for (let k = args.length; k < impl.parameters.length && !impl.parameters[k].dotDotDotToken; k++) {
 							const p = impl.parameters[k];
 							args.push(this.constantDefault(p) ? this.stored(p.initializer!, p, this.typeOf(p.name)) : 'null');

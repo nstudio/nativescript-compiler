@@ -82,7 +82,7 @@ export const typeMethods = {
 			const use = this.states.nullishFieldUse(n);
 			return use === 'member' ? t : use === 'converted' ? s.spell(untyped(s)) : s.optional(t);
 		}
-		return ts.isIdentifier(n) && n.parent && ts.isVariableDeclaration(n.parent) && n.parent.name === n && this.states.nullishHeld(n.parent) ? s.nullish(t) : t;
+		return ts.isIdentifier(n) && n.parent && (ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent)) && n.parent.name === n && this.states.nullishHeld(n.parent) ? s.nullish(t) : t;
 	},
 
 	/**

@@ -7,7 +7,7 @@ import { intlConstructor } from '../semantics/lang.ts';
 import { isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
-import { constClassExpr, constructorOf, spellInstantiatedCollection } from '../semantics/classes.ts';
+import { constClassExpr, constructorOf, newClassExprCaptures, spellInstantiatedCollection } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
 
 export const constructionMethods = {
@@ -26,7 +26,12 @@ export const constructionMethods = {
 		const args = e.arguments ?? ts.factory.createNodeArray();
 		if (this.library && ts.isClassExpression(callee) && !args.length) return this.classExpressionObject(callee);
 		const clsExpr = constClassExpr(callee, this.checker);
-		if (clsExpr) return `${this.emitClassExprCode(clsExpr)}(${this.args(e).join(', ')})`;
+		if (clsExpr) {
+			const ktName = this.emitClassExprCode(clsExpr, ts.isClassExpression(callee));
+			const captures = newClassExprCaptures(callee, clsExpr, this.checker);
+			const made = `${ktName}(${this.args(e).join(', ')})`;
+			return captures.length ? `${made}.apply { ${captures.map((c, k) => `__cap_${k} = { ${ident(c.name)} }`).join('; ')} }` : made;
+		}
 		const workerScript = resolveWorkerScript(name, args, this.workerScripts, this.resolveAlias, 'android');
 		if (workerScript) return `JSWorker(${this.coerce(args[0], 'Any?')}, ${kotlinString(workerScript)})`;
 		if (BUFFER_TYPES.has(name) && this.resolve(callee)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return this.newBuffer(name, args);
@@ -122,7 +127,7 @@ export const constructionMethods = {
 				if (this.isAny(args[0]) && !element && !(this.lenient && !isUntyped(spelledType(el)) && el !== 'Double')) throw this.error(e, 'new Array of one untyped value (a length or an element)');
 				return `${RT.jsArrayOf}<${el}>(${this.coerce(args[0], el)})`;
 			}
-			if (el.endsWith('?') || ['Double', 'String', 'Boolean'].includes(el)) return `${RT.jsArrayOfHoles}<${el}>(${this.toNumber(args[0])})`;
+			if (el.endsWith('?') || ['Double', 'String', 'Boolean'].includes(el) || this.isObjectType(el)) return `${RT.jsArrayOfHoles}<${el}>(${this.toNumber(args[0])})`;
 			throw this.error(e, `new Array of a length, of ${el} (empty slots need an optional element type)`);
 		}
 	},

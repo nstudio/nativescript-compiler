@@ -34,16 +34,24 @@ export const narrowingMethods = {
 		const sym = this.resolve(d.name as ts.Identifier);
 		const scope = ts.findAncestor(d, ts.isFunctionLike);
 		if (!sym || !scope) return null;
+		let plainHoley = true;
 		const visit = (n: ts.Node): void => {
 			if (ts.isIdentifier(n) && n !== d.name && this.resolve(n) === sym) {
 				const p = n.parent;
 				const filled = ts.isElementAccessExpression(p) && p.expression === n && isWriteTarget(p) && ts.isBinaryExpression(p.parent) && p.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
 				const length = ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === 'length' && !isWriteTarget(p);
-				if (!filled && !length && !(ts.isReturnStatement(p) && p.expression === n)) throw this.error(n, `new Array of a length, of ${el}, used other than filled by index and returned (empty slots need an optional element type)`);
+				if (!filled && !length && !(ts.isReturnStatement(p) && p.expression === n)) {
+					if (this.zero(el) === null && !el.startsWith('(') && !el.includes('->') && !this.native.isStructType(el)) {
+						plainHoley = false;
+						return;
+					}
+					throw this.error(n, `new Array of a length, of ${el}, used other than filled by index and returned (empty slots need an optional element type)`);
+				}
 			}
 			ts.forEachChild(n, visit);
 		};
 		visit(scope);
+		if (!plainHoley) return null;
 		this.holeyArrays.add(sym);
 		return { type: `JSArray<${optionalType(el)}>`, length: init.arguments[0] };
 	},

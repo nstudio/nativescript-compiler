@@ -20,10 +20,10 @@ export const readsMethods = {
 	/** A read of a `nullishHeld` slot (a name, a field read by name, or a call giving such a result): the slot's declaration. */
 	/** A read of a `nullishHeld` slot as script holds it: non-strict app code reads it untyped, as it reads every value its type may not hold. */
 	nullishReadUntyped(this: ValueStates, e: ts.Node): boolean {
-		if (!this.backend.lenientApp || !ts.isExpression(e) || !e.parent || ts.isPropertyAccessExpression(e) || ((ts.isParameter(e.parent) || ts.isVariableDeclaration(e.parent)) && e.parent.name === e)) return false;
+		if (!this.backend.lenientApp || !ts.isExpression(e) || !e.parent || ts.isPropertyAccessExpression(e) || ((ts.isParameter(e.parent) || ts.isVariableDeclaration(e.parent) || ts.isBindingElement(e.parent)) && e.parent.name === e)) return false;
 		return !!this.nullishRead(e);
 	},
-	nullishRead(this: ValueStates, e: ts.Expression): ts.ParameterDeclaration | ts.VariableDeclaration | ts.SignatureDeclaration | ts.PropertyDeclaration | ts.PropertySignature | null {
+	nullishRead(this: ValueStates, e: ts.Expression): ts.ParameterDeclaration | ts.VariableDeclaration | ts.BindingElement | ts.SignatureDeclaration | ts.PropertyDeclaration | ts.PropertySignature | null {
 		const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
 		if (this.backend.library || this.backend.lenient) return null;
 		if (ts.isCallExpression(bare)) {
@@ -45,7 +45,7 @@ export const readsMethods = {
 		}
 		if (!ts.isIdentifier(bare)) return null;
 		const d = this.checker.getSymbolAtLocation(bare)?.valueDeclaration;
-		return d && (ts.isParameter(d) || ts.isVariableDeclaration(d)) && this.nullishHeld(d) ? d : null;
+		return d && (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && this.nullishHeld(d) ? d : null;
 	},
 
 	/**

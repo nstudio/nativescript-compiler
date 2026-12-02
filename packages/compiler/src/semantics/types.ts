@@ -470,14 +470,36 @@ export const ERROR_CLASS = 'ErrorClass';
 
 const ERROR_CONSTRUCTORS = new Set(['ErrorConstructor', 'TypeErrorConstructor', 'RangeErrorConstructor', 'SyntaxErrorConstructor', 'ReferenceErrorConstructor', 'AggregateErrorConstructor']);
 
+/** Whether `where` is a callback parameter inside (or passed to) a class declaring `implements Map`/`Set` matching `name`, where `this` is passed for that collection interface. */
+function customCollectionCallbackParam(name: string, where: ts.Node | undefined, checker?: ts.TypeChecker): boolean {
+	const group = name === 'Map' || name === 'ReadonlyMap' ? /^(?:Readonly)?Map$/ : name === 'Set' || name === 'ReadonlySet' ? /^(?:Readonly)?Set$/ : null;
+	if (!group || !where) return false;
+	let param = ts.isParameter(where) ? where : ts.findAncestor(where, ts.isParameter);
+	if (!param && checker && ts.isIdentifier(where)) {
+		const decl = checker.getSymbolAtLocation(where)?.valueDeclaration;
+		if (decl && ts.isParameter(decl)) param = decl;
+	}
+	if (!param) return false;
+	const implementsGroup = (cls: ts.ClassLikeDeclaration | undefined) => !!cls?.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ImplementsKeyword && h.types.some((ty) => ts.isIdentifier(ty.expression) && group.test(ty.expression.text)));
+	if (ts.isFunctionTypeNode(param.parent) || (param.type && ts.isFunctionTypeNode(param.type))) {
+		return implementsGroup(ts.findAncestor(param, ts.isClassLike));
+	}
+	if (checker && (ts.isArrowFunction(param.parent) || ts.isFunctionExpression(param.parent)) && ts.isCallExpression(param.parent.parent)) {
+		const decl = checker.getResolvedSignature(param.parent.parent)?.getDeclaration();
+		return !!decl && implementsGroup(ts.findAncestor(decl, ts.isClassLike));
+	}
+	return false;
+}
+
 /** The library type `name` names, as declared by `sym`, under the backend's ledger; null for a type of the program's own. */
-export function libraryType(name: string, sym: ts.Symbol | undefined, ledger: Ledger): LibraryType | null {
+export function libraryType(name: string, sym: ts.Symbol | undefined, ledger: Ledger, where?: ts.Node, checker?: ts.TypeChecker): LibraryType | null {
 	if (!Object.hasOwn(LIBRARY_TYPES, name)) return null;
 	const entry = LIBRARY_TYPES[name];
 	const decls = sym?.declarations ?? [];
 	const guard = entry.guard;
 	const found = guard === 'any' || (guard === 'lib' ? isLibDeclaration(decls[0]) : guard === 'someDeclared' ? decls.some((d) => d.getSourceFile().isDeclarationFile) : !!decls[0] && /[\\/]interop\.d\.ts$/.test(decls[0].getSourceFile().fileName));
 	if (!found) return null;
+	if (customCollectionCallbackParam(name, where, checker)) return { held: UNTYPED, guard: entry.guard };
 	if (ERROR_CONSTRUCTORS.has(name) && ledger.errorClassObjects) return { held: kit(ERROR_CLASS, 'object'), guard: entry.guard };
 	return entry;
 }

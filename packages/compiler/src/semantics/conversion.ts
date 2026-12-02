@@ -426,7 +426,7 @@ function nativelyNames(t: ts.TypeNode, p: ts.TypeParameterDeclaration, checker: 
 	};
 	const untypedUnion = (u: ts.Type) => {
 		const present = u.isUnion() ? u.types.filter((a) => !(a.flags & (F.Undefined | F.Null | F.Void))) : [];
-		return present.length > 1 && present.some((a) => !!(a.flags & F.TypeParameter) && !!a.symbol?.declarations?.includes(p));
+		return present.length > 1 && !present.every((a) => a.flags & F.StringLike) && !present.every((a) => a.flags & F.NumberLike) && !present.every((a) => a.flags & F.BooleanLike);
 	};
 	const visit = (n: ts.Node): boolean => {
 		if (ts.isTypePredicateNode(n)) return false;

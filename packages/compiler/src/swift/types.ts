@@ -163,7 +163,7 @@ export const typesMethods = {
 		// Swift's generated kit holds core's own animation promises untyped, and its Animation classes are written against that.
 		const coreType = name === undefined ? null : coreTypeKind(name, sym?.declarations?.[0], false);
 		if (coreType) return coreType === 'void-promise' ? 'JSPromise<Void>' : 'Any?';
-		const library = name === undefined ? null : libraryType(name, sym, this.ledger);
+		const library = name === undefined ? null : libraryType(name, sym, this.ledger, where, this.checker);
 		if (library) return spell(libraryNativeType(library, (k) => parseNativeType(arg(k)), SPELLING, this.ledger));
 		const nn = nonNullableInner(t, name, args());
 		if (nn) return nonOptionalSpelling(this.type(nn, where));

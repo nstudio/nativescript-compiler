@@ -8,7 +8,7 @@ import { intlConstructor } from '../semantics/lang.ts';
 import { isArrayLengthLiteral, isAsync } from '../semantics/throws.ts';
 import { isLibDeclaration } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
-import { constClassExpr, constructorOf } from '../semantics/classes.ts';
+import { constClassExpr, constructorOf, newClassExprCaptures } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
 
 export const constructionMethods = {
@@ -70,7 +70,7 @@ export const constructionMethods = {
 			if (this.isAny(args[0])) return t === 'JSArray<Any?>' ? `${RT.jsNewArray}(${this.expr(args[0])})` : this.arrayOf(`${RT.jsNewArray}(${this.expr(args[0])})`, el);
 			return `${t}([${this.coerce(args[0], el)}])`;
 		}
-		if (el === 'Double' || el === 'String') return `${t}.holes(Double(${this.arrayLength(args[0])}))`;
+		if (el === 'Double' || el === 'String' || (this.zero(el) === null && !el.startsWith('(') && !el.includes('->') && !this.native.isStructType(el))) return `${t}.holes(Double(${this.arrayLength(args[0])}))`;
 		// n empty slots: a boolean cannot hold undefined, so false stands in until written.
 		if (el === 'Bool') return `${t}(Array(repeating: false, count: ${this.arrayLength(args[0])}))`;
 		throw this.error(e, `new Array of a length, of ${el} (empty slots need an optional element type)`);
@@ -92,7 +92,17 @@ export const constructionMethods = {
 		const t = this.constructedTypes.get(e) ?? this.typeOf(e);
 		const callee = e.expression;
 		const ce = constClassExpr(callee, this.checker);
-		if (ce) return `${this.emitClassExpr(ce)}(${this.args(e).join(', ')})`;
+		if (ce) {
+			const cname = this.emitClassExpr(ce, ts.isClassExpression(callee));
+			const caps = newClassExprCaptures(callee, ce, this.checker);
+			const call = `${cname}(${this.args(e).join(', ')})`;
+			if (caps.length) {
+				const throwing = this.throwsInfo.expr(e);
+				const assigns = caps.map((c, k) => `__c.__cap_${k} = { ${ident(c.name)} }`).join('; ');
+				return `{ () ${throwing ? 'throws ' : ''}-> ${cname} in let __c = ${throwing ? 'try ' : ''}${call}; ${assigns}; return __c }()`;
+			}
+			return call;
+		}
 		const name = constructedGlobalName(callee);
 		const isGlobalBuiltin = ts.isIdentifier(callee) ? isLibGlobal(this, callee) : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'globalThis';
 		const args = e.arguments ?? ts.factory.createNodeArray();

@@ -137,6 +137,7 @@ methods('String', () => 'abcab', {
 	lastIndexOf: [['b']],
 	localeCompare: [['b']],
 	match: [['b']],
+	normalize: [['NFC'], ['bad']],
 	padEnd: [[8]],
 	padStart: [[8]],
 	repeat: [[2], [-1]],

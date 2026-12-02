@@ -409,6 +409,8 @@ export const builtinMethods = {
 				return `(${[t, ...e.arguments.map((x) => this.str(x))].join(' + ')})`;
 			case 'localeCompare':
 				return e.arguments.length > 1 ? `${RT.jsLocaleCompare}(${[t, s(0), ...e.arguments.slice(1).map((x) => this.coerce(x, 'Any?'))].join(', ')})` : `${RT.jsLocaleCompare}(${t}, ${s(0)})`;
+			case 'normalize':
+				return e.arguments[0] ? `${RT.jsNormalize}(${t}, ${this.coerce(e.arguments[0], 'Any?')})` : `${RT.jsNormalize}(${t})`;
 			// A string searches as `new RegExp(x)` does.
 			case 'search':
 				return untyped ? `${RT.jsSearch}(${t}, ${RT.jsRegExpFrom}(${untyped}))` : `${RT.jsSearch}(${t}, JSRegExp(${e.arguments[0] ? s(0) : '"(?:)"'}))`;

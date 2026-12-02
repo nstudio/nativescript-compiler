@@ -598,26 +598,87 @@ export function inheritsCollectionIterator(type: ts.Type, checker: ts.TypeChecke
 	return true;
 }
 
-/** Whether a class expression inside a function references locals of that enclosing function (cannot be hoisted to module scope). */
-export function classExprCaptures(cls: ts.ClassExpression, checker: ts.TypeChecker): boolean {
+export interface ClassExprCapture {
+	readonly sym: ts.Symbol;
+	readonly decl: ts.NamedDeclaration & { readonly name: ts.Identifier };
+	readonly name: string;
+	readonly refs: ts.Identifier[];
+}
+
+/**
+ * Outer function locals referenced by a class expression: `[]` if none, the read-only captured locals if `cls` is an
+ * immediately constructed `new class` with no writes to captures, no captures used in constructors/field initializers,
+ * and no references to enclosing function type parameters; otherwise `'unsupported'`.
+ */
+export function classExprCapturedLocals(cls: ts.ClassExpression, checker: ts.TypeChecker): ClassExprCapture[] | 'unsupported' {
 	const fn = ts.findAncestor(cls.parent, ts.isFunctionLike);
-	if (!fn) return false;
-	let captures = false;
-	const visit = (n: ts.Node): void => {
-		if (captures) return;
+	if (!fn) return [];
+	const fnTypeParams = new Set<ts.TypeParameterDeclaration>();
+	for (let cur: ts.Node | undefined = fn; cur; cur = cur.parent) {
+		if (ts.isFunctionLike(cur) && cur.typeParameters) for (const tp of cur.typeParameters) fnTypeParams.add(tp);
+	}
+	const bySym = new Map<ts.Symbol, ClassExprCapture>();
+	let unsupported = false;
+	const immediateNew = ts.isNewExpression(cls.parent) && cls.parent.expression === cls;
+	const visit = (n: ts.Node, inInit: boolean): void => {
+		if (unsupported) return;
+		if (fnTypeParams.size && ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) {
+			const td = checker.getSymbolAtLocation(n.typeName)?.declarations?.[0];
+			if (td && ts.isTypeParameterDeclaration(td) && fnTypeParams.has(td)) {
+				unsupported = true;
+				return;
+			}
+		}
 		if (ts.isIdentifier(n)) {
+			const p = n.parent;
+			if ((ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isPropertyAssignment(p) && p.name === n) || (ts.isPropertyDeclaration(p) && p.name === n) || (ts.isMethodDeclaration(p) && p.name === n) || (ts.isGetAccessorDeclaration(p) && p.name === n) || (ts.isSetAccessorDeclaration(p) && p.name === n)) return;
 			const sym = checker.getSymbolAtLocation(n);
 			const d = sym?.declarations?.[0];
 			const local = !!d && (ts.isParameter(d) || ts.isFunctionDeclaration(d) || ts.isBindingElement(d) || ts.isVariableDeclaration(d) || ts.isClassDeclaration(d));
 			if (local && d.getSourceFile() === cls.getSourceFile() && d.pos >= fn.pos && d.end <= fn.end && !(d.pos >= cls.pos && d.end <= cls.end)) {
-				captures = true;
+				if (!immediateNew || inInit || isWriteTarget(n) || !ts.isIdentifier((d as ts.NamedDeclaration).name!)) {
+					unsupported = true;
+					return;
+				}
+				const existing = bySym.get(sym!);
+				if (existing) existing.refs.push(n);
+				else bySym.set(sym!, { sym: sym!, decl: d as ts.NamedDeclaration & { readonly name: ts.Identifier }, name: (d as ts.NamedDeclaration & { readonly name: ts.Identifier }).name.text, refs: [n] });
 				return;
 			}
 		}
-		ts.forEachChild(n, visit);
+		const nextInit = inInit || ts.isConstructorDeclaration(n) || (ts.isPropertyDeclaration(n) && n.parent === cls);
+		ts.forEachChild(n, (c) => visit(c, nextInit));
 	};
-	ts.forEachChild(cls, visit);
-	return captures;
+	ts.forEachChild(cls, (c) => visit(c, false));
+	if (unsupported) return 'unsupported';
+	return [...bySym.values()];
+}
+
+/** Whether a class expression inside a function references locals of that enclosing function (cannot be hoisted to module scope). */
+export function classExprCaptures(cls: ts.ClassExpression, checker: ts.TypeChecker): boolean {
+	const r = classExprCapturedLocals(cls, checker);
+	return r === 'unsupported' || r.length > 0;
+}
+
+/** Resolves `cls`'s captures (or `'unsupported'` when disallowed), marks `cls` in `emitted`, runs `emit` with capture refs substituted in `subst`, and appends `renderField` lines before the class's closing `}`. */
+export function withClassExprCaptures(cls: ts.ClassExpression, allowCapture: boolean, checker: ts.TypeChecker, emitted: Set<ts.ClassExpression>, subst: Map<ts.Node, string>, refExpr: (index: number) => string, renderField: (cap: ClassExprCapture, index: number) => string, emit: () => string): string | null {
+	const captured = allowCapture ? classExprCapturedLocals(cls, checker) : classExprCaptures(cls, checker) ? 'unsupported' : [];
+	if (captured === 'unsupported') return null;
+	emitted.add(cls);
+	for (let k = 0; k < captured.length; k++) for (const ref of captured[k].refs) subst.set(ref, refExpr(k));
+	try {
+		const code = emit();
+		return captured.length ? code.replace(/\n\}$/, `\n${captured.map(renderField).join('\n')}\n}`) : code;
+	} finally {
+		for (const c of captured) for (const ref of c.refs) subst.delete(ref);
+	}
+}
+
+/** Captures for an immediately constructed `new class` expression, or `[]` when not a capturing class expression. */
+export function newClassExprCaptures(callee: ts.Expression, cls: ts.ClassExpression, checker: ts.TypeChecker): ClassExprCapture[] {
+	if (!ts.isClassExpression(callee)) return [];
+	const caps = classExprCapturedLocals(cls, checker);
+	return caps === 'unsupported' ? [] : caps;
 }
 
 /** The `ClassExpression` an expression is directly or via a `const` binding (`const C = class { … }`); null otherwise. */

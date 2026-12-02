@@ -8,7 +8,7 @@ export const STRING_STATICS = apiTable<StringStatic>('static', {
 	fromCodePoint: { arity: 1, rest: true, result: 'string', throws: true, runtime: 'jsFromCodePoint', args: ['rest'] },
 });
 
-export type StringMethod = 'at' | 'charAt' | 'charCodeAt' | 'codePointAt' | 'concat' | 'endsWith' | 'includes' | 'indexOf' | 'lastIndexOf' | 'localeCompare' | 'match' | 'padEnd' | 'padStart' | 'repeat' | 'replace' | 'replaceAll' | 'search' | 'slice' | 'split' | 'startsWith' | 'substr' | 'substring' | 'toLocaleLowerCase' | 'toLocaleUpperCase' | 'toLowerCase' | 'toString' | 'toUpperCase' | 'trim' | 'trimEnd' | 'trimStart' | 'valueOf';
+export type StringMethod = 'at' | 'charAt' | 'charCodeAt' | 'codePointAt' | 'concat' | 'endsWith' | 'includes' | 'indexOf' | 'lastIndexOf' | 'localeCompare' | 'match' | 'normalize' | 'padEnd' | 'padStart' | 'repeat' | 'replace' | 'replaceAll' | 'search' | 'slice' | 'split' | 'startsWith' | 'substr' | 'substring' | 'toLocaleLowerCase' | 'toLocaleUpperCase' | 'toLowerCase' | 'toString' | 'toUpperCase' | 'trim' | 'trimEnd' | 'trimStart' | 'valueOf';
 
 export const STRING_METHODS = apiTable<StringMethod>('method', {
 	at: { arity: 1, result: 'string' },
@@ -22,6 +22,7 @@ export const STRING_METHODS = apiTable<StringMethod>('method', {
 	lastIndexOf: { arity: 1, result: 'number' },
 	localeCompare: { arity: 1, result: 'number' },
 	match: { arity: 1, result: 'object' },
+	normalize: { arity: 0, result: 'string', throws: true },
 	padEnd: { arity: 1, result: 'string' },
 	padStart: { arity: 1, result: 'string' },
 	// A negative or infinite count: a RangeError.

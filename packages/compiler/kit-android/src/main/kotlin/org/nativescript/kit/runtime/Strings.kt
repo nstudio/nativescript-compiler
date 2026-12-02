@@ -384,6 +384,7 @@ internal fun jsStringMethod(s: String, key: String): JSMethod? {
         "at" -> JSMethod { _, args -> jsStringAt(s, number(args, 0) ?: 0.0) }
         "concat" -> JSMethod { _, args -> s + args.joinToString("") { jsToString(it) } }
         "localeCompare" -> JSMethod { _, args -> jsLocaleCompare(s, jsToString(arg(args, 0))) }
+        "normalize" -> JSMethod { _, args -> jsNormalize(s, arg(args, 0)) }
         "matchAll" -> JSMethod { _, args -> val p = arg(args, 0); jsMatchAll(s, p as? JSRegExp ?: JSRegExp(if (p == null) "(?:)" else jsToString(p), "g")) }
         "lastIndexOf" -> JSMethod { _, args -> jsLastIndexOf(s, jsToString(arg(args, 0)), number(args, 1)) }
         "trimStart" -> JSMethod { _, _ -> jsTrimStart(s) }
@@ -393,6 +394,18 @@ internal fun jsStringMethod(s: String, key: String): JSMethod? {
         "repeat" -> JSMethod { _, args -> jsRepeat(s, number(args, 0) ?: 0.0) }
         else -> null
     }
+}
+
+/** `s.normalize(form)`: Unicode canonical/compatibility normalization (default `"NFC"`). */
+fun jsNormalize(s: String, form: Any? = null): String {
+    val f = when (if (form == null) "NFC" else jsToString(form)) {
+        "NFC" -> java.text.Normalizer.Form.NFC
+        "NFD" -> java.text.Normalizer.Form.NFD
+        "NFKC" -> java.text.Normalizer.Form.NFKC
+        "NFKD" -> java.text.Normalizer.Form.NFKD
+        else -> throw JSException(JSRangeError("The normalization form should be one of NFC, NFD, NFKC, NFKD."))
+    }
+    return java.text.Normalizer.normalize(s, f)
 }
 
 /** `String.fromCharCode.apply(_, codes)`: the codes of an array-like, as numbers. */

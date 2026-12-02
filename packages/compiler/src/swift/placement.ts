@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
-import { place } from '../semantics/placement.ts';
+import { nullishSlotTypeOf, place } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
 import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
@@ -97,11 +97,7 @@ export const placementMethods = {
 
 	/** A `nullishHeld` variable's, parameter's or function result's `JSNullish<T>`. */
 	nullishSlotType(this: Translator, d: ts.Declaration): string {
-		const signal = /^Signal<(JSNullish<.*>)>$/.exec(ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isParameter(d) || ts.isVariableDeclaration(d) ? this.typeOf(d.name) : '');
-		if (signal) return signal[1];
-		if (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) return nullishType(this.typeOf(d.name));
-		if (ts.isVariableDeclaration(d)) return this.typeOf(d.name);
-		return ts.isParameter(d) ? nullishType(this.typeOf(d.name)) : this.returnTypeOf(d as ts.SignatureDeclaration);
+		return nullishSlotTypeOf(d, (n) => this.typeOf(n), nullishType, (p) => nullishType(this.typeOf(p.name)), (fn) => this.returnTypeOf(fn));
 	},
 
 	/** Whether a `nullishField` read is read as its `T` (`present`, which throws): a member read on it, or its value placed in a slot holding neither null nor undefined. */

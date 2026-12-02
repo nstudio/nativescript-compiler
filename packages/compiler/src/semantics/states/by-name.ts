@@ -1,6 +1,10 @@
 // The program's classes whose members are read and called by name: those an untyped downcast may hold.
 import ts from 'typescript';
 import type { ValueStates } from './value-states.ts';
+
+function implementsBuiltinCollection(cls: ts.ClassLikeDeclaration): boolean {
+	return !!cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ImplementsKeyword && h.types.some((t) => ts.isIdentifier(t.expression) && /^(?:Readonly)?(?:Map|Set)$/.test(t.expression.text)));
+}
 import { heldDowncasts } from '../nullish.ts';
 
 export const byNameMethods = {
@@ -34,7 +38,7 @@ export const byNameMethods = {
 
 	/** An app class whose objects an object type reads by name (`Forms.viewedClasses`): its methods and accessors are readable by name. */
 	viewedClass(this: ValueStates, cls: ts.ClassLikeDeclaration): boolean {
-		return !this.backend.library && this.forms().viewedClasses().has(cls);
+		return !this.backend.library && (this.forms().viewedClasses().has(cls) || implementsBuiltinCollection(cls));
 	},
 
 	/** An app class placed itself where an object type is wanted (`Forms.viewedStaticClasses`): Swift views it as that type. */
@@ -44,6 +48,7 @@ export const byNameMethods = {
 
 	/** Whether an object type reads a `viewedClass`'s member: under `xmlMemberKeys`, only the members those types name. */
 	viewedMember(this: ValueStates, cls: ts.ClassLikeDeclaration, name: string): boolean {
+		if (!this.backend.library && implementsBuiltinCollection(cls)) return true;
 		const keys = this.backend.library ? undefined : this.forms().viewedClasses().get(cls);
 		return !!keys && (!this.backend.xmlMemberKeys || keys.has(name));
 	},

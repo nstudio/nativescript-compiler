@@ -184,7 +184,7 @@ export const typesMethods = {
 		if (mapped && (!mapped.shim || sym?.declarations?.[0]?.getSourceFile().fileName.startsWith('/__shims__/'))) return mapped.type.includes('$0') ? mapped.type.replace('$0', () => arg(0)) : mapped.type;
 		const coreType = name === undefined ? null : coreTypeKind(name, sym?.declarations?.[0], !!this.library);
 		if (coreType) return coreType === 'void-promise' ? 'JSPromise<Unit>' : 'Any?';
-		const library = name === undefined ? null : libraryType(name, sym, this.ledger);
+		const library = name === undefined ? null : libraryType(name, sym, this.ledger, where, this.checker);
 		if (library) return spell(libraryNativeType(library, (k) => parseNativeType(arg(k)), SPELLING, this.ledger));
 		const nonNull = nonNullableInner(t, name, args());
 		if (nonNull) return nonOptionalSpelling(this.type(nonNull, where));

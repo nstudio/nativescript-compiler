@@ -432,6 +432,7 @@ export function nullishSlots(checker: ts.TypeChecker, files: readonly ts.SourceF
 		const scan = (n: ts.Node): void => {
 			if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && local(n) && (both(typeOf(n)) || formHeld(n, typeOf(n)))) hold(n, typeOf(n));
 			else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && both(typeOf(n)) && oneKind(typeOf(n))) refuse(n, `a loop variable that may be null or undefined both (\`${text(typeOf(n))}\`)`, { kind: 'value', slot: n });
+			else if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && !n.initializer && ts.isObjectBindingPattern(n.parent) && ts.isVariableDeclaration(n.parent.parent) && local(n.parent.parent) && (both(typeOf(n)) || formHeld(n, typeOf(n)))) hold(n, typeOf(n));
 			else if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && both(typeOf(n)) && oneKind(typeOf(n))) refuse(n, `a destructured binding that may be null or undefined both (\`${text(typeOf(n))}\`)`);
 			else if (ts.isPropertyDeclaration(n) && fieldLike(n) && ts.isIdentifier(n.name) && hasNull(typeOf(n)) && (!n.initializer || both(typeOf(n)))) fields.add(n);
 			else if (ts.isPropertySignature(n) && ts.isIdentifier(n.name) && both(typeOf(n))) fields.add(n);

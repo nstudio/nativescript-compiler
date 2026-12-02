@@ -195,6 +195,12 @@ export const fromAnyMethods = {
 	fromAnyUnchecked(this: Translator, input: Value, type: string, checked: boolean, throwing = false, placed: 'covered' | 'own' | 'operand' = 'operand'): string | Value {
 		const code = input.code;
 		if (isUntyped(spelledType(type))) return input;
+		const nullish = /^JSNullish<(.*)>$/.exec(type);
+		if (nullish) {
+			const inner = this.fromAnyValue('$0', nullish[1]);
+			const made = `JSNullish<${nullish[1]}>(any: ${code}, { ${inner.code} })`;
+			return inner.mark?.op === 'try' ? this.marks.tried(made) : made;
+		}
 		const unbox = this.unboxStep(type);
 		// Core's own code reads a class unchecked still: `checked` is the library cell's for strings, numbers and booleans there.
 		const appChecked = checked && !this.library;

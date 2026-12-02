@@ -756,6 +756,11 @@
 			"result": "object",
 			"throws": false
 		},
+		"String.prototype.normalize": {
+			"length": 0,
+			"result": "string",
+			"throws": true
+		},
 		"String.prototype.padEnd": {
 			"length": 1,
 			"result": "string",

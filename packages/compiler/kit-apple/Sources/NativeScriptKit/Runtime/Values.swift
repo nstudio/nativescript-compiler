@@ -222,6 +222,12 @@ public enum JSNullish<Wrapped>: ExpressibleByNilLiteral {
         self = value is JSNull ? .null : .value(try jsCastPresent(value, Wrapped.self))
     }
 
+    /// An untyped value converted by `read`: `jsNull` is null and nil undefined; any other value passes through `read`.
+    public init(any value: Any?, _ read: (Any?) throws -> Wrapped) rethrows {
+        guard let value = jsFlat(value) else { self = .undefined; return }
+        self = value is JSNull ? .null : .value(try read(value))
+    }
+
     /// Its value, with null and undefined both nil.
     @inline(__always)
     public var optional: Wrapped? {

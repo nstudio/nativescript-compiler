@@ -5,7 +5,7 @@ import type { NulledRead } from '../semantics/states/value-states.ts';
 import { anyArguments, branch, cast, functionTypeParts, ident, isDeclarationName, isFunctionType, isNullable, isThisParameter, kotlinString, lambda, negated, nullishType, optionalType, returnsNull, slotFunctionParts, wrapsWhole, RT, adaptOf } from './syntax.ts';
 import { substitutedExpr } from '../semantics/lang.ts';
 import type { Translator } from './translator.ts';
-import { conditionCell } from '../semantics/placement.ts';
+import { conditionCell, nullishSlotTypeOf } from '../semantics/placement.ts';
 import type { ConditionCell } from '../semantics/placement.ts';
 import { isFunctionHeld, notedField, spelledOptional } from '../semantics/shapes.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
@@ -39,11 +39,7 @@ export const placementMethods = {
 
 	/** A `nullishHeld` variable's, parameter's or function result's `JSNullish<T>`. */
 	nullishSlotType(this: Translator, d: ts.Declaration): string {
-		const signal = /^Signal<(JSNullish<.*>)>$/.exec(ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isParameter(d) || ts.isVariableDeclaration(d) ? this.typeOf(d.name) : '');
-		if (signal) return signal[1];
-		if (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) return nullishType(this.typeOf(d.name));
-		if (ts.isVariableDeclaration(d)) return this.typeOf(d.name);
-		return ts.isParameter(d) ? this.paramType(d) : this.returnTypeOf(d as ts.SignatureDeclaration);
+		return nullishSlotTypeOf(d, (n) => this.typeOf(n), nullishType, (p) => this.paramType(p), (fn) => this.returnTypeOf(fn));
 	},
 
 	/* nullishCode is installed from semantics/lowering-methods.ts */

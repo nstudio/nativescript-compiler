@@ -305,6 +305,18 @@ func jsPadding(_ s: String, _ length: Double, _ fill: String) throws -> String {
     return string(Array(String(repeating: fill, count: missing / f + 1).utf16.prefix(missing))[...])
 }
 
+/// `s.normalize(form)`: Unicode canonical/compatibility normalization (default `"NFC"`).
+public func jsNormalize(_ s: String, _ form: Any? = nil) throws -> String {
+    let f = jsFlat(form)
+    switch f == nil ? "NFC" : jsToString(f) {
+    case "NFC": return s.precomposedStringWithCanonicalMapping
+    case "NFD": return s.decomposedStringWithCanonicalMapping
+    case "NFKC": return s.precomposedStringWithCompatibilityMapping
+    case "NFKD": return s.decomposedStringWithCompatibilityMapping
+    default: throw JSException(value: JSRangeError("The normalization form should be one of NFC, NFD, NFKC, NFKD."))
+    }
+}
+
 public func jsRepeat(_ s: String, _ count: Double) throws -> String {
     let n = jsToIntegerOrInfinity(count)
     guard n >= 0, n.isFinite else { throw JSException(value: JSRangeError("Invalid count value: \(jsNumberToString(count))")) }
@@ -563,6 +575,7 @@ func jsStringMethod(_ s: String, _ key: String) -> JSMethod? {
     case "substr": return { _, args in jsSubstr(s, number(args, 0) ?? 0, number(args, 1)) }
     case "concat": return { _, args in s + args.map { jsToString($0) }.joined() }
     case "localeCompare": return { _, args in jsLocaleCompare(s, jsToString(jsArg(args, 0))) }
+    case "normalize": return { _, args in try jsNormalize(s, jsArg(args, 0)) }
     case "toLowerCase", "toLocaleLowerCase": return { _, _ in s.lowercased() }
     case "toUpperCase", "toLocaleUpperCase": return { _, _ in s.uppercased() }
     case "toString", "valueOf": return { _, _ in s }
