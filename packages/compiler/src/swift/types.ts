@@ -271,12 +271,12 @@ export const typesMethods = {
 				.join(', ')}>`;
 		const compiled = this.compiledCounterpart(sym);
 		if (compiled) return this.type(this.checker.getDeclaredTypeOfSymbol(compiled), where);
+		const tokenBase = tokenClassBase(t, c, this.pluginFiles);
+		if (tokenBase) return this.type(c.getTypeAtLocation(tokenBase), where);
+		if (isJsDocConstructorFunction(sym, this.facts.sourceFileSet())) return 'Any?';
 		// `typeof Cls`: the class itself.
 		if (!this.ledger.appClassValuesUntyped && sym && sym.flags & ts.SymbolFlags.Class && t.getConstructSignatures().length && classDecl && !classDecl.getSourceFile().isDeclarationFile) return `${ts.isClassExpression(classDecl) ? this.classExprs.name(classDecl) : (this.topNames().get(classDecl) ?? (classDecl as ts.ClassDeclaration).name?.text ?? name)}.Type`;
 		if (classDecl && ts.isClassExpression(classDecl) && !classDecl.getSourceFile().isDeclarationFile) return `${this.classExprs.name(classDecl)}${this.classTypeArguments(t, classDecl, where)}`;
-		const tokenBase = tokenClassBase(t, c, this.pluginFiles);
-		if (tokenBase) return this.type(c.getTypeAtLocation(tokenBase), where);
-		if (isJsDocConstructorFunction(sym)) return 'Any?';
 		const renamed = renamedTypeOf(sym, this.topNames());
 		if (renamed) {
 			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.used.add(renamed.name);

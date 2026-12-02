@@ -54,7 +54,7 @@ export function iterableSlotMatch(target: string): RegExpExecArray | null {
 
 /** Classifies a `ValueModule` object type: an ES module namespace (`typeof import('...')`), a program `namespace`, or null. */
 export function valueModuleKind(t: ts.Type): 'module' | ts.ModuleDeclaration | null {
-	if (t.isClassOrInterface()) return null;
+	if (t.isClassOrInterface() || t.getCallSignatures().length) return null;
 	const sym = t.flags & ts.TypeFlags.Object ? t.getSymbol() : undefined;
 	if (!sym || !(sym.flags & ts.SymbolFlags.ValueModule)) return null;
 	const decl = sym.valueDeclaration;
@@ -709,8 +709,13 @@ export function nonOptionalSpelling(type: string): string {
 	return isUntyped(spelledType(type)) ? type : type.replace(/\?$/, '');
 }
 
-/** A JSDoc `@constructor`, `@typedef`, or `@callback` in a JS module (no class/interface/enum/ambient declaration): no native class exists for it. */
-export function isJsDocConstructorFunction(sym: ts.Symbol | undefined): boolean {
+/** A JSDoc `@constructor`, `@typedef`, `@callback`, or a program class declared outside `sourceFiles` (type-only import): no native class exists for it. */
+export function isJsDocConstructorFunction(sym: ts.Symbol | undefined, sourceFiles?: ReadonlySet<string> | null): boolean {
+	if (sourceFiles && sourceFiles.size > 0 && sym && sym.flags & ts.SymbolFlags.Class) {
+		const cls = sym.declarations?.find((d) => ts.isClassLike(d) && !d.getSourceFile().isDeclarationFile);
+		const file = cls?.getSourceFile().fileName;
+		if (file && !file.startsWith('/__shims__/') && !isCoreDeclaration(cls) && !sourceFiles.has(file)) return true;
+	}
 	if (sym?.declarations?.length && sym.declarations.every((d) => ts.isJSDocTypedefTag(d) || ts.isJSDocCallbackTag(d))) return true;
 	if (!sym?.valueDeclaration || !(ts.isFunctionDeclaration(sym.valueDeclaration) || ts.isFunctionExpression(sym.valueDeclaration) || ts.isVariableDeclaration(sym.valueDeclaration))) return false;
 	return !sym.declarations?.some((d) => ts.isClassLike(d) || ts.isInterfaceDeclaration(d) || ts.isEnumDeclaration(d) || d.getSourceFile().isDeclarationFile);

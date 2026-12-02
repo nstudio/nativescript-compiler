@@ -75,6 +75,12 @@ export const genericsMethods = {
 			ts.forEachChild(n, visit);
 		};
 		for (const f of this.sourceFiles) visit(f);
+		// Swift forbids static stored properties on generic classes: erase any generic class declaring one.
+		for (const cls of this.facts.classes()) {
+			if (cls.typeParameters?.length && !cls.getSourceFile().isDeclarationFile && cls.members.some((m) => ts.isPropertyDeclaration(m) && !!(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static))) {
+				erased.add(cls);
+			}
+		}
 		if (erased.size) {
 			let changed = true;
 			while (changed) {

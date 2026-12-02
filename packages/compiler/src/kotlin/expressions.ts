@@ -136,7 +136,7 @@ export const expressionsMethods = {
 			// `(entry = [new Map(), new Set()])`: a tuple literal whose empty elements take their types from the target's tuple.
 			if (ts.isArrayLiteralExpression(last) && /^(Pair|Triple)</.test(t) && /^(Pair|Triple)</.test(target.replace(/\?$/, '')) && target.replace(/\?$/, '') !== t) t = target.replace(/\?$/, '');
 			const nullishLeft = ts.isIdentifier(e.left) ? this.states.nullishRead(e.left) : null;
-			const nullishRight = !nullishLeft ? this.states.nullishRead(e.right) : null;
+			const nullishRight = !nullishLeft && this.isAny(e.left) ? this.states.nullishRead(e.right) : null;
 			if (nullishLeft || nullishRight) {
 				const v = this.fresh('__assigned');
 				const nt = this.nullishSlotType((nullishLeft ?? nullishRight)!);

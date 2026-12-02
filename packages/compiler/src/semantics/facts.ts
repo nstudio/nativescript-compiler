@@ -102,6 +102,13 @@ export class ProgramFacts {
 	private readonly checker: ts.TypeChecker;
 	private readonly files: readonly ts.SourceFile[];
 	private readonly scope: FactsScope;
+	private fileNameSet: ReadonlySet<string> | null = null;
+
+	/** File names of the translated program's source files (`null` in library mode, where external kit classes exist). */
+	sourceFileSet(): ReadonlySet<string> | null {
+		if (this.scope.library || !this.files.length) return null;
+		return (this.fileNameSet ??= new Set(this.files.map((f) => f.fileName)));
+	}
 
 	private constructor(checker: ts.TypeChecker, files: readonly ts.SourceFile[], scope: FactsScope) {
 		this.checker = checker;
