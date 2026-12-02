@@ -18,8 +18,8 @@ function nativeClass(name: string, instance: Record<string, NativeMethod | Nativ
  * `code` translated as core is for the kit (or, with `library: false`, as a lenient plugin is), with `dts` a native module
  * of `classes`; then the object classes it uses.
  */
-function kitSwift(code: string, dts = '', classes: NativeClass[] = [], { library: asLibrary = true } = {}): string {
-	if (classes.length) tables.set(MOD, { module: MOD, sdk: 'test', classes: Object.fromEntries(classes.map((c) => [c.swift, c])), enums: {}, functions: {}, constants: {}, structs: {} });
+function kitSwift(code: string, dts = '', classes: NativeClass[] = [], { library: asLibrary = true, functions = {} as Record<string, NativeMethod> } = {}): string {
+	if (classes.length || Object.keys(functions).length) tables.set(MOD, { module: MOD, sdk: 'test', classes: Object.fromEntries(classes.map((c) => [c.swift, c])), enums: {}, functions, constants: {}, structs: {} });
 	try {
 		const dtsFile = `/objc!${MOD}.d.ts`;
 		const fileName = '/kit-case.ts';
@@ -208,4 +208,41 @@ test('Swift: an untyped read of an optional Set member in lenient code holds und
 	`);
 	assert.doesNotMatch(swift, /JSSet<String>\.fromJS\(/, `no trapping conversion of a member that may be missing:\n${swift}`);
 	assert.match(swift, /JSSet<String>\.fromJSOrNil\(/);
+});
+
+test('Swift: a CFDictionary? native return bridges cleanly to an optional Swift dictionary in lenient code', () => {
+	const swift = kitSwift(
+		`
+		export function applyVariations(font: UIFont, target: NSMutableDictionary<number, number>) {
+			const current = CTFontCopyVariation(font);
+			if (current) {
+				target.addEntriesFromDictionary(current);
+			}
+		}
+		`,
+		`
+		declare class NSObject {}
+		declare class UIFont extends NSObject {}
+		declare class NSDictionary<K, V> extends NSObject {}
+		declare class NSMutableDictionary<K, V> extends NSDictionary<K, V> {
+			addEntriesFromDictionary(otherDictionary: NSDictionary<K, V>): void;
+		}
+		declare function CTFontCopyVariation(font: UIFont): NSDictionary<number, number>;
+		`,
+		[
+			nativeClass('NSObject'),
+			nativeClass('UIFont'),
+			nativeClass('NSDictionary'),
+			nativeClass('NSMutableDictionary', {
+				addEntriesFromDictionary: { kind: 'method', swift: 'addEntries', labels: ['from'], params: ['[AnyHashable: Any]'], returns: 'Void', selector: 'addEntriesFromDictionary:' },
+			}, 'NSDictionary'),
+		],
+		{
+			functions: {
+				CTFontCopyVariation: { kind: 'func', swift: 'CTFontCopyVariation', labels: [null], params: ['UIFont'], returns: 'CFDictionary?', selector: 'CTFontCopyVariation' } as any,
+			},
+		},
+	);
+	assert.match(swift, /let current: \[AnyHashable: Any\]\? = .*as\? \[AnyHashable: Any\]/, `expected CFDictionary? cast to [AnyHashable: Any]?:\n${swift}`);
+	assert.doesNotMatch(swift, /let current: \[AnyHashable: Any\]\? = CTFontCopyVariation\(/, `raw CFDictionary? must not be assigned to [AnyHashable: Any]?:\n${swift}`);
 });

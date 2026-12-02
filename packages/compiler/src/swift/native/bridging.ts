@@ -61,7 +61,9 @@ export function bridge(code: string, from: SwiftType, to: SwiftType): string | n
 	const f = base(from),
 		b = base(to);
 	// A Core Foundation array is an NSArray, which Swift reads as an array of its elements.
-	if (f === 'CFArray' && /^\[[^:]*\]$/.test(b)) return optional(to) ? `(${code}).map { ${typedCollection('$0', b)} }` : typedCollection(code, b);
+	if (f === 'CFArray' && /^\[[^:]*\]$/.test(b)) return optional(to) && optional(from) ? `(${code}).map { ${typedCollection('$0', b)} }` : typedCollection(code, b);
+	// A Core Foundation dictionary is an NSDictionary, which Swift reads as a dictionary of its entries.
+	if (f === 'CFDictionary' && /^\[.+:.+\]$/.test(b) && (!optional(from) || optional(to))) return optional(from) ? `(${code}).map { ${typedCollection('$0', b)} }` : typedCollection(code, b);
 	// `NSSet` and Swift's `Set<T>`: toward the typed set the cast checks the elements.
 	const typedSet = /^NS(Mutable)?Set$/.test(f) && /^Set<.+>$/.test(b);
 	// A mutable request where a request is taken: Swift bridges it as its immutable base.

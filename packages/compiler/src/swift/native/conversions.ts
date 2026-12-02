@@ -332,10 +332,10 @@ export const nativeConversionsMethods = {
 		if (tsType === 'Double' && NUMBERS.has(this.constantsRaw(b) ?? '')) return optional(swiftType) ? `Double(${code}!.rawValue)` : `Double(${code}.rawValue)`;
 		// Lenient code tests a missing one (`textField.textContentType !== undefined`): held as script holds undefined.
 		if (/^String\??$/.test(tsType) && this.isStringConstants(b)) return optional(swiftType) ? (tsType.endsWith('?') ? `${code}?.rawValue` : this.t.lenient ? this.t.marks.implicitOf(`${code}?.rawValue`) : `${code}!.rawValue`) : `${code}.rawValue`;
-		// A Foundation collection (`NSDictionary(dictionary:)`) where TypeScript reads the bridged Swift collection.
-		if (/^NS(Mutable)?(Dictionary|Array|Set)$/.test(b) && tsType.startsWith('[')) {
+		// A Foundation or Core Foundation collection (`NSDictionary(dictionary:)`, `CTFontCopyVariation`) where TypeScript reads the bridged Swift collection.
+		if (/^(?:NS(Mutable)?(Dictionary|Array|Set)|CFDictionary)$/.test(b) && tsType.startsWith('[')) {
 			const to = tsType.replace(/\?$/, '');
-			if (optional(swiftType)) return this.t.marks.castCode(code, to, 'as?');
+			if (optional(swiftType)) return this.t.marks.castCode(code, to, 'as?', this.t.lenient && !optional(tsType));
 			return typedCollection(code, to) ?? this.t.marks.castCode(code, to, 'as!');
 		}
 		if (b.startsWith('[') && isKit(spelledType(tsType), 'JSArray')) return `JSArray(${code}${optional(swiftType) ? ' ?? []' : ''})`;
