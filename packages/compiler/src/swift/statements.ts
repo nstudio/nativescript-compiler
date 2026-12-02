@@ -7,7 +7,7 @@ import { place, returnCell, type ResultSlot, type ReturnCell } from '../semantic
 import { deadZoneBinding, leadingNeverRead } from '../semantics/lang.ts';
 import { shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
-import { readEarly } from '../semantics/classes.ts';
+import { readEarly, sourceParamDecorators } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const statementsMethods = {
@@ -384,7 +384,7 @@ export const statementsMethods = {
 							if (acc) parts.push(acc);
 						}
 						for (const line of inits) parts.push(line.replace(/^ {4}/gm, this.indent));
-						if ((this.library || this.appMembersByName) && (ts.getDecorators(s)?.length || this.heldAsValue(s))) {
+						if (((this.library || this.appMembersByName) && (ts.getDecorators(s)?.length || this.heldAsValue(s))) || sourceParamDecorators(s, this.checker).length) {
 							const def = this.classDefinition(s);
 							if (def) parts.push(def);
 						} else if (!this.library && !this.appMembersByName && this.states.byNameStatics(s)) {

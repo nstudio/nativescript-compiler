@@ -513,6 +513,12 @@ export function typeParameterLibraryIntersection(t: ts.IntersectionType, ledger:
 	return [...t.types].reverse().find((u) => !!libraryType(u.getSymbol()?.name ?? '', u.getSymbol(), ledger));
 }
 
+/** Whether `e` has a type-parameter type (`T extends Record<...>` / `T extends readonly X[]`) indexed dynamically via `jsGet`/`jsSet`. */
+export function isIndexableTypeParameter(e: ts.Expression, checker: ts.TypeChecker): boolean {
+	const t = checker.getNonNullableType(checker.getTypeAtLocation(e));
+	return !!(t.flags & ts.TypeFlags.TypeParameter);
+}
+
 /** A container's element of type `t`: a function element is held untyped where the ledger says so. */
 export function heldElement(t: NativeType, s: Spelling, ledger: Ledger): NativeType {
 	return ledger.functionElementsUntyped && t.kind === 'function' && t.head === undefined && !t.implicit ? untyped(s) : t;
@@ -675,6 +681,8 @@ export function mappedOrErasedType(t: ts.Type, name: string | undefined, sym: ts
 	if (name && ERASED_LIB_UTILITIES.has(name) && t.aliasSymbol && isLibDeclaration(t.aliasSymbol.declarations?.[0])) return 'any';
 	if (name && (/Constructor$/.test(name) || UNSUPPORTED_LIB_GLOBALS.has(name)) && sym?.declarations?.length && sym.declarations.every((d) => isLibDeclaration(d))) return 'any';
 	if ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) return 'any';
+	// A program interface or type literal carrying both call signatures and declared properties (e.g. `ServiceIdentifier<T>`): held untyped.
+	if (!t.isIntersection() && t.getCallSignatures().length > 0 && !((sym?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Function)) && sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile && (ts.isInterfaceDeclaration(d) || ts.isTypeLiteralNode(d))) && t.getProperties().some((p) => !p.declarations?.every((d) => ts.isPropertyAccessExpression(d) || ts.isBinaryExpression(d)))) return 'any';
 	return null;
 }
 

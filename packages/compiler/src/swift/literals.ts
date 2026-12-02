@@ -6,7 +6,7 @@ import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTy
 import { place } from '../semantics/placement.ts';
 import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { hasModifier, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
+import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
 import { heldOf, isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -146,12 +146,13 @@ export const literalsMethods = {
 		const held = spelledType(name);
 		if (isKit(held, 'JSRecord')) {
 			const v = spell(held.args[0]);
-			if (e.properties.some(ts.isSpreadAssignment)) {
+			if (e.properties.some(ts.isSpreadAssignment) || e.properties.length > 64) {
 				const r = this.fresh('__r');
+				const targetSlot = !isOptional(v) && !isUntyped(spelledType(v)) ? r : `${r}.object`;
 				const steps = e.properties.map((p) => {
 					if (ts.isSpreadAssignment(p)) return `${this.tryPrefix(p.expression)}${RT.jsObjectSpread}(${r}.object, ${this.coerce(p.expression, 'Any?')})`;
-					if (ts.isPropertyAssignment(p)) return `${r}.object[${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.marks.tryBefore(this.tryPrefix(p.initializer), this.stored(p.initializer, p, v))}`;
-					if (ts.isShorthandPropertyAssignment(p)) return `${r}.object[${swiftString(p.name.text)}] = ${this.shorthandEntry(p, v)}`;
+					if (ts.isPropertyAssignment(p)) return `${targetSlot}[${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.marks.tryBefore(this.tryPrefix(p.initializer), this.stored(p.initializer, p, v))}`;
+					if (ts.isShorthandPropertyAssignment(p)) return `${targetSlot}[${swiftString(p.name.text)}] = ${this.shorthandEntry(p, v)}`;
 					if (ts.isMethodDeclaration(p)) return `${r}.object[${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.untypedMethod(p)}`;
 					throw this.error(p, 'this member in a dictionary literal');
 				});
@@ -450,10 +451,8 @@ export const literalsMethods = {
 			if (ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer))) return { code: this.closure(p.initializer), type: `(${p.initializer.parameters.map((q) => this.typeOf(q.name)).join(', ')}) throws -> ${this.closureResult(p.initializer).target}`, params: p.initializer.parameters.length };
 			throw this.error(p, 'this member of an iterator object');
 		};
-		for (const p of e.properties) {
-			const key = p.name && (literalKey(p.name, this.checker) ?? p.name.getText());
-			if (!key || !['next', 'return', 'throw'].includes(key)) throw this.error(p, 'this member of an iterator object');
-		}
+		const bad = invalidIteratorMember(e, async, this.checker, (n) => literalKey(n, this.checker) ?? n.getText());
+		if (bad) throw this.error(bad, 'this member of an iterator object');
 		const adapt = (key: string, arg: string) => {
 			const m = member(key);
 			if (!m) return null;

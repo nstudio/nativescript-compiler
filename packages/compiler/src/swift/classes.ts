@@ -11,7 +11,7 @@ import { isLibDeclaration, withoutDefault, isWriteTarget } from '../semantics/as
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isNativePropertyDecorator } from '../program/patterns.ts';
-import { baseMethod, programBase, prototypeDecorated, prototypeMethodList, superReadByKey } from '../semantics/classes.ts';
+import { baseMethod, programBase, prototypeDecorated, prototypeMethodList, sourceParamDecorators, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const classesMethods = {
@@ -364,6 +364,9 @@ export const classesMethods = {
 		}
 		const decorators = (ts.getDecorators(cls) ?? []).filter((d) => !(ts.isIdentifier(d.expression) && this.library?.identities?.has(d.expression.text)) && !this.keptDecorator(d));
 		if (decorators.length) lines.push(`${i}try ${RT.jsDecorate}(${name}.self, [${decorators.map((d) => this.coerce(d.expression, 'Any?')).join(', ')}])`);
+		if (!cls.typeParameters?.length) {
+			for (const { index, decorator } of sourceParamDecorators(cls, this.checker)) lines.push(`${i}_ = try ${RT.jsCall}(${this.coerce(decorator.expression, 'Any?')}, ${name}.self, nil, ${index}.0)`);
+		}
 		return lines.join('\n');
 	},
 

@@ -98,12 +98,27 @@ export function globalProxyUse(e: ts.Expression, checker: ts.TypeChecker): boole
  * the built-in. It is a compile-time alias, declaring nothing, when it is a `const` whose every use is the receiver of
  * `.call` or `.apply`: each call is the `Array.prototype.slice.call(…)` it names. Any other holding or use is `refused`.
  */
+const DIRECT_OBJECT_PROTOTYPE_METHODS = ['hasOwnProperty', 'propertyIsEnumerable'];
+
+/** Extracts `(thisArg, firstArg)` from `.call(thisArg, arg)` or `.apply(thisArg, [arg])` for Object.prototype methods. */
+export function objectPrototypeArgs(how: string, e: ts.CallExpression): { thisArg: ts.Expression | undefined; first: ts.Expression | undefined } {
+	const [thisArg, ...rest] = e.arguments;
+	const first = how === 'call' ? rest[0] : rest[0] && ts.isArrayLiteralExpression(rest[0]) ? rest[0].elements[0] : undefined;
+	return { thisArg, first };
+}
+
+/** `Object.hasOwnProperty` / `Object.propertyIsEnumerable` (inherited directly from `Object.prototype`; note `Object.toString` is `Function.prototype.toString`). */
+export function isDirectObjectPrototypeMember(e: ts.Expression): e is ts.PropertyAccessExpression {
+	return ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Object' && DIRECT_OBJECT_PROTOTYPE_METHODS.includes(e.name.text);
+}
+
 export function builtinPrototypeAlias(d: ts.VariableDeclaration, checker: ts.TypeChecker): PrototypeAlias | null {
 	if (prototypeAliases.has(d)) return prototypeAliases.get(d)!;
 	let found: PrototypeAlias | null = null;
 	const init = d.initializer;
-	const owner = init && ts.isPropertyAccessExpression(init) && ts.isPropertyAccessExpression(init.expression) && init.expression.name.text === 'prototype' ? init.expression.expression : undefined;
-	if (ts.isIdentifier(d.name) && owner && ts.isIdentifier(owner) && ALIASED_PROTOTYPES.includes(owner.text) && checker.getSymbolAtLocation(owner)?.declarations?.every((x) => x.getSourceFile().isDeclarationFile)) {
+	const directObjectProto = !!init && isDirectObjectPrototypeMember(init);
+	const owner = directObjectProto ? init.expression : init && ts.isPropertyAccessExpression(init) && ts.isPropertyAccessExpression(init.expression) && init.expression.name.text === 'prototype' ? init.expression.expression : undefined;
+	if (ts.isIdentifier(d.name) && owner && ts.isIdentifier(owner) && (ALIASED_PROTOTYPES.includes(owner.text) || directObjectProto) && checker.getSymbolAtLocation(owner)?.declarations?.every((x) => x.getSourceFile().isDeclarationFile)) {
 		const member = init as ts.PropertyAccessExpression;
 		const held = d.name;
 		const kind = d.parent.flags & ts.NodeFlags.Const ? '' : d.parent.flags & ts.NodeFlags.Let ? 'the let ' : 'the var ';

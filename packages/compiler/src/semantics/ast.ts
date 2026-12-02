@@ -378,3 +378,29 @@ export function inScopeTypeParamCast(node: ts.Node, from: string, to: string, to
 export function isWorkerGlobalCall(callee: ts.Identifier, decl: ts.Declaration | undefined): boolean {
 	return (callee.text === 'postMessage' || callee.text === 'close') && !!decl && (decl.getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(decl));
 }
+
+/** Whether `p` is a self-returning `[Symbol.iterator]()` / `[Symbol.asyncIterator]()` member on iterator literal `literal`. */
+function isSelfIteratorMember(p: ts.ObjectLiteralElementLike, literal: ts.ObjectLiteralExpression, async: boolean, checker: ts.TypeChecker): boolean {
+	if (!p.name || !ts.isComputedPropertyName(p.name)) return false;
+	const k = p.name.expression;
+	if (!ts.isPropertyAccessExpression(k) || !ts.isIdentifier(k.expression) || k.expression.text !== 'Symbol' || k.name.text !== (async ? 'asyncIterator' : 'iterator')) return false;
+	const fn = ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer)) ? p.initializer : null;
+	if (!fn || fn.parameters.some((param) => !(ts.isIdentifier(param.name) && param.name.text === 'this')) || !fn.body) return false;
+	const ret = ts.isBlock(fn.body) ? (fn.body.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]) ? fn.body.statements[0].expression : undefined) : fn.body;
+	if (!ret) return false;
+	const inner = ts.skipOuterExpressions(ret);
+	if (inner.kind === ts.SyntaxKind.ThisKeyword) return true;
+	if (!ts.isIdentifier(inner)) return false;
+	const decl = checker.getSymbolAtLocation(inner)?.valueDeclaration;
+	return !!decl && ts.isVariableDeclaration(decl) && !!decl.initializer && ts.skipOuterExpressions(decl.initializer) === literal;
+}
+
+/** Returns the first unsupported member of an iterator object literal (`next`/`return`/`throw` and self-returning `[Symbol.iterator]`/`[Symbol.asyncIterator]` are allowed), else null. */
+export function invalidIteratorMember(literal: ts.ObjectLiteralExpression, async: boolean, checker: ts.TypeChecker, keyOf: (name: ts.PropertyName) => string | undefined): ts.ObjectLiteralElementLike | null {
+	for (const p of literal.properties) {
+		if (isSelfIteratorMember(p, literal, async, checker)) continue;
+		const key = p.name && keyOf(p.name);
+		if (!key || !['next', 'return', 'throw'].includes(key)) return p;
+	}
+	return null;
+}

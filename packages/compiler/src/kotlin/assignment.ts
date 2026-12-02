@@ -5,7 +5,7 @@ import { functionTypeParts, ident, isNullable, kotlinString, lambda, negated, se
 import type { Translator } from './translator.ts';
 import { asOperation, unsafeReceiver, type ReadWrite } from '../semantics/lang.ts';
 import { notedField } from '../semantics/shapes.ts';
-import { isNamed, isUntyped, spelledType } from '../semantics/types.ts';
+import { isIndexableTypeParameter, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { symbolField, isPromiseType } from '../semantics/spelled.ts';
@@ -217,8 +217,8 @@ export const assignmentMethods = {
 			const heldArr = this.createdArrays.get(this.resolve(left.expression)!);
 			if (heldArr) return `${this.expr(left.expression)}[(${this.toNumber(left.argumentExpression)}).toInt()] = ${this.native!.toJava(right, heldArr.desc.slice(1))}`;
 		}
-		if (ts.isElementAccessExpression(left) && !typedElement && !staticSymbol && (this.isAny(left.expression) || undeclared || (!ts.isStringLiteral(left.argumentExpression) && this.isObjectRef(left.expression) && !/^(JSArray|JSRecord|JSMatch|Pair|Triple)\b/.test(this.typeOf(left.expression).replace(/\?$/, ''))))) {
-			return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (ts.isElementAccessExpression(left) && !typedElement && !staticSymbol && (this.isAny(left.expression) || isIndexableTypeParameter(left.expression, this.checker) || undeclared || (!ts.isStringLiteral(left.argumentExpression) && this.isObjectRef(left.expression) && !/^(JSArray|JSRecord|JSMatch|Pair|Triple)\b/.test(this.typeOf(left.expression).replace(/\?$/, ''))))) {
+			return `${RT.jsSet}(${this.coerce(left.expression, 'Any?')}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
 		const element = ts.isElementAccessExpression(left) && this.states.nullishElements(left.expression) ? this.elementTypeOf(left.expression) : null;
 		if (ts.isElementAccessExpression(left) && !element && !left.questionDotToken && !(left.flags & ts.NodeFlags.OptionalChain) && this.typeOf(left.expression) === 'JSArray<Double>' && !this.states.heldOptional(left.expression) && !unsafeReceiver(left.expression, this.checker)) {

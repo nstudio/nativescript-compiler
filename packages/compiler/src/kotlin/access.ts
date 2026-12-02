@@ -17,7 +17,7 @@ import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, declaredClassName } from '../semantics/classes.ts';
-import { isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
+import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
 import { definedField } from '../semantics/shapes.ts';
 import { erasedField } from '../semantics/conversion.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -601,7 +601,7 @@ export const accessMethods = {
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}
-		if (this.typeOf(e.expression) === 'Nothing') {
+		if (this.typeOf(e.expression) === 'Nothing' || isIndexableTypeParameter(e.expression, this.checker)) {
 			const code = `${RT.jsGet}(${this.coerce(e.expression, 'Any?')}, ${this.propertyKey(key)})`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);

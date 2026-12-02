@@ -2,6 +2,7 @@ import ts from 'typescript';
 import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isStringRaw, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
 import { isWriteTarget } from './ast.ts';
+import { isIndexableTypeParameter } from './types.ts';
 import { BUFFER_TYPES } from './globals.ts';
 import { conversionThrows, convertsPlainly, convertsUntyped, conversionCall } from './apis/operators.ts';
 import { Framework } from '../adapters/hooks.ts';
@@ -449,6 +450,7 @@ export class Throws {
 			if (ts.isPropertyAccessExpression(n) && this.dynamicMember(n)) return true;
 			if (ts.isPropertyAccessExpression(n) && !n.questionDotToken && unsafeReceiver(n.expression, c)) return true;
 			if (ts.isElementAccessExpression(n) && !n.questionDotToken && unsafeReceiver(n.expression, c)) return true;
+			if (ts.isElementAccessExpression(n) && isIndexableTypeParameter(n.expression, c)) return true;
 			if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && !n.questionDotToken && uncheckedMatch(n.expression, c)) return true;
 			if (ts.isPropertyAccessExpression(n) && !n.questionDotToken && c.getTypeAtLocation(n.expression).flags & ts.TypeFlags.Never) return true;
 			const sym = c.getSymbolAtLocation(ts.isPropertyAccessExpression(n) ? n.name : n.argumentExpression);
@@ -794,6 +796,7 @@ function objectPrototypeMethod(callee: ts.Expression, c: ts.TypeChecker): boolea
 		if (!d || !ts.isVariableDeclaration(d) || !d.initializer || !(d.parent.flags & ts.NodeFlags.Const)) return false;
 		target = d.initializer;
 	}
+	if (ts.isPropertyAccessExpression(target) && ['hasOwnProperty', 'propertyIsEnumerable'].includes(target.name.text) && ts.isIdentifier(target.expression) && target.expression.text === 'Object') return true;
 	return ts.isPropertyAccessExpression(target) && ['hasOwnProperty', 'propertyIsEnumerable', 'toString'].includes(target.name.text) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'prototype' && ts.isIdentifier(target.expression.expression) && target.expression.expression.text === 'Object';
 }
 

@@ -364,6 +364,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 			const impl = sym?.declarations?.find((x): x is ts.FunctionDeclaration => ts.isFunctionDeclaration(x) && !!x.body);
 			if (ts.isPropertyDeclaration(n.parent) && !ts.getModifiers(n.parent)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) && ts.isIdentifier(n.parent.name) && decl && !decl.getSourceFile().isDeclarationFile && !(impl && isNativePropertyDecorator(impl))) walk(n.expression);
 			else if (ts.isParameter(n.parent) && ts.isCallExpression(n.expression) && rules.parameterDecorators?.includes(callee.getText())) n.expression.arguments.forEach(walk);
+			else if (ts.isParameter(n.parent) && ts.isConstructorDeclaration(n.parent.parent) && decl && !decl.getSourceFile().isDeclarationFile) walk(n.expression);
 			return;
 		}
 		// A mixin application installs its classes; the copying function itself does not run.

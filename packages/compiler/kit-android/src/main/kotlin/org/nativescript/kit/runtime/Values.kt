@@ -584,6 +584,7 @@ fun jsSet(target: Any?, key: String, value: Any?) {
         is Function<*>, is JSFunction -> if ((key == "length" || key == "name") && jsFunctionProperties(target, false)?.has(key) != true)
             throw JSException(JSTypeError("Cannot assign to read only property '$key' of function '${jsToString(target)}'"))
         else jsFunctionProperties(target, true)!!.put(key, value)
+        is Class<*> -> JSPrototypes.declareStatics(target, listOf(key to { value }))
         is String, is Double, is Boolean, is JSSymbol, is JSBigInt, Unit -> {}
         else -> jsJavaSet(target, key, value)
     }

@@ -15,7 +15,7 @@ import { intersectionAliasMembers, protocolMethodName, prototypeAlias } from '..
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
-import { isMemoizeDecoratorFn, prototypeDecorated } from '../semantics/classes.ts';
+import { isMemoizeDecoratorFn, prototypeDecorated, sourceParamDecorators } from '../semantics/classes.ts';
 import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { functionObjectTypes } from '../semantics/top-names.ts';
@@ -151,7 +151,7 @@ export const modulesMethods = {
 						if (!library && this.facts.prototypeClasses().has(st)) later(() => this.prototypeMethods(st));
 						for (const line of inits) later(() => line);
 						// Library mode: its statics and decorators run once it is defined.
-						if ((library || this.appMembersByName) && (ts.getDecorators(st)?.length || this.heldAsValue(st))) later(() => this.classDefinition(st));
+						if (((library || this.appMembersByName) && (ts.getDecorators(st)?.length || this.heldAsValue(st))) || sourceParamDecorators(st, this.checker).length) later(() => this.classDefinition(st));
 						else if (!library && !this.appMembersByName && this.states.byNameStatics(st)) later(() => this.staticsDeclaration(st) ?? '');
 						if (st.members.some((m) => prototypeDecorated(this, m))) later(() => this.fieldDecorators(st) ?? '');
 					}
@@ -361,7 +361,7 @@ export const modulesMethods = {
 				if ((this.library || this.appMembersByName) && st.members.some((m) => ts.isAccessor(m) && !isStatic(m))) later(() => this.prototypeAccessors(st));
 				else if (this.facts.describedAccessors(st).size) later(() => this.prototypeAccessors(st, this.facts.describedAccessors(st)));
 				// As a module's class: its statics and decorators run once it is defined.
-				if ((this.library || this.appMembersByName) && (ts.getDecorators(st)?.length || this.heldAsValue(st))) later(() => this.classDefinition(st));
+				if (((this.library || this.appMembersByName) && (ts.getDecorators(st)?.length || this.heldAsValue(st))) || sourceParamDecorators(st, this.checker).length) later(() => this.classDefinition(st));
 				else if (!this.library && !this.appMembersByName && this.states.byNameStatics(st)) later(() => this.staticsDeclaration(st) ?? '');
 				if (st.members.some((m) => prototypeDecorated(this, m))) later(() => this.fieldDecorators(st) ?? '');
 				continue;

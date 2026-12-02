@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { aliasedPrototypeMember } from '../semantics/lang.ts';
+import { aliasedPrototypeMember, isDirectObjectPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
 import { isLibDeclaration, nonVirtualName, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programBase, declaringMethod } from '../semantics/classes.ts';
@@ -18,6 +18,7 @@ export const prototypeCallsMethods = {
 		const callee = e.expression;
 		if (!ts.isPropertyAccessExpression(callee) || !['call', 'apply'].includes(callee.name.text) || !e.arguments.length) return null;
 		const method = aliasedPrototypeMember(callee.expression, this.checker) ?? callee.expression;
+		if (isDirectObjectPrototypeMember(method)) return this.builtinPrototypeCall(e, callee.name.text, method.expression, method.name.text);
 		if (!ts.isPropertyAccessExpression(method) || !ts.isPropertyAccessExpression(method.expression) || method.expression.name.text !== 'prototype') return null;
 		const builtin = this.builtinPrototypeCall(e, callee.name.text, method.expression.expression, method.name.text);
 		if (builtin) return builtin;
@@ -48,6 +49,10 @@ export const prototypeCallsMethods = {
 	 * name.
 	 */
 	builtinPrototypeCall(this: Translator, e: ts.CallExpression, how: string, owner: ts.Expression, name: string): string | null {
+		if (ts.isIdentifier(owner) && owner.text === 'Object' && isLibGlobal(this, owner) && (name === 'hasOwnProperty' || name === 'propertyIsEnumerable')) {
+			const { thisArg, first } = objectPrototypeArgs(how, e);
+			return name === 'hasOwnProperty' ? `${RT.jsHasOwn}(${thisArg ? this.coerce(thisArg, 'Any?') : 'null'}, ${first ? this.propertyKey(first) : '"undefined"'})` : `${RT.jsTruthy}(${RT.jsCallMethod}(${thisArg ? this.coerce(thisArg, 'Any?') : 'null'}, "propertyIsEnumerable", ${first ? this.propertyKey(first) : '"undefined"'}))`;
+		}
 		if (!ts.isIdentifier(owner) || !['Array', 'String', 'Number', 'Boolean'].includes(owner.text) || !isLibGlobal(this, owner)) return null;
 		const [thisArg, ...rest] = e.arguments;
 		const each = (xs: readonly ts.Expression[]) => xs.map((x) => `, ${this.coerce(x, 'Any?')}`).join('');

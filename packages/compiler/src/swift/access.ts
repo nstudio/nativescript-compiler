@@ -13,7 +13,7 @@ import { ambientAddedMemberOf, augmentedPropertyRead, functionProperty, unchecke
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
+import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { tested } from './native/bridging.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
@@ -572,6 +572,11 @@ export const accessMethods = {
 			const code = `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
+		}
+		if (isIndexableTypeParameter(e.expression, this.checker)) {
+			const code = `${q ? RT.jsGetIfPresent : RT.jsGet}(${this.coerce(e.expression, 'Any?')}, ${this.propertyKey(key)})`;
+			const rt = this.typeOf(e);
+			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAny(code, rt);
 		}
 		throw this.error(e, 'indexing this type', 'index-type');
 	},

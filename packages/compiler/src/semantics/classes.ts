@@ -694,6 +694,23 @@ export function prototypeMethodList(cls: ts.ClassDeclaration, options: { skip: (
 
 export { isMemoizeDecorator, isMemoizeDecoratorFn } from '../program/patterns.ts';
 
+/** Program-source constructor parameter decorators (`constructor(@IService a: IService)`), in TS execution order. */
+export function sourceParamDecorators(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecker): { index: number; decorator: ts.Decorator }[] {
+	const ctor = cls.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
+	if (!ctor) return [];
+	const out: { index: number; decorator: ts.Decorator }[] = [];
+	for (let index = ctor.parameters.length - 1; index >= 0; index--) {
+		const ds = (ts.getDecorators(ctor.parameters[index]) ?? []).filter((d) => {
+			const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
+			const sym = checker.getSymbolAtLocation(callee);
+			const resolved = sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+			return !!resolved?.declarations?.some((decl) => !decl.getSourceFile().isDeclarationFile);
+		});
+		for (let i = ds.length - 1; i >= 0; i--) out.push({ index, decorator: ds[i] });
+	}
+	return out;
+}
+
 /**
  * Whether `target` in `delete target` is an optional property of a program interface or object type literal
  * (`delete options.overflowWidgetsDomNode`): returns `{ prop, readonly, receiver }` when deletable via `JSDeletable`, else null.

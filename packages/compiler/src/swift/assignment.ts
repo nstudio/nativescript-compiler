@@ -7,7 +7,7 @@ import { assignedTo, negatedCell } from '../semantics/placement.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isArrayLengthWrite } from '../semantics/throws.ts';
 import { byKey } from '../semantics/spelled.ts';
-import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { isIndexableTypeParameter, isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedUnary } from '../semantics/apis/operators.ts';
 import { planUnary } from '../semantics/lower.ts';
 
@@ -266,7 +266,7 @@ export const assignmentMethods = {
 				return `{ (__i: Int, __v: ${parts[0]}) -> ${parts[0]} in switch __i { ${cases}; default: break }; return __v }(Int(${idx}), ${val})`;
 			}
 		}
-		if (ts.isElementAccessExpression(left) && this.isAny(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (ts.isElementAccessExpression(left) && (this.isAny(left.expression) || isIndexableTypeParameter(left.expression, this.checker))) return `${RT.jsSet}(${this.coerce(left.expression, 'Any?')}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (this.library && this.holdsMethods(left) && this.carriesMethod(right)) {
 			const place = this.place(left);
 			return this.marks.assignedCode(place.code, this.expr(right), place.throws);

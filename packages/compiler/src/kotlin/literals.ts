@@ -8,7 +8,7 @@ import { structural, type Structural, type StructuralFacts } from '../semantics/
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
 import { place } from '../semantics/placement.ts';
-import { hasModifier, isLibDeclaration, thisNodes, tupleSpreadTypes } from '../semantics/ast.ts';
+import { hasModifier, invalidIteratorMember, isLibDeclaration, thisNodes, tupleSpreadTypes } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -135,7 +135,7 @@ export const literalsMethods = {
 		const held = spelledType(name);
 		if (isKit(held, 'JSRecord')) {
 			const v = spell(held.args[0]);
-			if (e.properties.some(ts.isSpreadAssignment)) {
+			if (e.properties.some(ts.isSpreadAssignment) || e.properties.length > 64) {
 				const r = this.fresh('__r');
 				const steps = e.properties.map((p) => {
 					if (ts.isSpreadAssignment(p)) return `${RT.jsObjectSpread}(${r}.obj, ${this.coerce(p.expression, 'Any?')})`;
@@ -560,10 +560,8 @@ export const literalsMethods = {
 			if (ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer))) return this.closure(p.initializer, slot);
 			throw this.error(p, 'this member of an iterator object');
 		};
-		for (const p of e.properties) {
-			const key = p.name && (literalKey(p.name, this.checker) ?? p.name.getText());
-			if (!key || !['next', 'return', 'throw'].includes(key)) throw this.error(p, 'this member of an iterator object');
-		}
+		const bad = invalidIteratorMember(e, async, this.checker, (n) => literalKey(n, this.checker) ?? n.getText());
+		if (bad) throw this.error(bad, 'this member of an iterator object');
 		const args = ['next', 'return', 'throw'].flatMap((k) => {
 			const m = member(k);
 			return m ? [`${k === 'next' ? 'nextResult' : k === 'return' ? 'returnResult' : 'throwResult'} = ${m}`] : [];

@@ -10,7 +10,7 @@ import { droppedProtocolMemberNames, implementedInterfaces, initializedNull, mem
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprCaptures, classExprScriptName, programBase, prototypeMethodList } from '../semantics/classes.ts';
+import { classExprCaptures, classExprScriptName, programBase, prototypeMethodList, sourceParamDecorators } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -253,6 +253,13 @@ export const classDeclMethods = {
 		if (decorators.length) {
 			this.indent = '    ';
 			this.staticInits!.push(`    ${RT.jsDecorate}(${name}::class.java, listOf(${decorators.map((d) => this.coerce(d.expression, 'Any?')).join(', ')}))`);
+			this.indent = '    ';
+		}
+		const paramDecorators = this.staticInits ? sourceParamDecorators(cls, this.checker) : [];
+		if (paramDecorators.length) {
+			this.indent = '    ';
+			const owner = name.replace(/<.*$/, '');
+			for (const { index, decorator } of paramDecorators) this.staticInits!.push(`    ${RT.jsCall}(${this.coerce(decorator.expression, 'Any?')}, ${owner}::class.java, null, ${index}.0)`);
 			this.indent = '    ';
 		}
 	},

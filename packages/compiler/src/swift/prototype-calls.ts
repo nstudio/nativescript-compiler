@@ -4,6 +4,7 @@ import { isLibGlobal } from '../semantics/globals.ts';
 import { functionParts, ident, isFunctionType, isOptional, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { nonVirtualName, thisNodes } from '../semantics/ast.ts';
+import { isDirectObjectPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { declaringMethod } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -19,6 +20,7 @@ export const prototypeCallsMethods = {
 			if (d && ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer) held = d.initializer;
 		}
 		if (ts.isPropertyAccessExpression(held) && ts.isObjectLiteralExpression(held.expression) && !held.expression.properties.length) return { owner: held.expression, name: held.name.text, plainObject: true };
+		if (isDirectObjectPrototypeMember(held)) return { owner: held.expression, name: held.name.text };
 		if (!ts.isPropertyAccessExpression(held) || !ts.isPropertyAccessExpression(held.expression) || held.expression.name.text !== 'prototype') return null;
 		return { owner: held.expression.expression, name: held.name.text };
 	},
@@ -100,18 +102,8 @@ export const prototypeCallsMethods = {
 		const t = this.typeOf(e);
 		const result = (code: string, type: string) => (type === t || t === 'Void' ? code : this.convert(code, type, t));
 		if (owner === 'Object') {
-			const first = method === 'call' ? rest[0] : rest[0] && ts.isArrayLiteralExpression(rest[0]) ? rest[0].elements[0] : undefined;
-			const key = first ? this.propertyKey(first) : '"undefined"';
-			switch (found.name) {
-				case 'hasOwnProperty':
-					return result(`${RT.jsHasOwn}(${receiver}, ${key})`, 'Bool');
-				case 'propertyIsEnumerable':
-					return result(`${RT.jsPropertyIsEnumerable}(${receiver}, ${key})`, 'Bool');
-				case 'toString':
-					return result(`${RT.jsObjectToString}(${receiver})`, 'String');
-				default:
-					return null;
-			}
+			const key = objectPrototypeArgs(method, e).first ? this.propertyKey(objectPrototypeArgs(method, e).first!) : '"undefined"';
+			return found.name === 'hasOwnProperty' ? result(`${RT.jsHasOwn}(${receiver}, ${key})`, 'Bool') : found.name === 'propertyIsEnumerable' ? result(`${RT.jsPropertyIsEnumerable}(${receiver}, ${key})`, 'Bool') : found.name === 'toString' ? result(`${RT.jsObjectToString}(${receiver})`, 'String') : null;
 		}
 		const list = args ? args.map((a) => `, ${a}`).join('') : `, spread: ${method === 'call' ? this.packed(rest, 'JSArray<Any?>') : this.coerce(rest[0], 'JSArray<Any?>')}.storage`;
 		const code = `${owner === 'Array' && this.arrayPrototypeGeneric(found.name) ? RT.jsArrayPrototypeCall : RT.jsCallMethod}(${receiver}, ${swiftString(found.name)}${list})`;
