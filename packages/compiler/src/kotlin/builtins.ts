@@ -85,7 +85,9 @@ export const builtinMethods = {
 		this.refuseTypedUnsetCallback(e);
 		const t = `${this.expr(target)}${q}`;
 		const rawTarget = this.typeOf(target).replace(/\?$/, '');
-		const el = /^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?');
+		const targetBase = ts.skipOuterExpressions(target);
+		const shapeEl = !this.library && ts.isPropertyAccessExpression(targetBase) ? /^JSArray<(.+)>\??$/.exec(this.shapes.named(this.typeOf(targetBase.expression).replace(/\?$/, ''))?.fields.find((x) => x.name === targetBase.name.text)?.type ?? '')?.[1] : undefined;
+		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
 		const elOf = () => (this.subst.has(target) ? (/^JSArray<(.*)>\(/.exec(this.subst.get(target)!)?.[1] ?? el) : el);
 		const element = elOf();
 		// Elements held untyped (not a tuple's, which Kotlin holds as its Pair): a literal declaring their type is adapted.
@@ -212,6 +214,14 @@ export const builtinMethods = {
 					if (name === 'map' && out === 'Double') return `${t}.mapDouble(${this.fn(f, '(Double) -> Double')})`;
 					if (name === 'filter') return `${t}.filterDouble(${this.fn(f, '(Double) -> Boolean')})`;
 				}
+				if (literal && name === 'flatMap') {
+					const cbRet = this.returnTypeOf(f);
+					if (!/^JSArray</.test(cbRet.replace(/\?$/, ''))) {
+						const flatOut = /^JSArray<(.*)>\??$/.exec(this.typeOf(e))?.[1] ?? cbRet;
+						const names = params.map((_, k) => `__e${k}`);
+						return this.ignoringThisArg(e, target, () => `${t}.${name}(kotlin.run<(${params.join(', ')}) -> JSArray<${flatOut}>> { val __f = ${this.closure(f)}; { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${RT.jsArrayOf}<${flatOut}>(${this.convert(`__f(${names.join(', ')})`, cbRet, flatOut)}) } })`);
+					}
+				}
 				const code = this.ignoringThisArg(e, target, () => `${t}.${name}(${this.fn(f, slot)})`);
 				// A type-guard filter or find (`(s): s is Circle => …`): its elements as the guard narrows them.
 				const own = this.typeOf(e);
@@ -242,12 +252,15 @@ export const builtinMethods = {
 				const init = e.arguments[1];
 				const f = e.arguments[0];
 				const literal = ts.isArrowFunction(f) || ts.isFunctionExpression(f);
+				const rawTarget = ts.skipOuterExpressions(target);
+				const shapeEl = !this.library && ts.isPropertyAccessExpression(rawTarget) ? /^JSArray<(.+)>\??$/.exec(this.shapes.named(this.typeOf(rawTarget.expression).replace(/\?$/, ''))?.fields.find((x) => x.name === rawTarget.name.text)?.type ?? '')?.[1] : undefined;
+				const elType = shapeEl === 'Any?' ? 'Any?' : element;
 				const arity = literal ? f.parameters.length : this.library ? (functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1'))?.params.length ?? 2) : 2;
-				const types = (acc: string) => [acc, element, 'Double', `JSArray<${element}>`].slice(0, Math.max(2, Math.min(literal ? 3 : 4, arity)));
+				const types = (acc: string) => [acc, elType, 'Double', `JSArray<${elType}>`].slice(0, Math.max(2, Math.min(literal ? 3 : 4, arity)));
 				if (init) {
 					const acc = this.typeOf(e);
-					const slot = [acc, element, 'Double', `JSArray<${element}>`];
-					const adapted = this.optionalElementChoice(f, target, element, slot, [1], acc) || this.optionalElementCallback(f, target, element, slot, [1]);
+					const slot = [acc, elType, 'Double', `JSArray<${elType}>`];
+					const adapted = this.optionalElementChoice(f, target, elType, slot, [1], acc) || this.optionalElementCallback(f, target, elType, slot, [1]);
 					// An adapted literal (`closure`) is no lambda the generic overloads infer their accumulator from: named.
 					const named =
 						!adapted &&
@@ -266,7 +279,7 @@ export const builtinMethods = {
 					}
 					return `${t}.${name}${named}(${adapted ?? this.fn(f, `(${types(acc).join(', ')}) -> ${acc}`)}, ${this.coerce(init, acc)})`;
 				}
-				return `${t}.${name}(${this.fn(f, `(${this.library ? types(element).join(', ') : `${element}, ${element}`}) -> ${element}`)})`;
+				return `${t}.${name}(${this.fn(f, `(${this.library ? types(elType).join(', ') : `${elType}, ${elType}`}) -> ${elType}`)})`;
 			}
 		}
 		throw this.error(e, `Array.${name}`);
@@ -343,7 +356,7 @@ export const builtinMethods = {
 	},
 
 	stringMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression, receiver?: string): string {
-		const t = receiver ?? this.expr(target);
+		const t = !this.library && this.declaredTypeOf(target) === 'Any?' ? this.fromAny(this.expr(target), 'String') : (receiver ?? this.expr(target));
 		const first = e.arguments[0];
 		if (boxedReplacement(name, e, this.checker)) return this.boxedReplace(name, t, e);
 		const asserted = !!first && name !== 'matchAll' && assertedPattern(first, this.checker);
@@ -518,8 +531,10 @@ export const builtinMethods = {
 				return a[0] ? `${RT.jsToPrecision}(${t}, ${a[0]})` : `${RT.js}(${t})`;
 			case 'toExponential':
 				return `${RT.jsToExponential}(${t}${a[0] ? `, ${a[0]}` : ''})`;
-			case 'toString':
-				return a[0] ? `${RT.jsNumberToString}(${t}, ${a[0]})` : `${RT.js}(${t})`;
+			case 'toString': {
+				const num = this.typeOf(target) === 'Double?' || t.startsWith(`${RT.jsCodePointAt}(`) ? `(${t} ?: Double.NaN)` : t;
+				return a[0] ? `${RT.jsNumberToString}(${num}, ${a[0]})` : `${RT.js}(${num})`;
+			}
 			case 'valueOf':
 				return t;
 		}
@@ -552,7 +567,7 @@ export const builtinMethods = {
 		// A promise of an optional chain (`this.hud?.animate(…).catch(…)`): the chain's undefined passes through.
 		const t = `${this.expr(target)}${this.typeOf(target).endsWith('?') || (ts.isOptionalChain(e) && ts.isOptionalChain(target)) ? '?' : ''}`;
 		const [f, g] = e.arguments;
-		const value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
+		const value = t.startsWith('JSPromise.allAny(') ? 'JSArray<Any?>' : this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		const result = this.typeOf(e).replace(/^JSPromise<(.*)>\??$/, '$1');
 		switch (promiseMember(name)?.op) {
 			case 'then': {
@@ -572,8 +587,11 @@ export const builtinMethods = {
 				const pass = `{ __value: ${value} -> ${adopt ? `JSPromise.resolve<${result}>(${passed})` : passed} }`;
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${pass}, ${this.rejectionHandler(f, adopt ? this.adoptedResult([f], result) : result)})`;
 			}
-			case 'finally':
-				return returnsPromise(this, f) ? `${t}.finallyAdopt(${this.fn(f)})` : `${t}.finally(${this.fn(f, '() -> Unit')})`;
+			case 'finally': {
+				const fn = this.fn(f, '() -> Unit');
+				if (!/^JSPromise</.test(this.typeOf(target).replace(/\?$/, ''))) return `${RT.jsCallMethod}(${t}, "finally", ${fn})`;
+				return returnsPromise(this, f) ? `${t}.finallyAdopt(${this.fn(f)})` : `${t}.finally(${fn})`;
+			}
 			case 'cancel':
 				return `${t}.cancel()`;
 		}

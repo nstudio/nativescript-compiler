@@ -80,7 +80,10 @@ export const classConstructorMethods = {
 		}
 		this.indent = '    ';
 		lines.push(`    constructor(${this.params(ctor, false)}) : this(${helper}(${names.join(', ')}), Unit)`);
-		lines.push(`    private constructor(__s: Array<Any?>, @Suppress("UNUSED_PARAMETER") __m: Unit) : super(${superTypes.map((t, k) => this.fromAnyCode(`__s[${k}]`, t, true)).join(', ')}) {`, ...restBody, '    }');
+		const superDelegation = k.isError && k.base !== 'JSAggregateError'
+			? superArgs.map((_, idx) => (idx === 0 ? `if (__s[0] == null) "" else ${RT.jsToString}(__s[0])` : `${RT.jsGetIfPresent}(__s[${idx}], "cause")`)).join(', ')
+			: superTypes.map((t, k) => this.fromAnyCode(`__s[${k}]`, t, true)).join(', ');
+		lines.push(`    private constructor(__s: Array<Any?>, @Suppress("UNUSED_PARAMETER") __m: Unit) : super(${superDelegation}) {`, ...restBody, '    }');
 	},
 
 	declaredInitCode(this: Translator, k: ClassParts, ctor: ts.ConstructorDeclaration): void {

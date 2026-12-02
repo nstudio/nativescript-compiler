@@ -4,6 +4,7 @@ import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
 import { assignsTo, balanced, heldType, ident, isOptional, swiftString, withoutAvailableBlocks, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { place, returnCell, type ResultSlot, type ReturnCell } from '../semantics/placement.ts';
+import { notedField } from '../semantics/shapes.ts';
 import { deadZoneBinding, leadingNeverRead } from '../semantics/lang.ts';
 import { shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
@@ -237,7 +238,18 @@ export const statementsMethods = {
 			const self = /^([\w.]+) = (.+)$/.exec(code);
 			if (self && self[1] === self[2]) return '';
 			const assigned = this.marks.triedStatement(this.tryPrefix(s.expression), code);
-			const note = this.keyNotes?.get(s);
+			let nullNote = '';
+			if (ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(s.expression.left) && s.expression.left.expression.kind === ts.SyntaxKind.ThisKeyword && !this.lenient && !this.library && notedField(this.states, s.expression.left) && ts.findAncestor(s.expression.left, ts.isConstructorDeclaration)) {
+				const n = s.expression.left.name.text;
+				const rt = this.checker.getTypeAtLocation(s.expression.right);
+				const hasNull = (rt.flags & ts.TypeFlags.Null) !== 0 || (rt.isUnion() && rt.types.some((u) => (u.flags & ts.TypeFlags.Null) !== 0));
+				const hasUndef = (rt.flags & ts.TypeFlags.Undefined) !== 0 || (rt.isUnion() && rt.types.some((u) => (u.flags & ts.TypeFlags.Undefined) !== 0));
+				const ft = this.declaredTypeOf(s.expression.left) ?? this.typeOf(s.expression.left);
+				if (s.expression.right.kind === ts.SyntaxKind.NullKeyword) nullNote = `${RT.jsNoteNull}(&self.jsNulls, ${swiftString(n)}, jsNull)`;
+				else if (hasNull && !hasUndef && isOptional(ft)) nullNote = `${RT.jsNoteNull}(&self.jsNulls, ${swiftString(n)}, self.${ident(n)} == nil ? jsNull : nil)`;
+				else if (this.states.nullishHeld(s.expression.right)) nullNote = `${RT.jsNoteNull}(&self.jsNulls, ${swiftString(n)}, ${this.expr(s.expression.right)}.jsAny)`;
+			}
+			const note = [this.keyNotes?.get(s), nullNote].filter(Boolean).join('\n' + i);
 			return i + (code.startsWith('{') ? `do { ${assigned} }` : assigned) + (note ? `\n${i}${note}` : '');
 		}
 		if (ts.isReturnStatement(s)) {

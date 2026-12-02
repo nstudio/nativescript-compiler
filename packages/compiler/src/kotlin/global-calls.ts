@@ -223,7 +223,7 @@ export const globalCallsMethods = {
 		}
 		const packageGeneric = !!decl && this.pluginFiles.has(decl.getSourceFile().fileName) && !!decl.typeParameters?.length;
 		if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile) return code;
-		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || holdsGenericResult(decl, this.checker))) {
+		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || holdsGenericResult(decl, this.checker) || (!!decl.typeParameters?.length && isUntyped(spelledType(this.returnTypeOf(decl as ts.SignatureDeclaration)))))) {
 			const fn = implementationOf(decl) ?? decl;
 			const t = this.typeOf(e);
 			return t.replace(/\?$/, '') === 'Double' && bindsByResult(fn, (p) => !this.erasesTypeParameter(p), (p) => this.paramType(p), this.checker) ? `(${code} as ${t})` : code;

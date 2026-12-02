@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { cast, destructuringSource, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted, wellKnownMember } from '../semantics/lang.ts';
-import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { structural, type Structural, type StructuralFacts } from '../semantics/conversion.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
@@ -77,6 +77,7 @@ export const literalsMethods = {
 				.map(() => 'null');
 			return `${t.replace(/<.*/, '')}(${[...e.elements.map((x, k) => this.coerce(x, types[k])), ...missing].join(', ')})`;
 		}
+		if (isUntyped(spelledType(t)) || t === 'Any' || t === 'JSArray<Nothing>') t = 'JSArray<Any?>';
 		const el = t.replace(/^JSArray<(.*)>$/, '$1');
 		if (!e.elements.length) {
 			if (/^JSIterator<(.*)>$/.test(t)) return `${RT.jsIterator}(JSArray<${t.slice('JSIterator<'.length, -1)}>())`;
@@ -99,8 +100,10 @@ export const literalsMethods = {
 					parts.push(`listOf<${el}>(${run.join(', ')})`);
 					run = [];
 				}
-				const items = `(${this.iterable(x.expression)}).toList()`;
-				parts.push(spreadElementNeedsMap(this.elementTypeOf(x.expression), el, (n) => this.isShapeType(n), !!this.library) ? `${items}.map { ${this.fromAny('it', el)} }` : items);
+				const iter = this.iterable(x.expression);
+				const items = `(${iter}).toList()`;
+				const srcEl = iter.startsWith(`${RT.jsIteratorOf}(`) ? 'Any?' : this.elementTypeOf(x.expression);
+				parts.push(spreadElementNeedsMap(srcEl, el, (n) => this.isShapeType(n), !!this.library) ? `${items}.map { ${this.fromAny('it', el)} }` : items);
 			} else if (ts.isOmittedExpression(x)) throw this.error(x, 'an array hole', 'array-hole');
 			else run.push(place(this.placement, x, this.elementSlot(e, el)(x)));
 		}
@@ -161,6 +164,8 @@ export const literalsMethods = {
 		// The generated kit: an object of an interface core declares (`TraceErrorHandler`), which core holds untyped and calls by name.
 		if (this.generatedKit && this.core?.has(`${name}Object`) && isCoreDeclaration(this.checker.getNonNullableType(type).getSymbol()?.declarations?.[0])) return this.dynamicObject(e);
 		if (/^JS(Iterator|AsyncIterator)</.test(name)) return this.scriptIterator(e, name);
+		const iterableObj = scriptIterableLiteral(e, name, (n) => this.symbolMember(n), (fn) => this.closure(fn), (x) => this.expr(x), (lit) => this.dynamicObject(lit));
+		if (iterableObj) return iterableObj;
 		// A spread of an open type (`{ ...state, x }` with `state: T`) or a computed accessor (`get [k]()`) carries keys no shape declares; keep them dynamically.
 		if (e.properties.some((p) => (ts.isSpreadAssignment(p) && openSpreadType(this.checker.getTypeAtLocation(p.expression))) || ((ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) && ts.isComputedPropertyName(p.name)))) return this.fromAnyCode(this.dynamicObject(e), name);
 		// So does an untyped spread, with keys holding undefined or null besides, in its order.
@@ -312,7 +317,11 @@ export const literalsMethods = {
 					given.set(p.name.text, fn);
 					continue;
 				}
-				given.set(p.name.text, isUntyped(spelledType(ft)) ? (this.library || isLibDeclaration(this.checker.getShorthandAssignmentValueSymbol(p)?.declarations?.[0]) ? this.expr(p.name) : this.states.nilIsNull(p.name) ? `${RT.jsNulled}(${this.narrowed(p.name, ident(p.name.text))})` : this.narrowed(p.name, ident(p.name.text))) : this.coerce(p.name, ft));
+				const valSym = this.checker.getShorthandAssignmentValueSymbol(p);
+				const valDecl = valSym?.valueDeclaration;
+				const valType = valDecl && (ts.isVariableDeclaration(valDecl) || ts.isParameter(valDecl)) && ts.isIdentifier(valDecl.name) ? this.typeOf(valDecl.name) : null;
+				const arrMapped = !this.library && valType && /^JSArray<.+>\??$/.test(valType) && /^JSArray<.+>\??$/.test(ft) && valType.replace(/\?$/, '') !== ft.replace(/\?$/, '') ? (this.elementwise(valType, ft)?.(this.expr(p.name)) ?? this.fromAny(this.expr(p.name), ft)) : null;
+				given.set(p.name.text, arrMapped ?? (isUntyped(spelledType(ft)) ? (this.library || isLibDeclaration(this.checker.getShorthandAssignmentValueSymbol(p)?.declarations?.[0]) ? this.expr(p.name) : this.states.nilIsNull(p.name) ? `${RT.jsNulled}(${this.narrowed(p.name, ident(p.name.text))})` : this.narrowed(p.name, ident(p.name.text))) : this.coerce(p.name, ft)));
 			} else if (ts.isSpreadAssignment(p)) {
 				const src = this.expr(p.expression);
 				if (this.isAny(p.expression) || this.typeOf(p.expression).replace(/\?$/, '') === 'JSObject') {
@@ -452,7 +461,6 @@ export const literalsMethods = {
 	elementwise(this: Translator, source: string, target: string): ((code: string) => string) | null {
 		const facts: StructuralFacts = { shape: (n) => this.isShapeType(n), extends: (a, b) => this.extendsClass(a, b) };
 		const st = structural(parseNativeType(source), parseNativeType(target), facts);
-		if (st?.step !== 'elements') return null;
 		const element = (s: Structural, from: string, to: string): ((x: string) => string) | null => {
 			const f = from.replace(/\?$/, ''),
 				t = to.replace(/\?$/, ''),
@@ -469,7 +477,16 @@ export const literalsMethods = {
 			if (s.container === 'promise') return (x) => `${x}${nullable ? '?' : ''}.then { __v: ${ef} -> ${each('__v')} }`;
 			return (x) => `${x}${nullable ? '?' : ''}.let { __a -> JSArray<${et}>(__a.storage.map { __e -> ${each('__e')} }) }`;
 		};
-		return element(st, source, target);
+		const mapped = st?.step === 'elements' ? element(st, source, target) : null;
+		if (mapped) return mapped;
+		const ef = /^JSArray<(\w+)>\??$/.exec(source)?.[1];
+		const et = /^JSArray<(\w+)>\??$/.exec(target)?.[1];
+		if (ef && et && ef !== et && this.isShapeType(et) && !this.isShapeType(ef) && this.isObjectType(ef)) {
+			const reader = this.protocols.has(et) ? `${et}Object` : et;
+			const q = isNullable(source) ? '?' : '';
+			return (x) => `${x}${q}.let { __a -> JSArray<${et}>(__a.storage.mapTo(ArrayList()) { __e -> ${this.viewOf(reader, '__e')} }) }`;
+		}
+		return null;
 	},
 
 	/** An interface's or object shape's Kotlin class. */

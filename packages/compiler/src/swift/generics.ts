@@ -71,13 +71,23 @@ export const genericsMethods = {
 				}
 			} else if (ts.isNewExpression(n)) {
 				checkClassRef(this.checker.getTypeAtLocation(n));
+			} else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) {
+				const sym = this.checker.getSymbolAtLocation(n.right);
+				const resolved = sym && sym.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(sym) : sym;
+				const decl = resolved?.valueDeclaration;
+				if (decl && ts.isClassLike(decl) && decl.typeParameters?.length && !decl.getSourceFile().isDeclarationFile) erased.add(decl);
 			}
 			ts.forEachChild(n, visit);
 		};
 		for (const f of this.sourceFiles) visit(f);
-		// Swift forbids static stored properties on generic classes: erase any generic class declaring one.
+		// Swift forbids static stored properties on generic classes, and Swift protocols do not self-conform (`any IDisposable`
+		// cannot satisfy `T: IDisposable`): erase generic classes with static stored properties or protocol-constrained type parameters.
 		for (const cls of this.facts.classes()) {
-			if (cls.typeParameters?.length && !cls.getSourceFile().isDeclarationFile && cls.members.some((m) => ts.isPropertyDeclaration(m) && !!(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static))) {
+			if (cls.typeParameters?.length && !cls.getSourceFile().isDeclarationFile && (cls.members.some((m) => ts.isPropertyDeclaration(m) && !!(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static)) || cls.typeParameters.some((tp) => {
+				const c = tp.constraint && this.checker.getTypeFromTypeNode(tp.constraint);
+				const iface = c?.getSymbol()?.declarations?.find(ts.isInterfaceDeclaration);
+				return !!iface && !iface.getSourceFile().isDeclarationFile;
+			}))) {
 				erased.add(cls);
 			}
 		}
@@ -121,7 +131,7 @@ export const genericsMethods = {
 		const owner = memberOwner(decl);
 		if (!owner || !this.erasesGenerics(owner) || !namesOwnTypeParameter(decl, this.checker) || !decl.name) return null;
 		// As the plugin's own file declares it, whatever file reads it.
-		const t = this.inFile(decl.getSourceFile().fileName, () => (ts.isParameter(decl) ? this.paramType(decl) : this.typeOf(decl.name!)));
+		const t = this.inFile(decl.getSourceFile().fileName, () => (ts.isParameter(decl) && !decl.initializer ? this.paramType(decl) : this.typeOf(decl.name!)));
 		return t.replace(/!$/, '?');
 	},
 

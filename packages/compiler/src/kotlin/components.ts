@@ -256,7 +256,7 @@ export const componentMethods = {
 			if (this.library && t.getSymbol()?.declarations?.some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return;
 			// Library mode: an interface only a declaration file has is no Kotlin interface (`implementedInterfaces` leaves it out).
 			if (this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return;
-			for (const p of t.getProperties()) if (/^[A-Za-z_$][\w$]*$/.test(p.name)) out.add(p.name);
+			for (const p of t.getProperties()) if (/^[A-Za-z_$][\w$]*$/.test(p.name) && !p.declarations?.every((d) => ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d))) out.add(p.name);
 		};
 		for (const n of this.classPlan(cls).inherited) out.add(n);
 		const col = collectionBaseInfo(cls, c);

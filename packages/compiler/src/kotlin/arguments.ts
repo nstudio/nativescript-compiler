@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { branch, functionTypeParts, isCompared, isFunctionType, isNullable, isThisParameter, nullishType, optionalType, scriptPrimitive, splitTopLevel, RT, adaptOf } from './syntax.ts';
 import type { CallParams, Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
-import { isLibDeclaration } from '../semantics/ast.ts';
+import { firstOverloadedInterfaceParam, isErasedGenericInterfaceProperty, isLibDeclaration } from '../semantics/ast.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { constructorOf, overloadInstantiatedParam, resolvedCallImplementation } from '../semantics/classes.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
@@ -19,6 +19,11 @@ export const argumentsMethods = {
 		const at = { call: e, k, a };
 		if (decl && this.states.nullishHeld(decl)) return argumentSlot(this.placement, nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)), decl, at, { nullish: true });
 		let pt = decl && this.states.nullish().held.has(decl) ? 'Any?' : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
+		const firstP = !this.library ? firstOverloadedInterfaceParam(e, decl, k, this.checker) : null;
+		if (firstP) return argumentSlot(this.placement, this.requirementParamType(firstP), firstP, at);
+		const shapeFnType = !this.library && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) ? this.shapes.named(this.typeOf(e.expression.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === (e.expression as ts.PropertyAccessExpression).name.text)?.type : undefined;
+		const shapeParam = shapeFnType ? functionTypeParts(shapeFnType.replace(/^\((.*)\)\?$/, '$1'))?.params[k] : undefined;
+		if (shapeParam && shapeParam !== pt && shapeParam.includes('Any?')) return argumentSlot(this.placement, shapeParam, decl, at);
 		// An overloaded or held function value (`cancelAnimationFrame`, `invalidates?.(args)`, `this[setVal](x)`) takes its Kotlin function type's parameter.
 		const heldFnType = ts.isCallExpression(e) && (!appDeclared || this.isHeldFunctionValue(e.expression) || ts.isElementAccessExpression(e.expression)) ? (this.declaredTypeOf(e.expression) ?? this.typeOf(e.expression)).replace(/^\((.*)\)\?$/, '$1') : '';
 		const calleeParam = heldFnType ? functionTypeParts(heldFnType)?.params[k] : undefined;
@@ -37,7 +42,9 @@ export const argumentsMethods = {
 		const packageParam = !this.library && !!decl && ts.isParameter(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && !this.pluginFiles.has(e.getSourceFile().fileName);
 		// So is a generic parameter of a package's source called from it, which Kotlin declares with the type parameters erased.
 		const packageGeneric = !this.library && appDeclared && !!decl && ts.isParameter(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && (!!(decl.parent as ts.SignatureDeclaration).typeParameters?.length || (ts.isClassLike(decl.parent.parent) && !!decl.parent.parent.typeParameters?.length));
-		if (!pinnedByCallee && (generic || packageParam || packageGeneric)) pt = this.typeOf((decl as ts.ParameterDeclaration).name);
+		// So is a function whose own type parameters Kotlin erased (e.g. `consumeReadable<T>(..., reducer: IReducer<T>)`).
+		const erasedFnGeneric = !this.library && appDeclared && !!decl && ts.isParameter(decl) && !!(decl.parent as ts.SignatureDeclaration).typeParameters?.some((tp) => this.erasesTypeParameter(tp));
+		if (!pinnedByCallee && (generic || packageParam || packageGeneric || erasedFnGeneric)) pt = this.typeOf((decl as ts.ParameterDeclaration).name);
 		// A parameter typed from type parameters (`handler: Delegate[K]`, core's too) is untyped in Kotlin, whatever this call instantiates.
 		else if (!pinnedByCallee && decl && ts.isParameter(decl) && decl.type && !isUntyped(spelledType(pt)) && untypedGeneric(this, decl.type)) pt = 'Any?';
 		// A plugin/app method overriding a kit-android method uses the kit's Kotlin signature (`kitOverride`).
@@ -173,6 +180,11 @@ export const argumentsMethods = {
 			out.push(place(this.placement, a, slot(k, a)));
 		}
 		if (restAt >= 0 && appDeclared && covered <= restAt) out.push(`${restArray ?? this.restType(params[restAt])}()`);
+		// A function declaring `this`, called plainly: its `this` is undefined; called as a namespace's member, the namespace.
+		const own = sig?.getDeclaration();
+		if (own && ts.isFunctionDeclaration(own) && own.parameters[0] && isThisParameter(own.parameters[0]) && !this.voidThis(own.parameters[0]) && ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
+			out.unshift('null');
+		}
 		const decl = sig?.getDeclaration();
 		// A function value takes every parameter; a plugin's call (its code unchecked) may leave out one the callee requires.
 		const missing = count !== undefined || restAt >= 0 || !decl || ts.isJSDocSignature(decl) ? undefined : ts.isFunctionTypeNode(decl) || ts.isCallSignatureDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl) || (ts.isCallExpression(e) && this.isHeldFunctionValue(e.expression)) ? 'empty' : !this.library && this.inPluginFile(e) ? 'undefined' : undefined;
@@ -238,6 +250,7 @@ export const argumentsMethods = {
 	 * null and undefined included), read as the parameters' types; null when it needs no reading.
 	 */
 	untypedFunctionValue(this: Translator, e: ts.Expression): string | null {
+		if (ts.isIdentifier(e) && this.resolvers.has(this.resolve(e)!)) return null;
 		// Compared, the function is itself already (an adapter is equal to it); packaged code keeps its own signatures
 		// except when a parameter is `JSRecord<...>`, which cannot accept a plain `JSObject` on the JVM without `jsRecord`.
 		if (this.library || isCompared(e)) return null;
@@ -396,8 +409,9 @@ export const argumentsMethods = {
 					run = [];
 				}
 				const list = `(${this.iterable(x.expression)}).toList()`;
-				// A tuple's elements are untyped in Kotlin.
-				parts.push(/^(Pair|Triple)</.test(this.typeOf(x.expression)) ? `(${list} as List<${el}>)` : list);
+				const erasedSpread = isErasedGenericInterfaceProperty(x.expression, this.checker);
+				// A tuple's elements (or an erased generic interface's array field) are untyped in Kotlin.
+				parts.push(/^(Pair|Triple)</.test(this.typeOf(x.expression)) || erasedSpread ? `(${list} as List<${el}>)` : list);
 			} else run.push(placed(x));
 		}
 		if (run.length) parts.push(`listOf<${el}>(${run.join(', ')})`);

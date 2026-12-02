@@ -333,7 +333,8 @@ export const expressionsMethods = {
 			const tupleElType = arrPat && patType ? splitTopLevel(patType.slice(1, -1))[arrPat.elements.indexOf(sym!.valueDeclaration as ts.BindingElement)] : undefined;
 			const tupleBindingNonOpt = !!tupleElType && !tupleElType.endsWith('?');
 			const bindingNonOpt = tupleBindingNonOpt || (!!bindingName && !this.undefinedVars.has(sym!) && !this.states.optionalBinding(bindingName) && !this.typeOf(bindingName).endsWith('?'));
-			return this.typeOf(e.expression).endsWith('?') && (!declT || declT.endsWith('?')) && !bindingNonOpt && !this.isAny(e.expression) && inner !== 'nil' ? this.marks.unwrappedCode(inner) : inner;
+			const errorStack = ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'stack' && (this.typeOf(e.expression.expression).replace(/[?!]$/, '') === 'JSError' || this.isErrorObject(e.expression.expression));
+			return this.typeOf(e.expression).endsWith('?') && (!declT || declT.endsWith('?')) && !bindingNonOpt && !this.isAny(e.expression) && inner !== 'nil' && !errorStack && !/\.fromScript\(/.test(inner) ? this.marks.unwrappedCode(inner) : inner;
 		}
 		if (ts.isPropertyAccessExpression(e)) {
 			if (this.functionObjectOf(e)) return this.propertyRead(e);
@@ -358,7 +359,7 @@ export const expressionsMethods = {
 			if (ts.isIdentifier(e.operand)) {
 				const top = this.resolve(e.operand)?.valueDeclaration;
 				if (top && ts.isVariableDeclaration(top) && this.facts.tdzBindings().has(top) && !(top.parent.flags & ts.NodeFlags.Const)) {
-					const raw = (this.globalAlias(e.operand) ?? this.refName(e.operand)).replace(/`/g, '');
+					const raw = (this.globalAlias(e.operand) ?? this.refName(e.operand)).replace(/^.*\./, '').replace(/`/g, '');
 					const step = e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : '-';
 					return this.marks.ownTried(`{ () throws -> Double in let __old = try __tdz_get_${raw}(); try __tdz_set_${raw}(__old ${step} 1); return __old }()`);
 				}

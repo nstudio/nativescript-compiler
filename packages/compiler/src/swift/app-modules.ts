@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import ts from 'typescript';
 import type { Translator } from './translator.ts';
 import { evaluationOrder } from '../program/module-order.ts';
+import { addModuleInterfaces } from '../semantics/shapes.ts';
 
 export interface TranslatedModule {
 	file: string;
@@ -49,5 +50,5 @@ export function translateModules(translator: Translator, program: ts.Program, fi
 
 /** Interfaces become classes once everything that might use them is translated (modules and components). */
 export function addInterfaces(translator: Translator, modules: TranslatedModule[]) {
-	for (const m of modules) m.code = (translator.interfacesOf(m.file) + m.code).trim() + '\n';
+	addModuleInterfaces(translator, modules);
 }

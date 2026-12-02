@@ -309,7 +309,7 @@ export const declarationsMethods = {
 				const key = (el.propertyName ?? el.name).getText();
 				const record = /^JSRecord<(.*)>$/.exec(this.typeOf(name).replace(/\?$/, ''));
 				const defined = definedField(this.states, () => this.shapeFacts(), name, key);
-				const nullishBinding = ts.isIdentifier(el.name) && this.states.nullishHeld(el);
+				const nullishBinding = ts.isIdentifier(el.name) && (this.states.nullishHeld(el) || this.states.nullish().held.has(el));
 				read = nullishBinding ? this.fromAny(this.isAny(name) || isUntyped(spelledType(_type)) ? this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(key)})`) : `${value}[jsKey: ${swiftString(key)}]`, this.typeOf(el.name)) : meets === 'keyed' ? `${RT.jsField}(${value}, ${swiftString(key)})` : this.isAny(name) || isUntyped(spelledType(_type)) ? this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(key)})`) : defined ? this.fromAnyCode(`${value}[jsKey: ${swiftString(key)}]`, this.typeOf(defined.name!), true) : record ? this.undefinedAs(`${value}[${swiftString(key)}]`, ts.isIdentifier(el.name) ? this.typeOf(el.name) : record[1]) : this.marks.tryIf(this.getterThrows(source, key), `${value}.${this.throwingGetterRead(source, key) ?? ident(key)}`);
 				if (!nullishBinding && meets !== 'keyed' && !this.isAny(name) && !isUntyped(spelledType(_type)) && !defined && !record) fieldType = this.partType(name, el, k, source, _type);
 			} else if (isUntyped(spelledType(_type))) read = this.marks.ownTried(`${RT.jsGet}(${value}, "${k}")`);
@@ -346,7 +346,8 @@ export const declarationsMethods = {
 					lines.push(`${i}${ident(this.topName(el, el.name.text))} = ${value}.element(${k})`);
 					return;
 				}
-				const untyped = !this.states.nullishHeld(el) && (this.isAny(name) || isUntyped(spelledType(_type)) || /^JSArray<Any\?>[?!]?$/.test(_type) || meets === 'keyed') && !isUntyped(spelledType(t));
+				const shapeErasedField = ts.isObjectBindingPattern(name) && !el.initializer && this.shapes.named((_type || this.typeOf(name)).replace(/[?!]$/, ''))?.fields.find((f) => f.name === (el.propertyName ?? el.name).getText())?.type === 'Any?';
+				const untyped = !this.states.nullishHeld(el) && (this.isAny(name) || isUntyped(spelledType(_type)) || /^JSArray<Any\?>[?!]?$/.test(_type) || meets === 'keyed' || shapeErasedField) && !isUntyped(spelledType(t));
 				const held = (anyElements && !el.initializer && /^(Double|String|Bool)$/.test(t) && this.states.arrayPiece(el)) || this.states.optionalObjectPiece(el) ? (mutable === 'assign' ? optionalType(t) : this.bindsOptional(el.name, t)) : t;
 				lines.push(declare(el.name, held, untyped ? (this.checkedBinding(el, read, this.lenientRef(held)) ?? this.fromAny(read, held)) : read));
 			} else {

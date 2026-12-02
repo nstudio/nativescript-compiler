@@ -363,7 +363,7 @@ export function tupleSpreadTypes(x: ts.SpreadElement, checker: ts.TypeChecker): 
 
 /** Whether `name` is declared as a type parameter on an enclosing function, method, or class around `node`. */
 export function hasEnclosingTypeParameter(node: ts.Node, name: string): boolean {
-	for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+	for (let p: ts.Node | undefined = node; p; p = p.parent) {
 		if ((ts.isFunctionLike(p) || ts.isClassLike(p)) && p.typeParameters?.some((tp) => tp.name.text === name)) return true;
 	}
 	return false;
@@ -404,5 +404,65 @@ export function invalidIteratorMember(literal: ts.ObjectLiteralExpression, async
 		const key = p.name && keyOf(p.name);
 		if (!key || !['next', 'return', 'throw'].includes(key)) return p;
 	}
+	return null;
+}
+
+/**
+ * When a call resolves to a later overload of an interface method signature that the backend deduplicates
+ * to the first overload, returns the corresponding parameter declaration of the first overload.
+ */
+export function firstOverloadedInterfaceParam(e: ts.CallExpression | ts.NewExpression, decl: ts.Declaration | undefined, k: number, checker: ts.TypeChecker): ts.ParameterDeclaration | null {
+	if (!decl || !ts.isParameter(decl) || !ts.isMethodSignature(decl.parent) || !ts.isInterfaceDeclaration(decl.parent.parent) || decl.parent.parent.getSourceFile().isDeclarationFile || !ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression)) return null;
+	const overloads = checker.getSymbolAtLocation(e.expression.name)?.declarations?.filter((d): d is ts.MethodSignature => ts.isMethodSignature(d) && d.parent === decl.parent.parent) ?? [];
+	return overloads.length > 1 && overloads[0] !== decl.parent && overloads[0].parameters[k] ? overloads[0].parameters[k] : null;
+}
+
+/** Whether `e` reads a property declared on a generic interface (whose type arguments the backend erases). */
+export function isErasedGenericInterfaceProperty(e: ts.Expression, checker: ts.TypeChecker): boolean {
+	if (!ts.isPropertyAccessExpression(e)) return false;
+	const propDecl = checker.getSymbolAtLocation(e.name)?.valueDeclaration;
+	return !!propDecl && ts.isPropertySignature(propDecl) && ts.isInterfaceDeclaration(propDecl.parent) && !!propDecl.parent.typeParameters?.length;
+}
+
+/** Whether `e` calls `Promise.prototype.then`/`catch`/`finally` from the TS standard library (e.g. via `interface CancelablePromise<T> extends Promise<T>`). */
+export function isLibPromiseMethodCall(e: ts.CallExpression, method: string, checker: ts.TypeChecker): boolean {
+	if (!['then', 'catch', 'finally'].includes(method)) return false;
+	const sigDecl = checker.getResolvedSignature(e)?.getDeclaration();
+	return !!sigDecl && isLibDeclaration(sigDecl) && ts.isInterfaceDeclaration(sigDecl.parent) && sigDecl.parent.name.text === 'Promise';
+}
+
+/** When `src` in `new Map(src)` is a `JSMap<K, V>` (or `map.entries()`), returns `[srcMap, sk, sv]` for its key/value types, else null. */
+export function mapSourceEntryTypes(
+	src: ts.Expression,
+	resolve: (id: ts.Identifier) => ts.Symbol | undefined,
+	typeOf: (node: ts.Node) => string,
+	fallbackTypeOf: (expr: ts.Expression) => string,
+	split: (s: string) => string[],
+): [string, string, string] | null {
+	const mapRecv = ts.isCallExpression(src) && ts.isPropertyAccessExpression(src.expression) && src.expression.name.text === 'entries' ? src.expression.expression : src;
+	const mapDecl = ts.isIdentifier(mapRecv) ? resolve(mapRecv)?.valueDeclaration : undefined;
+	const srcMap = (mapDecl && (ts.isParameter(mapDecl) || ts.isVariableDeclaration(mapDecl)) ? typeOf(mapDecl.name) : fallbackTypeOf(mapRecv)).replace(/[?!]$/, '');
+	const srcEntry = /^JSMap<(.*)>$/.exec(srcMap)?.[1];
+	if (!srcEntry) return null;
+	const [sk, sv] = split(srcEntry);
+	return [srcMap, sk, sv];
+}
+
+/** Shared structural purity checks for composite expressions (literals, templates, arrays, objects, unary/binary, pure calls, Map/Set construction). */
+export function isPureComposite(
+	e: ts.Expression,
+	pure: (x: ts.Expression) => boolean,
+	isPureGlobalCall: (id: ts.Identifier) => boolean,
+): boolean | null {
+	if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)) return pure(e.expression);
+	if (ts.isLiteralExpression(e) || ts.isNoSubstitutionTemplateLiteral(e) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(e.kind)) return true;
+	if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return true;
+	if (ts.isTemplateExpression(e)) return e.templateSpans.every((s) => pure(s.expression));
+	if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => (ts.isSpreadElement(x) ? ts.isArrayLiteralExpression(x.expression) && pure(x.expression) : pure(x)));
+	if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => (ts.isPropertyAssignment(p) ? pure(p.initializer) && (!ts.isComputedPropertyName(p.name) || pure(p.name.expression)) : ts.isShorthandPropertyAssignment(p) ? pure(p.name) : ts.isMethodDeclaration(p)));
+	if (ts.isPrefixUnaryExpression(e)) return e.operator !== ts.SyntaxKind.PlusPlusToken && e.operator !== ts.SyntaxKind.MinusMinusToken && pure(e.operand);
+	if (ts.isBinaryExpression(e)) return e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && pure(e.left) && pure(e.right);
+	if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && isPureGlobalCall(e.expression)) return e.arguments.every((a) => pure(a));
+	if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text)) return !e.arguments?.length || e.arguments.every((a) => pure(a));
 	return null;
 }

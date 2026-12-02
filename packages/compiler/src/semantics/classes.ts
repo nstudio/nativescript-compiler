@@ -611,7 +611,7 @@ export interface ClassExprCapture {
  * and no references to enclosing function type parameters; otherwise `'unsupported'`.
  */
 export function classExprCapturedLocals(cls: ts.ClassExpression, checker: ts.TypeChecker): ClassExprCapture[] | 'unsupported' {
-	const fn = ts.findAncestor(cls.parent, ts.isFunctionLike);
+	const fn = ts.findAncestor(cls.parent, ts.isFunctionLike) ?? ts.findAncestor(cls.parent, ts.isBlock);
 	if (!fn) return [];
 	const fnTypeParams = new Set<ts.TypeParameterDeclaration>();
 	for (let cur: ts.Node | undefined = fn; cur; cur = cur.parent) {

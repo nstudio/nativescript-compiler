@@ -2,6 +2,7 @@ import ts from 'typescript';
 import { basename, dirname, join, relative } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { evaluationOrder } from '../program/module-order.ts';
+import { addModuleInterfaces } from '../semantics/shapes.ts';
 import type { Translator } from './translator.ts';
 import type { ActiveAdapter } from '../adapters/active.ts';
 import { buildCache } from '../program/build-caches.ts';
@@ -40,17 +41,7 @@ export function translateKotlinModules(translator: Translator, program: ts.Progr
 
 /** Interfaces become classes once everything that might use them is translated. */
 export function addKotlinInterfaces(translator: Translator, modules: KotlinModule[]) {
-	const emitted = new Set<string>();
-	for (let more = true; more;) {
-		more = false;
-		for (const m of modules) {
-			const added = translator.interfacesOf(m.file, emitted);
-			if (added) {
-				m.code = (added + m.code).trim() + '\n';
-				more = true;
-			}
-		}
-	}
+	addModuleInterfaces(translator, modules);
 }
 
 /**

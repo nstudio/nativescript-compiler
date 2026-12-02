@@ -169,7 +169,8 @@ export const optionalChainsMethods = {
 				const target = linked ?? this.elementReceiver(r, held);
 				// An element of a call continuing an optional chain (`xs?.map(f)[0]`) is part of the chain.
 				const inChain = !!linked || (!r.questionDotToken && ts.isCallExpression(r.expression) && ts.isOptionalChain(r.expression) && openSwiftChain(target));
-				const q = !inChain && target === held && ((r.questionDotToken && !this.presentLink(r.expression) && !this.presentHead(r.expression)) || this.continuesOptional(r.expression)) ? '?' : '';
+				const recvOpt = isOptional(this.typeOf(r.expression)) || this.typeOf(r.expression).endsWith('!') || this.mayGiveUndefined(r.expression);
+				const q = !inChain && target === held && recvOpt && ((r.questionDotToken && !this.presentLink(r.expression) && !this.presentHead(r.expression)) || this.continuesOptional(r.expression)) ? '?' : '';
 				const code = this.marks.elementOf(target, this.toNumber(r.argumentExpression), q);
 				// An untyped element narrowed (`args[0] instanceof Path2D`, `typeof arguments[0] === 'number'`): the element as that type.
 				const narrowed = this.typeOf(r).replace(/[?!]$/, '');

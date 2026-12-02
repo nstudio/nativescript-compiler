@@ -6,7 +6,7 @@ import { ident, isOptional, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
 import { isArrayLengthLiteral, isAsync } from '../semantics/throws.ts';
-import { isLibDeclaration } from '../semantics/ast.ts';
+import { isLibDeclaration, mapSourceEntryTypes } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { constClassExpr, constructorOf, newClassExprCaptures } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
@@ -123,7 +123,16 @@ export const constructionMethods = {
 				return `${t}(try ${RT.jsMapEntries}(${this.expr(src)})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { (${this.fromAnyCode('$0.0', k, true)}, ${this.fromAnyCode('$0.1', v, true)}) }`})`;
 			}
 			if (entry && ts.isArrayLiteralExpression(src) && splitTopLevel(entry).length === 2) return `${t}(${this.coerce(src, `JSArray<(${splitTopLevel(entry).join(', ')})>`)})`;
-			return `${t}(${isOptional(this.typeOf(src)) ? `(${this.iterable(src)} ?? ${this.typeOf(src).replace(/\?$/, '')}())` : this.iterable(src)})`;
+			const iter = isOptional(this.typeOf(src)) ? `(${this.iterable(src)} ?? ${this.typeOf(src).replace(/\?$/, '')}())` : this.iterable(src);
+			if (entry) {
+				const [k, v] = splitTopLevel(entry);
+				const srcEntry = mapSourceEntryTypes(src, (id) => this.resolve(id), (n) => this.typeOf(n), (x) => this.typeOf(x), splitTopLevel);
+				if (srcEntry && srcEntry[0] !== `JSMap<${entry}>`) {
+					const [, sk, sv] = srcEntry;
+					return `${t}(${iter}.map { (${sk === `${k}?` ? this.undefinedAs('$0.0', k) : this.convert('$0.0', sk, k)}, ${sv === `${v}?` ? this.undefinedAs('$0.1', v) : this.convert('$0.1', sv, v)}) })`;
+				}
+			}
+			return `${t}(${iter})`;
 		}
 		if (isKit(spelledType(t), 'JSPromise')) {
 			const v = t.replace(/^JSPromise<(.*)>$/, '$1');
@@ -229,7 +238,10 @@ export const constructionMethods = {
 		if (ts.isIdentifier(callee) && isWebClass(this.ledger, name) && t === `JS${name}` && !!this.resolve(callee)?.declarations?.[0]?.getSourceFile().isDeclarationFile) return `${t}(${this.args(e).join(', ')})`;
 		this.refuseFunctionNew(e);
 		// An untyped constructor (a moot module's class): constructed as script would, which a moot value refuses.
-		if (this.isAny(callee)) return isUntyped(spelledType(t)) ? `NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})` : this.fromAny(`NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`, t);
+		if (this.isAny(callee)) {
+			const made = this.marks.ownTried(`NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`);
+			return isUntyped(spelledType(t)) ? made : this.fromAny(made, t);
+		}
 		// `new Trace.Writer()`: a namespace's class.
 		if (ts.isPropertyAccessExpression(callee) && this.namespaceMember(callee)) return `${t}(${this.args(e).join(', ')})`;
 		// A class held in a variable, field or parameter as a metatype (`new this.schedulerActionCtor(...)`): constructed dynamically.

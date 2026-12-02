@@ -199,7 +199,12 @@ export const builtinMethods = {
 	/** `recv`: given the receiver's own code, which the method's code may begin with. */
 	arrayMethodOf(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression, q: string, receiver: string | undefined, recv: { code: string }): string {
 		this.refuseTypedUnsetCallback(e);
-		const held = this.typeOf(target);
+		let shapeField = ts.isPropertyAccessExpression(target) ? this.shapes.named(this.typeOf(target.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === target.name.text)?.type : undefined;
+		if (!shapeField && ts.isPropertyAccessExpression(target)) {
+			const propDecl = this.checker.getSymbolAtLocation(target.name)?.valueDeclaration;
+			if (propDecl && ts.isPropertySignature(propDecl) && ts.isInterfaceDeclaration(propDecl.parent) && propDecl.parent.typeParameters?.length) shapeField = this.typeOf(propDecl);
+		}
+		const held = shapeField && /^JSArray<.+>[?!]?$/.test(shapeField) ? shapeField : this.typeOf(target);
 		// Lenient code holds arrays implicitly unwrapped, where `map` and `flatMap` would be Optional's.
 		const x = (recv.code = receiver ?? this.expr(target));
 		const t = receiver ?? (!q && this.lenient && ['map', 'flatMap'].includes(name) && /^JSArray<.*>$/.test(held) ? `(${x} as ${held})` : `${x}${q}`);
@@ -331,6 +336,18 @@ export const builtinMethods = {
 							const types = [el, 'Double', `JSArray<${el}>`];
 							const throwing = this.throwsInfo.fn(callback);
 							return `${t}.${name}({ (${params.map((p, k) => `${p}: ${types[k]}`).join(', ')}) ${throwing ? 'throws ' : ''}-> Any? in ${this.convert(this.marks.tryIf(throwing, `(${this.fn(callback)})(${params.join(', ')})`), cbRet, 'Any?')} })`;
+						}
+					}
+					if (isLiteral && name === 'flatMap') {
+						const cbRet = this.returnTypeOf(callback);
+						if (!/^JSArray</.test(cbRet.replace(/[?!]$/, ''))) {
+							const flatOut = /^JSArray<(.*)>[?!]?$/.exec(this.typeOf(e))?.[1] ?? cbRet;
+							const arity = Math.max(1, Math.min(3, callback.parameters.length));
+							const params = ['__e', '__i', '__a'].slice(0, arity);
+							const types = [el, 'Double', `JSArray<${el}>`];
+							const throwing = this.throwsInfo.fn(callback);
+							const called = this.marks.tryIf(throwing, `(${this.fn(callback)})(${params.join(', ')})`);
+							return `${t}.${name}({ (${params.map((p, k) => `${p}: ${types[k]}`).join(', ')}) ${throwing ? 'throws ' : ''}-> JSArray<${flatOut}> in return JSArray<${flatOut}>([${this.convert(called, cbRet, flatOut)}]) })`;
 						}
 					}
 					return `${t}.${name}(${this.fn(callback)})`;
@@ -675,6 +692,12 @@ export const builtinMethods = {
 				if (own && !own.params.length && value !== 'Void') {
 					const call = this.marks.tryCode(`(${this.fn(f)})()`);
 					onFulfilled = `{ (_: ${value}) throws -> ${own.result} in ${own.result === 'Void' ? call : `return ${call}`} }`;
+				} else if (own && !adopt && own.params.length > 1 && ts.isIdentifier(f) && this.resolve(f)?.valueDeclaration && ts.isFunctionDeclaration(this.resolve(f)!.valueDeclaration!)) {
+					const res = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1');
+					const targetRes = res && !res.startsWith('JSPromise<') && res !== 'Any?' ? res : own.result;
+					const arg = value === 'Void' ? '' : this.convert('__v', value, own.params[0].replace(/^@escaping /, ''));
+					const call = this.marks.tryCode(`${this.fn(f)}(${arg})`);
+					onFulfilled = `{ (__v: ${value}) throws -> ${targetRes} in ${targetRes === 'Void' ? `_ = ${call}` : `return ${this.convert(call, own.result, targetRes)}`} }`;
 				} else if (own && !adopt && (own.rest >= 0 || (value === 'Void' && own.params.length && own.params[0] !== 'Void'))) onFulfilled = this.coerce(f, `(${value}) throws -> ${own.result}`);
 				// A handler declaring the type of what an untyped promise settles with (`.then((r: Item) => …)` of a `Promise<any>`): it takes the value untyped, read as that type.
 				const declared = f && !ignores && isUntyped(spelledType(value)) && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length ? this.closureParamType(f.parameters[0]) : undefined;
@@ -728,7 +751,7 @@ export const builtinMethods = {
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}(${pass}, ${handler})`;
 			}
 			case 'finally':
-				return `${t}.finally(${this.fn(f)})`;
+				return this.marks.tryIf(!/^JSPromise</.test(this.typeOf(target).replace(/[?!]$/, '')), `${t}.finally(${this.fn(f)})`);
 			case 'cancel':
 				return `${t}.cancel()`;
 		}
@@ -796,7 +819,10 @@ export const builtinMethods = {
 				if (adapted) return this.ignoringThisArg(e, target, () => `${t}.forEach(${adapted})`);
 				if (!(ts.isArrowFunction(f) || ts.isFunctionExpression(f))) {
 					const types = v ? [v, k] : [k, k];
-					return this.ignoringThisArg(e, target, () => `${t}.forEach(${this.coerce(f, `(${types.join(', ')}) throws -> Void`)})`);
+					const cbType = `(${types.join(', ')}) throws -> Void`;
+					const fDecl = ts.isIdentifier(f) ? this.resolve(f)?.valueDeclaration : undefined;
+					const cb = fDecl && ts.isParameter(fDecl) && isUntyped(spelledType(this.paramType(fDecl))) ? this.fromAny(this.expr(f), cbType) : this.coerce(f, cbType);
+					return this.ignoringThisArg(e, target, () => `${t}.forEach(${cb})`);
 				}
 				// The map passes (value, key); a callback declaring fewer parameters ignores the rest.
 				const params = f.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p) => `${ident((p.name as ts.Identifier).text)}: ${this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : this.typeOf(p.name)}`);

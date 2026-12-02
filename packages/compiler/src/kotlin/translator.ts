@@ -36,6 +36,7 @@ export class Translator implements AsyncTranslator {
 	props = new Set<string>();
 	/** Named types translated code uses: an interface becomes a class only if something does. */
 	readonly used = new Set<string>();
+	emittedInterfaces: Set<string> | null = null;
 	interfaces = new Map<string, { file: string; code: () => string }>();
 	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>();
 	/** Kotlin function types ending in an array, by what the TypeScript signatures giving them declare it: a rest parameter, an array, or both. */
@@ -674,7 +675,7 @@ export class Translator implements AsyncTranslator {
 
 	/** A function argument for a library method: a closure literal typed for its slot, or a function value. */
 	fn(e: ts.Expression, slot?: string): string {
-		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return this.library && slot ? this.coerce(e, slot) : this.closure(e, slot);
+		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return (this.library || slot?.includes('JSArray<Any?>')) && slot ? this.coerce(e, slot) : this.closure(e, slot);
 		// `filter(Boolean)`: truthiness.
 		if (ts.isIdentifier(e) && e.text === 'Boolean' && isLibGlobal(this, e) && slot) return `{ __v: ${functionTypeParts(slot)?.params[0] ?? 'Any?'} -> ${RT.jsTruthy}(__v) }`;
 		// Library mode: a function value of another signature than the slot's (a callback taking the index and array too): adapted.
@@ -688,11 +689,13 @@ export class Translator implements AsyncTranslator {
 		if (slot && this.isAny(e)) return this.fromAny(this.expr(e), slot);
 		// A function of a rest parameter (`promise.then(log)`): what the slot passes, packed.
 		if (slot && ts.isIdentifier(e) && this.resolve(e)?.declarations?.some((d) => ts.isFunctionDeclaration(d) && !!d.body && d.parameters.length === 1 && !!d.parameters[0].dotDotDotToken)) return this.coerce(e, slot);
-		// A function of fewer parameters than the slot passes (`promise.then(next)`, `next()` taking none): adapted.
+		// A function of fewer parameters (or extra optional/defaulted parameters) than the slot passes: adapted.
+		const slotParts = slot ? functionTypeParts(slot) : null;
 		const fewer = slot && ts.isIdentifier(e) ? this.resolve(e)?.declarations?.find((d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d) && !!d.body) : undefined;
-		if (fewer && fewer.parameters.length < (functionTypeParts(slot!)?.params.length ?? 0)) return this.functionRefAdapter(e, slot!) ?? this.functionValue(e);
+		if (fewer && slotParts && fewer.parameters.length < slotParts.params.length) return this.functionRefAdapter(e, slot!) ?? this.functionValue(e);
+		if (fewer && slotParts && fewer.parameters.length > slotParts.params.length && fewer.parameters.slice(slotParts.params.length).every((p) => (p.questionToken || p.initializer) && !p.dotDotDotToken)) return this.coerce(e, slot!);
 		const own = slot && !fewer ? functionTypeParts(this.shapes.question(() => this.typeOf(e)).replace(/^\((.*)\)\?$/, '$1')) : undefined;
-		if (own && own.params.length < (functionTypeParts(slot!)?.params.length ?? 0)) return this.coerce(e, slot!);
+		if (own && slotParts && (own.params.length < slotParts.params.length || (own.params.length === slotParts.params.length && own.params.some((p, k) => p !== slotParts.params[k] && isUntyped(spelledType(slotParts.params[k])))))) return this.coerce(e, slot!);
 		return this.functionValue(e);
 	}
 

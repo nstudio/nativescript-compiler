@@ -562,7 +562,7 @@ export const typesMethods = {
 		})();
 		if (!valueCall) {
 			if (!this.lenient && !(decl && !ts.isJSDocSignature(decl) && (this.states.looseDeclaration(decl) || this.states.widenedResult(decl)))) return false;
-			if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl))) return false;
+			if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl))) return false;
 		}
 		// A result nothing reads, or an optional chain's (undefined where it stops), is not unwrapped.
 		const chainGoesOn = (ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent) || ts.isCallExpression(e.parent)) && e.parent.expression === e && !!(e.parent.flags & ts.NodeFlags.OptionalChain);

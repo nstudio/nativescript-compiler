@@ -113,7 +113,7 @@ export const namesMethods = {
 		const cls = ts.findAncestor(e, ts.isClassLike);
 		const qualified = this.appModule && topLevel && cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref) ? `${this.appModule}.${ref}` : ref;
 		if (top && ts.isVariableDeclaration(top) && this.facts.tdzBindings().has(top) && !(top.parent.flags & ts.NodeFlags.Const) && !isWriteTarget(e)) {
-			return this.narrowed(e, `__tdz_get_${ref.replace(/`/g, '')}()`);
+			return this.narrowed(e, `__tdz_get_${ref.replace(/^.*\./, '').replace(/`/g, '')}()`);
 		}
 		const declared = this.declaredFunctionRead(e);
 		return this.narrowed(e, declared ? this.declaredValue(qualified, declared) : qualified);
@@ -283,7 +283,7 @@ export const namesMethods = {
 	 */
 	globalAlias(this: Translator, e: ts.Identifier): string | null {
 		const decl = this.resolve(e)?.valueDeclaration;
-		if (!decl || !ts.isVariableDeclaration(decl) || decl.getSourceFile().isDeclarationFile || this.qualifiedDecl(decl, e.text)) return null;
+		if (!decl || !ts.isVariableDeclaration(decl) || decl.getSourceFile().isDeclarationFile || this.qualifiedDecl(decl, e.text) || this.facts.tdzBindings().has(decl)) return null;
 		const statement = decl.parent.parent;
 		if (!ts.isVariableStatement(statement) || !ts.isSourceFile(statement.parent)) return null;
 		const cls = ts.findAncestor(e, ts.isClassLike);
@@ -293,8 +293,10 @@ export const namesMethods = {
 			const t = this.typeOf(decl.name);
 			const constant = (decl.parent.flags & ts.NodeFlags.Const) !== 0;
 			const tdz = this.facts.tdzBindings().has(decl);
+			const top = ident(this.topName(decl, e.text));
+			const ref = this.appModule ? `${this.appModule}.${top}` : top;
 			this.globalAliasTypes.set(alias, t);
-			this.globalAliases.set(alias, tdz ? `var ${alias}: ${t} { get throws { try ${ident(e.text)} } }` : `var ${alias}: ${t} {${constant ? ` ${ident(e.text)} ` : ` get { ${ident(e.text)} } set { ${ident(e.text)} = newValue } `}}`);
+			this.globalAliases.set(alias, tdz ? `var ${alias}: ${t} { get throws { try ${ref} } }` : `var ${alias}: ${t} {${constant ? ` ${ref} ` : ` get { ${ref} } set { ${ref} = newValue } `}}`);
 		}
 		return alias;
 	},

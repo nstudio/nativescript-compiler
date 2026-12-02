@@ -387,7 +387,7 @@ export const declarationsMethods = {
 				const key = (el.propertyName ?? el.name).getText();
 				const record = /^JSRecord<(.*)>$/.exec(this.typeOf(name).replace(/\?$/, ''));
 				const defined = definedField(this.states, () => this.shapeFacts(), name, key);
-				const heldNullish = ts.isIdentifier(el.name) && this.states.nullishHeld(el);
+				const heldNullish = ts.isIdentifier(el.name) && (this.states.nullishHeld(el) || this.states.nullish().held.has(el));
 				read = heldNullish ? this.fromAny(`${RT.jsGet}(${value}, ${kotlinString(key)})`, t) : meets === 'keyed' ? `${RT.jsField}(${value}, ${kotlinString(key)})` : this.isAny(name) || isUntyped(spelledType(type)) ? `${RT.jsGet}(${value}, ${kotlinString(key)})` : defined ? this.fromAnyCode(`${RT.jsGet}(${value}, ${kotlinString(key)})`, this.typeOf(defined.name!), true) : record ? this.undefinedAs(`${value}[${kotlinString(key)}]`, ts.isIdentifier(el.name) ? this.typeOf(el.name) : record[1]) : `${value}.${ident(key)}`;
 				// Lenient code: a field Kotlin declares nullable (optional, or left unset) binds as its type reads undefined.
 				const field = !heldNullish && !this.isAny(name) && !record ? this.checker.getTypeAtLocation(name).getProperty(key) : undefined;
@@ -398,6 +398,8 @@ export const declarationsMethods = {
 				if (field && !el.initializer && !isNullable(t) && !isUntyped(spelledType(t)) && (lenientOptional || heldOptional)) read = this.undefinedAs(read, t);
 				// A field emitted untyped (erased generic on a plugin interface/class) destructured as a typed binding: convert from Any?.
 				if (field && fd && !el.initializer && !isUntyped(spelledType(t)) && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && isUntyped(spelledType(this.typeOf(fd.name)))) read = this.fromAny(read, t);
+				const shapeFieldErased = !el.initializer && !isUntyped(spelledType(t)) && this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type === 'Any?';
+				if (shapeFieldErased) read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
 				// Library mode: a literal the pattern gives untyped fields (`{ m: r, m: g } = { m: … }`) builds them as `Any?`.
 				const literal = ts.isVariableDeclaration(name.parent) && name.parent.initializer && ts.isObjectLiteralExpression(name.parent.initializer) ? name.parent.initializer : undefined;
 				const built = literal && this.checker.getContextualType(literal)?.getProperty(key);

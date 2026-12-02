@@ -4,7 +4,7 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -92,10 +92,11 @@ export const literalsMethods = {
 					run = [];
 				}
 				// The spread's elements as this array's (`[name, ...untyped]` into a `string[]`, or `[...derived]` into a base shape array).
+				const iter = this.iterable(x.expression);
 				const mapEntry = /^JSMap<(.+)>[?!]?$/.exec(this.typeOf(x.expression))?.[1];
-				const srcEl = mapEntry ? `(${mapEntry})` : this.elementTypeOf(x.expression);
+				const srcEl = iter.startsWith(`${RT.jsIteratorOf}(`) ? 'Any?' : mapEntry ? `(${mapEntry})` : this.elementTypeOf(x.expression);
 				const needsMap = spreadElementNeedsMap(srcEl, el, (n) => this.isObjectShape(n), true);
-				parts.push(needsMap ? `Array(${this.iterable(x.expression)}).map { ${this.fromAny('$0', el)} }` : mapEntry && srcEl !== el ? `Array(${this.iterable(x.expression)}).map { (__e: ${srcEl}) -> ${el} in ${this.convert('__e', srcEl, el)} }` : `Array(${this.iterable(x.expression)})`);
+				parts.push(needsMap ? `Array(${iter}).map { ${this.fromAny('$0', el)} }` : mapEntry && srcEl !== el ? `Array(${iter}).map { (__e: ${srcEl}) -> ${el} in ${this.convert('__e', srcEl, el)} }` : `Array(${iter})`);
 			} else if (ts.isOmittedExpression(x)) throw this.error(x, 'an array hole', 'array-hole');
 			else if (!this.lenient && isNullish(ts.skipOuterExpressions(x)) && !isOptional(el) && !isUntyped(spelledType(el)) && !isKit(spelledType(el), 'JSNullish') && this.zero(el) === null) {
 				throw this.error(x, `null or undefined in an array of ${el}, whose type leaves both out (declare the element type \`${el} | null\`)`);
@@ -172,6 +173,8 @@ export const literalsMethods = {
 		if (isUntyped(spelledType(name)) || name === 'Any' || name === 'Never' || name === 'EventData' || name === 'JSObject') return this.dynamicObject(e);
 		if (isTypeParameterType(type, this.checker)) return this.fromAnyCode(this.dynamicObject(e), name);
 		if (/^JS(Iterator|AsyncIterator)</.test(name)) return this.scriptIterator(e, name);
+		const iterableObj = scriptIterableLiteral(e, name, (n) => this.symbolMember(n), (fn) => this.closure(fn), (x) => this.expr(x), (lit) => this.dynamicObject(lit));
+		if (iterableObj) return iterableObj;
 		// A spread of an open type (`{ ...state, x }` with `state: T`) carries keys no shape declares; the shape keeps them as extras.
 		if (e.properties.some((p) => ts.isSpreadAssignment(p) && openSpreadType(this.checker.getTypeAtLocation(p.expression)))) return this.fromAnyCode(this.dynamicObject(e), name);
 		// So does an untyped spread, with keys holding undefined or null besides, in its order.
@@ -319,7 +322,9 @@ export const literalsMethods = {
 				const valueSym = this.checker.getShorthandAssignmentValueSymbol(p);
 				const undefinedVar = !!valueSym && this.undefinedVars.has(valueSym) && !!want && !isOptional(want) && !isUntyped(spelledType(want));
 				if (loose(want) && !actual) {
-					given.set(p.name.text, isUntyped(spelledType(variable)) || this.isAny(p.name) ? (this.checkedPlacement(p.name, optionalType(want!), code, this.storeSlot(p.name, optionalType(want!), p)) ?? this.fromAny(code, optionalType(want!))) : code);
+					const untyped = isUntyped(spelledType(variable)) || this.isAny(p.name);
+					const widened = !untyped && !!variable && variable.replace(/[?!]$/, '') !== want!.replace(/[?!]$/, '') && ((/^JS(?:Array|Set|Promise)<.+>$/.test(variable.replace(/[?!]$/, '')) && /^JS(?:Array|Set|Promise)<Any\?>$/.test(want!.replace(/[?!]$/, ''))) || (/^JSArray<.+>$/.test(variable.replace(/[?!]$/, '')) && /^JSArray<.+>$/.test(want!.replace(/[?!]$/, ''))));
+					given.set(p.name.text, untyped ? (this.checkedPlacement(p.name, optionalType(want!), code, this.storeSlot(p.name, optionalType(want!), p)) ?? this.fromAny(code, optionalType(want!))) : widened ? this.convert(code, variable!, optionalType(want!)) : code);
 					continue;
 				}
 				// An untyped variable for a typed field (`{ tint }`, tint untyped): converted as script reads it there.

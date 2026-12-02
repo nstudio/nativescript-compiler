@@ -4,7 +4,7 @@ import ts from 'typescript';
 import type { StateBackend } from './states/value-states.ts';
 import { constClassExpr, isEventDataSymbol, inheritedMethod, redeclaredField, rootMethod, type LiteralClassBackend } from './classes.ts';
 import { isStatic, type Throws } from './throws.ts';
-import { definesRunTimeKey, keyOf, madeBit, memberPlanOf, shapePlanOfClass, type MadeKeys, type ShapeFacts, type ShapePlan } from './shapes.ts';
+import { definesRunTimeKey, emitInterfacesOf, keyOf, madeBit, memberPlanOf, shapePlanOfClass, type MadeKeys, type ShapeFacts, type ShapePlan } from './shapes.ts';
 import type { ValueStates } from './states/value-states.ts';
 import { declaresThis, isWriteTarget, notIterable, resolveSymbol, thisNodes } from './ast.ts';
 import { augmentedPropertyRead, ignoresThisArg, implementedInterfaces, iterationThrows, thisArgCall, untypedNarrowedId, withoutThisArg, WELL_KNOWN_MEMBERS, type ThisArgUse } from './lang.ts';
@@ -283,12 +283,12 @@ export const frontMethods = traceMethods('front', {
 		}
 		const symbol = (x: ts.Expression) => sameType(this.nativeOf(x), SYMBOL);
 		if (ts.isIdentifier(e) && symbol(e)) return { member: programSymbolKey(name, this.checker)?.member ?? `__symbol_${e.text}`, key: { of: e, either: false, fixed: fixedKey(e, this.checker) } };
+		// `[fooProperty.setNative]`, `[Symbol.for('debug.description')]`: keyed by the symbol expression itself.
+		if (symbol(e)) return { member: `__symbol_${e.getText().replace(/\W+/g, '_')}`, key: { of: e, either: false, fixed: fixedKey(e, this.checker) } };
 		if (!this.ledger.symbolKeyedByValue) return null;
 		// `[observable]` for a `const observable: string | symbol`: keyed by whichever it holds.
 		const t = ts.isIdentifier(e) ? this.checker.getTypeAtLocation(e) : null;
 		if (t?.isUnion() && t.types.every((u) => u.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.ESSymbolLike))) return { member: `__symbol_${(e as ts.Identifier).text}`, key: { of: e, either: true, fixed: false } };
-		// `[fooProperty.setNative]`: core's property system finds the method by its symbol (an app's class too, on the generated kit).
-		if ((this.library || this.generatedKit) && symbol(e)) return { member: `__symbol_${e.getText().replace(/\W+/g, '_')}`, key: { of: e, either: false, fixed: fixedKey(e, this.checker) } };
 		return null;
 	},
 
@@ -737,6 +737,11 @@ export const frontMethods = traceMethods('front', {
 		const m = method === null ? undefined : cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
 		const from = method === null ? 'String' : m ? this.returnTypeOf(m) : 'Any?';
 		return from === to ? null : { inner, to, from };
+	},
+
+	/** The classes for a module's interfaces that translated code used; call after translating everything. */
+	interfacesOf(this: { readonly interfaces: ReadonlyMap<string, { file: string; code: () => string }>; readonly used: ReadonlySet<string> }, file: string, emitted?: Set<string>): string {
+		return emitInterfacesOf(this.interfaces, this.used, file, emitted);
 	},
 });
 export type FrontMethods = typeof frontMethods;

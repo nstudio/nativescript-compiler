@@ -32,26 +32,97 @@ export function emitInterfacesOutside(interfaces: ReadonlyMap<string, { file: st
 
 /** Registers interface/type-literal/intersection-alias declarations from files outside `files`, then emits the used ones. */
 export function emitExternalInterfaces(
-	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[],
+	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | (() => readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[]),
 	files: ReadonlySet<string>,
 	interfaces: ReadonlyMap<string, { file: string; code: () => string }>,
 	used: ReadonlySet<string>,
 	topName: (d: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, name: string) => string,
 	checker: ts.TypeChecker,
 	register: (name: string, file: string, decl: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, members: readonly ts.TypeElement[]) => void,
+	alreadyEmitted?: ReadonlySet<string> | null,
 ): string {
-	for (const d of decls) {
-		const file = d.getSourceFile().fileName;
-		const name = topName(d, d.name.text);
-		if (files.has(file) || interfaces.has(name)) continue;
-		if (ts.isInterfaceDeclaration(d)) register(name, file, d, d.members);
-		else if (ts.isTypeAliasDeclaration(d) && ts.isTypeLiteralNode(d.type)) register(name, file, d, d.type.members);
-		else if (ts.isTypeAliasDeclaration(d)) {
-			const inter = intersectionAliasMembers(d, checker);
-			if (inter) register(name, file, d, inter);
+	const registerAll = () => {
+		for (const d of typeof decls === 'function' ? decls() : decls) {
+			const file = d.getSourceFile().fileName;
+			const name = topName(d, d.name.text);
+			if (files.has(file) || interfaces.has(name)) continue;
+			if (ts.isInterfaceDeclaration(d)) register(name, file, d, d.members);
+			else if (ts.isTypeAliasDeclaration(d) && ts.isTypeLiteralNode(d.type)) register(name, file, d, d.type.members);
+			else if (ts.isTypeAliasDeclaration(d)) {
+				const inter = intersectionAliasMembers(d, checker);
+				if (inter) register(name, file, d, inter);
+			}
+		}
+	};
+	let out = '';
+	const emitted = new Set<string>();
+	for (let more = true; more;) {
+		registerAll();
+		more = false;
+		for (const [name, decl] of interfaces) {
+			if ((alreadyEmitted ? alreadyEmitted.has(name) : files.has(decl.file)) || emitted.has(name) || !used.has(name)) continue;
+			out = decl.code() + '\n\n' + out;
+			emitted.add(name);
+			more = true;
 		}
 	}
-	return emitInterfacesOutside(interfaces, used, files);
+	return out;
+}
+
+/** Emits used interfaces declared in `file` to a fixpoint, recording emitted names in `emitted`. */
+export function emitInterfacesOf(interfaces: ReadonlyMap<string, { file: string; code: () => string }>, used: ReadonlySet<string>, file: string, emitted = new Set<string>()): string {
+	let out = '';
+	const norm = file.replace(/\\/g, '/');
+	for (let more = true; more;) {
+		more = false;
+		for (const [name, decl] of interfaces) {
+			if (decl.file.replace(/\\/g, '/') !== norm || emitted.has(name) || !used.has(name)) continue;
+			out = decl.code() + '\n\n' + out;
+			emitted.add(name);
+			more = true;
+		}
+	}
+	return out;
+}
+
+/** Emits used interfaces into their declaring modules to a fixpoint and records the emitted set on `translator`. */
+export function addModuleInterfaces(translator: { interfacesOf(file: string, emitted?: Set<string>): string; emittedInterfaces: Set<string> | null }, modules: { file: string; code: string }[]): void {
+	const emitted = new Set<string>();
+	for (let more = true; more;) {
+		more = false;
+		for (const m of modules) {
+			const added = translator.interfacesOf(m.file, emitted);
+			if (added) {
+				m.code = (added + m.code).trim() + '\n';
+				more = true;
+			}
+		}
+	}
+	translator.emittedInterfaces = emitted;
+}
+
+/** Erases a method signature's own type parameters to `Any?` in a spelled parameter or return type. */
+export function eraseMethodTypeParams(m: ts.MethodSignature, type: string): string {
+	if (!m.typeParameters?.length) return type;
+	const names = new Set(m.typeParameters.map((tp) => tp.name.text));
+	return type.replace(/\b[A-Za-z_]\w*\b/g, (id) => (names.has(id) ? 'Any?' : id));
+}
+
+/** Translates an object literal typed as `JSIterable<T>` / `JSAsyncIterable<T>` via its `[Symbol.(async)iterator]` member. */
+export function scriptIterableLiteral(
+	e: ts.ObjectLiteralExpression,
+	name: string,
+	symbolMember: (propName: ts.PropertyName) => { member: string } | null,
+	closure: (fn: ts.FunctionExpression) => string,
+	expr: (node: ts.Expression) => string,
+	dynamicObject: (lit: ts.ObjectLiteralExpression) => string,
+): string | null {
+	if (!/^JS(Iterable|AsyncIterable)</.test(name)) return null;
+	const target = name.startsWith('JSAsyncIterable<') ? 'jsSymbolAsyncIterator' : 'jsSymbolIterator';
+	const symProp = e.properties.find((p): p is ts.MethodDeclaration | ts.PropertyAssignment => (ts.isMethodDeclaration(p) || ts.isPropertyAssignment(p)) && !!p.name && symbolMember(p.name)?.member === target);
+	if (!symProp) return dynamicObject(e);
+	const fn = ts.isMethodDeclaration(symProp) ? closure(symProp as unknown as ts.FunctionExpression) : expr(symProp.initializer);
+	return `${name}(${fn})`;
 }
 
 /** Identifier or string-literal property signatures of a protocol/interface declaration. */
@@ -59,9 +130,19 @@ export function protocolPropertySignatures(members: readonly ts.TypeElement[]): 
 	return members.filter((m): m is ts.PropertySignature => ts.isPropertySignature(m) && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)));
 }
 
-/** Named or well-known-iterator method signatures of a protocol/interface declaration. */
+/** Named or well-known-iterator method signatures of a protocol/interface declaration (first overload of each name). */
 export function protocolMethodSignatures(members: readonly ts.TypeElement[], checker: ts.TypeChecker, escape: (raw: string) => string): ts.MethodSignature[] {
-	return members.filter((m): m is ts.MethodSignature => ts.isMethodSignature(m) && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) || (ts.isComputedPropertyName(m.name) && ['jsSymbolIterator', 'jsSymbolAsyncIterator'].includes(protocolMethodName(m.name, checker, escape)))));
+	const seen = new Set<string>();
+	const out: ts.MethodSignature[] = [];
+	for (const m of members) {
+		if (!ts.isMethodSignature(m)) continue;
+		if (!(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) || (ts.isComputedPropertyName(m.name) && ['jsSymbolIterator', 'jsSymbolAsyncIterator'].includes(protocolMethodName(m.name, checker, escape))))) continue;
+		const key = protocolMethodName(m.name, checker, escape);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(m);
+	}
+	return out;
 }
 
 /** Whether `m` is a method signature overloaded with more than one arity among `members`. */

@@ -108,7 +108,7 @@ export const loopsMethods = {
 		const code = this.expr(e);
 		if (/^JS(Iterator|Generator)</.test(t)) return code;
 		if (isKit(spelledType(t), 'JSIterable')) return `${code}.jsIterator()`;
-		if (isUntyped(spelledType(t)) || t === 'Any') return `${called ? RT.jsCallSymbolIterator : RT.jsIteratorOf}(${code}${message ? `, ${kotlinString(message)}` : ''})`;
+		if (isUntyped(spelledType(t)) || t === 'Any' || this.isTypeParameterName(t)) return `${called ? RT.jsCallSymbolIterator : RT.jsIteratorOf}(${code}${message ? `, ${kotlinString(message)}` : ''})`;
 		if (isBuiltinIterable(t, e, this.checker)) return `${RT.jsIterator}(${code})`;
 		if (t === 'JSMatch') {
 			const values = `${this.typeOf(e).endsWith('?') ? this.present(code, 'values', e) : code}.values`;

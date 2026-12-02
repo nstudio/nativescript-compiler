@@ -4,14 +4,14 @@ import ts from 'typescript';
 import { LIB_CONSTANTS } from './library.ts';
 import { ident, isFunctionType, isNullable, isThisParameter, kotlinString, moduleProperty, optionalType, reportedInit, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
-import { boundNames, hasModifier, isLibDeclaration, implementationOf, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, isPureComposite, implementationOf, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { intersectionAliasMembers, isRegExpProtocol, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
 import { refusedStatements } from '../semantics/nullish.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
+import { emitExternalInterfaces, eraseMethodTypeParams, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { isMemoizeDecoratorFn } from '../program/patterns.ts';
 import { functionObjectTypes } from '../semantics/top-names.ts';
@@ -581,35 +581,30 @@ export const modulesMethods = {
 			// A variable of this file is set at load only when its own initializer is.
 			return decl.getSourceFile() === e.getSourceFile() && !!decl.initializer && ts.isSourceFile(decl.parent.parent.parent) && this.pure(decl.initializer);
 		}
-		if (ts.isTemplateExpression(e)) return e.templateSpans.every((s) => this.pure(s.expression));
-		// A spread reads what the array holds when it runs.
-		if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => (ts.isSpreadElement(x) ? ts.isArrayLiteralExpression(x.expression) && this.pure(x.expression) : this.pure(x)));
-		if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => (ts.isPropertyAssignment(p) ? this.pure(p.initializer) && (!ts.isComputedPropertyName(p.name) || this.pure(p.name.expression)) : ts.isShorthandPropertyAssignment(p) ? this.pure(p.name) : ts.isMethodDeclaration(p)));
-		if (ts.isPrefixUnaryExpression(e)) return e.operator !== ts.SyntaxKind.PlusPlusToken && e.operator !== ts.SyntaxKind.MinusMinusToken && this.pure(e.operand);
-		if (ts.isBinaryExpression(e)) return e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && this.pure(e.left) && this.pure(e.right);
+		const shared = isPureComposite(e, (x) => this.pure(x), (id) => this.framework.pure(id.text) && !!this.resolve(id)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile));
+		if (shared !== null) return shared;
 		if (ts.isPropertyAccessExpression(e)) {
 			// A namespace's variable is set at load only when its own initializer is.
 			const member = this.resolve(e.name)?.valueDeclaration;
 			if (member && ts.isVariableDeclaration(member) && ts.isModuleBlock(member.parent.parent.parent) && !member.getSourceFile().isDeclarationFile) return member.getSourceFile() === e.getSourceFile() && !!member.initializer && this.pure(member.initializer);
 			return this.pure(e.expression) && !(ts.isIdentifier(e.expression) && isLibGlobal(this, e.expression) && !LIB_CONSTANTS[`${e.expression.text}.${e.name.text}`]);
 		}
-		if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && this.framework.pure(e.expression.text) && !!this.resolve(e.expression)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return e.arguments.every((a) => this.pure(a));
-		if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text)) return !e.arguments?.length || e.arguments.every((a) => this.pure(a));
 		return false;
 	},
 
 	registerInterface(this: Translator, name: string, file: string, members: ts.NodeArray<ts.TypeElement>, decl: ts.Node) {
-		if (this.protocols.has(name)) {
-			// Its literal's class calls the functions the literal gave: an object of another class has none to call as fields.
-			if (this.withInherited(decl, members).some(ts.isMethodSignature)) this.unviewable.add(`${name}Object`);
-			this.interfaces.set(name, { file, code: () => this.protocolCode(name, this.withInherited(decl, members)) });
-			return;
-		}
-		if (this.withInherited(decl, members).some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
-		// Its type parameters erased (`Cached<T>`, `PropertyOptions<T, U>`): one class of fields for every instantiation, its
-		// fields of a parameter read as each use types them. Parameters constrained to a primitive (`Option extends string`) erase to it.
 		const all = this.withInherited(decl, members);
-		this.interfaces.set(name, { file, code: () => this.objectClass(name, this.interfaceFields(all), null) });
+		if (all.some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
+		this.interfaces.set(name, {
+			file,
+			code: () => {
+				if (this.protocols.has(name)) {
+					if (all.some(ts.isMethodSignature)) this.unviewable.add(`${name}Object`);
+					return this.protocolCode(name, all);
+				}
+				return this.objectClass(name, this.interfaceFields(all), null);
+			},
+		});
 	},
 
 	/** An object type's fields: its properties, and its methods as fields holding functions, the first of each name. */
@@ -667,10 +662,11 @@ export const modulesMethods = {
 				const base = this.checker
 					.getTypeAtLocation(x)
 					.getSymbol()
-					?.declarations?.find((d): d is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+					?.declarations?.find((d): d is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(d) && (!d.getSourceFile().isDeclarationFile || isLibDeclaration(d)));
 				if (!base) continue;
+				const fromLib = base.getSourceFile().isDeclarationFile;
 				for (const m of this.withInherited(base, base.members))
-					if (!seen.has(m.name?.getText())) {
+					if ((!fromLib || ts.isPropertySignature(m)) && !seen.has(m.name?.getText())) {
 						seen.add(m.name?.getText());
 						all.push(m);
 					}
@@ -686,12 +682,12 @@ export const modulesMethods = {
 		});
 		const methods = protocolMethodSignatures(members, this.checker, ident).map((m) => {
 			const params = m.parameters.map((p, k) => {
-				const type = this.requirementParamType(p);
+				const type = eraseMethodTypeParams(m, this.requirementParamType(p));
 				const defaultVal = p.questionToken ? (this.states.nullishHeld(p) ? ' = JSNullish.Undefined' : isNullable(type) || isUntyped(spelledType(type)) ? ' = null' : '') : '';
 				return { name: ts.isIdentifier(p.name) ? ident(p.name.text) : `p${k}`, type, defaultVal };
 			});
 			const methodName = protocolMethodName(m.name, this.checker, ident);
-			return { name: methodName, key: m.name.getText(), params, ret: this.returnTypeOf(m) };
+			return { name: methodName, key: m.name.getText(), params, ret: eraseMethodTypeParams(m, this.returnTypeOf(m)), optional: !!m.questionToken };
 		});
 		// The interface's own declaration gives an omitted optional argument its default; overrides inherit it.
 		const signature = (m: (typeof methods)[0], declared = false) => `fun ${m.name}(${m.params.map((p) => `${p.name}: ${p.type}${declared ? p.defaultVal : ''}`).join(', ')})${m.ret === 'Unit' ? '' : `: ${m.ret}`}`;
@@ -701,7 +697,7 @@ export const modulesMethods = {
 		for (const f of fields) lines.push(`    ${f.readonly || this.library ? 'val' : 'var'} ${ident(f.name)}: ${f.type}`);
 		// A declared toString() is Any's, which the literal's class overrides as its string conversion (`shapeProtocols`).
 		const anyToString = (m: (typeof methods)[0]) => m.key === 'toString' && !m.params.length && m.ret === 'String';
-		for (const m of methods) lines.push(`    ${anyToString(m) ? 'override ' : ''}${signature(m, true)}`);
+		for (const m of methods) lines.push(`    ${anyToString(m) ? 'override ' : ''}${signature(m, true)}${m.optional ? ` { throw JSException(JSTypeError(${kotlinString(`${m.name} is not a function`)})) }` : ''}`);
 		lines.push('}', '');
 		const literal = this.objectClass(`${name}Object`, [...fields, ...methods.map((m) => signatureField(m.key, fnType(m)))], null, name, new Set(fields.map((f) => f.name)));
 		const withMethods = literal.replace(
@@ -716,24 +712,9 @@ export const modulesMethods = {
 		return lines.join('\n') + withMethods;
 	},
 
-	interfacesOf(this: Translator, file: string, emitted = new Set<string>()): string {
-		let out = '';
-		const norm = file.replace(/\\/g, '/');
-		for (let more = true; more;) {
-			more = false;
-			for (const [name, decl] of this.interfaces) {
-				if (decl.file.replace(/\\/g, '/') !== norm || emitted.has(name) || !this.used.has(name)) continue;
-				out = decl.code() + '\n\n' + out;
-				emitted.add(name);
-				more = true;
-			}
-		}
-		return out;
-	},
-
 	/** The interfaces the code uses that files the build leaves out declare (e.g. a tree-shaken module's interface). */
 	emittedExternalInterfaces(this: Translator, files: ReadonlySet<string>): string {
-		return emitExternalInterfaces(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.factory.createNodeArray(m), d));
+		return emitExternalInterfaces(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.factory.createNodeArray(m), d), this.emittedInterfaces);
 	},
 
 	shapesCode(this: Translator): string {

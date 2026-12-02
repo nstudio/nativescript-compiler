@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { functionParts, heldType, isOptional, nullishType, numberLiteralBranch, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
+import { firstOverloadedInterfaceParam, isErasedGenericInterfaceProperty } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
@@ -62,6 +63,11 @@ export const argumentsMethods = {
 		const emitted = method && baseMethod(method, this.checker) ? this.emittedSignature(method).params[k]?.type.replace(/!$/, '?') : undefined;
 		// An optional parameter of the program's (`cssFileName?: string`, `namespace: string | undefined`) takes undefined as it is.
 		const omissible = !emitted && !erased && decl && ts.isParameter(decl) && (!!decl.questionToken || this.declaredUndefined(decl) || this.states.looseDeclaration(decl) || this.familyDefaultsDiffer(decl)) && !decl.getSourceFile().isDeclarationFile && (['String', 'Double', 'Bool'].includes(at) || (this.states.looseDeclaration(decl) && this.looseObjectType(at)));
+		const firstP = !this.library ? firstOverloadedInterfaceParam(e, decl, k, this.checker) : null;
+		if (firstP) return slot(this.inFile(firstP.getSourceFile().fileName, () => this.requirementParamType(firstP)));
+		const shapeFnType = !this.library && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) ? this.shapes.named(this.typeOf(e.expression.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === (e.expression as ts.PropertyAccessExpression).name.text)?.type : undefined;
+		const shapeParam = shapeFnType ? functionParts(shapeFnType.replace(/^\((.*)\)[?!]$/, '$1'))?.params[k]?.replace(/^@escaping /, '') : undefined;
+		if (shapeParam && shapeParam !== at && shapeParam.includes('Any?')) return slot(shapeParam);
 		// A held closure variable (`let failCause: (Cause) throws -> Any?`) has fixed Swift parameter types: do not widen non-optional parameters to optional.
 		const heldDecl = ts.isCallExpression(e) && ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
 		const heldFn = heldDecl && (ts.isVariableDeclaration(heldDecl) || ts.isParameter(heldDecl) || ts.isPropertyDeclaration(heldDecl)) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1')) : null;
@@ -117,7 +123,7 @@ export const argumentsMethods = {
 
 	/** A left-out argument in its slot. */
 	missingArgument(this: Translator, slot: ParamSlot): string {
-		if (slot.missing === 'empty') return slot.target === 'Void' ? '()' : 'nil';
+		if (slot.missing === 'empty') return slot.target === 'Void' || slot.target === '()' ? '()' : 'nil';
 		return this.undefinedValue(slot.target) ?? 'nil';
 	},
 
@@ -208,6 +214,10 @@ export const argumentsMethods = {
 				out.push(place(this.placement, a, this.restSlot(e, pt, decl)(a)));
 				continue;
 			}
+			if (ts.isIdentifier(a) && a.text === 'undefined' && decl && ts.isParameter(decl) && decl.initializer && this.constantDefault(decl) && !this.states.defaultPassesNull(decl)) {
+				out.push(this.storedInit(decl.initializer, this.inFile(decl.getSourceFile().fileName, () => this.paramType(decl)), false, decl));
+				continue;
+			}
 			const slot = this.paramSlot(e, p, k, a, sig, impl);
 			out.push(this.inferredNumber(a, slot, place(this.placement, a, slot)));
 		}
@@ -261,7 +271,8 @@ export const argumentsMethods = {
 					parts.push(`[${run.join(', ')}]`);
 					run = [];
 				}
-				parts.push(`Array(${this.iterable(x.expression)})`);
+				const erasedSpread = isErasedGenericInterfaceProperty(x.expression, this.checker);
+				parts.push(erasedSpread && !isUntyped(spelledType(el)) ? `Array(${this.iterable(x.expression)}).map { ${this.fromAny('$0', el)} }` : `Array(${this.iterable(x.expression)})`);
 			} else run.push(placed(x));
 		}
 		if (run.length) parts.push(`[${run.join(', ')}]`);

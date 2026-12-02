@@ -4,7 +4,7 @@ import { resultSlot, returnCell } from '../semantics/placement.ts';
 import type { ResultSlot } from '../semantics/placement.ts';
 import { assignsTo, branch, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, jsObjectCode, kotlinString, mentions, nullishType, numberLiteral, optionalElementsType, optionalType, refersTo, returnsNull, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { boundNames, hasValueReturn, thisNodes, takesOwnThis } from '../semantics/ast.ts';
+import { boundNames, hasEnclosingTypeParameter, hasValueReturn, thisNodes, takesOwnThis } from '../semantics/ast.ts';
 import { isAsync } from '../semantics/throws.ts';
 import { methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -221,8 +221,9 @@ export const functionsMethods = {
 	/** A value typed by a function's type parameter whose constraint is an object type (`ui: U`, `U extends { root: View }`). */
 	structuralTypeParam(this: Translator, e: ts.Expression): boolean {
 		if (this.library) return false;
-		const t = this.checker.getNonNullableType(this.checker.getTypeAtLocation(e));
-		if (!(t.flags & ts.TypeFlags.TypeParameter) || (t as ts.TypeParameter & { isThisType?: boolean }).isThisType) return false;
+		const raw = this.checker.getTypeAtLocation(e);
+		const t = raw.flags & ts.TypeFlags.TypeParameter ? raw : raw.isUnion() ? raw.types.find((u) => !!(u.flags & ts.TypeFlags.TypeParameter)) : undefined;
+		if (!t || (t as ts.TypeParameter & { isThisType?: boolean }).isThisType) return false;
 		const decl = t.symbol?.declarations?.[0];
 		if (!decl || !ts.isTypeParameterDeclaration(decl) || !decl.constraint || !ts.isFunctionLike(decl.parent) || ts.isClassLike(decl.parent)) return false;
 		return !this.classConstraint(decl) && !!(this.checker.getTypeFromTypeNode(decl.constraint).flags & ts.TypeFlags.Object);
@@ -360,7 +361,9 @@ export const functionsMethods = {
 			const args = own.map((t, k) => (k < restAt ? (isUntyped(spelledType(slotParts.params[k])) && !isUntyped(spelledType(t)) ? this.fromAnyCode(`__p${k}`, t, true) : `__p${k}`) : this.fromAnyCode(`__rest.element(${k - restAt}.0)`, t, true)));
 			const params = [...slotParts.params.slice(0, restAt).map((t, k) => `__p${k}: ${t}`), `__rest: ${slotParts.params[restAt]}`];
 			const call = `__f(${args.join(', ')})`;
-			return `kotlin.run { val __f = ${this.closure(fn)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${call}`} }`;
+			const fnRet = this.returnTypeOf(fn);
+			const retExpr = slotParts.ret === 'Unit' ? call : fnRet !== slotParts.ret && this.isTypeParameterName(slotParts.ret) && hasEnclosingTypeParameter(fn, slotParts.ret) ? this.unchecked(slotParts.ret, call) : this.convert(call, fnRet, slotParts.ret);
+			return `kotlin.run { val __f = ${this.closure(fn)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${retExpr}`} }`;
 		}
 		// A slot taking an untyped or widened parameter type (`then((result: File) => …)`, a shape method whose slot widened `T` to `T?`): adapt each argument.
 		if (slotParts && fn.parameters.length <= slotParts.params.length && fn.parameters.every((p) => !p.dotDotDotToken && ts.isIdentifier(p.name))) {

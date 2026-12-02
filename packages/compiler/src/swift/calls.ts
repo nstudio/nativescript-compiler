@@ -6,7 +6,7 @@ import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isFunctionTy
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { hookedDynamicImport, intlConstructor, isDomGlobalDeclaration, isObjectToStringCall, mergedInterfaceMemberOf, statementLevel, isArguments, isSelf } from '../semantics/lang.ts';
-import { implementationOf, isLibDeclaration, isSymbolIterator } from '../semantics/ast.ts';
+import { implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
 import { baseMethod } from '../semantics/classes.ts';
@@ -62,6 +62,9 @@ export const callsMethods = {
 		const extended = this.extendCall(e);
 		if (extended) return extended;
 		const callee = e.expression;
+		if (ts.isElementAccessExpression(callee) && !e.arguments.length && ts.isPropertyAccessExpression(callee.argumentExpression) && callee.argumentExpression.expression.getText() === 'Symbol' && callee.argumentExpression.name.text === 'iterator' && /^JS(Array|Map|Set)</.test(this.typeOf(callee.expression).replace(/[?!]$/, ''))) {
+			return `${RT.jsIterator}(${this.expr(callee.expression)})`;
+		}
 		// A method of an event's own object (`args.getX()` of a gesture's data), by name.
 		if (ts.isPropertyAccessExpression(callee) && !this.library && this.core.eventMember(callee)) {
 			const code = `${RT.jsCallMethod}(${this.expr(callee.expression)}, ${swiftString(callee.name.text)}${e.arguments.map((a) => `, ${this.coerce(a, 'Any?')}`).join('')})`;
@@ -372,6 +375,9 @@ export const callsMethods = {
 			if (t === 'Double') return this.numberMethod(method, target, e);
 			if (t === 'JSBigInt' && method === 'toLocaleString') return `${RT.jsBigIntToLocaleString}(${[this.expr(target), ...e.arguments.map((x) => this.restArgument(e, x, 'Any?'))].join(', ')})`;
 			if (isKit(spelledType(t), 'JSPromise')) return this.promiseMethod(method, target, e);
+			if (!this.library && isLibPromiseMethodCall(e, method, this.checker)) {
+				return this.marks.tryCode(`${this.expr(target)}${q}.${ident(method)}(${this.args(e, this.arity(e)).join(', ')})`);
+			}
 			if (/^JS(Iterator|Generator)</.test(t) && ['next', 'return', 'throw'].includes(method)) {
 				return `${this.expr(target)}${q}.js${method[0].toUpperCase()}${method.slice(1)}Result(${e.arguments[0] ? this.coerce(e.arguments[0], 'Any?') : method === 'throw' ? 'nil' : ''})`;
 			}
@@ -447,6 +453,9 @@ export const callsMethods = {
 			return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(callee.argumentExpression)}${this.untypedArgs(e)})`;
 		}
 		if (ts.isElementAccessExpression(callee)) {
+			if (!e.arguments.length && ts.isPropertyAccessExpression(callee.argumentExpression) && callee.argumentExpression.expression.getText() === 'Symbol' && callee.argumentExpression.name.text === 'iterator' && /^JS(Array|Map|Set)</.test(this.typeOf(callee.expression).replace(/[?!]$/, ''))) {
+				return `${RT.jsIterator}(${this.expr(callee.expression)})`;
+			}
 			const property = this.setNativeOf(callee.argumentExpression);
 			if (property) return `${this.expr(callee.expression)}.__setNative_${property}(${e.arguments.map((a) => this.restArgument(e, a, 'Any?')).join(', ')})`;
 			if (!this.library && !e.questionDotToken && callee.expression.kind !== ts.SyntaxKind.SuperKeyword && (this.isAny(callee.expression) || this.typeOf(callee.expression).replace(/[?!]$/, '') === 'JSObject' || /^JSRecord</.test(this.typeOf(callee.expression)) || this.typeOf(callee.argumentExpression).replace(/[?!]$/, '') === 'JSSymbol')) {

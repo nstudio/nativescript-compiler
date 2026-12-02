@@ -367,12 +367,19 @@ export const placementMethods = {
 			const field = this.states.placedField(inner);
 			if (field) return this.marks.tryCode(`${RT.jsRequired}(${this.expr(inner)}, ${swiftString(field.name)})`);
 		}
+		// `(x as T)` where `x` is already untyped and the slot takes `Any?`: skip pointless `Any? -> T -> Any?` round-trip.
+		if (!this.library && isUntyped(spelledType(target)) && (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) && this.isAny(e.expression)) return this.expr(e.expression);
 		// An iterable where the type names only its iteration: the kit's iterable of it.
 		const iterableSlot = iterableSlotMatch(target);
 		if (iterableSlot) {
+			if (ts.isObjectLiteralExpression(e)) return this.object(e, target.replace(/[?!]$/, ''));
 			const exprType = this.typeOf(e);
 			if (!iterableSlot[1] && iterableSlot[2] === 'Any?' && !isUntyped(spelledType(exprType)) && exprType !== 'String' && exprType.replace(/[?!]$/, '') !== 'JSIterable<Any?>') {
 				return `(${RT.jsIterable}(${this.expr(e)} as Any?, ${swiftString(notIterable(e))}) as JSIterable<Any?>)`;
+			}
+			const colElem = !iterableSlot[1] ? /^JS(?:Array|Set|Iterable)<(.*)>[?!]?$/.exec(exprType)?.[1] : undefined;
+			if (colElem && colElem !== iterableSlot[2]) {
+				return `(${RT.jsIterable}(${this.expr(e)} as Any?, ${swiftString(notIterable(e))}) as JSIterable<${iterableSlot[2]}>)`;
 			}
 			if (!/^JS(Async)?(Iterable|Iterator|Generator)</.test(exprType)) {
 				return `${iterableSlot[1] ? RT.jsAsyncIterable : RT.jsIterable}(${this.expr(e)}${!iterableSlot[1] && isUntyped(spelledType(exprType)) ? `, ${swiftString(notIterable(e))}` : ''})`;
@@ -453,6 +460,11 @@ export const placementMethods = {
 			heldLoss('nullishLiteral', '.nan', { node: bare });
 			return '.nan';
 		}
+		if ((target === 'Void' || target === '()') && isNullish(bare)) return '()';
+		if (!this.library && ts.isNonNullExpression(bare) && isNullish(bare.expression) && !isOptional(target) && !target.endsWith('!') && !isUntyped(spelledType(target)) && !['String', 'Double', 'Bool', 'Void', '()'].includes(target)) {
+			const enclosing = ts.findAncestor(e, ts.isFunctionLike);
+			return !enclosing || this.throwsInfo.fn(enclosing) ? this.marks.tryCode(`${RT.jsObjectRequired}(nil as ${target}?)`) : `(nil as ${target}?)!`;
+		}
 		if ((this.lenient || this.lenientApp) && isNullish(bare) && ['String', 'Double', 'Bool'].includes(target)) {
 			heldLoss('nullishLiteral', this.zero(target)!, { node: bare });
 			return this.zero(target)!;
@@ -487,8 +499,8 @@ export const placementMethods = {
 				const differs = (t: string, k: number) => p(t) !== p(want.params[k]) && (this.library || isUntyped(spelledType(p(want.params[k]))) || (isOptional(p(want.params[k])) && !isOptional(p(t))) || (isOptional(p(t)) && !isOptional(p(want.params[k]))) || (!!functionParts(unwrapFunction(p(t), false)) && !!functionParts(unwrapFunction(p(want.params[k]), false))) || (/^JSArray<Any\?>$/.test(p(want.params[k])) && /^JSArray</.test(p(t))) || (/^\(.*\)$/.test(p(want.params[k])) && !functionParts(p(want.params[k])) && /^JSArray</.test(p(t))));
 				// Where any result is taken, Swift converts the function itself; adapting one (a throwing closure) would make a `rethrows` callee need a `try`.
 				// Only a result JavaScript would see otherwise is adapted: undefined, an enum's number, a callable function.
-				const resDiffers = have.result !== want.result && ((this.pluginFiles.has(e.getSourceFile().fileName) && isUntyped(spelledType(want.result)) && !isUntyped(spelledType(have.result))) || (/^JSPromise<Any\?>[?!]?$/.test(want.result) && /^JSPromise<.+>[?!]?$/.test(have.result)) || (want.result === 'Any?' && ['void', 'enum', 'function'].includes(this.boxStep(have.result).composite)));
-				if (have.params.some(differs) || resDiffers) return this.convert(this.expr(e), own, targetFn);
+				const resDiffers = have.result !== want.result && ((this.pluginFiles.has(e.getSourceFile().fileName) && isUntyped(spelledType(want.result)) && !isUntyped(spelledType(have.result))) || (/^JSPromise<Any\?>[?!]?$/.test(want.result) && /^JSPromise<.+>[?!]?$/.test(have.result)) || (want.result === 'Any?' && ['void', 'enum', 'function'].includes(this.boxStep(have.result).composite)) || (want.result === 'Void' && isUntyped(spelledType(have.result))));
+				if ((have.params.length === 0 && want.params.length > 0) || have.params.some(differs) || resDiffers) return this.convert(this.expr(e), own, targetFn);
 			}
 		}
 		// An async function where a function returning nothing is wanted (a callback typed `() => void`): its promise is dropped.
@@ -639,6 +651,7 @@ export const placementMethods = {
 			const required = (m?.op === 'helper' && m.name === 'jsObjectRequired') || this.marks.requiredOf(code) !== null;
 			if ((optionalParam || optionalFnDecl) && (this.marks.isUnwrap(code) || code.startsWith(`${RT.jsUnwrap}(`) || required)) return code;
 			if (isFunctionType(target)) {
+				if (/\.fromScript\(/.test(code)) return code;
 				const enclosing = ts.findAncestor(e, ts.isFunctionLike);
 				const canThrow = !enclosing || this.throwsInfo.fn(enclosing);
 				return canThrow ? this.marks.tryCode(`${RT.jsObjectRequired}(${code})`) : this.marks.unwrappedCode(code);
@@ -758,6 +771,10 @@ export const placementMethods = {
 		// A class's object, or a class, that an object type reads by name (`ValueStates.viewedClass`, `viewedStatics`): a view of it.
 		const viewedFrom = this.classNamed(source.replace(/[?!]$/, ''));
 		if (viewedFrom && this.states.viewedClass(viewedFrom) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '') && this.isObjectShape(target.replace(/[?!]$/, ''))) return this.convert(this.expr(e), source, target);
+		if (!this.library && /^JS(?:TextEncoder|TextDecoder)$/.test(source.replace(/[?!]$/, '')) && this.isObjectShape(target.replace(/[?!]$/, ''))) {
+			const toShape = target.replace(/[?!]$/, '');
+			return isOptional(source) || source.endsWith('!') ? this.marks.unwrappedIf(`(${this.expr(e)}).map { ${this.viewOf(toShape, '$0')} }`, !(isOptional(target) || target.endsWith('!'))) : this.viewOf(toShape, this.expr(e));
+		}
 		// A class whose declared protocol was dropped by `protocolWitnesses`: wrap through `IFaceObject(jsObject:)`.
 		const targetProto = target.replace(/[?!]$/, '');
 		if (!this.library && viewedFrom && source.replace(/[?!]$/, '') !== targetProto && this.protocols.has(targetProto) && this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), targetProto) && !this.conformsToProtocol(viewedFrom, targetProto)) {
@@ -766,12 +783,17 @@ export const placementMethods = {
 		}
 		const viewedStatics = /^(\w+)\.Type$/.exec(source)?.[1];
 		if (viewedStatics && this.classNamed(viewedStatics) && this.states.viewedStatics(this.classNamed(viewedStatics)!) && /^\w+$/.test(target) && this.isObjectShape(target)) return this.viewOf(target, this.expr(e));
-		// Interfaces structurally equal (`DuoFold` for `StageFold`), or a tuple where an array is wanted.
-		if (source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '') && this.isObjectShape(source.replace(/[?!]$/, '')) && this.isObjectShape(target.replace(/[?!]$/, ''))) return this.convert(this.expr(e), source, target);
+		// Interfaces structurally equal (`DuoFold` for `StageFold`), or a shape implementing a protocol (`UriState` for `UriComponents`), or a tuple where an array is wanted.
+		if (source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '') && (this.isObjectShape(source.replace(/[?!]$/, '')) || this.protocols.has(source.replace(/[?!]$/, '')) || (!this.library && /^(\w+)<.+>$/.test(source.replace(/[?!]$/, '')) && this.protocols.has(target.replace(/[?!]$/, '')))) && (this.isObjectShape(target.replace(/[?!]$/, '')) || this.protocols.has(target.replace(/[?!]$/, '')))) return this.convert(this.expr(e), source, target);
 		if (/^\(.*\)$/.test(source) && !functionParts(source) && /^JSArray<.*>[?!]?$/.test(target)) return this.convert(this.expr(e), source, target);
 		// An array literal is made of the slot's element type already.
 		if (ts.isArrayLiteralExpression(bare) && /^JSArray<.+>[?!]?$/.test(source) && /^JSArray<.+>[?!]?$/.test(target) && ['elements', 'view'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) return this.expr(e);
-		if (/^JSArray<\w+>[?!]?$/.test(source) && /^JSArray<\w+>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
+		if (/^JSArray<\w+\??>[?!]?$/.test(source) && /^JSArray<\w+\??>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
+		const shapeArrField = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapes.named(this.typeOf(bare.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === bare.name.text)?.type : undefined;
+		if (shapeArrField && /^JSArray<Any\?>[?!]?$/.test(shapeArrField) && /^JSArray<.+>[?!]?$/.test(target) && target.replace(/[?!]$/, '') !== 'JSArray<Any?>') {
+			return this.arrayOf(this.expr(e), target.replace(/[?!]$/, '').slice(8, -1));
+		}
+		if (!this.library && /^JS(Map|Set)<.+>[?!]?$/.test(target) && this.classNamed(source.replace(/[?!]$/, '')) && !/^JS(Map|Set)</.test(source.replace(/[?!]$/, ''))) return this.fromAnyCode(this.expr(e), target);
 		if (!this.library && /^JSArray<.+>[?!]?$/.test(source) && /^JSArray<.+>[?!]?$/.test(target) && ['elements', 'view'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) return this.convert(this.expr(e), source, target);
 		// A non-strict app's value that may be missing (a native read typed `T | null`) where one is declared: unwrapped where used.
 		if (this.lenientApp && !isUntyped(spelledType(target)) && !isOptional(target) && !target.endsWith('!') && source === optionalType(target) && !isFunctionType(target)) return this.marks.unwrappedCode(this.expr(e));
@@ -779,7 +801,10 @@ export const placementMethods = {
 		const object = source.replace(/[?!]$/, '');
 		const primitive = target.replace(/\?$/, '');
 		if ((primitive === 'Double' || primitive === 'String') && (this.isObjectShape(object) || this.classNamed(object))) return `${primitive === 'Double' ? RT.jsToNumber : RT.jsToString}(${this.expr(e)})`;
-		if (object !== primitive && this.genericNames.has(primitive) && hasEnclosingTypeParameter(e, primitive)) return isOptional(target) ? (isNullish(bare) ? 'nil' : this.marks.castCode(this.expr(e), primitive, 'as?')) : this.marks.castCode(this.expr(e), primitive, 'as!');
+		const vdecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
+		const erasedForOf = !!vdecl && ts.isVariableDeclaration(vdecl) && ts.isVariableDeclarationList(vdecl.parent) && ts.isForOfStatement(vdecl.parent.parent) && ts.isPropertyAccessExpression(vdecl.parent.parent.expression) && this.shapes.named(this.typeOf(vdecl.parent.parent.expression.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === (vdecl.parent.parent as ts.ForOfStatement).expression.getText().split('.').pop())?.type?.includes('Any?');
+		const erasedShapeField = ts.isPropertyAccessExpression(bare) && this.shapes.named(this.typeOf(bare.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === bare.name.text)?.type === 'Any?';
+		if ((object !== primitive || erasedForOf || erasedShapeField) && this.genericNames.has(primitive) && hasEnclosingTypeParameter(e, primitive)) return isOptional(target) ? (isNullish(bare) ? 'nil' : this.marks.castCode(this.expr(e), primitive, 'as?')) : (erasedForOf || erasedShapeField) ? `${RT.jsConverted}(${this.expr(e)}, to: ${primitive}.self)!` : this.marks.castCode(this.expr(e), primitive, 'as!');
 		return this.expr(e);
 	},
 

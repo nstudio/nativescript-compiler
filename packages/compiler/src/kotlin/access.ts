@@ -238,6 +238,7 @@ export const accessMethods = {
 		};
 		if (name === 'length' && this.isString(target)) {
 			if (!e.questionDotToken && !inChain && ts.isIdentifier(target) && this.stringBuilders.has(this.resolve(target)!)) return `${ident(target.text)}.length.toDouble()`;
+			if (!this.library && this.declaredTypeOf(target) === 'Any?') return e.questionDotToken || inChain ? `${this.fromAny(this.expr(target), 'String?')}?.length?.toDouble()` : `${this.fromAny(this.expr(target), 'String')}.length.toDouble()`;
 			return e.questionDotToken || inChain ? `${this.expr(target)}?.length?.toDouble()` : `${recv()}.length.toDouble()`;
 		}
 		if (name === 'length' && (base.startsWith('Pair<') || base.startsWith('Triple<'))) return base.startsWith('Pair<') ? '2.0' : '3.0';

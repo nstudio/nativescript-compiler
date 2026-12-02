@@ -181,7 +181,7 @@ export const assignmentMethods = {
 				const op = ({ [ts.SyntaxKind.PlusEqualsToken]: '+', [ts.SyntaxKind.MinusEqualsToken]: '-', [ts.SyntaxKind.AsteriskEqualsToken]: '*', [ts.SyntaxKind.SlashEqualsToken]: '/' } as Partial<Record<ts.SyntaxKind, string>>)[e.operatorToken.kind];
 				if (op) {
 					const rhs = op === '+' && lt === 'String' ? this.str(right) : this.coerce(right, lt);
-					return this.marks.ownTried(`{ () throws -> ${lt} in let __v = try __tdz_get_${raw}() ${op} ${this.tryPrefix(right)}${rhs}; try __tdz_set_${raw}(__v); return __v }()`);
+					return this.marks.ownTried(`{ () throws -> ${lt} in let __v = try __tdz_get_${raw}() ${op} (${this.tryPrefix(right)}${rhs}); try __tdz_set_${raw}(__v); return __v }()`);
 				}
 			}
 		}
@@ -271,7 +271,7 @@ export const assignmentMethods = {
 			const place = this.place(left);
 			return this.marks.assignedCode(place.code, this.expr(right), place.throws);
 		}
-		if (ts.isPropertyAccessExpression(left) && this.untypedWrite(left, right)) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${notedField(this.states, left) ? this.stored(right, left, 'Any?', checks) : this.expr(right)})`;
+		if (ts.isPropertyAccessExpression(left) && this.untypedWrite(left, right) && !(left.expression.kind === ts.SyntaxKind.ThisKeyword && ts.findAncestor(left, ts.isConstructorDeclaration))) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${notedField(this.states, left) ? this.stored(right, left, 'Any?', checks) : this.expr(right)})`;
 		const keyed = ts.isPropertyAccessExpression(left) && !this.lenient && !this.library ? this.states.nullishShapeField(left, true) : null;
 		if (keyed) return `${RT.jsSet}(${this.expr((left as ts.PropertyAccessExpression).expression)}, ${swiftString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (isArrayLengthWrite(left, right, this.checker)) return `${this.expr(left.expression)}.jsSetLength(checked: ${this.toNumber(right)})`;
@@ -282,7 +282,7 @@ export const assignmentMethods = {
 		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
 		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left)?.arm === 'param' ? 'Any?' : undefined;
 		let targetType = element ?? entry ?? erasedField ?? this.declaredTypeOf(left) ?? this.typeOf(left);
-		if (!this.library && ts.isPropertyAccessExpression(left) && left.name.text === 'stack' && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSError') targetType = 'String';
+		if (!this.library && ts.isPropertyAccessExpression(left) && left.name.text === 'stack' && (this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSError' || this.isErrorObject(left.expression))) targetType = 'String';
 		// A lenient class's function field is held optional (`fieldType`): a function that may be missing is stored as it is.
 		const fnField = ts.isPropertyAccessExpression(left) && isFunctionType(targetType) ? this.checker.getSymbolAtLocation(left.name)?.valueDeclaration : undefined;
 		if (fnField && ts.isPropertyDeclaration(fnField) && !fnField.getSourceFile().isDeclarationFile) targetType = this.inFile(fnField.getSourceFile().fileName, () => this.lenientRef(targetType));

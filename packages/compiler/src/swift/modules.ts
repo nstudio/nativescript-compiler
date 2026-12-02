@@ -8,7 +8,7 @@ import { lookupClass, lookupMember } from './native/sdk.ts';
 import type { NativeMethod } from './native/sdk.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import type { StructuralFacts } from '../semantics/conversion.ts';
-import { boundNames, hasModifier, isLibDeclaration, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, isPureComposite, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { enteredGuard, onMainThread } from './native/bridging.ts';
 import { givenBy, onlyNullOrPresent, refusedStatements } from '../semantics/nullish.ts';
 import { intersectionAliasMembers, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
@@ -16,7 +16,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { isMemoizeDecoratorFn, prototypeDecorated, sourceParamDecorators } from '../semantics/classes.ts';
-import { emitExternalInterfaces, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
+import { emitExternalInterfaces, eraseMethodTypeParams, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { functionObjectTypes } from '../semantics/top-names.ts';
 
@@ -530,19 +530,11 @@ export const modulesMethods = {
 	pure(this: Translator, e: ts.Expression): boolean {
 		// Lenient code's missing object where Swift needs one throws.
 		if (this.lenient && this.loose(e) && !this.looseTolerated(e)) return false;
-		if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)) return this.pure(e.expression);
-		if (ts.isLiteralExpression(e) || ts.isNoSubstitutionTemplateLiteral(e) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(e.kind)) return true;
-		if (ts.isIdentifier(e) || ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return true;
-		if (ts.isTemplateExpression(e)) return e.templateSpans.every((s) => this.pure(s.expression));
-		// A spread reads what the array holds when it runs.
-		if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => (ts.isSpreadElement(x) ? ts.isArrayLiteralExpression(x.expression) && this.pure(x.expression) : this.pure(x)));
-		if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => (ts.isPropertyAssignment(p) ? this.pure(p.initializer) && (!ts.isComputedPropertyName(p.name) || this.pure(p.name.expression)) : ts.isShorthandPropertyAssignment(p) || ts.isMethodDeclaration(p)));
-		if (ts.isPrefixUnaryExpression(e)) return e.operator !== ts.SyntaxKind.PlusPlusToken && e.operator !== ts.SyntaxKind.MinusMinusToken && this.pure(e.operand);
-		if (ts.isBinaryExpression(e)) return e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && this.pure(e.left) && this.pure(e.right);
+		if (ts.isIdentifier(e)) return true;
+		const shared = isPureComposite(e, (x) => this.pure(x), (id) => this.framework.pure(id.text) && !!this.resolve(id)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile));
+		if (shared !== null) return shared;
 		// Reading a member of an untyped value can throw.
 		if (ts.isPropertyAccessExpression(e)) return this.pure(e.expression) && !this.isAny(e.expression) && this.looseReceiverKey(e.expression) === null;
-		if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && this.framework.pure(e.expression.text) && !!this.resolve(e.expression)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return e.arguments.every((a) => this.pure(a));
-		if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text)) return !e.arguments?.length || e.arguments.every((a) => this.pure(a));
 		return false;
 	},
 
@@ -559,7 +551,8 @@ export const modulesMethods = {
 	isObjectShape(this: Translator, name: string): boolean {
 		if (name === 'Any') return false;
 		if (this.namesKitType(name) && (!this.core.viewable(name) || this.core.isKitView(name))) return false;
-		return (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) && !this.protocols.has(name)) || !!this.shapes.named(name) || (!this.library && this.core.viewable(name));
+		const externalIface = [...this.usedInterfaces].some((d) => this.topName(d, d.name.text) === name);
+		return ((this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) || externalIface) && !this.protocols.has(name)) || !!this.shapes.named(name) || (!this.library && this.core.viewable(name));
 	},
 
 	/** An interface's members with those of the interfaces it extends (`StageFold extends Rect`), its own first. */
@@ -641,14 +634,14 @@ export const modulesMethods = {
 			return { name: own, type: m.questionToken ? optionalType(t) : t, readonly: hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) || this.implementedReadOnly(name, own) };
 		});
 		const methods = protocolMethodSignatures(members, this.checker, ident).map((m) => {
-			const params = m.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p, k) => ({ name: ts.isIdentifier(p.name) ? ident(p.name.text) : `p${k}`, type: this.requirementParamType(p) }));
+			const params = m.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p, k) => ({ name: ts.isIdentifier(p.name) ? ident(p.name.text) : `p${k}`, type: eraseMethodTypeParams(m, this.requirementParamType(p)) }));
 			// Lenient code's classes return an object implicitly unwrapped, as the requirement they meet must.
 			const saved = this.currentFile;
 			this.currentFile = m.getSourceFile().fileName;
 			try {
-				const ret = this.returnTypeOf(m);
+				const ret = eraseMethodTypeParams(m, this.returnTypeOf(m));
 				const methodName = protocolMethodName(m.name, this.checker, ident);
-				return { name: methodName, key: m.name.getText(), params, ret: ret === 'Void' ? ret : this.lenientRef(ret) };
+				return { name: methodName, key: m.name.getText(), params, ret: ret === 'Void' ? ret : this.lenientRef(ret), optional: !!m.questionToken };
 			} finally {
 				this.currentFile = saved;
 			}
@@ -665,37 +658,25 @@ export const modulesMethods = {
 		for (const f of fields) lines.push(`    var ${ident(f.name)}: ${f.type} { get${f.readonly ? '' : ' set'} }`);
 		for (const m of methods) lines.push(`    ${signature(m)}`);
 		lines.push('}', '');
-		const literal = this.objectClass(`${name}Object`, [...fields, ...methods.map((m) => signatureField(m.key, fnType(m)))], null)
+		const optionalMethods = methods.filter((m) => m.optional);
+		if (optionalMethods.length) {
+			lines.push(`extension ${name} {`);
+			for (const m of optionalMethods) lines.push(`    ${signature(m)} { throw JSException(JSTypeError("${m.name} is not a function")) }`);
+			lines.push('}', '');
+		}
+		const literal = this.objectClass(`${name}Object`, [...fields, ...methods.map((m) => signatureField(m.key, m.optional ? optionalType(fnType(m)) : fnType(m)))], null)
 			.replace(/^final class (\w+): JSDynamic((?:, \w+)*) \{/, `final class $1: ${name}$2 {`)
-			.replace(/\n}$/, '\n' + methods.map((m) => `    ${signature(m)} { try ${this.lenient ? `${RT.jsCallable}(${ident(methodSlot(m.key))}, ${swiftString(m.name)})` : ident(methodSlot(m.key))}(${m.params.map((p) => p.name).join(', ')}) }`).join('\n') + '\n}');
+			.replace(/\n}$/, '\n' + methods.map((m) => `    ${signature(m)} { try ${this.lenient || m.optional ? `${RT.jsCallable}(${ident(methodSlot(m.key))}, ${swiftString(m.name)})` : ident(methodSlot(m.key))}(${m.params.map((p) => p.name).join(', ')}) }`).join('\n') + '\n}');
 		this.declaring(`${name}Object`, 'class', null, () => {
 			for (const m of methods) this.declare(m.name, { kind: 'func', params: params(m), throws: true, type: m.ret });
 		});
 		return lines.join('\n') + literal;
 	},
 
-	/** The classes for a module's interfaces that translated code used; call after translating everything. */
-	interfacesOf(this: Translator, file: string): string {
-		let out = '';
-		const emitted = new Set<string>();
-		const norm = file.replace(/\\/g, '/');
-		// An interface's own fields can use another one.
-		for (let more = true; more;) {
-			more = false;
-			for (const [name, decl] of this.interfaces) {
-				if (decl.file.replace(/\\/g, '/') !== norm || emitted.has(name) || !this.used.has(name)) continue;
-				out = decl.code() + '\n\n' + out;
-				emitted.add(name);
-				more = true;
-			}
-		}
-		return out;
-	},
-
 	/** The interfaces the code uses that files the build leaves out declare (a plugin's `RenderingContext`, implemented elsewhere). */
 	interfacesOutside(this: Translator, files: ReadonlySet<string>): string {
-		const decls = this.usedInterfaces.size ? [...this.facts.interfaceDecls(), ...this.usedInterfaces] : this.facts.interfaceDecls();
-		return emitExternalInterfaces(decls, files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? this.interfaceMembers(d) : m));
+		const decls = () => (this.usedInterfaces.size ? [...this.facts.interfaceDecls(), ...this.usedInterfaces] : this.facts.interfaceDecls());
+		return emitExternalInterfaces(decls, files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? this.interfaceMembers(d) : m), this.emittedInterfaces);
 	},
 
 	/**

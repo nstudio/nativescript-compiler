@@ -81,12 +81,12 @@ every commit where CI's differential steps pass. It is generated from the cases'
 `diff/known-failures.json` (`node tests/checks/docs.ts --write`).
 
 <!-- generated: diff-suite -->
-1072 cases in `tests/diff/cases`.
+1073 cases in `tests/diff/cases`.
 
 | Backend | Runs | Of them on this backend only | Refused, as the case declares | Known failures | Match Node |
 |---|---:|---:|---:|---:|---:|
-| Swift | 1062 | 69 | 43 | 4 | 1015 |
-| Kotlin | 1003 | 10 | 39 | 2 | 962 |
+| Swift | 1063 | 69 | 43 | 4 | 1016 |
+| Kotlin | 1004 | 10 | 39 | 2 | 963 |
 <!-- /generated -->
 
 `diff/known-failures.json` lists, per backend, the cases that do not match Node yet. Each entry has its `owner` (Swift

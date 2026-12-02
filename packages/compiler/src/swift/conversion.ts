@@ -229,6 +229,8 @@ export const conversionMethods = {
 		if (from === to) return code;
 		const widened = /^JSArray<(String|Double|Bool)>$/.exec(from);
 		if (widened && to === `JSArray<${widened[1]}?>`) return `${to}(${code}.storage.map { $0 })`;
+		const widenedRef = /^JSArray<([^?>]+)>$/.exec(from);
+		if (!this.library && widenedRef && to === `JSArray<${widenedRef[1]}?>`) return `(${code}).jsView(as: ${widenedRef[1]}?.self)`;
 		if (isNamed(spelledType(from), 'JSMatch') && to === 'JSArray<String?>') return `${code}${/[?!]$/.test(from) ? '!' : ''}.values`;
 		const rxFrom = /^Rx(?:Observable|Subject|BehaviorSubject|ReplaySubject)<(.+)>[?!]?$/.exec(from)?.[1],
 			rxTo = /^RxObservable<(.+)>[?!]?$/.exec(to)?.[1];
@@ -309,8 +311,11 @@ export const conversionMethods = {
 		// An object of a known shape where a dictionary is wanted: a dictionary of its entries.
 		if (this.isObjectShape(fromShape) && /^JSRecord<.+>$/.test(toShape)) return this.fromAny(code, to);
 		const fromClass = fromShape !== toShape && this.isObjectShape(toShape) ? this.classNamed(fromShape) : undefined;
-		if (fromShape !== toShape && this.isObjectShape(toShape) && (this.isObjectShape(fromShape) || (!!fromClass && this.states.viewedClass(fromClass)))) {
+		if (fromShape !== toShape && this.isObjectShape(toShape) && (this.isObjectShape(fromShape) || this.protocols.has(fromShape) || (!!fromClass && this.states.viewedClass(fromClass)))) {
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${this.viewOf(toShape, '$0')} }`, !(isOptional(to) || to.endsWith('!'))) : this.viewOf(toShape, code);
+		}
+		if (!this.library && fromShape !== toShape && this.protocols.has(toShape) && (this.isObjectShape(fromShape) || /^(\w+)<.+>$/.test(fromShape))) {
+			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${toShape}Object(jsObject: $0) }`, !(isOptional(to) || to.endsWith('!'))) : `${toShape}Object(jsObject: ${code})`;
 		}
 		if (isUntyped(spelledType(to))) {
 			const box = this.boxStep(from);
@@ -428,9 +433,9 @@ export const conversionMethods = {
 			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${teFull}>($0.map { $0 as ${teFull} }) }` : `(${code}).map { ${kind}<${teFull}>($0.storage.map { $0 as ${teFull} }) }`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
 		}
-		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && this.protocols.has(te)) {
+		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && (this.protocols.has(te) || this.isObjectShape(te))) {
 			const kind = `JS${colFrom[1]}`;
-			const view = `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)`;
+			const view = this.protocols.has(te) ? `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)` : this.viewOf(te, '$0');
 			const mapped = colFrom[1] === 'Set' ? `${kind}<${teFull}>(${code}.map { ${view} })` : `${kind}<${teFull}>(${code}.storage.map { ${view} })`;
 			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${teFull}>($0.map { ${view} }) }` : `(${code}).map { ${kind}<${teFull}>($0.storage.map { ${view} }) }`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
@@ -468,6 +473,7 @@ export const conversionMethods = {
 		}
 		if (to === optionalType(from)) return code;
 		if (from === optionalType(to)) {
+			if (/\.fromScript\(/.test(code)) return code;
 			// Inside a call's `try` (an adapter's arguments and result): V8's TypeError where it is missing.
 			if (this.lenient && this.underTry && this.nullableRef(to) !== to) return value.mark?.op === 'try' ? this.marks.tryCode(this.marks.helper('jsObjectRequired', value.mark.of.code)) : this.marks.helper('jsObjectRequired', code);
 			return this.marks.unwrappedCode(code);

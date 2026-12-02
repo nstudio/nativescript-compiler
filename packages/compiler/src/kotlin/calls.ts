@@ -4,9 +4,10 @@ import { TYPED_ARRAYS, isLibGlobal, libGlobalName } from '../semantics/globals.t
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
+import { isMultiArityMethodMember } from '../semantics/shapes.ts';
 import { hookedDynamicImport, intlConstructor, isObjectToStringCall, literalKey, mergedInterfaceMemberOf, isSelf } from '../semantics/lang.ts';
 import { callableSignal } from '../semantics/signals.ts';
-import { isLibDeclaration, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
+import { isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, programBase, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
@@ -252,11 +253,13 @@ export const callsMethods = {
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : opt ? this.fromAnyCode(code, this.library ? optionalType(rt) : rt, true) : this.untypedResult(e, code, rt);
 			}
-			// An untyped field holding a function (`private _resolve;`, `_loader: Function`), called as script calls it.
-			const untypedField = this.library || this.holdsFunctionObject(callee) || this.isAny(callee) ? this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration : undefined;
+			// An untyped field holding a function (`private _resolve;`, `_loader: Function`), or a multi-arity interface method (`NodeBuffer.from`), called as script calls it.
+			const memberDecl = this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration;
+			const multiArity = !!memberDecl && ts.isMethodSignature(memberDecl) && !isLibDeclaration(memberDecl) && ts.isInterfaceDeclaration(memberDecl.parent) && isMultiArityMethodMember(memberDecl, callee.name.text, memberDecl.parent.members);
+			const untypedField = this.library || this.holdsFunctionObject(callee) || this.isAny(callee) || multiArity ? memberDecl : undefined;
 			// A namespace's const among them, reached through an alias of the namespace.
 			const namespaceConst = !!untypedField && ts.isVariableDeclaration(untypedField) && ts.isModuleBlock(untypedField.parent.parent.parent);
-			if (untypedField && (ts.isPropertyDeclaration(untypedField) || ts.isPropertySignature(untypedField) || namespaceConst) && this.isAny(callee)) {
+			if (untypedField && (multiArity || ((ts.isPropertyDeclaration(untypedField) || ts.isPropertySignature(untypedField) || namespaceConst) && this.isAny(callee)))) {
 				const code = `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
@@ -334,7 +337,15 @@ export const callsMethods = {
 			if (/^JS(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64)Array$/.test(t) && ['some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'filter'].includes(method) && e.arguments.length === 1 && predicate && (ts.isArrowFunction(predicate) || ts.isFunctionExpression(predicate))) {
 				return `${this.expr(target)}${q}.${method}(${this.closure(predicate, `(Double, Double, ${t}) -> Boolean`)})`;
 			}
+			if (this.structuralTypeParam(target)) {
+				const code = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const rt = this.typeOf(e);
+				return rt === 'Unit' || isUntyped(spelledType(rt)) ? code : this.fromAnyCode(code, rt, true);
+			}
 			if (isKit(spelledType(t), 'JSPromise')) return this.promiseMethod(method, target, e);
+			if (!this.library && isLibPromiseMethodCall(e, method, this.checker)) {
+				return `${RT.jsCallMethod}(${this.expr(target)}, ${kotlinString(method)}${e.arguments.length ? `, ${this.args(e, this.arity(e)).join(', ')}` : ''})`;
+			}
 			if (isKit(spelledType(t), 'JSMap') || isKit(spelledType(t), 'JSSet')) return this.collectionMethod(method, target, e, q);
 			if (this.library && isKit(spelledType(t), 'JSWeakMap') && method === 'get' && e.arguments.length === 1) {
 				const k = splitTopLevel(t.slice('JSWeakMap<'.length, -1))[0];

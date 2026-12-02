@@ -212,6 +212,8 @@ export const overridesMethods = {
 		// One object shape where another is declared (a wider shape an override returns): not a subclass, read by its keys.
 		const shape = to.replace(/\?$/, '');
 		if (from.replace(/\?$/, '') !== shape && this.isShapeType(shape)) return this.fromAny(code, to);
+		const gh = (x: string) => /^(\w+)<.+>\??$/.exec(x)?.[1];
+		if (gh(from) && gh(from) === gh(to) && from.replace(/\?$/, '') !== shape) return this.unchecked(to, code);
 		if (this.isObjectType(from) && this.isObjectType(to) && from.replace(/\?$/, '') !== to.replace(/\?$/, '')) return this.classCast(code, from, to);
 		return code;
 	},

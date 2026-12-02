@@ -43,6 +43,7 @@ export class Translator implements AsyncTranslator {
 	props = new Set<string>();
 	/** Named types translated code uses: an interface becomes a class only if something does. */
 	readonly used = new Set<string>();
+	emittedInterfaces: Set<string> | null = null;
 	/** Interface/type-literal declarations referenced from type-only files outside `facts.files`. */
 	readonly usedInterfaces = new Set<ts.InterfaceDeclaration | ts.TypeAliasDeclaration>();
 	noteUsed(name: string, sym: ts.Symbol | undefined): void {

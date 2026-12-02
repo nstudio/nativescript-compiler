@@ -163,7 +163,7 @@ export const loopsMethods = {
 		// A match's groups; one that matched nothing is undefined, read as the string TypeScript types it.
 		if (t === 'JSMatch') return this.elementTypeOf(e) === 'String' && !this.unsetMatch(e) ? `${RT.jsIterator}(${code}.values.map { (s: String?) in s ?? "" })` : `${RT.jsIterator}(${code}.values)`;
 		if (isKit(spelledType(t), 'JSIterable')) return `${code}.jsIterator()`;
-		if (isUntyped(spelledType(t)) || t === 'Any') return `${called ? RT.jsCallSymbolIterator : RT.jsIteratorOf}(${code}${message ? `, ${swiftString(message)}` : ''})`;
+		if (isUntyped(spelledType(t)) || t === 'Any' || this.typeParameters(t).includes(t)) return `${called ? RT.jsCallSymbolIterator : RT.jsIteratorOf}(${code}${message ? `, ${swiftString(message)}` : ''})`;
 		if (isBuiltinIterable(t, e, this.checker)) return `${RT.jsIterator}(${code})`;
 		// A `[Symbol.iterator]()` giving other than an iterator class: its result checked as the class's `jsAnyIterator` checks it.
 		if (iteratesCheckedResult(e, this.checker, (m) => this.returnTypeOf(m))) return `JSIteratorAdapter<${this.elementTypeOf(e)}>(try ${code}.jsAnyIterator())`;

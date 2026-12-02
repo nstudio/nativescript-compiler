@@ -368,11 +368,16 @@ export function functionShaped(t: ts.TypeNode): boolean {
  */
 export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick<Ledger, 'structuralGenericsErased'>, checker: ts.TypeChecker): boolean {
 	const fn = p.parent;
-	if (ts.isInterfaceDeclaration(fn) || ts.isTypeAliasDeclaration(fn)) return true;
+	if (ts.isInterfaceDeclaration(fn) || ts.isTypeAliasDeclaration(fn) || ts.isMethodSignature(fn)) return true;
 	const structural = ledger.structuralGenericsErased;
 	if (structural && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return true;
 	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn)) return false;
-	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)) || declaredShape(p.constraint, checker))) return true;
+	if (ts.isMethodDeclaration(fn) && ts.isClassLike(fn.parent) && fn.name && ts.isIdentifier(fn.name)) {
+		const impl = fn.parent.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ImplementsKeyword)?.types ?? [];
+		if (impl.some((t) => checker.getTypeAtLocation(t).getProperty(fn.name.getText())?.declarations?.some((d) => ts.isMethodSignature(d) && !!d.typeParameters?.length))) return true;
+	}
+	if (structural && ts.isMethodDeclaration(fn) && ts.isClassLike(fn.parent) && fn.parent.typeParameters?.some((c) => c.name.text === p.name.text)) return true;
+	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)) || (ts.isTypeReferenceNode(p.constraint) && ts.isIdentifier(p.constraint.typeName) && p.constraint.typeName.text === 'Function') || declaredShape(p.constraint, checker))) return true;
 	// JVM generics are erased and recursive functions cannot be `inline reified`: if a recursive generic returns an untyped
 	// value (`deepClone<T>` returning `result: any`), erase its type parameters so call sites convert the result to their shape.
 	if (!structural && fn.body && fn.name && recursiveUntypedReturn(fn, checker)) return true;
@@ -429,7 +434,7 @@ function nativelyNames(t: ts.TypeNode, p: ts.TypeParameterDeclaration, checker: 
 		return present.length > 1 && !present.every((a) => a.flags & F.StringLike) && !present.every((a) => a.flags & F.NumberLike) && !present.every((a) => a.flags & F.BooleanLike);
 	};
 	const visit = (n: ts.Node): boolean => {
-		if (ts.isTypePredicateNode(n)) return false;
+		if (ts.isTypePredicateNode(n) || ts.isConditionalTypeNode(n)) return false;
 		if (ts.isTypeNode(n) && untypedUnion(checker.getTypeFromTypeNode(n))) return false;
 		if (ts.isTypeReferenceNode(n) || ts.isExpressionWithTypeArguments(n)) {
 			const d = declOf(ts.isTypeReferenceNode(n) ? n.typeName : n.expression);

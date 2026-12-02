@@ -192,7 +192,7 @@ export const prototypeCallsMethods = {
 		const f = viaPrototype ? viaPrototype : optional && !e.questionDotToken && !ts.isOptionalChain(e) ? this.marks.unwrappedCode(this.expr(target)) : this.expr(target);
 		if (method !== 'bind') {
 			// A parameter left out is undefined: NaN where lenient code holds a number, the type's zero where it holds another value.
-			const missing = fn.params.slice(given.length).map((p) => (p === 'Void' ? '()' : isOptional(p) || isUntyped(spelledType(p)) ? 'nil' : p === 'Double' ? '.nan' : (this.zero(p.replace(/^@escaping /, '')) ?? 'nil')));
+			const missing = fn.params.slice(given.length).map((p) => (p === 'Void' || p === '()' ? '()' : isOptional(p) || isUntyped(spelledType(p)) ? 'nil' : p === 'Double' ? '.nan' : (this.zero(p.replace(/^@escaping /, '')) ?? 'nil')));
 			return this.convert(`${f}${e.questionDotToken ? '?' : ''}(${[...given, ...missing].join(', ')})`, fn.result, this.typeOf(e));
 		}
 		const left = fn.params.slice(given.length);

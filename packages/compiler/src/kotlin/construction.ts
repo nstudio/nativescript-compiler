@@ -5,7 +5,7 @@ import { ident, isNullable, kotlinString, mentions, splitTopLevel, RT } from './
 import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
 import { isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
-import { hasModifier } from '../semantics/ast.ts';
+import { hasModifier, mapSourceEntryTypes } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
 import { constClassExpr, constructorOf, newClassExprCaptures, spellInstantiatedCollection } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
@@ -52,7 +52,18 @@ export const constructionMethods = {
 				const [k, v] = splitTopLevel(/^JSMap<(.*)>$/.exec(colKind)![1]);
 				return `${t}(${RT.jsMapEntries}(${this.expr(src)})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { Pair<${k}, ${v}>(${this.fromAnyCode('it.first', k, true)}, ${this.fromAnyCode('it.second', v, true)}) }`})`;
 			}
-			return `${t}(${isNullable(this.typeOf(src)) ? `(${this.iterable(src)} ?: emptyList())` : this.iterable(src)})`;
+			const iter = isNullable(this.typeOf(src)) ? `(${this.iterable(src)} ?: emptyList())` : this.iterable(src);
+			if (isKit(spelledType(colKind), 'JSMap')) {
+				const [k, v] = splitTopLevel(/^JSMap<(.*)>$/.exec(colKind)![1]);
+				const srcT = this.typeOf(src);
+				const srcEntry = mapSourceEntryTypes(src, (id) => this.resolve(id), (n) => this.typeOf(n), (x) => this.declaredTypeOf(x) ?? this.typeOf(x), splitTopLevel);
+				if (srcEntry && srcEntry[0] !== colKind) {
+					const [, sk, sv] = srcEntry;
+					return `${t}((${iter} as Iterable<Pair<${sk}, ${sv}>>).map { Pair(${sk === `${k}?` ? this.undefinedAs('it.first', k) : this.convert('it.first', sk, k)}, ${sv === `${v}?` ? this.undefinedAs('it.second', v) : this.convert('it.second', sv, v)}) })`;
+				}
+				if (/Pair<.*>/.test(srcT) && !srcT.includes(`Pair<${k}, ${v}>`)) return `${t}(${this.unchecked(`Iterable<Pair<${k}, ${v}>>`, iter)})`;
+			}
+			return `${t}(${iter})`;
 		}
 		if (isPromiseType(parseNativeType(t))) {
 			const v = t.replace(/^JSPromise<(.*)>$/, '$1');

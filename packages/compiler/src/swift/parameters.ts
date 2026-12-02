@@ -224,7 +224,7 @@ export const parametersMethods = {
 			} else if (p.initializer && !this.templateParams && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || !this.constantDefault(p))) {
 				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${this.typeOf(p.name)} = ${this.tryPrefix(p.initializer)}${name} ?? ${this.stored(p.initializer, p, this.typeOf(p.name))}`);
 			} else if (!p.initializer && ((this.optionalWidened(p) && !ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && !this.lenient && this.states.mayBeNull(p) && (this.protocols.has(pt) || pt.startsWith('any '))))) push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${implicitType(pt)} = ${name}`);
-			else if (assigned) push(p, this.states.mayBeNull(p) ? `${i}var ${name}: ${this.lenient ? optionalType(pt) : `${pt}!`} = ${name}` : `${i}var ${name} = ${name}`);
+			else if (assigned) push(p, this.states.mayBeNull(p) ? `${i}var ${name}: ${this.lenient ? optionalType(pt) : implicitType(pt)} = ${name}` : `${i}var ${name} = ${name}`);
 			if (this.states.destructuresEmpty(p)) {
 				const first = ts.isObjectBindingPattern(p.name) ? p.name.elements[0] : undefined;
 				const key = first && !first.dotDotDotToken ? (first.propertyName ?? first.name) : undefined;

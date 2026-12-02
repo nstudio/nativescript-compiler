@@ -52,7 +52,11 @@ export const operatorsMethods = {
 			if (p) return `${RT.jsSet}(${p.obj}, ${p.key}, ${numericThrowing(this, untyped, `${RT.jsGet}(${p.obj}, ${p.key})`, e.right)})`;
 			return `${target()} = ${numericThrowing(this, untyped, e.left, e.right)}`;
 		}
-		if (BIT_ASSIGNMENTS[op]) return `${target()} = ${bitOperation(op, RT)}(${this.toNumber(e.left)}, ${this.toNumber(e.right)})`;
+		if (BIT_ASSIGNMENTS[op]) {
+			const untypedElem = ts.isElementAccessExpression(e.left) && this.typeOf(e.left.expression).replace(/\?$/, '') === 'JSArray<Any?>';
+			const lhsNum = untypedElem ? `${RT.jsToNumber}(${this.expr(e.left)})` : this.toNumber(e.left);
+			return `${target()} = ${bitOperation(op, RT)}(${lhsNum}, ${this.toNumber(e.right)})`;
+		}
 		const heldNumber = () => this.heldNumber(e.left);
 		switch (op) {
 			case K.EqualsToken: {
@@ -68,11 +72,11 @@ export const operatorsMethods = {
 					const p = this.untypedPlace(e.left)!;
 					return `${RT.jsSet}(${p.obj}, ${p.key}, ${add}(${RT.jsGet}(${p.obj}, ${p.key}), ${this.coerce(e.right, 'Any?')}))`;
 				}
-				if (this.heldOptionalNumber(e.left)) return `${target()} = ${heldNumber()} + ${untyped ? untypedConversion(this, untyped, e.right) : this.toNumber(e.right)}`;
+				if (this.heldOptionalNumber(e.left)) return `${target()} = ${heldNumber()} + (${untyped ? untypedConversion(this, untyped, e.right) : this.toNumber(e.right)})`;
 				if (this.isAny(e.left)) return `${target()} = ${add}(${l()}, ${this.coerce(e.right, 'Any?')})`;
 				const added = () => (untyped?.kind === 'concat' ? concatOperand(this, e.right, untyped) : this.str(e.right));
 				// A string that may be missing converts first: Kotlin's `+` on a null string writes "null" for undefined too.
-				if (this.isString(e.left) && isNullable(this.declaredTypeOf(e.left) ?? this.typeOf(e.left))) return `${target()} = ${this.str(e.left)} + ${added()}`;
+				if (this.isString(e.left) && isNullable(this.declaredTypeOf(e.left) ?? this.typeOf(e.left))) return `${target()} = ${this.str(e.left)} + (${added()})`;
 				if (ts.isIdentifier(e.left) && this.stringBuilders.has(this.resolve(e.left)!)) {
 					const parts = flattenStringConcat(e.right, (x) => this.isString(x));
 					const appends = parts.map((p) => `.append(${untyped?.kind === 'concat' ? concatOperand(this, p, untyped) : this.str(p)})`).join('');
@@ -84,18 +88,18 @@ export const operatorsMethods = {
 			case K.AsteriskEqualsToken:
 			case K.SlashEqualsToken:
 				if (this.heldOptionalNumber(e.left)) {
-					return `${target()} = ${heldNumber()} ${({ [K.MinusEqualsToken]: '-', [K.AsteriskEqualsToken]: '*', [K.SlashEqualsToken]: '/' } as Record<number, string>)[op]} ${this.toNumber(e.right)}`;
+					return `${target()} = ${heldNumber()} ${({ [K.MinusEqualsToken]: '-', [K.AsteriskEqualsToken]: '*', [K.SlashEqualsToken]: '/' } as Record<number, string>)[op]} (${this.toNumber(e.right)})`;
 				}
 				if (this.untypedPlace(e.left)) {
 					const p = this.untypedPlace(e.left)!;
-					return `${RT.jsSet}(${p.obj}, ${p.key}, ${RT.jsToNumber}(${RT.jsGet}(${p.obj}, ${p.key})) ${({ [K.MinusEqualsToken]: '-', [K.AsteriskEqualsToken]: '*', [K.SlashEqualsToken]: '/' } as Record<number, string>)[op]} ${this.toNumber(e.right)})`;
+					return `${RT.jsSet}(${p.obj}, ${p.key}, ${RT.jsToNumber}(${RT.jsGet}(${p.obj}, ${p.key})) ${({ [K.MinusEqualsToken]: '-', [K.AsteriskEqualsToken]: '*', [K.SlashEqualsToken]: '/' } as Record<number, string>)[op]} (${this.toNumber(e.right)}))`;
 				}
-				if (op === K.MinusEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} - ${this.toNumber(e.right)}` : `${target()} -= ${this.toNumber(e.right)}`;
-				if (op === K.AsteriskEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} * ${this.toNumber(e.right)}` : `${target()} *= ${this.toNumber(e.right)}`;
-				if (op === K.SlashEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} / ${this.toNumber(e.right)}` : `${target()} /= ${this.toNumber(e.right)}`;
+				if (op === K.MinusEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} - (${this.toNumber(e.right)})` : `${target()} -= ${this.toNumber(e.right)}`;
+				if (op === K.AsteriskEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} * (${this.toNumber(e.right)})` : `${target()} *= ${this.toNumber(e.right)}`;
+				if (op === K.SlashEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} / (${this.toNumber(e.right)})` : `${target()} /= ${this.toNumber(e.right)}`;
 			case K.PercentEqualsToken:
-				if (this.isAny(e.left)) return `${target()} = ${this.toNumber(e.left)} % ${this.toNumber(e.right)}`;
-				return this.heldOptionalNumber(e.left) ? `${target()} = ${this.undefinedAs(this.expr(e.left), 'Double')} % ${this.toNumber(e.right)}` : `${target()} %= ${this.toNumber(e.right)}`;
+				if (this.isAny(e.left)) return `${target()} = ${this.toNumber(e.left)} % (${this.toNumber(e.right)})`;
+				return this.heldOptionalNumber(e.left) ? `${target()} = ${this.undefinedAs(this.expr(e.left), 'Double')} % (${this.toNumber(e.right)})` : `${target()} %= ${this.toNumber(e.right)}`;
 			case K.AsteriskAsteriskEqualsToken:
 				return `${target()} = ${RT.jsPow}(${this.heldOptionalNumber(e.left) ? this.undefinedAs(this.expr(e.left), 'Double') : this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`;
 			case K.QuestionQuestionEqualsToken:

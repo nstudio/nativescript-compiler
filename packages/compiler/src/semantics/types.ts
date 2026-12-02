@@ -474,13 +474,28 @@ const ERROR_CONSTRUCTORS = new Set(['ErrorConstructor', 'TypeErrorConstructor', 
 function customCollectionCallbackParam(name: string, where: ts.Node | undefined, checker?: ts.TypeChecker): boolean {
 	const group = name === 'Map' || name === 'ReadonlyMap' ? /^(?:Readonly)?Map$/ : name === 'Set' || name === 'ReadonlySet' ? /^(?:Readonly)?Set$/ : null;
 	if (!group || !where) return false;
+	const implementsGroup = (cls: ts.ClassLikeDeclaration | undefined) => !!cls?.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ImplementsKeyword && h.types.some((ty) => ts.isIdentifier(ty.expression) && group.test(ty.expression.text)));
+	if (checker && ts.isCallExpression(where)) {
+		const decl = checker.getResolvedSignature(where)?.getDeclaration();
+		if (decl && implementsGroup(ts.findAncestor(decl, ts.isClassLike))) return true;
+	}
+	if (checker && (ts.isArrowFunction(where) || ts.isFunctionExpression(where)) && ts.isCallExpression(where.parent)) {
+		const decl = checker.getResolvedSignature(where.parent)?.getDeclaration();
+		if (decl && implementsGroup(ts.findAncestor(decl, ts.isClassLike))) return true;
+	}
 	let param = ts.isParameter(where) ? where : ts.findAncestor(where, ts.isParameter);
-	if (!param && checker && ts.isIdentifier(where)) {
-		const decl = checker.getSymbolAtLocation(where)?.valueDeclaration;
+	if (!param && checker) {
+		const id = ts.isIdentifier(where)
+			? where
+			: ts.isPropertyAccessExpression(where) && ts.isIdentifier(where.expression)
+				? where.expression
+				: ts.isCallExpression(where) && ts.isPropertyAccessExpression(where.expression) && ts.isIdentifier(where.expression.expression)
+					? where.expression.expression
+					: null;
+		const decl = id ? checker.getSymbolAtLocation(id)?.valueDeclaration : undefined;
 		if (decl && ts.isParameter(decl)) param = decl;
 	}
 	if (!param) return false;
-	const implementsGroup = (cls: ts.ClassLikeDeclaration | undefined) => !!cls?.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ImplementsKeyword && h.types.some((ty) => ts.isIdentifier(ty.expression) && group.test(ty.expression.text)));
 	if (ts.isFunctionTypeNode(param.parent) || (param.type && ts.isFunctionTypeNode(param.type))) {
 		return implementsGroup(ts.findAncestor(param, ts.isClassLike));
 	}
@@ -711,6 +726,8 @@ export function mappedOrErasedType(t: ts.Type, name: string | undefined, sym: ts
 	if (name && ERASED_LIB_UTILITIES.has(name) && t.aliasSymbol && isLibDeclaration(t.aliasSymbol.declarations?.[0])) return 'any';
 	if (name && (/Constructor$/.test(name) || UNSUPPORTED_LIB_GLOBALS.has(name)) && sym?.declarations?.length && sym.declarations.every((d) => isLibDeclaration(d))) return 'any';
 	if ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) return 'any';
+	if (t.flags & (ts.TypeFlags.Conditional | ts.TypeFlags.IndexedAccess | ts.TypeFlags.Substitution)) return 'any';
+	if (sym && sym === t.aliasSymbol && !(sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.Enum)) && !t.getCallSignatures().length && sym.declarations?.length && sym.declarations.every((d) => ts.isTypeAliasDeclaration(d) && !d.getSourceFile().isDeclarationFile && !!d.typeParameters?.length && !ts.isTypeLiteralNode(d.type) && !ts.isIntersectionTypeNode(d.type) && !ts.isFunctionTypeNode(d.type))) return 'any';
 	// A program interface or type literal carrying both call signatures and declared properties (e.g. `ServiceIdentifier<T>`): held untyped.
 	if (!t.isIntersection() && t.getCallSignatures().length > 0 && !((sym?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Function)) && sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile && (ts.isInterfaceDeclaration(d) || ts.isTypeLiteralNode(d))) && t.getProperties().some((p) => !p.declarations?.every((d) => ts.isPropertyAccessExpression(d) || ts.isBinaryExpression(d)))) return 'any';
 	return null;

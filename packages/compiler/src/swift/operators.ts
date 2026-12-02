@@ -69,7 +69,13 @@ export const operatorsMethods = {
 			}
 		}
 		if (BIT_ASSIGNMENTS[op] || untyped?.kind === 'numeric') {
-			const value = untyped?.kind === 'numeric' ? numericThrowing(this, untyped, e.left, e.right) : `${bitOperation(op, RT)}(${this.toNumber(e.left)}, ${this.toNumber(e.right)})`;
+			const bitLeft = () => {
+				const opt = this.optionalNumberOperand(e.left);
+				if (opt !== null) return opt;
+				const untypedElem = ts.isElementAccessExpression(e.left) && this.typeOf(e.left.expression).replace(/[?!]$/, '') === 'JSArray<Any?>';
+				return untypedElem ? `${RT.jsToNumber}(${this.expr(e.left)})` : this.toNumber(e.left);
+			};
+			const value = untyped?.kind === 'numeric' ? numericThrowing(this, untyped, e.left, e.right) : `${bitOperation(op, RT)}(${bitLeft()}, ${this.toNumber(e.right)})`;
 			// `options |= UIMenuOptions.Destructive` on a native option set: the set of the combined raw value.
 			const lt = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
 			return assigned(() => (this.native.isEnumType(lt.replace(/\?$/, '')) ? this.native.enumFromNumber(value, lt) : value));
@@ -93,7 +99,7 @@ export const operatorsMethods = {
 			// An untyped variable holds whatever the operation gives: a string, or a number.
 			case K.PlusEqualsToken: {
 				if (untyped?.kind === 'add') return assigned(() => `${RT.jsAddThrowing}(${l()}, ${this.coerce(e.right, 'Any?')})`);
-				if (this.isAny(e.left)) return assigned(() => `${RT.jsAdd}(${l()}, ${this.coerce(e.right, 'Any?')})`);
+				if (this.isAny(e.left) || isUntyped(spelledType(this.declaredTypeOf(e.left)))) return assigned(() => `${RT.jsAdd}(${l()}, ${this.coerce(e.right, 'Any?')})`);
 				const added = () => (untyped?.kind === 'concat' ? concatOperand(this, e.right, untyped) : this.str(e.right));
 				// A string that may be undefined is converted as JavaScript adds it (`undefined + 'x'` is "undefinedx").
 				if (this.typeOf(e.left) === 'String?' || this.declaredTypeOf(e.left) === 'String?') return assigned(() => `${keyed() ? `${RT.jsToString}(${keyed()})` : this.states.nilIsNull(e.left) ? this.str(e.left) : `${RT.jsToString}(${this.expr(e.left)} as Any?)`} + ${added()}`);

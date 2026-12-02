@@ -112,7 +112,7 @@ export const classFieldsMethods = {
 			if (ssym && st !== t) this.nullableDecls.add(ssym);
 			statics.push(`        var ${ident(n)}: ${st} = ${this.zero(t) ?? 'null'}`);
 			this.indent = '    ';
-			this.staticInits.push(`    ${name}.${ident(n)} = ${this.stored(m.initializer, m, t)}`);
+			this.staticInits.push(`    ${name}.${ident(n)} = ${this.withThis(m, name, false, () => this.stored(m.initializer!, m, t))}`);
 			return;
 		}
 		const st = isUntyped(spelledType(t)) || t.endsWith('?') ? t : this.zero(t) || m.initializer ? t : optionalType(t);

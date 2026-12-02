@@ -1252,6 +1252,14 @@ public func jsArrayView<E, U>(_ array: JSArray<E>, as _: U.Type) -> JSArray<U> {
     if let same = array as? JSArray<U> { return same }
     if let source = array.shared { return source.jsView(as: U.self) }
     guard JSArray<U>.viewable else { return JSArray<U>(array.jsAnyElements.map { jsViewElement($0) }) }
+    if JSArray<E>.viewable && U.self is JSOptionalProtocol.Type && !(E.self is JSOptionalProtocol.Type) {
+        let backing = JSArray<Any?>(array.jsAnyElements)
+        backing.jsHoles = array.jsHoles
+        array.held = []
+        array.jsHoles = nil
+        array.standingFor = backing
+        return backing.jsView(as: U.self)
+    }
     return jsStandInOf(array, JSArray<U>.self) {
         let view = JSArray<U>()
         view.standingFor = array

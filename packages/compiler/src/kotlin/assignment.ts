@@ -11,6 +11,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { symbolField, isPromiseType } from '../semantics/spelled.ts';
 import { untypedUnary } from '../semantics/apis/operators.ts';
 import { planUnary } from '../semantics/lower.ts';
+import { rootErrorBase } from '../semantics/classes.ts';
 
 export const assignmentMethods = {
 	/** The 1 that `++` and `--` step a number or a BigInt by. */
@@ -230,10 +231,12 @@ export const assignmentMethods = {
 		}
 		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
 		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left, false) === 'erased' ? 'Any?' : undefined;
-		let targetType = element ?? erasedField ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		const shapeFieldT = !this.library && ts.isPropertyAccessExpression(left) ? this.shapes.named(this.typeOf(left.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === left.name.text)?.type : undefined;
+		let targetType = element ?? erasedField ?? (shapeFieldT?.includes('Any?') ? shapeFieldT : undefined) ?? this.declaredTypeOf(left) ?? this.typeOf(left);
 		if (!this.library && ts.isPropertyAccessExpression(left)) {
 			const ownerT = this.typeOf(left.expression).replace(/\?$/, '');
-			if (ownerT === 'JSError' && left.name.text === 'stack') targetType = 'String';
+			const ownerDecl = this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getSymbol()?.valueDeclaration;
+			if ((ownerT === 'JSError' || (ownerDecl && ts.isClassLike(ownerDecl) && !!rootErrorBase(ownerDecl, this.checker))) && left.name.text === 'stack') targetType = 'String';
 			else {
 				const km = this.core?.kitMember(ownerT, left.name.text);
 				if (km && km.kind === 'var' && km.type.trim() !== targetType) targetType = km.type.trim();
