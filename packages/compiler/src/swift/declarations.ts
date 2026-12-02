@@ -42,13 +42,14 @@ export const declarationsMethods = {
 			}
 			// Swift cannot always see that every path assigns a value TypeScript left undeclared (a switch without a default).
 			if (!d.initializer) return `${i}var ${name}: ${lowered || t.endsWith('?') || this.zero(t) === null ? this.deferred(t) : t}`;
-			if ((ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)) && refersTo(d.initializer, this.checker.getSymbolAtLocation(d.name), this.checker)) {
+			const initBare = ts.skipOuterExpressions(d.initializer);
+			if ((ts.isArrowFunction(initBare) || ts.isFunctionExpression(initBare)) && refersTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
 				return `${i}var ${name}: ${this.deferred(t)}\n${i}${name} = ${this.stored(d.initializer, d, t)}`;
 			}
 			// A non-strict app's object variable starting as null (`let ctrl: SegmentedBar = null`): unset until assigned.
 			if (this.lenientApp && !lowered && isNullish(d.initializer) && /^[A-Z][\w.]*(<.*>)?$/.test(t) && (this.zero(t) === null || /^JS(Array|Map|Set)</.test(t))) return `${i}var ${name}: ${t}! = nil`;
 			// An object whose functions read the variable itself (`const sub = { done: () => off(sub) }`): declared, then assigned.
-			if ((ts.isObjectLiteralExpression(d.initializer) || ts.isNewExpression(d.initializer) || ts.isCallExpression(d.initializer)) && !lowered && functionsReferTo(d.initializer, this.checker.getSymbolAtLocation(d.name), this.checker)) {
+			if ((ts.isObjectLiteralExpression(initBare) || ts.isNewExpression(initBare) || ts.isCallExpression(initBare)) && !lowered && functionsReferTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
 				return `${i}var ${name}: ${this.deferred(t)}\n${i}${name} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), this.stored(d.initializer, d, t))}`;
 			}
 			const holes = this.holeyArray(d, t);

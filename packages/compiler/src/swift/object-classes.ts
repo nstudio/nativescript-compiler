@@ -102,8 +102,8 @@ export const objectClassesMethods = {
 				const missing = `{ (${fn.params.map((p) => `_: ${p.replace(/^@escaping /, '')}`).join(', ')}) throws -> ${fn.result} in throw JSException(JSTypeError(${swiftString(`${f.name} is not a function`)})) }`;
 				return `(${read} ?? ${missing})`;
 			};
-			lines.push(`        self.init(${[...initOrder(allFields).map((f) => `${label(memberOf(f))}: ${symbolField(f)}`), 'jsOrder: (jsObject as? JSDynamic)?.jsKeys'].join(', ')})`);
-			lines.push('        jsExtra = jsObject as? JSDynamic', '    }');
+			lines.push(`        self.init(${[...initOrder(allFields).map((f) => `${label(memberOf(f))}: ${symbolField(f)}`), `jsOrder: ${RT.jsAsDynamic}(jsObject)?.jsKeys`].join(', ')})`);
+			lines.push(`        jsExtra = ${RT.jsAsDynamic}(jsObject)`, '    }');
 			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
 			if (symMembers[0]?.startsWith('    var jsKeys: [String] { ')) {
 				const baseKeys = symMembers[0].slice('    var jsKeys: [String] { '.length, -2);
@@ -115,9 +115,9 @@ export const objectClassesMethods = {
 		lines.push('    convenience init(jsObject: Any?) {');
 		this.declareInit('jsObject: Any?', false);
 		const nulls = nullable.length ? [`jsNulls: ${RT.jsNullKeys}(jsObject, [${nullable.map((f) => swiftString(f.name)).join(', ')}])`] : [];
-		lines.push(`        self.init(${[...[...fields, ...keyed].map((f) => `${label(memberOf(f))}: ${field(f)}`), 'jsOrder: (jsObject as? JSDynamic)?.jsKeys', ...nulls].join(', ')})`);
+		lines.push(`        self.init(${[...[...fields, ...keyed].map((f) => `${label(memberOf(f))}: ${field(f)}`), `jsOrder: ${RT.jsAsDynamic}(jsObject)?.jsKeys`, ...nulls].join(', ')})`);
 		if (optional.length) lines.push(`        jsUnset = ${RT.jsUnsetKeys}(jsObject, [${optional.map((f) => swiftString(f.name)).join(', ')}])`);
-		lines.push('        jsExtra = jsObject as? JSDynamic', ...(through.size ? ['        jsSourced = jsExtra != nil'] : []), '    }');
+		lines.push(`        jsExtra = ${RT.jsAsDynamic}(jsObject)`, ...(through.size ? ['        jsSourced = jsExtra != nil'] : []), '    }');
 		if (through.size) lines.push('    private var jsSourced = false', '    private func jsWriteThrough(_ key: String) { if jsSourced { jsExtra?[jsKey: key] = self[jsKey: key] } }');
 		const members = this.dynamicMembers(
 			shapePlanOfShape(

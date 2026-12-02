@@ -357,6 +357,7 @@ const SWIFT_ONLY = [
 	'jsOffScriptThread',
 	'jsPostDecrement',
 	'jsPostIncrement',
+	'jsAsDynamic',
 	'jsPostMessage',
 	'jsPostUpdate',
 	'jsPreDecrement',

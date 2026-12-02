@@ -74,7 +74,7 @@ export const conversionMethods = {
 		if (symbolic) {
 			lines.push('    private var jsExtra: Any? = null');
 			lines.push('    companion object {');
-			lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.symbol)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*>) o else null }`);
+			lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.symbol)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*> || o is Class<*>) o else null }`);
 			if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
 			lines.push('    }');
 			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
@@ -103,7 +103,7 @@ export const conversionMethods = {
 		// Kotlin's null is undefined: the optional fields holding JavaScript's null are noted by key.
 		if (optional.length) lines.push('    var jsNulls: MutableSet<String>? = null');
 		lines.push('    companion object {');
-		lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')})); it.jsUnset = ${RT.jsUnsetKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')}))` : ''} }`);
+		lines.push(`        fun fromJS(o: Any?): ${name} = ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*> || o is Class<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')})); it.jsUnset = ${RT.jsUnsetKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')}))` : ''} }`);
 		if (view) lines.push(`        fun jsView(o: Any?): ${name} { val root = ${RT.jsViewRootOf}(o) ?: return fromJS(o); return ${RT.jsViewOf}(root, ${name}::class.java) { r -> ${name}().also { it.jsRoot = r } } }`);
 		else if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
 		lines.push('    }');

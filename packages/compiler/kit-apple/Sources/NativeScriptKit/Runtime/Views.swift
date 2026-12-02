@@ -54,6 +54,14 @@ public func jsViewRootOf(_ value: Any?) -> JSDynamic? {
     return (d as? JSViewing)?.jsViewRoot ?? d
 }
 
+/// `value` as a `JSDynamic` backing an object-shape conversion: `value` itself when it is a `JSDynamic` instance,
+/// or a `JSPrimitiveRoot` when it is a class object (`AnyClass`), avoiding Swift's cast of a metatype as an instance.
+public func jsAsDynamic(_ value: Any?) -> JSDynamic? {
+    let flat = jsFlat(value)
+    if flat is AnyClass { return JSPrimitiveRoot(flat) }
+    return flat as? JSDynamic
+}
+
 /// A value that is no object, held as an object type (`x as any as Shape`): what a view of it reads is the value's
 /// own, and an iteration step given it throws as for the value.
 public final class JSPrimitiveRoot: JSDynamic {
@@ -67,6 +75,7 @@ public final class JSPrimitiveRoot: JSDynamic {
     public subscript(jsKey key: String) -> Any? {
         get { if let w = written[key] { return w }; return jsField(value, key) }
         set {
+            if let cls = value as? AnyClass { JSPrototypes.declareStatics(cls, [(key, { newValue })]); return }
             if written[key] == nil { writtenKeys.append(key) }
             written[key] = .some(newValue)
         }

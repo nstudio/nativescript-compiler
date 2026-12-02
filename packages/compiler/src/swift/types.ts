@@ -113,7 +113,7 @@ export const typesMethods = {
 			const at = this.type(a, where);
 			return this.lenient && this.lenientRef(at) !== at ? optionalType(at) : at;
 		});
-		const rest = ((t as ts.TypeReference).target as ts.TupleType).hasRestElement || (where && ((ts.isParameter(where) && !!where.dotDotDotToken) || (ts.isIdentifier(where) && ts.isParameter(where.parent) && !!where.parent.dotDotDotToken)));
+		const rest = ((t as ts.TypeReference).target as ts.TupleType).hasRestElement || (where && c.getTypeAtLocation(where) === t && ((ts.isParameter(where) && !!where.dotDotDotToken) || (ts.isIdentifier(where) && ts.isParameter(where.parent) && !!where.parent.dotDotDotToken)));
 		if (args.length < 2 || rest) return `JSArray<${args.length && args.every((a) => a === args[0]) ? args[0] : 'Any?'}>`;
 		return `(${args.join(', ')})`;
 	},
