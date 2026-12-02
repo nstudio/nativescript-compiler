@@ -268,7 +268,7 @@ export function lookupTypealias(module: string, swiftName: string): SwiftType | 
 
 // ---------------------------------------------------------------- declarations Swift does not import
 
-const isSdkFramework = (module: string) => !tableKeys.has(module) && /^[A-Z]\w*$/.test(module) && existsSync(join(sdk().path, 'System', 'Library', 'Frameworks', `${module}.framework`));
+const isSdkFramework = (module: string) => process.platform === 'darwin' && !tableKeys.has(module) && /^[A-Z]\w*$/.test(module) && existsSync(join(sdk().path, 'System', 'Library', 'Frameworks', `${module}.framework`));
 
 /** The functions a module's Swift overlay redeclares unavailable, which hide the C functions of their names from Swift. */
 const overlays = buildCache(new Map<string, Record<string, { f: NativeFunction | null; reason: string }>>());
@@ -276,9 +276,10 @@ function overlayUnavailable(module: string): Record<string, { f: NativeFunction 
 	let found = overlays.get(module);
 	if (found) return found;
 	overlays.set(module, (found = {}));
+	if (!isSdkFramework(module)) return found;
 	const arch = TARGET.split('-')[0];
 	const file = join(sdk().path, 'System', 'Library', 'Frameworks', `${module}.framework`, 'Modules', `${module}.swiftmodule`, `${arch}-apple-ios-simulator.swiftinterface`);
-	if (!isSdkFramework(module) || !existsSync(file)) return found;
+	if (!existsSync(file)) return found;
 	const text = readFileSync(file, 'utf8');
 	const unqualified = (t: string) =>
 		t
