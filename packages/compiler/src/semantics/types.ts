@@ -149,7 +149,22 @@ export function nativeType(s: Spelling, kind: NativeKind, head?: string, args: N
 
 /** Whether `sym` is a DOM-only `lib.dom.*.d.ts` interface (e.g. `Navigator`, `Document`, `MediaQueryListEvent`) with no native type. */
 export function isLibDomInterface(sym: ts.Symbol | undefined): boolean {
-	return !!sym && !!(sym.flags & ts.SymbolFlags.Interface) && !(sym.flags & ts.SymbolFlags.Class) && !!sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && /lib\.dom/.test(d.getSourceFile().fileName));
+	return !!sym && !!(sym.flags & ts.SymbolFlags.Interface) && !(sym.flags & ts.SymbolFlags.Class) && !!sym.declarations?.length && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile) && sym.declarations.some((d) => /lib\.dom/.test(d.getSourceFile().fileName));
+}
+
+/** Whether `decl` comes from TypeScript's `lib.dom.*.d.ts` library. */
+export function isLibDomDeclaration(decl: ts.Declaration | undefined): boolean {
+	return !!decl && /[\\/]lib\.dom[\w.]*\.d\.ts$/.test(decl.getSourceFile().fileName);
+}
+
+/** Whether `decl` is a `lib.dom` global function that should dispatch dynamically under opt-in `domSubstrate`. */
+export function isDomSubstrateGlobalCall(domSubstrate: 'mason' | null | undefined, decl: ts.Declaration | undefined): boolean {
+	return domSubstrate === 'mason' && isLibDomDeclaration(decl);
+}
+
+/** Whether `new Name(...)` should construct dynamically from `jsGlobalThis` (DOM globals or opt-in `domSubstrate`). */
+export function isDynamicDomConstructor(domSubstrate: 'mason' | null | undefined, isDomGlobal: boolean, decls: readonly ts.Declaration[] | undefined): boolean {
+	return isDomGlobal || (domSubstrate === 'mason' && !!decls?.some(isLibDomDeclaration));
 }
 
 /** Erases a signature's own generic type parameters from a spelled native function type. */
@@ -735,7 +750,7 @@ export function mappedOrErasedType(t: ts.Type, name: string | undefined, sym: ts
 
 /** `Object` as TypeScript's own lib declares it: held untyped. */
 export function isLibObjectType(name: string | undefined, sym: ts.Symbol | undefined): boolean {
-	return name === 'Object' && !!sym?.declarations?.every((d) => /[\\/]typescript[\\/]lib[\\/]/.test(d.getSourceFile().fileName));
+	return (name === 'Object' && !!sym?.declarations?.every((d) => /[\\/]typescript[\\/]lib[\\/]/.test(d.getSourceFile().fileName))) || isLibDomInterface(sym);
 }
 
 /** `NonNullable<T>`'s inner type argument when unresolved by the checker; null otherwise. */

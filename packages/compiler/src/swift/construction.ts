@@ -7,7 +7,7 @@ import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
 import { isArrayLengthLiteral, isAsync } from '../semantics/throws.ts';
 import { isLibDeclaration, mapSourceEntryTypes } from '../semantics/ast.ts';
-import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { isDynamicDomConstructor, isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { constClassExpr, constructorOf, newClassExprCaptures } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
 
@@ -237,6 +237,10 @@ export const constructionMethods = {
 		if (workerScript) return `JSWorker(${this.coerce(args[0], 'Any?')}, ${swiftString(workerScript)})`;
 		if (ts.isIdentifier(callee) && isWebClass(this.ledger, name) && t === `JS${name}` && !!this.resolve(callee)?.declarations?.[0]?.getSourceFile().isDeclarationFile) return `${t}(${this.args(e).join(', ')})`;
 		this.refuseFunctionNew(e);
+		// Opt-in DOM substrate / lib.dom global constructors (`new MutationObserver(...)`, `new CustomEvent(...)`, `new CSSStyleSheet()`): construct from `jsGlobalThis`.
+		if (ts.isIdentifier(callee) && isUntyped(spelledType(t)) && isDynamicDomConstructor(this.config.domSubstrate, this.isDomGlobal(callee), this.resolve(callee)?.declarations)) {
+			return this.marks.ownTried(`NativeScriptKit.jsConstruct(jsGlobalThis[jsKey: ${swiftString(name)}]${this.untypedArgs(e)})`);
+		}
 		// An untyped constructor (a moot module's class): constructed as script would, which a moot value refuses.
 		if (this.isAny(callee)) {
 			const made = this.marks.ownTried(`NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`);

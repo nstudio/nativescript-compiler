@@ -4,7 +4,7 @@ import { BUFFER_TYPES, ERRORS, constructedGlobalName, errorArguments, isLibGloba
 import { ident, isNullable, kotlinString, mentions, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
-import { isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
+import { isDynamicDomConstructor, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { hasModifier, mapSourceEntryTypes } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
 import { constClassExpr, constructorOf, newClassExprCaptures, spellInstantiatedCollection } from '../semantics/classes.ts';
@@ -171,6 +171,9 @@ export const constructionMethods = {
 			if (this.isAny(callee) && (this.library || (held && !ts.isClassLike(held) && !held.getSourceFile().isDeclarationFile))) {
 				const code = `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 				return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t);
+			}
+			if (isUntyped(spelledType(t)) && isDynamicDomConstructor(this.config.domSubstrate, this.isDomGlobal(callee), this.resolve(callee)?.declarations)) {
+				return `${RT.jsNew}(${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})${this.untypedArgs(e)})`;
 			}
 			if (isUntyped(spelledType(t)) && this.library) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 			if (isUntyped(spelledType(t)) && this.core?.has(name)) return `${name}(${this.args(e).join(', ')})`;

@@ -98,6 +98,8 @@ export interface IosBuild {
 	keepGoing: boolean;
 	/** `--whole-kit`: every file of the kit compiled, however little of it the app reaches. */
 	wholeKit: boolean;
+	/** Opt-in browser DOM substrate (`release.domSubstrate: 'mason'`). */
+	domSubstrate?: 'mason';
 	bundle?: string;
 	/** Build it (`xcodebuild`): for the simulator, or with `device` an archive and .ipa. */
 	build: boolean;
@@ -185,6 +187,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		workerScripts: new Map((b.workers ?? []).map((f) => [f.replace(/\\/g, '/'), relative(app, f).replace(/\\/g, '/')])),
 		resolveAlias: b.aliased ?? null,
 		allowUnapplied,
+		domSubstrate: b.domSubstrate ?? null,
 		errors: b.allErrors ? (allowUnapplied ? [] : [...unapplied]) : null,
 	});
 	const located = (code: string) => (sourceLines ? sourceLines.swift(withoutRedundantImplicit(code)) : withoutRedundantImplicit(code));

@@ -215,6 +215,18 @@ fun jsPropertyKey(value: Any?): String = if (value is JSSymbol) value.key else j
 /** `value instanceof type` of a class held in a value (a Java class an alias names, a class passed in). */
 fun jsInstanceOf(value: Any?, type: Any?): Boolean = type is Class<*> && value != null && value !== JSNull && type.isInstance(jsIdentity(jsBox(value)))
 
+/** `value instanceof Name` where `Name` is a library class not bound to a static Kotlin type (e.g. DOM `HTMLElement`). */
+fun jsInstanceOfNamed(value: Any?, name: String): Boolean {
+    val obj = jsIdentity(jsBox(value)) ?: return false
+    if (obj === JSNull) return false
+    var cls: Class<*>? = obj.javaClass
+    while (cls != null) {
+        if (cls.simpleName.substringBefore("__") == name) return true
+        cls = cls.superclass
+    }
+    return (obj as? JSDynamic)?.jsClassName == name
+}
+
 /** `value instanceof Object`: an object or function whose prototype chain reaches Object.prototype (`Object.create(null)`'s does not). */
 fun jsInstanceOfObject(value: Any?): Boolean {
     val v = jsBox(jsIdentity(jsBox(value)))

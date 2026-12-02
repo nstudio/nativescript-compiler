@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { foldPlatform, type Platform } from './platform.ts';
 import { desugarConstructorFactories } from './constructor-factories.ts';
 import { desugarClassMixins } from './class-mixins.ts';
@@ -241,7 +241,7 @@ function desugarDefaultExport(code: string, name: string): string {
  * own configuration is non-strict where no tsconfig.json of its says (a test's). `build`: the framework adapter's module
  * rules, the plugins built as stand-ins and the bundler's defines it is read with (by default, none).
  */
-export function createProgram(roots: string[], virtual: Map<string, string>, platform: Platform = 'ios', modulesDir?: string, plugins?: PluginSources, declarations: string[] = [], replacements: Record<string, string> = {}, overrides: ts.CompilerOptions = {}, aliased: (specifier: string, importer?: string) => string | undefined = () => undefined, appLenient?: boolean, build: BuildContext = new BuildContext(), vitePlugins: ViteAppPlugins = NO_VITE_PLUGINS): Program {
+export function createProgram(roots: string[], virtual: Map<string, string>, platform: Platform = 'ios', modulesDir?: string, plugins?: PluginSources, declarations: string[] = [], replacements: Record<string, string> = {}, overrides: ts.CompilerOptions = {}, aliased: (specifier: string, importer?: string) => string | undefined = () => undefined, appLenient?: boolean, build: BuildContext = new BuildContext(), vitePlugins: ViteAppPlugins = NO_VITE_PLUGINS, domSubstrate?: 'mason'): Program {
 	const shimPath = (m: string) => `/__shims__/${m.replace(/[@/]/g, '_')}.d.ts`;
 	const rules = build.adapter.rules;
 	const notPlugin = (pkg: string) => NOT_PLUGINS.test(pkg) || build.adapter.isFrameworkPackage(pkg) || build.stubbedPlugins.has(pkg);
@@ -252,7 +252,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	const virtualNorm = new Set([...virtual.keys()].map(normPath));
 	const files = new Map<string, string>([...virtual].map(([k, v]) => [normPath(k), v]));
 	for (const [m, text] of Object.entries(shims)) files.set(shimPath(m), text);
-	const hasDom = appIncludesDomLib(roots[0] ?? [...virtual.keys()][0]);
+	const hasDom = domSubstrate === 'mason' || appIncludesDomLib(roots[0] ?? [...virtual.keys()][0]);
 	files.set('/__shims__/globals.d.ts', hasDom ? DOM_COMPAT_GLOBALS : GLOBALS + WORKER_GLOBALS);
 	const modules = modulesDir ?? nodeModules(dirname([...roots, ...virtual.keys()][0]));
 	const platformTypes = resolve(modules, PLATFORM_TYPES[platform]);
@@ -364,6 +364,21 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 					if (!files.has(rawPath)) files.set(rawPath, `const __nsRaw_${hash}: string = ${JSON.stringify(readFileSync(candidate, 'utf8'))};\nexport { __nsRaw_${hash} as default };\n`);
 					pluginFiles.add(rawPath);
 					return { resolvedModule: { resolvedFileName: rawPath, extension: ts.Extension.Ts } };
+				}
+			}
+			// Opt-in DOM substrate (`domSubstrate: 'mason'`): register side-effect `.css` imports with the native CSS cascade engine at module init.
+			if (domSubstrate === 'mason' && lit.text.endsWith('.css') && !containing.startsWith('/__shims__/')) {
+				const aliasedCss = isSource(containing) ? aliased(lit.text, containing) : undefined;
+				const candidate = aliasedCss ?? (lit.text.startsWith('.') || isAbsolute(lit.text) ? resolve(dirname(containing), lit.text) : resolve(modules, lit.text));
+				if (existsSync(candidate)) {
+					const hash = createHash('sha256').update(candidate).digest('hex').slice(0, 16);
+					const cssPath = `/__domcss__/${hash}.ts`;
+					if (!files.has(cssPath)) {
+						const sheetId = appRoot ? relative(appRoot, candidate).replace(/\\/g, '/') : candidate.replace(/\\/g, '/');
+						files.set(cssPath, `((globalThis as any).__masonRegisterStylesheet)?.(${JSON.stringify(sheetId)}, ${JSON.stringify(readFileSync(candidate, 'utf8'))});\nexport {};\n`);
+					}
+					pluginFiles.add(cssPath);
+					return { resolvedModule: { resolvedFileName: cssPath, extension: ts.Extension.Ts } };
 				}
 			}
 			// JSON module import (`import data from 'pkg/data.json'` or `'./data.json'`): parse at runtime via JSON.parse so large data maps don't explode into native struct definitions.

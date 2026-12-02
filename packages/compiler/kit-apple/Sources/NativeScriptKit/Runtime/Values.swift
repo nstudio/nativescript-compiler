@@ -2094,6 +2094,7 @@ public func jsInstanceOfNamed(_ value: Any?, _ name: String) -> Bool {
         if String(describing: c).components(separatedBy: "__")[0] == name { return true }
         cls = class_getSuperclass(c)
     }
+    if let dynamic = object as? JSDynamic, dynamic.jsClassName == name { return true }
     return false
 }
 

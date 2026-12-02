@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { BUILTIN_CLASSES } from './library.ts';
 import { ERRORS } from '../semantics/globals.ts';
-import { branch, ident, isFunctionType, isNullable, optionalType, RT } from './syntax.ts';
+import { branch, ident, isFunctionType, isNullable, kotlinString, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { asOperation, assignedValues } from '../semantics/lang.ts';
 import { notedField } from '../semantics/shapes.ts';
@@ -275,6 +275,7 @@ export const operatorsMethods = {
 						.replace(/^typeof /, '')
 						.replace(/\?$/, '')
 						.replace(/<>$/, generic ? `<${Array(generic).fill('*').join(', ')}>` : '');
+				if (tested === 'Any' && libraryClass) return `${RT.jsInstanceOfNamed}(${this.coerce(e.left, 'Any?')}, ${kotlinString(name)})`;
 				if (this.library && (tested === 'Any' || !tested) && !(rightSym && (rightSym.flags & ts.SymbolFlags.Class || isLibDeclaration(rightSym.declarations?.[0])))) {
 					const alias = ts.isIdentifier(e.right) ? this.native?.identifier(e.right) : null;
 					return `${RT.jsInstanceOf}(${this.coerce(e.left, 'Any?')}, ${alias ?? this.coerce(e.right, 'Any?')})`;

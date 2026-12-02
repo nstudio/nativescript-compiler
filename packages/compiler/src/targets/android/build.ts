@@ -94,6 +94,8 @@ export interface AndroidBuild {
 	bindings?: AndroidBinding[];
 	/** `android.release.narrowKitKeeps`: R8 keeps only what the kit's reflection needs (kitKeepRules). */
 	narrowKitKeeps?: boolean;
+	/** Opt-in browser DOM substrate (`release.domSubstrate: 'mason'`). */
+	domSubstrate?: 'mason';
 	/** The app compiles the generated kit's XML-free overlay (kit/overlay.ts) in place of the files it replaces. */
 	xmlRunTimeFree?: boolean;
 	/** The keys core reads app objects by when nothing parses XML at run time (`xml/keys.ts`). */
@@ -166,6 +168,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		hooks: b.translatorHooks,
 		appModule: pkg,
 		allowUnapplied: !!b.allowUnapplied,
+		domSubstrate: b.domSubstrate ?? null,
 		lines: b.lines,
 		errors: b.allErrors ? [] : null,
 		plainFields: !!b.translatorHooks?.plainFields,

@@ -85,6 +85,8 @@ export interface CompileOptions {
 	xmlStrict?: boolean;
 	/** `--whole-kit`: every file of the iOS kit compiled, however little of it the app reaches. */
 	wholeKit?: boolean;
+	/** Opt-in browser DOM substrate (`release.domSubstrate: 'mason'`). */
+	domSubstrate?: 'mason';
 	/** Where progress lines go; by default standard output, as `[ns-compiled] …`. */
 	say?: (message: string) => void;
 }
@@ -291,8 +293,9 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		...plugins.all().flatMap((p) => p.typings),
 	];
 	const replacements = { ...bindingReplacements, ...pluginReplacements(app, platform) };
+	const domSubstrate: 'mason' | undefined = o.domSubstrate ?? (releaseOptions(app, platform).domSubstrate === 'mason' ? 'mason' : undefined);
 	modules.push(...Object.values(replacements).filter((f) => !modules.includes(f)));
-	let { checker, program, files: sourceFiles, pluginFiles, resolved, lenient: lenientApp, assignsFields } = createProgram(modules, virtual, platform, undefined, plugins, declarations, replacements, {}, aliased, undefined, build, vitePlugins);
+	let { checker, program, files: sourceFiles, pluginFiles, resolved, lenient: lenientApp, assignsFields } = createProgram(modules, virtual, platform, undefined, plugins, declarations, replacements, {}, aliased, undefined, build, vitePlugins, domSubstrate);
 	// The binding contexts the program proves: closures read a proved class's members directly. The page factories build
 	// each XML file's tree. The program is made again to type both.
 	if (xml && xmlBindings) {
@@ -352,7 +355,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 				changed = true;
 			}
 		}
-		if (changed) ({ checker, program, files: sourceFiles, pluginFiles, resolved, lenient: lenientApp, assignsFields } = createProgram(modules, virtual, platform, undefined, plugins, declarations, replacements, {}, aliased, undefined, build, vitePlugins));
+		if (changed) ({ checker, program, files: sourceFiles, pluginFiles, resolved, lenient: lenientApp, assignsFields } = createProgram(modules, virtual, platform, undefined, plugins, declarations, replacements, {}, aliased, undefined, build, vitePlugins, domSubstrate));
 		// Nothing parses XML or evaluates an expression at run time: core reads app objects by the keys the XML and app code name.
 		if (xmlRunTimeFree) {
 			const { planKeys, scriptKeys } = await import('../xml/keys.ts');
@@ -543,6 +546,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			assignFields: assignsFields,
 			bindings: bindings.filter((b) => replacements[b.package] === b.script),
 			narrowKitKeeps: releaseOptions(app, platform).narrowKitKeeps === true,
+			domSubstrate,
 			xmlRunTimeFree,
 			xmlMemberKeys,
 			cssAST: kitAst(sheets),
@@ -605,6 +609,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		allErrors: !!o.allErrors,
 		keepGoing: !!o.keepGoing,
 		wholeKit: !!o.wholeKit,
+		domSubstrate,
 		bundle: o.bundle,
 		build: !!o.build,
 		device: !!o.device,

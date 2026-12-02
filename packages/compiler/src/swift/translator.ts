@@ -209,11 +209,22 @@ export class Translator implements AsyncTranslator {
 		this.lowering = new AsyncLowering(this);
 		this.core = new CoreAPI(this);
 		this.native = new NativeAPI(this);
+		const domSubstrateThrows = (c: ts.CallExpression | ts.NewExpression): boolean => {
+			if (this.config.domSubstrate !== 'mason' || !ts.isIdentifier(c.expression)) return false;
+			const decls = this.resolve(c.expression)?.declarations ?? [];
+			if (!decls.length || !decls.some((d) => /[\\/]lib\.dom[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName))) return false;
+			if (ts.isCallExpression(c)) {
+				const n = c.expression.text;
+				if (['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'atob', 'btoa'].includes(n)) return false;
+				return true;
+			}
+			return isUntyped(spelledType(this.typeOf(c)));
+		};
 		this.throwsInfo = new Throws(
 			checker,
 			files,
 			(n) => this.heldUntyped(n),
-			(c) => (ts.isCallExpression(c) && (this.native.throwingCall(c) || this.replaceableCall(c) || (ts.isElementAccessExpression(c.expression) && !!this.setNativeOf(c.expression.argumentExpression) && this.keyedSetNative(c.expression.expression)))) || (!this.library && this.core.throwingCall(c)),
+			(c) => domSubstrateThrows(c) || (ts.isCallExpression(c) && (this.native.throwingCall(c) || this.replaceableCall(c) || (ts.isElementAccessExpression(c.expression) && !!this.setNativeOf(c.expression.argumentExpression) && this.keyedSetNative(c.expression.expression)))) || (!this.library && this.core.throwingCall(c)),
 			(d) => this.compiledMember(d),
 			(e) => {
 				try {

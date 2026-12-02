@@ -11,7 +11,7 @@ import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, 
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
-import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { isDomSubstrateGlobalCall, isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { globalFunction, globalOp } from '../semantics/apis/globals.ts';
 import { conversionCallThrowing } from '../semantics/apis/operators.ts';
 import { programClassName } from '../semantics/top-names.ts';
@@ -129,6 +129,11 @@ export const globalCallsMethods = {
 			if (fn?.args) return runtimeCall(this, fn, e);
 			// `Error('x')` constructs as `new Error('x')` does; so does `Array(n)`.
 			if (ERRORS[name]) return this.errorValue(name, e.arguments);
+			if (isDomSubstrateGlobalCall(this.config.domSubstrate, decl)) {
+				const call = `${RT.jsCall}(${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})${this.untypedArgs(e)})`;
+				const rt = this.typeOf(e);
+				return isUntyped(spelledType(rt)) || rt === 'Unit' ? call : this.fromAnyCode(call, rt, true);
+			}
 			if (name === 'getComputedStyle') return `kotlin.run { ${arg(0) ? `${this.coerce(arg(0), 'Any?')}; ` : ''}JSObject("getPropertyValue" to JSFunction { "" }) }`;
 			if (name === 'Array' && isLibGlobal(this, callee as ts.Identifier)) return this.arrayConstruct(e, this.typeOf(e), e.arguments);
 			// `RegExp(re)` without flags is `re` itself; otherwise it constructs as `new RegExp` does.

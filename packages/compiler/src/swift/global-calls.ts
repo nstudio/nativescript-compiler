@@ -8,7 +8,7 @@ import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, 
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
-import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
+import { isDomSubstrateGlobalCall, isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { globalFunction, globalOp } from '../semantics/apis/globals.ts';
 import { conversionCallThrowing } from '../semantics/apis/operators.ts';
 import { programClassName } from '../semantics/top-names.ts';
@@ -123,6 +123,11 @@ export const globalCallsMethods = {
 			if (fn?.args) return runtimeCall(this, fn, e);
 			// `Error('x')` constructs as `new Error('x')` does.
 			if (ERRORS[name]) return this.errorValue(name, e.arguments);
+			if (this.config.domSubstrate === 'mason' && isDomSubstrateGlobalCall(this.config.domSubstrate, decl)) {
+				const call = this.marks.tryCode(`${RT.jsCall}(jsGlobalThis[jsKey: ${swiftString(name)}]${this.untypedArgs(e)})`);
+				const ret = this.typeOf(e);
+				return ret === 'Void' || isUntyped(spelledType(ret)) ? call : this.fromAnyCode(call, ret, true);
+			}
 			if (name === 'getComputedStyle') return `({ (_: Any?) -> Any? in JSObject([("getPropertyValue", { (_: [Any?]) -> Any? in "" } as JSFunction)]) }(${arg(0) ? this.coerce(arg(0), 'Any?') : 'nil'}))`;
 			if (decl && /[\\/]lib\.[\w.]*\.d\.ts$/.test(decl.getSourceFile().fileName)) throw this.error(e, `${name}()`, name === 'Object' ? 'object-call' : 'library-member');
 		}
