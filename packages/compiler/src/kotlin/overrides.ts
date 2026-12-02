@@ -52,7 +52,10 @@ export const overridesMethods = {
 			? `<${this.checker
 					.getTypeArguments(t as ts.TypeReference)
 					.slice(0, declared)
-					.map((a) => this.type(a, where))
+					.map((a) => {
+						const ta = this.type(a, where);
+						return ta === 'Nothing' ? 'Any?' : ta;
+					})
 					.join(', ')}>`
 			: '';
 	},

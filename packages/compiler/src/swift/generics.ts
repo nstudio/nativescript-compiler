@@ -45,6 +45,59 @@ export const genericsMethods = {
 	},
 
 	/**
+	 * Program generic classes whose instances are held variantly in the program (instantiated with `any`, `unknown`,
+	 * or `never`, e.g. `Node<any>`, `Stream<any>`, `AutorunObserver<any>`, `ArrayEdit<never>`): Swift's generic classes
+	 * are invariant, so these classes erase their type parameters just as plugin generic classes do.
+	 */
+	erasedVariantClasses(this: Translator): ReadonlySet<ts.ClassLikeDeclaration> {
+		if (this.erasedVariantClassSet) return this.erasedVariantClassSet;
+		const erased = new Set<ts.ClassLikeDeclaration>();
+		const F = ts.TypeFlags;
+		const variantArg = (a: ts.Type): boolean => !!(a.flags & (F.Any | F.Unknown | F.Never));
+		const checkClassRef = (t: ts.Type) => {
+			if (!(t.flags & F.Object) || !((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference)) return;
+			const decl = t.getSymbol()?.valueDeclaration;
+			if (!decl || !ts.isClassLike(decl) || !decl.typeParameters?.length || decl.getSourceFile().isDeclarationFile) return;
+			const args = this.checker.getTypeArguments(t as ts.TypeReference).slice(0, decl.typeParameters.length);
+			if (args.some(variantArg)) erased.add(decl);
+		};
+		const visit = (n: ts.Node): void => {
+			if (ts.isTypeReferenceNode(n)) {
+				const sym = this.checker.getSymbolAtLocation(n.typeName);
+				const resolved = sym && sym.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(sym) : sym;
+				const decl = resolved?.valueDeclaration;
+				if (decl && ts.isClassLike(decl) && decl.typeParameters?.length && !decl.getSourceFile().isDeclarationFile) {
+					checkClassRef(this.checker.getTypeFromTypeNode(n));
+				}
+			} else if (ts.isNewExpression(n)) {
+				checkClassRef(this.checker.getTypeAtLocation(n));
+			}
+			ts.forEachChild(n, visit);
+		};
+		for (const f of this.sourceFiles) visit(f);
+		if (erased.size) {
+			let changed = true;
+			while (changed) {
+				changed = false;
+				for (const cls of this.facts.classes()) {
+					if (!cls.typeParameters?.length) continue;
+					const base = this.sourceBase(cls);
+					if (!base || !base.typeParameters?.length) continue;
+					if (erased.has(base) && !erased.has(cls)) {
+						erased.add(cls);
+						changed = true;
+					} else if (erased.has(cls) && !erased.has(base)) {
+						erased.add(base);
+						changed = true;
+					}
+				}
+			}
+		}
+		this.erasedVariantClassSet = erased;
+		return erased;
+	},
+
+	/**
 	 * Whether Swift has a generic class or function of a plugin's (or of the kit's, in library mode) without its type
 	 * parameters: TypeScript's generic classes are structurally variant, Swift's invariant, so plugin code assigning
 	 * `Plot<Point>` where `Plot<any>` is taken compiles only erased. Each parameter is then any value.
@@ -52,6 +105,7 @@ export const genericsMethods = {
 	erasesGenerics(this: Translator, decl: ts.Node): boolean {
 		if (decl.getSourceFile().isDeclarationFile) return false;
 		if (ts.isClassDeclaration(decl) && this.framework.hooks.erasesGenericClass?.(decl)) return true;
+		if (ts.isClassLike(decl) && decl.typeParameters?.length && !this.library && this.erasedVariantClasses().has(decl)) return true;
 		return this.pluginFiles.has(decl.getSourceFile().fileName) && !this.keepsGenerics(decl);
 	},
 

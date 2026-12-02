@@ -783,7 +783,7 @@ export const placementMethods = {
 		const object = source.replace(/[?!]$/, '');
 		const primitive = target.replace(/\?$/, '');
 		if ((primitive === 'Double' || primitive === 'String') && (this.isObjectShape(object) || this.classNamed(object))) return `${primitive === 'Double' ? RT.jsToNumber : RT.jsToString}(${this.expr(e)})`;
-		if (object !== primitive && this.genericNames.has(primitive) && hasEnclosingTypeParameter(e, primitive)) return isOptional(target) ? this.marks.castCode(this.expr(e), primitive, 'as?') : this.marks.castCode(this.expr(e), primitive, 'as!');
+		if (object !== primitive && this.genericNames.has(primitive) && hasEnclosingTypeParameter(e, primitive)) return isOptional(target) ? (isNullish(bare) ? 'nil' : this.marks.castCode(this.expr(e), primitive, 'as?')) : this.marks.castCode(this.expr(e), primitive, 'as!');
 		return this.expr(e);
 	},
 

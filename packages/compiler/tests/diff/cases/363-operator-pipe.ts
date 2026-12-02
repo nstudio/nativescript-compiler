@@ -1,6 +1,5 @@
 // RxJS's shape: generic operator functions composed by an overloaded `pipe`, a `filter` overloaded for type-guard
 // predicates (declared and inferred), and closures taking fewer parameters than the operator passes them.
-// @refused-swift an app generic class's instance held with `any` as its type argument
 type OperatorFunction<T, R> = (source: Stream<T>) => Stream<R>;
 
 class Stream<T> {

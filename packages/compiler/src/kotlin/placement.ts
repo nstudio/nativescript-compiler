@@ -625,7 +625,7 @@ export const placementMethods = {
 			const lb = this.typeOf(bare.left).replace(/\?$/, '');
 			if (head(lb) && head(lb) === head(tb) && lb !== tb) return cast(this.functionValue(e), target);
 		}
-		if (sb !== tb && anyArguments(sb, tb)) return this.unchecked(target, this.functionValue(e));
+		if (sb !== tb && (anyArguments(sb, tb) || anyArguments(tb, sb))) return this.unchecked(target, this.functionValue(e));
 		if (sb !== tb && this.isTypeParameterName(tb) && hasEnclosingTypeParameter(e, tb)) return this.unchecked(target, this.functionValue(e));
 		// An object given where an object type of the program's is declared, which it meets without naming it (`btn` as a `MeasuredView`): read through it by name.
 		const wanted = this.checker.getContextualType(e)?.getSymbol();

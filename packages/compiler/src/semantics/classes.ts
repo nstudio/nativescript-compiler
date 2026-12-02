@@ -724,3 +724,57 @@ export function optionalInterfaceDelete(checker: ts.TypeChecker, target: ts.Expr
 	const readonly = !!(ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Readonly);
 	return { prop: target.name.text, readonly, receiver: target.expression };
 }
+
+/**
+ * Whether instance field `d` (`next: Node<E>`) is assigned a `static` field of its own class whose initializer
+ * constructs that class (`static readonly Undefined = new Node(undefined)`): while that static initializer runs,
+ * the static field is still `undefined`, so `d` holds `undefined` on the sentinel instance.
+ */
+export function selfStaticSentinelField(d: ts.Declaration, checker: ts.TypeChecker): boolean {
+	if (!ts.isPropertyDeclaration(d) || isStatic(d) || !ts.isClassLike(d.parent) || !ts.isIdentifier(d.name)) return false;
+	const cls = d.parent;
+	const clsSym = cls.name ? checker.getSymbolAtLocation(cls.name) : undefined;
+	if (!clsSym) return false;
+	const selfStatics = new Set<ts.Symbol>();
+	const constructsSelf = (n: ts.Node): boolean => {
+		if (ts.isNewExpression(n) && checker.getTypeAtLocation(n).getSymbol() === clsSym) return true;
+		return !!ts.forEachChild(n, constructsSelf);
+	};
+	for (const m of cls.members) {
+		if (ts.isPropertyDeclaration(m) && isStatic(m) && m.initializer && ts.isIdentifier(m.name) && constructsSelf(m.initializer)) {
+			const s = checker.getSymbolAtLocation(m.name);
+			if (s) selfStatics.add(s);
+		}
+	}
+	if (!selfStatics.size) return false;
+	const readsSelfStatic = (e: ts.Expression): boolean => {
+		const bare = ts.skipOuterExpressions(e);
+		const s = ts.isPropertyAccessExpression(bare) ? checker.getSymbolAtLocation(bare.name) : undefined;
+		return !!s && selfStatics.has(s);
+	};
+	if (d.initializer && readsSelfStatic(d.initializer)) return true;
+	const ctor = cls.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
+	if (!ctor?.body) return false;
+	const propName = d.name.text;
+	let found = false;
+	const visit = (n: ts.Node): void => {
+		if (found || (ts.isFunctionLike(n) && n !== ctor)) return;
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && n.left.expression.kind === ts.SyntaxKind.ThisKeyword && n.left.name.text === propName && readsSelfStatic(n.right)) {
+			found = true;
+			return;
+		}
+		ts.forEachChild(n, visit);
+	};
+	visit(ctor.body);
+	return found;
+}
+
+/**
+ * When a call resolves to an overload whose generic implementation's parameter `pt` still names one of the
+ * implementation's uninstantiated type parameters, returns the overload's instantiated parameter symbol; else undefined.
+ */
+export function overloadInstantiatedParam(sig: ts.Signature | undefined, impl: ts.SignatureDeclaration | null | undefined, k: number, pt: string): ts.Symbol | undefined {
+	const implTypes = impl && impl !== sig?.getDeclaration() ? (impl.typeParameters?.map((t) => t.name.text) ?? []) : [];
+	const resolved = sig?.getParameters()[k];
+	return resolved && implTypes.some((t) => new RegExp(`\\b${t}\\b`).test(pt)) ? resolved : undefined;
+}

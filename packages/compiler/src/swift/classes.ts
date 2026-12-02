@@ -307,7 +307,7 @@ export const classesMethods = {
 			accessors.set(key, a);
 		}
 		// A generic class is no one Swift class to declare them on.
-		if (!accessors.size || this.native.classDecl(cls) || cls.typeParameters?.some((p) => !this.erasesTypeParameter(p))) return '';
+		if (!accessors.size || this.native.classDecl(cls) || (!this.erasesGenerics(cls) && cls.typeParameters?.some((p) => !this.erasesTypeParameter(p)))) return '';
 		return [...accessors]
 			.map(([key, a]) => {
 				const n = a.member;
@@ -330,7 +330,7 @@ export const classesMethods = {
 
 	/** A class's instance methods registered non-enumerably on `JSPrototypes.of(Cls.self)` when its prototype is observed. */
 	prototypeMethods(this: Translator, cls: ts.ClassDeclaration): string {
-		if (this.library || this.native.classDecl(cls) || cls.typeParameters?.some((p) => !this.erasesTypeParameter(p))) return '';
+		if (this.library || this.native.classDecl(cls) || (!this.erasesGenerics(cls) && cls.typeParameters?.some((p) => !this.erasesTypeParameter(p)))) return '';
 		const i = this.indent;
 		const name = this.className(cls);
 		const plugin = this.pluginFiles.has(cls.getSourceFile().fileName);

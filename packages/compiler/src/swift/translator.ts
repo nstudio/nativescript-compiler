@@ -74,6 +74,8 @@ export class Translator implements AsyncTranslator {
 	}
 	/** The names of the type parameters the translated code declares. */
 	genericNames = new Set<string>();
+	/** Generic app classes instantiated with `any`/`unknown`/`never` (cached once per translator). */
+	erasedVariantClassSet: Set<ts.ClassLikeDeclaration> | null = null;
 
 	/** A binding Swift holds as optional though TypeScript types it present (a native method's nullable parameter): reads unwrap it as undefined would read. */
 	bindsOptional(name: ts.Node, type: string): string {

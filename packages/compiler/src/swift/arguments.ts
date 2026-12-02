@@ -6,7 +6,7 @@ import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantic
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
-import { baseMethod, resolvedCallImplementation } from '../semantics/classes.ts';
+import { baseMethod, overloadInstantiatedParam, resolvedCallImplementation } from '../semantics/classes.ts';
 import { boundRestParameter, namesKeptTypeParameter } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 
@@ -21,7 +21,7 @@ export const argumentsMethods = {
 	},
 
 	/** The slot the parameter `p`, the `k`th, is at call `e` given `a`: Swift's type of it there, and how it takes a missing value. */
-	paramSlot(this: Translator, e: ts.CallExpression | ts.NewExpression, p: ts.Symbol, k: number, a: ts.Expression): ParamSlot {
+	paramSlot(this: Translator, e: ts.CallExpression | ts.NewExpression, p: ts.Symbol, k: number, a: ts.Expression, sig?: ts.Signature, impl?: ts.SignatureDeclaration | null): ParamSlot {
 		const decl = p.valueDeclaration;
 		const slot = (target: string, facts?: Pick<ParamSlot, 'nullish' | 'asIs'>) => argumentSlot(this.placement, target, decl, { call: e, k, a }, facts);
 		// A method or constructor of a generic class Swift has erased: the parameter's type as the method declares it.
@@ -29,7 +29,9 @@ export const argumentsMethods = {
 		// An array of the class or a subclass where the function takes `JSArray<some C>`: the array itself.
 		if (decl && ts.isParameter(decl) && this.opaqueArrayParam(decl)) return slot(this.typeOf(a));
 		// In code the checker finds unreachable a parameter's type is never: its declared type.
-		const at = decl && this.states.nullish().held.has(decl) ? 'Any?' : decl && this.states.nullishHeld(decl) ? nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)) : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
+		let at = decl && this.states.nullish().held.has(decl) ? 'Any?' : decl && this.states.nullishHeld(decl) ? nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)) : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
+		const overParam = overloadInstantiatedParam(sig, impl, k, at);
+		if (overParam) at = this.type(this.checker.getTypeOfSymbolAtLocation(overParam, e), e);
 		// A parameter property's parameter held `JSNullish` while its field is loose: the parameter's form, not the field's.
 		if (decl && this.states.nullishHeld(decl)) return slot(at, { nullish: true });
 		// A function where the program's parameter is a bare type parameter: the function object, which Swift binds the parameter to (`heldRead`).
@@ -206,7 +208,7 @@ export const argumentsMethods = {
 				out.push(place(this.placement, a, this.restSlot(e, pt, decl)(a)));
 				continue;
 			}
-			const slot = this.paramSlot(e, p, k, a);
+			const slot = this.paramSlot(e, p, k, a, sig, impl);
 			out.push(this.inferredNumber(a, slot, place(this.placement, a, slot)));
 		}
 		if (restAt >= 0 && appDeclared && out.length <= restAt) out.push(`${boundRest ?? this.restType(params[restAt])}()`);

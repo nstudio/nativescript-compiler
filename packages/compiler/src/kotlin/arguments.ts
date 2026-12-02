@@ -5,7 +5,7 @@ import type { CallParams, Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
 import { isLibDeclaration } from '../semantics/ast.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
-import { constructorOf, resolvedCallImplementation } from '../semantics/classes.ts';
+import { constructorOf, overloadInstantiatedParam, resolvedCallImplementation } from '../semantics/classes.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { boundRestParameter } from '../semantics/shapes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -28,9 +28,8 @@ export const argumentsMethods = {
 		const pinnedByCallee = !!calleeParam && (genericLambda || (!calleeParam.startsWith('JSArray<') && (!appDeclared || isUntyped(spelledType(pt)) || isFunctionType(heldFnType))));
 		if (pinnedByCallee) pt = calleeParam!;
 		// A generic implementation's parameter is not instantiated by an overload's call: the overload's, as this call instantiates it.
-		const implTypes = impl && impl !== sig?.getDeclaration() ? (impl.typeParameters?.map((t) => t.name.text) ?? []) : [];
-		const resolved = sig?.getParameters()[k];
-		if (!pinnedByCallee && resolved && implTypes.some((t) => new RegExp(`\\b${t}\\b`).test(pt))) pt = this.type(this.checker.getTypeOfSymbolAtLocation(resolved, e), e);
+		const resolved = !pinnedByCallee ? overloadInstantiatedParam(sig, impl, k, pt) : undefined;
+		if (resolved) pt = this.type(this.checker.getTypeOfSymbolAtLocation(resolved, e), e);
 		// Library mode: a generic function's parameter is its declaration's Kotlin type, the type parameters erased.
 		// So is any parameter whose type reads otherwise here (an alias of a union resolving apart at the call).
 		const generic = this.library && appDeclared && decl && ts.isParameter(decl) && (!!(decl.parent as ts.SignatureDeclaration).typeParameters?.length || (ts.isClassLike(decl.parent.parent) && !!decl.parent.parent.typeParameters?.length) || isUntyped(spelledType(pt)));

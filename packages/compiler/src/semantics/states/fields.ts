@@ -5,7 +5,7 @@ import { fieldLike, mentionsTypeParameter, onlyNull } from './predicates.ts';
 import { isStatic } from '../throws.ts';
 import { isTemplateMethod, slotOf } from '../trust.ts';
 import { literalKey, nullSetFields } from '../lang.ts';
-import { programBase } from '../classes.ts';
+import { programBase, selfStaticSentinelField } from '../classes.ts';
 import { isPrimitive, isUntyped } from '../types.ts';
 
 export const fieldsMethods = {
@@ -163,6 +163,10 @@ export const fieldsMethods = {
 		if (b.library || b.lenient || !fieldLike(d)) return false;
 		let found = this.widenedFieldSet.get(d);
 		if (found !== undefined) return found;
+		if (selfStaticSentinelField(d, this.checker)) {
+			this.widenedFieldSet.set(d, true);
+			return true;
+		}
 		const forms = this.forms(),
 			group = forms.groupOf(d);
 		const overBaseAccessor = (m: ts.Declaration): boolean => {

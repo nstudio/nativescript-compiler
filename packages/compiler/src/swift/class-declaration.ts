@@ -239,7 +239,7 @@ export const classDeclMethods = {
 	storedSymbolKey(this: Translator, k: ClassParts, e: ts.Expression, keyCode: string): string {
 		if (!this.staticInits) return keyCode;
 		const idx = k.symKeyCount++;
-		const generic = !!k.cls.typeParameters?.some((p) => !this.erasesTypeParameter(p));
+		const generic = !this.erasesGenerics(k.cls) && !!k.cls.typeParameters?.some((p) => !this.erasesTypeParameter(p));
 		const initExpr = this.marks.tryBefore(this.tryPrefix(e), keyCode);
 		if (generic) {
 			const globalSlot = `__symKey_${ident(k.name).replace(/`/g, '')}_${idx}`;
