@@ -123,6 +123,8 @@ export interface FrontEndResult {
 	behaviour?: TemplateBehaviour;
 	/** The classes of the tags the app registers: a template names each by its class. */
 	elementClasses?: ReadonlySet<string>;
+	/** Disambiguated element class targets (`tagKey -> { name, from }`) when multiple plugins define the same class name. */
+	elementTargets?: ReadonlyMap<string, { name: string; from: string }>;
 	/** Code the generated entry runs for the framework, per back end; called once the components are translated. */
 	entry?: { swift?(ctx: EntryContext): EntryCode; kotlin?(ctx: EntryContext): EntryCode };
 }

@@ -52,6 +52,8 @@ export interface AndroidBuild {
 	infos: Map<string, { name: string; props: string[]; members: ComponentMembers; outputs?: string[]; outputFields?: Record<string, string>; setters?: string[]; propAliases?: Record<string, string>; changes?: boolean; slots?: string[]; className?: string }>;
 	/** The app's classes its templates create as elements (registered elements). */
 	elementClasses: ReadonlySet<string>;
+	/** Disambiguated element class targets (`tagKey -> { name, from }`) when multiple plugins define the same class name. */
+	elementTargets?: ReadonlyMap<string, { name: string; from: string }>;
 	root: string;
 	/** Source lines for the Kotlin, written as `source-lines.json` for `retrace.ts`; null leaves them out. */
 	lines: SourceLines | null;
@@ -159,8 +161,8 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		core: (t) => new CoreKotlin(t),
 		native: (t) => {
 			const api = new AndroidNativeAPI(t, classPath);
-			for (const p of b.plugins ?? []) for (const typing of p.typings) api.pluginTypings.add(typing);
-			for (const sf of appTypings) api.pluginTypings.add(sf.fileName);
+			for (const p of b.plugins ?? []) for (const typing of p.typings) api.pluginTypings.add(slash(typing));
+			for (const sf of appTypings) api.pluginTypings.add(slash(sf.fileName));
 			return api;
 		},
 		hooks: b.translatorHooks,
@@ -178,7 +180,14 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	});
 	// Components whose class could not be written (`--keep-going`): a root view of one is left as it is.
 	const unwritten = new Set<string>();
-	const kotlinClass = (name: string) => programClassName(translator, name);
+	const pluginRootOf = (from: string): string | undefined => {
+		const pkgName = /^(@[^/]+\/[^/]+|[^/.][^/]*)/.exec(from)?.[1];
+		return pkgName ? b.plugins?.find((p) => p.name === pkgName)?.root : undefined;
+	};
+	const kotlinClass = (name: string) => {
+		const t = b.elementTargets?.get(name);
+		return programClassName(translator, name, t ? { ...t, root: pluginRootOf(t.from) } : undefined);
+	};
 	for (const [n, info] of b.infos) info.className = kotlinClass(n);
 	const componentClass = (name: string) => {
 		const c = b.components.find((x) => x.name === name);
@@ -250,7 +259,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 			const members = lines.map((l) => (conformance.overrides.has(declared(l) ?? '') ? l.replace(/^ {4}((?:@\S+ )*)/, '    $1override ') : l));
 			const ctorFields = params.map((x) => (conformance.overrides.has(/^(?:@\S+ )*(?:val|var) `?(\w+)/.exec(x)?.[1] ?? '') ? `override ${x}` : x));
 			const supertypes = conformance.supertypes.length ? ` : ${conformance.supertypes.join(', ')}` : '';
-			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name) }), '}'];
+			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name) }), '}'];
 			const source = b.componentSource?.(c) ?? c.file.replace(/\.ts$/, '');
 			write(join(sources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + body.join('\n') + '\n');
 		} catch (e) {

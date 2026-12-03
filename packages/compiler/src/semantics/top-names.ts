@@ -135,12 +135,74 @@ export function moduleSuffixedName(name: string, fileName: string, taken: Set<st
 	return `${name}__${n}`;
 }
 
+export interface ElementClassTarget {
+	name: string;
+	from: string;
+	root?: string;
+}
+
+/** Matches a class declaration to the module specifier or file path `from` (and optional plugin `root`) it was imported from. */
+function matchClassFrom(classes: readonly ts.ClassDeclaration[], target: ElementClassTarget): ts.ClassDeclaration | undefined {
+	const norm = (p: string) => p.replace(/\\/g, '/');
+	const from = norm(target.from);
+	if (target.root) {
+		const rootPrefix = norm(target.root).replace(/\/+$/, '') + '/';
+		const inRoot = classes.filter((c) => norm(c.getSourceFile().fileName).startsWith(rootPrefix));
+		if (inRoot.length === 1) return inRoot[0];
+		if (inRoot.length > 1) {
+			const rest = from.replace(/^(@[^/]+\/[^/]+|[^/]+)\/?/, '');
+			if (rest) {
+				const sub = inRoot.find((c) => norm(c.getSourceFile().fileName).includes(`/${rest}`));
+				if (sub) return sub;
+			}
+			return inRoot[0];
+		}
+	}
+	const stem = from.replace(/\.(?:ios|android)?\.tsx?$/, '');
+	const direct = classes.find((c) => {
+		const fn = norm(c.getSourceFile().fileName);
+		return fn === from || fn.startsWith(`${stem}.`) || fn.endsWith(`/${from.replace(/^\.\//, '')}`);
+	});
+	if (direct) return direct;
+	const pkgMatch = /^(@[^/]+\/[^/]+|[^/.][^/]*)(?:\/(.+))?$/.exec(from);
+	if (pkgMatch) {
+		const pkg = pkgMatch[1];
+		const sub = pkgMatch[2];
+		const pkgPlus = pkg.replace(/\//g, '+');
+		const pkgShort = pkg.includes('/') ? pkg.split('/')[1] : pkg;
+		const byPkg = classes.filter((c) => {
+			const fn = norm(c.getSourceFile().fileName);
+			return fn.includes(`/${pkg}/`) || fn.includes(`/${pkgPlus}@`) || fn.includes(`/${pkgPlus}/`);
+		});
+		if (byPkg.length === 1) return byPkg[0];
+		if (byPkg.length > 1 && sub) {
+			const hit = byPkg.find((c) => norm(c.getSourceFile().fileName).includes(`/${sub}`));
+			if (hit) return hit;
+		}
+		if (byPkg.length) return byPkg[0];
+		const byShort = classes.filter((c) => norm(c.getSourceFile().fileName).includes(`/${pkgShort}/`));
+		if (byShort.length === 1) return byShort[0];
+		if (byShort.length > 1 && sub) {
+			const hit = byShort.find((c) => norm(c.getSourceFile().fileName).includes(`/${sub}`));
+			if (hit) return hit;
+		}
+		if (byShort.length) return byShort[0];
+	}
+	return undefined;
+}
+
 /**
  * The native name of the program's one class named `name`: a component or registered element, which templates, the
  * entry, navigation and modals name by its TypeScript name. It is the class declaration's module-level name, so it
- * takes the rename the declaration takes.
+ * takes the rename the declaration takes. When `target` is given, disambiguates same-named classes across plugins.
  */
-export function programClassName(t: { readonly sourceFiles: readonly ts.SourceFile[]; topName(decl: ts.Node, name: string): string }, name: string): string {
-	const classes = t.sourceFiles.flatMap((sf) => (sf.isDeclarationFile ? [] : sf.statements.filter((st) => ts.isClassDeclaration(st) && st.name?.text === name)));
-	return classes.length === 1 ? t.topName(classes[0], name) : name;
+export function programClassName(t: { readonly sourceFiles: readonly ts.SourceFile[]; topName(decl: ts.Node, name: string): string }, name: string, target?: ElementClassTarget): string {
+	const className = target?.name ?? name;
+	const classes = t.sourceFiles.flatMap((sf) => (sf.isDeclarationFile ? [] : sf.statements.filter((st): st is ts.ClassDeclaration => ts.isClassDeclaration(st) && st.name?.text === className)));
+	if (classes.length === 1) return t.topName(classes[0], className);
+	if (target && classes.length > 1) {
+		const match = matchClassFrom(classes, target);
+		if (match) return t.topName(match, className);
+	}
+	return className;
 }

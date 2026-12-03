@@ -63,6 +63,8 @@ export interface IosBuild {
 	infos: Map<string, ComponentInfo & { initThrows?: boolean; throwingSetters?: string[]; setters?: string[] }>;
 	/** The classes of the tags the app registers (`registerElement`): a component's template names each by its class. */
 	elementClasses: ReadonlySet<string>;
+	/** Disambiguated element class targets (`tagKey -> { name, from }`) when multiple plugins define the same class name. */
+	elementTargets?: ReadonlyMap<string, { name: string; from: string }>;
 	/** The component the app starts with; the app mounts its own roots where `mounted`. */
 	root: string;
 	mounted: boolean;
@@ -112,7 +114,7 @@ export interface IosBuild {
 
 /** The app as an Xcode project in `b.out`, built where `b.build` says. */
 export async function writeIos(b: IosBuild): Promise<void> {
-	const { context, app, appDir, out, name, framework, adapter, behaviour, components, modules, program, checker, files: sourceFiles, infos, elementClasses, root, mounted, xml, pageSheets, sheets, xmlRunTimeFree, xmlMemberKeys, lines: sourceLines, shownSource, plugins, bindings: pluginBindings, pluginFiles, compiledPlugins, reach, properties, resolved, lenient: lenientApp, assignFields: assignsFields, allowUnapplied, unapplied, say, started } = b;
+	const { context, app, appDir, out, name, framework, adapter, behaviour, components, modules, program, checker, files: sourceFiles, infos, elementClasses, elementTargets, root, mounted, xml, pageSheets, sheets, xmlRunTimeFree, xmlMemberKeys, lines: sourceLines, shownSource, plugins, bindings: pluginBindings, pluginFiles, compiledPlugins, reach, properties, resolved, lenient: lenientApp, assignFields: assignsFields, allowUnapplied, unapplied, say, started } = b;
 	const entryCode = b.entry;
 	const kit = KIT_APPLE;
 	// Before the translator: it reads the plugin modules' symbol tables and which typings declare them.
@@ -221,7 +223,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		for (const c of components) {
 			const cls = componentClass(c.name)!;
 			try {
-				const lines = [`final class ${swiftClass(c.name)}${translator.componentSuperclass(cls)} {`, NONISOLATED_DEINIT, members.get(c.name) ?? '', ...translator.componentStatics(cls), '', ...render(c, infos, (m) => translator.memberThrows(cls, m), behaviour, { itemType: (m) => translator.memberElementType(cls, m), propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), swiftClass: (name) => (elementClasses.has(name) || infos.has(name) ? swiftClass(name) : name) }), '}', translator.componentConformance(cls, swiftClass(c.name))];
+				const lines = [`final class ${swiftClass(c.name)}${translator.componentSuperclass(cls)} {`, NONISOLATED_DEINIT, members.get(c.name) ?? '', ...translator.componentStatics(cls), '', ...render(c, infos, (m) => translator.memberThrows(cls, m), behaviour, { itemType: (m) => translator.memberElementType(cls, m), propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), swiftClass: (name) => (elementTargets?.has(name) || elementClasses.has(name) || infos.has(name) ? swiftClass(name) : name) }), '}', translator.componentConformance(cls, swiftClass(c.name))];
 				writeFileSync(join(sourcesDir, c.name + '.swift'), header(c.file) + lines.join('\n') + '\n');
 			} catch (e) {
 				unwritten.add(c.name);
@@ -486,7 +488,10 @@ ${Object.entries(appSettings)
 		}
 		/** A program class's Swift name: the clash rename every generated type takes, components and registered elements included. */
 		function swiftClass(name: string): string {
-			return programClassName(translator, name);
+			const t = elementTargets?.get(name);
+			const pkgName = t ? /^(@[^/]+\/[^/]+|[^/.][^/]*)/.exec(t.from)?.[1] : undefined;
+			const root = pkgName ? plugins.all().find((p) => p.name === pkgName)?.root : undefined;
+			return programClassName(translator, name, t ? { ...t, root } : undefined);
 		}
 
 		/** The code making a component's root view, wrapped as the framework wraps root views. */

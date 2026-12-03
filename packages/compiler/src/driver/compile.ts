@@ -204,6 +204,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	let behaviour: TemplateBehaviour = { ...DEFAULT_BEHAVIOUR, schedule: 'now' };
 	/** The classes of the tags the app registers (`registerElement`): a component's template names each by its class. */
 	let elementClasses: ReadonlySet<string> = new Set<string>();
+	let elementTargets: ReadonlyMap<string, { name: string; from: string }> = new Map();
 	/** The framework's code in the generated entry. */
 	let entryCode: FrontEndResult['entry'];
 	if (adapter) {
@@ -232,6 +233,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		mounted = !!result.mounted;
 		behaviour = result.behaviour ?? adapter.behaviour;
 		elementClasses = result.elementClasses ?? elementClasses;
+		elementTargets = result.elementTargets ?? elementTargets;
 		entryCode = result.entry;
 	} else {
 		xml = xmlApp(appDir, files, sources, entry);
@@ -519,6 +521,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			files: sourceFiles,
 			infos,
 			elementClasses,
+			elementTargets,
 			root,
 			lines: sourceLines,
 			componentSource,
@@ -580,6 +583,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		files: sourceFiles,
 		infos,
 		elementClasses,
+		elementTargets,
 		root,
 		mounted,
 		xml,
