@@ -203,7 +203,7 @@ export const operatorsMethods = {
 				// where a `libraryNull` variable is assigned it.
 				const holder = ts.isVariableDeclaration(e.parent) && e.parent.initializer === e && ts.isIdentifier(e.parent.name) ? e.parent.name : ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === K.EqualsToken && e.parent.right === e && ts.isIdentifier(e.parent.left) && this.states.libraryNullVariable(e.parent.left)?.only ? e.parent.left : null;
 				const declared = holder ? this.declaredTypeOf(holder) : null;
-				const t = this.library && declared && isNullable(declared) && (isFunctionType(declared.replace(/^\((.*)\)\?$/, '$1')) || ['String?', 'Double?', 'Boolean?'].includes(declared)) ? declared : this.typeOf(e);
+				const t = (this.library || this.lenient || this.lenientApp || this.inPluginFile(e)) && declared && isNullable(declared) && (isFunctionType(declared.replace(/^\((.*)\)\?$/, '$1')) || ['String?', 'Double?', 'Boolean?'].includes(declared)) ? declared : this.typeOf(e);
 				const v = this.fresh('__v');
 				// Library mode: a right operand declared nullable (a field left unset) is the result as its type reads undefined.
 				const right = this.library && ['String', 'Double', 'Boolean'].includes(t) && this.declaredTypeOf(e.right) === optionalType(t) ? this.undefinedAs(this.expr(e.right), t) : this.coerce(e.right, t);
@@ -225,6 +225,11 @@ export const operatorsMethods = {
 				// Library mode: `s && s.match(re)` of a string `s`: the object, else none (a falsy string is no match).
 				if (this.library && op === K.AmpersandAmpersandToken && leftValue === v && ['String', 'Double', 'Boolean'].includes(leftType) && this.isObjectType(t.replace(/\?$/, '')) && !['String', 'Double', 'Boolean'].includes(t.replace(/\?$/, ''))) {
 					return isNullable(t) || tested ? `(if (${RT.jsTruthy}(${left})) ${right} else null)` : this.asserted(`(if (${RT.jsTruthy}(${left})) ${right} else null)`);
+				}
+				// `flag && str` of different primitive types (e.g. `Boolean && String` typed as `String` in lenient TS):
+				// `jsAnd<T>(Boolean) { String }` would infer `Comparable<Boolean & String> & Serializable` instead of `String`/`String?`.
+				if (op === K.AmpersandAmpersandToken && leftValue === v && !isUntyped(spelledType(t)) && ['String', 'Double', 'Boolean'].includes(leftType.replace(/\?$/, '')) && ['String', 'Double', 'Boolean'].includes(t.replace(/\?$/, '')) && leftType.replace(/\?$/, '') !== t.replace(/\?$/, '')) {
+					return `(if (${RT.jsTruthy}(${left})) ${branch(right)} else ${isNullable(t) ? 'null' : this.zero(t)})`;
 				}
 				if (nullableLeft && leftValue === v && !isUntyped(spelledType(t))) leftValue = op === K.BarBarToken ? this.unwrapped(v) : this.undefinedAs(v, t);
 				// A truthy left operand is present, whatever Kotlin types its read (`a?.b`, a record's value).

@@ -249,3 +249,30 @@ export class MyPointerEvent extends ExternalEvent {
 	assert.ok(code.includes('fun winCheck(): Any?'), `windows.d.ts type should be Any?:\n${code}`);
 	assert.ok(!code.includes('override fun preventDefault'), `dropped base should not mark override:\n${code}`);
 });
+
+test('mixed-primitive && inside || null emits typed if/else instead of jsAnd<Comparable<Boolean & String>>', () => {
+	const { code } = translateKotlin(
+		{
+			'mixed.ts': `
+declare const SDK_VERSION: number;
+declare function getName(): string;
+declare function getAcc(): string;
+export function f() {
+  const oldClassName = getName() || (SDK_VERSION >= 28 && getAcc()) || null;
+  return oldClassName;
+}
+export function g(currentScopeTag: string, tag?: string | number) {
+  const m = new Map<string | number, string>();
+  const tagScope = currentScopeTag || (tag && m.has(tag) && m.get(tag)) || null;
+  return tagScope;
+}
+`,
+		},
+		{ lenient: true },
+	);
+	assert.ok(!code.includes('jsAnd('), `should not emit jsAnd for Boolean && String:\n${code}`);
+	assert.ok(code.includes('val oldClassName: String? = jsOr('), `expected String? initializer with jsOr:\n${code}`);
+	assert.ok(code.includes('val tagScope: String? = jsOr('), `expected tagScope String? initializer with jsOr:\n${code}`);
+	assert.ok(code.includes('else ""'), `expected String zero fallback on falsy &&:\n${code}`);
+	assert.ok(code.includes('{ null }'), `expected null fallback on || null:\n${code}`);
+});
