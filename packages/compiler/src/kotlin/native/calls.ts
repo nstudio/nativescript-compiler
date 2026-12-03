@@ -20,8 +20,17 @@ export const nativeCallsMethods = {
 		const raw = this.read(e);
 		if (raw?.script) return raw.code;
 		if (!raw) return null;
+		return this.fromRaw(raw, e);
+	},
+
+	/** Unwraps a native Java result and converts it into Kotlin, keeping `@Nullable CharSequence` null-safe in lenient/plugin code. */
+	fromRaw(this: AndroidNativeAPI, raw: Raw, e: ts.Expression): string {
 		const code = this.unwrap(raw, e);
-		return this.fromJava(code, raw.desc, raw.optional || (raw.recentlyNullable && raw.desc.startsWith('[') && !this.t.isAsserted(code)));
+		const csNullable = raw.nullable && raw.desc === 'Ljava/lang/CharSequence;' && !this.t.isAsserted(code);
+		const opt = raw.optional || (raw.recentlyNullable && raw.desc.startsWith('[') && !this.t.isAsserted(code)) || csNullable;
+		const out = this.fromJava(code, raw.desc, opt);
+		if (csNullable && !raw.optional && !this.t.nullTolerant(e) && !this.t.typeOf(e).endsWith('?') && !isUntyped(spelledType(this.t.typeOf(e)))) return `(${out} ?: "")`;
+		return out;
 	},
 
 	/** `layout?.getImeInsets`, probing for a method through an optional chain: undefined where the chain stops, else the method found at run time. */
@@ -70,7 +79,12 @@ export const nativeCallsMethods = {
 			if (this.extensionOfThis(e.expression)) return null;
 			throw this.t.error(e, `${javaTypeName(`L${r.classes[0]};`)}.${name} (no Java field of that name)`, 'native');
 		}
-		const target = this.target(e.expression, e);
+		let target = this.target(e.expression, e);
+		if (this.t.typeOf(e.expression).replace(/\?$/, '') === 'Any') {
+			const opt = target.endsWith('?');
+			const baseTarget = target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '');
+			target = opt ? `(${baseTarget} as? ${this.kotlinTypeName(f.owner)})?` : `(${baseTarget} as ${this.kotlinTypeName(f.owner)})`;
+		}
 		return { code: `${target}.${ident(name)}`, desc: f.descriptor, optional: target.endsWith('?'), nullable: f.nullable, recentlyNullable: f.recentlyNullable };
 	},
 
@@ -82,7 +96,9 @@ export const nativeCallsMethods = {
 		// An optional chain (`?.`) TypeScript types as present: the value, as the code reads it.
 		if (raw.optional && !ts.isPropertyAccessExpression(e.parent) && !ts.isCallExpression(e.parent) && !ts.isElementAccessExpression(e.parent)) return this.t.asserted(raw.code);
 		// Discarded results (`context.registerReceiver(...)`) or null-tolerant uses (`intent.getParcelableExtra(...) as UsbDevice | null`) never dereference null.
-		if (raw.nullable && raw.desc.startsWith('L') && raw.desc !== 'Ljava/lang/CharSequence;' && this.t.nullTolerant(e)) return raw.code;
+		if (raw.nullable && raw.desc.startsWith('L') && this.t.nullTolerant(e)) return raw.code;
+		// `@Nullable CharSequence` in non-library lenient/plugin code (`TextInputLayout.getHint()`): avoid crashing on null.
+		if (raw.nullable && !raw.optional && raw.desc === 'Ljava/lang/CharSequence;' && !this.t.library && (this.t.lenient || this.t.pluginFiles.has(e.getSourceFile().fileName))) return raw.code;
 		// `@RecentlyNullable` (android.jar): null passes on as Kotlin's platform types let it, except into a member read or an array's elements.
 		if (raw.recentlyNullable && !raw.optional && ((ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e) || raw.desc.startsWith('['))) return this.t.asserted(raw.code);
 		return raw.nullable && !raw.optional ? this.t.asserted(raw.code) : raw.code;
@@ -140,8 +156,7 @@ export const nativeCallsMethods = {
 		// Library mode: a Java object where core's code reads a string (`input.getText()`, an Editable): its text.
 		if (raw && this.t.library && this.t.typeOf(e) === 'String' && raw.desc.startsWith('L') && raw.desc !== 'Ljava/lang/String;') return `${RT.jsToString}(${this.unwrap(raw, e)})`;
 		if (!raw) return null;
-		const code = this.unwrap(raw, e);
-		return this.fromJava(code, raw.desc, raw.optional || (raw.recentlyNullable && raw.desc.startsWith('[') && !this.t.isAsserted(code)));
+		return this.fromRaw(raw, e);
 	},
 
 	invoke(this: AndroidNativeAPI, e: ts.CallExpression): Raw | null {
@@ -214,12 +229,17 @@ export const nativeCallsMethods = {
 			: undefined;
 		const args = this.argList(e, e.arguments, chosen, candidates, typeVar);
 		let target = r.isStatic ? this.kotlinValueName(chosen.m.owner, e) : this.target(callee.expression, callee);
-		// Library mode: a receiver held as a wider class than script types it (`nativeTextViewProtected`, a TextView): the method's class, as script trusts it.
-		// The class Kotlin holds it as: its type, or the class a cast in its code names (an unchecked script cast, widened).
+		// Receiver held as a wider class (or widened `Any?` accessor like `nativeViewProtected`) than script types it: cast to the method's owner.
 		const cast = /\bas ([a-z][\w.]*\.[A-Z][\w.]*)\??\)(!!| \?: jsCannot\w+\("[^"]*"\)\))?$/.exec(target)?.[1];
-		const holder = this.t.library && !r.isStatic ? (cast ?? this.t.typeOf(callee.expression).replace(/\?$/, '')) : '';
-		const heldClass = holder && /^[a-z][\w.]*\.[A-Z]/.test(holder) ? this.classpath.get(holder.replace(/\./g, '/')) : undefined;
-		if (heldClass && this.classpath.distance(heldClass.name, chosen.m.owner) === null) target = `(${target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '')} as ${this.kotlinTypeName(chosen.m.owner)})`;
+		const holder = !r.isStatic ? (cast ?? this.t.typeOf(callee.expression).replace(/\?$/, '')) : '';
+		if (!r.isStatic && holder === 'Any') {
+			const opt = target.endsWith('?');
+			const baseTarget = target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '');
+			target = opt ? `(${baseTarget} as? ${this.kotlinTypeName(chosen.m.owner)})?` : `(${baseTarget} as ${this.kotlinTypeName(chosen.m.owner)})`;
+		} else if (this.t.library && !r.isStatic) {
+			const heldClass = holder && /^[a-z][\w.]*\.[A-Z]/.test(holder) ? this.classpath.get(holder.replace(/\./g, '/')) : undefined;
+			if (heldClass && this.classpath.distance(heldClass.name, chosen.m.owner) === null) target = `(${target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '')} as ${this.kotlinTypeName(chosen.m.owner)})`;
+		}
 		// `java.lang.String` methods Kotlin's String does not have (`getBytes`): on the Java class it is.
 		if (!r.isStatic && chosen.m.owner === 'java/lang/String' && ['getBytes', 'getChars', 'intern', 'codePointAt'].includes(name)) {
 			return { code: `(${this.t.expr(callee.expression)} as java.lang.String).${ident(name)}(${args})`, desc: chosen.ret, nullable: chosen.m.nullable };

@@ -78,8 +78,9 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 		const imports = new Map([...text.matchAll(/^import\s+([\w.]+)\.(\w+)(?:\s+as\s+(\w+))?\s*$/gm)].map((m) => [m[3] ?? m[2], `${m[1]}.${m[2]}`]));
 		// A Java class a generated file imports by its simple name is read as its alias (`android_view_View`), the name app
 		// code imports it by (targets/android/build.ts), which no kit class shares.
+		const fNorm = f.replace(/\\/g, '/');
 		const java = new Map<string, string>();
-		if (f.includes('/generated/kotlin/')) for (const [n, q] of imports) if (q.endsWith(`.${n}`) && JAVA_PACKAGE.test(q)) java.set(n, q.replace(/\./g, '_'));
+		if (fNorm.includes('/generated/kotlin/')) for (const [n, q] of imports) if (q.endsWith(`.${n}`) && JAVA_PACKAGE.test(q)) java.set(n, q.replace(/\./g, '_'));
 		if (java.size) {
 			const names = new RegExp(`("(?:\\\\.|[^"\\\\\\n])*")|(?<![\\w$.])(${[...java.keys()].join('|')})(?![\\w$])`, 'g');
 			text = text.replace(names, (_, str, n) => str ?? java.get(n)!);
@@ -97,19 +98,32 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 				} else {
 					const isPublic = !/\b(private|internal|protected)\b/.test(decl![1]);
 					const name = decl![3];
-					let type = types.get(name) ?? null;
 					const base = decl![2] === 'class' && decl![4] ? decl![4] : null;
 					const outer = [...stack].reverse().find((x) => !x.companion)?.path;
-					if (!type && isPublic) {
-						type = { name, base, members: new Map(), props: new Set() };
-						types.set(name, type);
-						if (outer) type.outer = outer;
+					const existing = types.get(name) ?? null;
+					let type: KitType | null = null;
+					if (isPublic) {
+						if (outer) {
+							const qname = `${outer}.${name}`;
+							type = types.get(qname) ?? (existing?.outer === outer ? existing : null);
+							if (!type) {
+								type = { name, base, members: new Map(), props: new Set(), outer };
+								types.set(qname, type);
+								if (!existing) types.set(name, type);
+							}
+						} else {
+							type = existing && !existing.outer ? existing : null;
+							if (!type) {
+								type = { name, base, members: new Map(), props: new Set() };
+								types.set(name, type);
+							}
+						}
 					}
 					// Extension members in a file read earlier made the entry: the class declaration names the base.
 					if (type && base) type.base = base;
 					if (type && decl![2] === 'object') (type as KitType & { object?: boolean }).object = true;
 					if (type && decl![2] === 'interface') (type as KitType & { iface?: boolean }).iface = true;
-					if (type && f.includes('/generated/kotlin/')) type.core = true;
+					if (type && fNorm.includes('/generated/kotlin/')) type.core = true;
 					if (type && decl![2] === 'class' && /\b(open|abstract)\b/.test(decl![1])) type.open = true;
 					stack.push({ type: isPublic ? type : null, depth, companion: false, path: outer ? `${outer}.${name}` : name });
 				}

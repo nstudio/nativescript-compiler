@@ -199,6 +199,7 @@ export const functionsMethods = {
 		// An inferred `never` with value returns holds a value; one declared `never` (`unexpected(): never { return this.raise(…) }`) stays Kotlin's Nothing.
 		const t = raw === 'Nothing' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
 		if (this.library && this.nullablePrimitiveReturn(fn) && ['String', 'Double', 'Boolean'].includes(t)) return optionalType(t);
+		if (!this.library && !isNullable(t) && !['Unit', 'Nothing'].includes(t) && (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) && !fn.getSourceFile().isDeclarationFile && fn.body && returnsNull(fn.body)) return optionalType(t);
 		if (this.states.looseDeclaration(fn) || this.widenedResultType(fn, t) !== t || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && this.unset.returnsElement(fn))) return optionalType(t);
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(String|Double|Boolean)>$/, 'JSPromise<$1?>');
 		return fn.getSourceFile().isDeclarationFile || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? t : this.lenientRef(t);
@@ -251,7 +252,8 @@ export const functionsMethods = {
 						lines = [...this.paramPrelude(fn), ...this.statements([...fn.body.statements])];
 						// JavaScript returns undefined at the end; Kotlin needs a return where the checker proved one is never reached.
 						if (!['Unit', 'Nothing'].includes(ret) && !this.exits(fn.body)) {
-							lines.push(isNullable(ret) ? `${this.indent}${this.returnKeyword()} null` : `${this.indent}${RT.jsThrow}(JSTypeError("no value returned where the declared type needs one"))`);
+							const fallbackRet = isNullable(ret) ? 'null' : ret === 'Double' ? 'Double.NaN' : ret === 'Boolean' ? 'false' : null;
+							lines.push(fallbackRet !== null ? `${this.indent}${this.returnKeyword()} ${fallbackRet}` : `${this.indent}${RT.jsThrow}(JSTypeError("no value returned where the declared type needs one"))`);
 						}
 					} else {
 						const e = fn.body as ts.Expression;

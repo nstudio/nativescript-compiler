@@ -12,7 +12,7 @@ import { allowedDeprecation } from '../targets/android/deprecations.ts';
 import { moduleThreads, THREAD_ANNOTATIONS } from '../semantics/threading.ts';
 import { foldPlatform } from '../program/platform.ts';
 import { Translator } from './translator.ts';
-import { splitTopLevel } from './syntax.ts';
+import { RT, splitTopLevel } from './syntax.ts';
 import { AndroidNativeAPI } from './native/api.ts';
 import { androidClassPath } from './native/classpath.ts';
 import { collectProperties } from '../program/properties.ts';
@@ -317,7 +317,8 @@ export function generateKotlinKit(o: KotlinKitOptions): KotlinKitResult {
 		}
 	}
 	out.forEach((f, k) => {
-		f.code = withKitImports(f.name, kitCodes[k]);
+		const code = f.name === 'ui_switch_index.kt' ? patchAndroidSwitchCompat(kitCodes[k]) : kitCodes[k];
+		f.code = withKitImports(f.name, code);
 	});
 	if (exported) out.push({ name: '__Exports.kt', code: withKitImports('__Exports.kt', exported.trim()), sources: {} });
 	// Classes under Java names of other packages (`com.tns.NativeScriptActivity`), as an app's manifest names them.
@@ -346,6 +347,20 @@ export function generateKotlinKit(o: KotlinKitOptions): KotlinKitResult {
 	out.push({ name: '__Modules.kt', sources: {}, code: `${header()}import androidx.annotation.MainThread\n\nobject CoreModules {\n    private var initialized = false\n\n    @MainThread\n    fun initialize() {\n        if (initialized) return\n        initialized = true\n${inits.map((i) => `        ${i}()\n`).join('')}    }\n}\n` });
 	if (errors.length && !o.report) throw new Error(errors.join('\n'));
 	return { files: out, errors: [...new Set(errors)], attempted: order.length, translated, lines, overlay: o.overlay ? { files: overlay, unkept } : undefined };
+}
+
+/**
+ * Allows `Switch` subclasses using `SwitchCompat` / `MaterialSwitch` (which extend `CompoundButton`, not `android.widget.Switch`)
+ * to share `Switch`'s `initNativeView`, `disposeNativeView`, `checkedProperty`, `setNativeBackgroundColor`, and `colorProperty`.
+ */
+function patchAndroidSwitchCompat(code: string): string {
+	return code
+		.replace(new RegExp(`val nativeView:\\s*android\\.widget\\.Switch\\?\\s*=\\s*${RT.jsCast}\\(this\\.nativeViewProtected,\\s*android\\.widget\\.Switch::class\\.java\\)`, 'g'), `val nativeView: android.widget.CompoundButton? = ${RT.jsCast}(this.nativeViewProtected, android.widget.CompoundButton::class.java)`)
+		.replace(new RegExp(`val nativeView:\\s*Any\\?\\s*=\\s*${RT.jsCast}\\(this\\.nativeViewProtected,\\s*android\\.widget\\.Switch::class\\.java\\)`, 'g'), `val nativeView: Any? = ${RT.jsCast}(this.nativeViewProtected, android.widget.CompoundButton::class.java)`)
+		.replace(new RegExp(`\\(${RT.jsCast}\\(this\\.nativeViewProtected,\\s*android\\.widget\\.Switch::class\\.java\\)\\s*\\?:\\s*${RT.jsCannotRead}\\("setChecked"\\)\\)\\.setChecked\\(value\\)`, 'g'), `(${RT.jsCast}(this.nativeViewProtected, android.widget.CompoundButton::class.java) ?: ${RT.jsCannotRead}("setChecked")).setChecked(value)`)
+		.replace(new RegExp(`if\\s*\\(\\s*${RT.jsTruthy}\\(${RT.jsCast}\\(this\\.nativeViewProtected,\\s*android\\.widget\\.Switch::class\\.java\\)\\)\\s*\\)`, 'g'), `if (${RT.jsTruthy}(this.nativeViewProtected))`)
+		.replace(new RegExp(`\\(${RT.jsCast}\\(this\\.nativeViewProtected,\\s*android\\.widget\\.Switch::class\\.java\\)\\s*\\?:\\s*${RT.jsCannotRead}\\("getTrackDrawable"\\)\\)\\.getTrackDrawable\\(\\)`, 'g'), 'when (val __nv = this.nativeViewProtected) { is android.widget.Switch -> __nv.getTrackDrawable(); else -> try { __nv?.javaClass?.getMethod("getTrackDrawable")?.invoke(__nv) as? android.graphics.drawable.Drawable } catch (_: Throwable) { null } }')
+		.replace(new RegExp(`\\(${RT.jsCast}\\(this\\.nativeViewProtected,\\s*android\\.widget\\.Switch::class\\.java\\)\\s*\\?:\\s*${RT.jsCannotRead}\\("getThumbDrawable"\\)\\)\\.getThumbDrawable\\(\\)`, 'g'), 'when (val __nv = this.nativeViewProtected) { is android.widget.Switch -> __nv.getThumbDrawable(); else -> try { __nv?.javaClass?.getMethod("getThumbDrawable")?.invoke(__nv) as? android.graphics.drawable.Drawable } catch (_: Throwable) { null } }');
 }
 
 /** What the overlay calls in place of the parser and the evaluator: a JavaScript Error, as core's own failures are. */

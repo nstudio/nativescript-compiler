@@ -170,9 +170,11 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 
 	private declaredOwner(e: ts.Expression): { name: string; isStatic: boolean } | null {
 		const c = this.t.checker;
-		// A namespace core nests in a static owner (`Utils.layout`, `Application.android`) is the kit object `UtilsLayout`.
+		// A namespace core nests in a static owner (`CoreTypes.FontWeight`, `Utils.layout`, `Application.android`).
 		if (ts.isPropertyAccessExpression(e) && (ts.isIdentifier(e.expression) || ts.isPropertyAccessExpression(e.expression))) {
 			const outer = this.owner(e.expression);
+			const qualified = outer?.isStatic ? `${outer.name}.${e.name.text}` : '';
+			if (qualified && this.index.has(qualified)) return { name: qualified, isStatic: true };
 			const nested = outer?.isStatic ? outer.name + e.name.text[0].toUpperCase() + e.name.text.slice(1) : '';
 			if (nested && this.index.has(nested)) return { name: nested, isStatic: true };
 		}
@@ -516,7 +518,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		const made = this.index.get(kitName);
 		const packed = args.length || !made?.members.has('<init0>') ? made?.members.get('<init>')?.[0] : undefined;
 		// A class nested in a namespace's object (`Trace.DefaultErrorHandler`): named through it.
-		const qualified = made?.outer ? `org.nativescript.kit.${made.outer}.${kitName}` : kitName;
+		const qualified = made?.outer ? `org.nativescript.kit.${made.outer}.${made.name}` : kitName;
 		if (packed) return `${qualified}(${this.t.packed(args, 'JSArray<Any?>')})`;
 		const ctor = made?.members.get('<ctor>')?.find((m) => splitTopLevel(m.params ?? '').filter((x) => x.trim()).length >= args.length);
 		return `${qualified}(${(this.restArgs(e) ?? (ctor ? this.kitArgs(e, ctor, t.args(e)) : t.args(e))).join(', ')})`;
@@ -527,12 +529,13 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		let found = type;
 		for (let k = this.index.get(type); k; k = k.base ? this.index.get(k.base) : undefined)
 			if (k.members.has(name)) {
-				found = k.name;
+				found = k.outer ? `${k.outer}.${k.name}` : k.name;
 				break;
 			}
 		// A namespace's object (`layout`, `knownFolders`) is named as a member of the code using it may be.
-		const outer = this.index.get(found)?.outer;
-		if (outer) return `org.nativescript.kit.${outer}.${found}`;
+		const entry = this.index.get(found);
+		if (entry?.outer) return `org.nativescript.kit.${entry.outer}.${entry.name}`;
+		if (found.includes('.')) return `org.nativescript.kit.${found}`;
 		return /^[a-z]/.test(found) ? `org.nativescript.kit.${found}` : found;
 	}
 

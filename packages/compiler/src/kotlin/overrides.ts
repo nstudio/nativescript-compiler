@@ -460,13 +460,15 @@ export const overridesMethods = {
 	/**
 	 * Library mode: what a module declares ambiently for the runtime to provide (`declare namespace com.tns { class NativeScriptApplication }`),
 	 * read from the global object, undefined where nothing provides it.
+	 * App mode: non-mobile platform typings (`windows.d.ts` / `linux.d.ts`) are also read ambiently from the global object.
 	 */
 	isAmbient(this: Translator, e: ts.Node): boolean {
-		if (!this.library) return false;
 		if (ts.isPropertyAccessExpression(e)) return this.isAmbient(e.expression);
 		if (!ts.isIdentifier(e)) return false;
 		const decls = this.resolve(e)?.declarations ?? [];
-		return decls.length > 0 && decls.every((d) => !d.getSourceFile().isDeclarationFile && ((ts.isModuleDeclaration(d) && hasModifier(d, ts.SyntaxKind.DeclareKeyword)) || (ts.isVariableDeclaration(d) && ts.isVariableStatement(d.parent.parent) && hasModifier(d.parent.parent, ts.SyntaxKind.DeclareKeyword))));
+		if (!decls.length) return false;
+		if (!this.library) return decls.every((d) => /[\\/](?:windows|linux)\.d\.ts$/.test(d.getSourceFile().fileName));
+		return decls.every((d) => !d.getSourceFile().isDeclarationFile && ((ts.isModuleDeclaration(d) && hasModifier(d, ts.SyntaxKind.DeclareKeyword)) || (ts.isVariableDeclaration(d) && ts.isVariableStatement(d.parent.parent) && hasModifier(d.parent.parent, ts.SyntaxKind.DeclareKeyword))));
 	},
 
 	/**

@@ -245,7 +245,7 @@ export const componentMethods = {
 	/* calleeName is installed from semantics/lowering-methods.ts */
 
 	/** The names an app class's members override: its app base classes' and its interfaces'. */
-	overridden(this: Translator, cls: ts.ClassLikeDeclaration, implemented?: string[]): Set<string> {
+	overridden(this: Translator, cls: ts.ClassLikeDeclaration, implemented?: string[], hasBase = true): Set<string> {
 		const out = new Set<string>();
 		const c = this.checker;
 		const addInterface = (h: ts.ExpressionWithTypeArguments) => {
@@ -258,12 +258,13 @@ export const componentMethods = {
 			if (this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return;
 			for (const p of t.getProperties()) if (/^[A-Za-z_$][\w$]*$/.test(p.name) && !p.declarations?.every((d) => ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d))) out.add(p.name);
 		};
-		for (const n of this.classPlan(cls).inherited) out.add(n);
-		const col = collectionBaseInfo(cls, c);
+		if (hasBase) for (const n of this.classPlan(cls).inherited) out.add(n);
+		const col = hasBase ? collectionBaseInfo(cls, c) : null;
 		if (col) for (const n of COLLECTION_OVERRIDE_METHODS[col.kind]) out.add(n);
 		for (let b: ts.ClassLikeDeclaration | undefined = cls; b;) {
 			for (const i of b.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ImplementsKeyword)?.types ?? []) addInterface(i);
 			for (const d of this.structural.get(b) ?? []) if (b !== cls || !implemented || implemented.includes(this.topName(d, d.name.text))) for (const m of d.members) if (m.name) out.add(m.name.getText());
+			if (!hasBase) break;
 			const h: ts.ExpressionWithTypeArguments | undefined = b.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
 			const d: ts.Declaration | undefined = h && c.getTypeAtLocation(h.expression).getSymbol()?.valueDeclaration;
 			b = d && ts.isClassLike(d) && !d.getSourceFile().isDeclarationFile ? d : undefined;

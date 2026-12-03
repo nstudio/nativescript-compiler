@@ -122,6 +122,10 @@ export const placementMethods = {
 			if (innerT.replace(/\?$/, '') === target.replace(/\?$/, '') || isUntyped(spelledType(innerT)) || isUntyped(spelledType(target))) return this.coerce(bare.expression, target);
 			return this.fromAny(this.coerce(bare.expression, 'Any?'), target);
 		}
+		// Control-flow narrowed `never` (`Nothing`): Kotlin still types the expression by its declared type, so convert to `target`.
+		if (!this.library && this.typeOf(e) === 'Nothing' && target !== 'Nothing' && target !== 'Unit' && !isUntyped(spelledType(target)) && (ts.isIdentifier(bare) || ts.isPropertyAccessExpression(bare) || ts.isElementAccessExpression(bare))) {
+			return this.fromAny(this.expr(e), target);
+		}
 		// App mode: a value of a type parameter Kotlin holds nullable (a field left null, a weak reference's target) where the
 		// type parameter goes: as it is, as script passes it.
 		const et = this.checker.getTypeAtLocation(e);

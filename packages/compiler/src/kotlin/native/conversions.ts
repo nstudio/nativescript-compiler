@@ -71,7 +71,9 @@ export const nativeConversionsMethods = {
 		const t = this.t;
 		let inner = e;
 		while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
-		if (inner.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(inner) && inner.text === 'undefined')) return 'null';
+		if (inner.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(inner) && inner.text === 'undefined')) {
+			return nonNullParam && desc.startsWith('L') ? `${RT.jsUncheckedNull}<${this.kotlinType(desc, 'Any?')}>()` : 'null';
+		}
 		const forced = this.forced(inner);
 		if (forced) return this.toJava(forced.inner, desc, nullableParam, nonNullParam);
 		const literal = numericLiteral(inner);
@@ -142,12 +144,25 @@ export const nativeConversionsMethods = {
 		if (desc.startsWith('L') && desc !== 'Ljava/lang/Object;') {
 			const expected = desc.slice(1, -1);
 			const actualT = (t.declaredTypeOf(inner) ?? t.typeOf(inner)).replace(/\?$/, '').replace(/<.*$/, '');
+			const toInternal = (dotted: string): string => {
+				let cur = dotted.replace(/\./g, '/');
+				if (this.classpath.get(cur)) return cur;
+				while (cur.includes('/')) {
+					const last = cur.lastIndexOf('/');
+					cur = `${cur.slice(0, last)}$${cur.slice(last + 1)}`;
+					if (this.classpath.get(cur)) return cur;
+				}
+				return dotted.replace(/\./g, '/');
+			};
 			const classes = this.classesOf(t.checker.getTypeAtLocation(inner));
-			if ((actualT.includes('.') && this.classpath.distance(actualT.replace(/\./g, '/'), expected) === null) || classes?.some((c) => this.classpath.distance(c, expected) === null)) {
-				return cast(t.expr(inner), this.kotlinType(desc, 'Any?'));
+			if ((actualT.includes('.') && this.classpath.distance(toInternal(actualT), expected) === null) || classes?.some((c) => this.classpath.distance(c, expected) === null)) {
+				const castTarget = this.kotlinType(desc, 'Any?');
+				return nonNullParam ? `(${cast(t.expr(inner), `${castTarget}?`)} ?: ${RT.jsUncheckedNull}<${castTarget}>())` : cast(t.expr(inner), castTarget);
 			}
 		}
-		return t.expr(inner);
+		const exprOut = t.expr(inner);
+		if (nonNullParam && desc.startsWith('L') && t.typeOf(inner).endsWith('?')) return `(${exprOut} ?: ${RT.jsUncheckedNull}<${this.kotlinType(desc, 'Any?')}>())`;
+		return exprOut;
 	},
 
 	toJavaArray(this: AndroidNativeAPI, e: ts.Expression, desc: string, nonNull = false): string {

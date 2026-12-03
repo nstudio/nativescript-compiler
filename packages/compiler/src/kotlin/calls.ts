@@ -7,7 +7,7 @@ import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { isMultiArityMethodMember } from '../semantics/shapes.ts';
 import { hookedDynamicImport, intlConstructor, isObjectToStringCall, literalKey, mergedInterfaceMemberOf, isSelf } from '../semantics/lang.ts';
 import { callableSignal } from '../semantics/signals.ts';
-import { isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
+import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, programBase, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
@@ -59,8 +59,13 @@ export const callsMethods = {
 		// A static method of a class whose instances are the kit's collection: its object's.
 		const aliasClass = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? this.resolve(callee.expression)?.valueDeclaration : undefined;
 		if (!this.library && aliasClass && ts.isClassDeclaration(aliasClass) && this.collectionAlias(aliasClass)) return `${this.className(aliasClass)}.${ident((callee as ts.PropertyAccessExpression).name.text)}(${this.args(e).join(', ')})`;
-		// `require` of the global object (`__non_webpack_require__('system_lib://libx.so')`): the runtime's.
-		if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'require' && ts.isIdentifier(callee.expression) && ['global', 'globalThis'].includes(callee.expression.text) && e.arguments.length === 1) return `${RT.jsRequire}(${this.coerce(e.arguments[0], 'Any?')})`;
+		// `require` of the global object (`__non_webpack_require__('system_lib://libx.so')`) or bare ambient `require('...')`: the runtime's (avoids colliding with `kotlin.require(Boolean)`).
+		if (
+			e.arguments.length === 1 &&
+			((ts.isPropertyAccessExpression(callee) && callee.name.text === 'require' && ts.isIdentifier(callee.expression) && ['global', 'globalThis'].includes(callee.expression.text)) ||
+				(ts.isIdentifier(callee) && callee.text === 'require' && !(this.resolve(callee)?.declarations ?? []).some((d) => !d.getSourceFile().isDeclarationFile && !(ts.isFunctionDeclaration(d) && !d.body) && !hasModifier(d, ts.SyntaxKind.DeclareKeyword))))
+		)
+			return `${RT.jsRequire}(${this.coerce(e.arguments[0], 'Any?')})`;
 		// A generic lambda (`const find = <T extends View>(name) => …`), its type parameters erased to their constraints: its result as this call types it.
 		const lambda = ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
 		const init = lambda && ts.isVariableDeclaration(lambda) ? lambda.initializer : undefined;
@@ -109,7 +114,17 @@ export const callsMethods = {
 		const libMethod = !this.library && ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.length && this.resolve(callee.name)!.declarations!.every((d) => isLibDeclaration(d) && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)));
 		// A method a declaration file declares, not as optional (`androidFragmentTransactionCallback?(…)` may be missing).
 		const nativeMethod = !this.library && ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) && !!this.resolve(callee.name)?.declarations?.some((d) => d.getSourceFile().isDeclarationFile && (ts.isMethodSignature(d) || ts.isMethodDeclaration(d)) && !d.questionToken);
-		if (e.questionDotToken && !declaredMethod && !libMethod && !nativeMethod && !isKitInstanceMethod(this.core, callee) && !declaredFunction(callee) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
+		// A static method declared on a kit object (`knownFolders.currentApp?.()`): always present in the kit.
+		const isKitStaticMethod =
+			!!e.questionDotToken &&
+			!this.library &&
+			ts.isPropertyAccessExpression(callee) &&
+			typeof this.core?.owner === 'function' &&
+			(() => {
+				const owner = this.core.owner(callee.expression);
+				return !!owner?.isStatic && this.core.kitMember(owner.name, callee.name.text)?.kind === 'func';
+			})();
+		if (e.questionDotToken && !declaredMethod && !libMethod && !nativeMethod && !isKitInstanceMethod(this.core, callee) && !isKitStaticMethod && !declaredFunction(callee) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
 			const fn = this.expr(callee);
 			// A Java method read untyped (`window.getInsetsController?.()`): called as script calls it.
 			if (/^js(Java)?Get(Optional)?\(/.test(fn)) return this.fromAnyCode(`${RT.jsCallOptional}(${fn}${this.untypedArgs(e)})`, this.typeOf(e), true);
@@ -461,14 +476,26 @@ export const callsMethods = {
 			return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${key}${this.untypedArgs(e)})`;
 		}
 		if (ts.isElementAccessExpression(callee)) {
-			const property = this.setNativeOf(callee.argumentExpression);
+			const property = this.nativeSetterProperty(callee.argumentExpression) ?? this.setNativeOf(callee.argumentExpression);
 			// One a subclass declares (a plugin's `PagerBase` calling its platform class's setter): by its symbol, as script calls it.
 			const holder = this.checker.getNonNullableType(this.checker.getTypeAtLocation(callee.expression)).getSymbol()?.valueDeclaration;
-			const declares = (c: ts.ClassLikeDeclaration | undefined): boolean => !!c && (c.members.some((m) => ts.isMethodDeclaration(m) && !!m.name && ts.isComputedPropertyName(m.name) && this.setNativeOf(m.name.expression) === property) || declares(programBase(c, this.checker) ?? undefined));
-			if (property && !this.library && holder && ts.isClassDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && !declares(holder)) {
+			const findSetter = (c: ts.ClassLikeDeclaration | undefined): ts.MethodDeclaration | undefined => {
+				let found: ts.MethodDeclaration | undefined;
+				for (let cur: ts.ClassLikeDeclaration | undefined = c; cur; cur = programBase(cur, this.checker) ?? undefined) {
+					const m = cur.members.find((bm): bm is ts.MethodDeclaration => ts.isMethodDeclaration(bm) && !!bm.body && !!bm.name && ts.isComputedPropertyName(bm.name) && (this.nativeSetterProperty(bm.name.expression) ?? this.setNativeOf(bm.name.expression)) === property);
+					if (m) found = m;
+				}
+				return found;
+			};
+			const setterDecl = property && holder && ts.isClassLike(holder) ? findSetter(holder) : undefined;
+			if (property && !this.library && holder && ts.isClassDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && !setterDecl) {
 				return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, (${this.expr(callee.argumentExpression)} as JSSymbol).key${this.untypedArgs(e)})`;
 			}
-			if (property) return `${this.expr(callee.expression)}.__setNative_${property}(${e.arguments.map((a) => this.restArgument(e, a, 'Any?')).join(', ')})`;
+			if (property) {
+				const targetParams = setterDecl ? setterDecl.parameters.map((p) => this.paramType(p)) : [];
+				const args = setterDecl && !setterDecl.parameters.length ? [] : e.arguments.map((a, idx) => this.restArgument(e, a, targetParams[idx] ?? 'Any?'));
+				return `${this.expr(callee.expression)}.__setNative_${property}(${args.join(', ')})`;
+			}
 			// `obj[key](…)`: a method call, the object its `this` (whether typed as a function or `any`).
 			if (!this.library && !e.questionDotToken && callee.expression.kind !== ts.SyntaxKind.SuperKeyword && (this.isAny(callee.expression) || this.typeOf(callee.expression).replace(/\?$/, '') === 'JSObject' || /^JSRecord</.test(this.typeOf(callee.expression)) || (this.isAny(callee) && !ts.isOptionalChain(e) && this.checker.getTypeAtLocation(callee.argumentExpression).flags & ts.TypeFlags.StringLike))) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);

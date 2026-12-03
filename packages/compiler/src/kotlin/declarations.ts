@@ -159,9 +159,9 @@ export const declarationsMethods = {
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}var ${name}: String? = null`;
 			}
-			// Library mode: `a ?? null`, `a || null`: nullable, whatever the type (unchecked for null) says.
+			// Library mode (and lenient/plugin code): `a ?? null`, `a || null`: nullable, whatever the type (unchecked for null) says.
 			const orNull = !!d.initializer && ts.isBinaryExpression(d.initializer) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(d.initializer.operatorToken.kind) && d.initializer.right.kind === ts.SyntaxKind.NullKeyword;
-			if (this.library && orNull && !lowered && !t.endsWith('?') && t !== 'Any' && (this.isObjectType(t) || isFunctionType(t))) {
+			if ((this.library || this.inPluginFile(d) || this.lenient || this.lenientApp) && orNull && !lowered && !t.endsWith('?') && t !== 'Any' && (this.isObjectType(t) || isFunctionType(t) || ['String', 'Double', 'Boolean'].includes(t))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer!, d, optionalType(t))}`;
@@ -184,9 +184,9 @@ export const declarationsMethods = {
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer, d, optionalType(t))}`;
 			}
-			// Library mode: a call's `string | null`, compared with null: nullable.
+			// Library mode (and lenient/plugin code): a call's `string | null`, compared with null: nullable.
 			const call = read && ts.isCallExpression(read) ? this.checker.getResolvedSignature(read)?.declaration : undefined;
-			if (this.library && d.initializer && !lowered && ['String', 'Double', 'Boolean'].includes(t) && this.nullablePrimitiveReturn(call) && this.testedForUndefined(d)) {
+			if (d.initializer && !lowered && ['String', 'Double', 'Boolean'].includes(t) && ((this.library && this.nullablePrimitiveReturn(call) && this.testedForUndefined(d)) || (!this.library && call && !ts.isJSDocSignature(call) && this.returnTypeOf(call as ts.SignatureDeclaration) === optionalType(t) && (this.testedForUndefined(d) || this.inPluginFile(d))))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer, d, optionalType(t))}`;

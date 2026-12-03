@@ -41,12 +41,18 @@ export const classMethodsMethods = {
 				throw this.error(m.name, 'a computed method name');
 			}
 			const method = `__setNative_${property}`;
-			setters.push({ property, method, param: m.parameters[0] ? this.typeOf(m.parameters[0].name) : 'Unit', key: m.name.expression });
-			let baseHasSetter = false;
-			for (let b = programBase(cls, this.checker); b && !baseHasSetter; b = programBase(b, this.checker)) {
-				baseHasSetter = b.members.some((bm) => ts.isMethodDeclaration(bm) && !!bm.body && ts.isComputedPropertyName(bm.name) && this.nativeSetterProperty(bm.name.expression) === property);
+			let baseSetter: ts.MethodDeclaration | undefined;
+			for (let b = programBase(cls, this.checker); b; b = programBase(b, this.checker)) {
+				const found = b.members.find((bm): bm is ts.MethodDeclaration => ts.isMethodDeclaration(bm) && !!bm.body && ts.isComputedPropertyName(bm.name) && this.nativeSetterProperty(bm.name.expression) === property);
+				if (found) baseSetter = found;
 			}
-			lines.push('    ' + this.func(m, method, baseHasSetter ? 'override ' : open ? 'open ' : ''));
+			const alignedParam = baseSetter ? (baseSetter.parameters[0] ? this.paramType(baseSetter.parameters[0]) : 'Unit') : m.parameters[0] ? this.paramType(m.parameters[0]) : 'Unit';
+			setters.push({ property, method, param: alignedParam, key: m.name.expression });
+			if (baseSetter && (baseSetter.parameters.length !== m.parameters.length || baseSetter.parameters.some((p, idx) => this.paramType(p) !== this.paramType(m.parameters[idx])) || this.returnTypeOf(baseSetter) !== this.returnTypeOf(m))) {
+				lines.push(this.appOverride(m, baseSetter, method));
+			} else {
+				lines.push('    ' + this.func(m, method, baseSetter ? 'override ' : open ? 'open ' : ''));
+			}
 		}
 		// The generated kit applies a property as core does: through the method its `setNative` symbol names (`jsGet`, below).
 		if (setters.length && !this.generatedKit) {
@@ -88,7 +94,7 @@ export const classMethodsMethods = {
 		if (keyed) throw this.error(m.name, 'a method named by this symbol');
 		const n = literalKey(m.name, this.checker) ?? m.name.getText();
 		const overriddenBySubclass = this.subclassMethods(cls).has(n);
-		if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
+		if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && n !== 'toJSON' && n !== 'valueOf' && n !== 'toString' && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
 		if (isStatic(m)) {
 			const clash = cls.members.some((x) => {
 				if (!isStatic(x) || !(ts.isPropertyDeclaration(x) || ts.isAccessor(x)) || !x.name || !ts.isIdentifier(x.name)) return false;
@@ -114,7 +120,7 @@ export const classMethodsMethods = {
 		if (this.nonVirtualEntry(m)) lines.push('    ' + this.func(m, ident(nonVirtualName(n, cls.name?.text ?? k.name))));
 		// An override whose parameters TypeScript types more narrowly than the method it overrides: the base's Kotlin signature.
 		// The signature Kotlin has is the topmost declaration's: each override in between takes it too.
-		let base = inherited.has(n) ? this.inheritedMethod(cls, n) : undefined;
+		let base = k.base && inherited.has(n) ? this.inheritedMethod(cls, n) : undefined;
 		for (let up = base && this.inheritedMethod(base.parent as ts.ClassLikeDeclaration, n); up; up = this.inheritedMethod(up.parent as ts.ClassLikeDeclaration, n)) base = up;
 		// Library mode: an override taking more parameters than the method it overrides (`accessibilityScreenChanged(refocus)`) is an
 		// overload of its own, which the overridden signature calls and subclasses taking as many override in turn.
@@ -220,7 +226,7 @@ export const classMethodsMethods = {
 				if (!droppedProtocolMembers.has(n) && !this.memberByName(cls, n) && !this.states.byNameMember(cls, n)) return;
 				// A plugin's method nothing names is not compiled; one overriding the kit's is read through the kit's own table.
 				const overriddenBySubclass = this.subclassMethods(cls).has(n);
-				if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
+				if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && n !== 'toJSON' && n !== 'valueOf' && n !== 'toString' && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;
 				if (!this.library && kitRoot && this.core?.kitMember(kitRoot, n)) return;
 				let root: ts.MethodDeclaration = m;
 				for (let up = this.inheritedMethod(cls, n); up; up = this.inheritedMethod(up.parent as ts.ClassLikeDeclaration, n)) root = up;

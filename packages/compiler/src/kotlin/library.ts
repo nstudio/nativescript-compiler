@@ -7,7 +7,7 @@ import { RT } from './syntax.ts';
 // No prototype: a name like `toString` is no error class.
 export const BUILTIN_CLASSES: Record<string, string> = Object.assign(Object.create(null), { Promise: 'JSPromise<*>', Array: 'JSArray<*>', Map: 'JSMap<*, *>', Set: 'JSSet<*>', Date: 'JSDate', RegExp: 'JSRegExp' }, Object.fromEntries([...BUFFER_TYPES].map((n) => [n, `JS${n}`])));
 /** Core classes kit-android implements under another name. */
-export const KIT_NAMES_ANDROID: Record<string, string> = { ViewBase: 'View', ViewCommon: 'View', EditableTextBase: 'TextBase', LayoutBaseCommon: 'LayoutBase' };
+export const KIT_NAMES_ANDROID: Record<string, string> = { ViewCommon: 'View', EditableTextBase: 'TextBase', LayoutBaseCommon: 'LayoutBase' };
 
 /** `Math`'s functions, as Kotlin calls them. */
 export const MATH: { readonly [Op in MathOp]: string } = {

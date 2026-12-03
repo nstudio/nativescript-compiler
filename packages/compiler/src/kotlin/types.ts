@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
-import { SPELLING, spell, destructuringSource, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, RT } from './syntax.ts';
+import { SPELLING, spell, destructuringSource, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
@@ -372,7 +372,7 @@ export const typesMethods = {
 			const d = ts.isShorthandPropertyAssignment(n.parent) ? this.checker.getShorthandAssignmentValueSymbol(n.parent)?.valueDeclaration : this.checker.getSymbolAtLocation(n)?.valueDeclaration;
 			if (d && ts.isParameter(d) && this.passedParams.has(d)) return 'Any?';
 		}
-		if (this.library && this.widenedAccessors.size) {
+		if (this.widenedAccessors.size) {
 			// A read of such a getter, or a variable it initializes (`const nativeView = this.nativeTextViewProtected`).
 			const d = ts.isIdentifier(n) ? this.checker.getSymbolAtLocation(n)?.valueDeclaration : undefined;
 			if (d && ts.isParameter(d) && this.widenedAccessors.has(d)) return this.widenedAccessors.get(d)!;
@@ -561,7 +561,7 @@ export const typesMethods = {
 			return functionTypeParts(heldFunctionType(t) ?? t)?.ret === optionalType(site);
 		})();
 		if (!valueCall) {
-			if (!this.lenient && !(decl && !ts.isJSDocSignature(decl) && (this.states.looseDeclaration(decl) || this.states.widenedResult(decl)))) return false;
+			if (!this.lenient && !this.lenientApp && !(decl && !ts.isJSDocSignature(decl) && (this.inPluginFile(decl) || this.states.looseDeclaration(decl) || this.states.widenedResult(decl) || ('body' in decl && !!decl.body && returnsNull(decl.body))))) return false;
 			if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl))) return false;
 		}
 		// A result nothing reads, or an optional chain's (undefined where it stops), is not unwrapped.

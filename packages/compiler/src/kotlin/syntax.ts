@@ -361,10 +361,11 @@ export function declOf(sym: ts.Symbol | undefined): ts.Node | undefined {
 	return sym?.valueDeclaration ?? sym?.declarations?.[0];
 }
 
-/** `null`, `undefined`, or a conditional with either as a branch. */
+/** `null`, `undefined`, a conditional with either as a branch, or `x || null` / `x ?? null`. */
 function givesNull(e: ts.Expression): boolean {
 	e = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
 	if (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined')) return true;
+	if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) return givesNull(e.right);
 	return ts.isConditionalExpression(e) && (givesNull(e.whenTrue) || givesNull(e.whenFalse));
 }
 

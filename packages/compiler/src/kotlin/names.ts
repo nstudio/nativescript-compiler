@@ -130,6 +130,7 @@ export const namesMethods = {
 			const ambientVar = !!declared && ts.isVariableDeclaration(declared) && ((!declared.getSourceFile().isDeclarationFile && hasModifier(declared.parent.parent, ts.SyntaxKind.DeclareKeyword)) || appAmbient);
 			const ambientFn = !!declared && ts.isFunctionDeclaration(declared) && !declared.body && (appAmbient || isCoreDeclaration(declared)) && ts.isSourceFile(declared.parent) && !ts.isExternalModule(declared.parent) && !(ts.isCallExpression(e.parent) && e.parent.expression === e);
 			if ((ambientVar || ambientFn) && !isWriteTarget(e)) {
+				if (ambientVar && this.native && /^(android|androidx|java|javax|dalvik|com|org|kotlin|io)$/.test(name)) return `JSJavaPackage(${kotlinString(name)})`;
 				const t = this.typeOf(e);
 				const code = `${RT.jsGetIfPresent}(jsGlobalThis, ${kotlinString(name)})`;
 				return isUntyped(spelledType(t)) || ambientFn ? code : this.fromAnyCode(code, t, true);
@@ -149,15 +150,18 @@ export const namesMethods = {
 		const sym = this.resolve(e);
 		// Library mode: a Java package read as a value (`(<any>androidx).core`), the runtime's view of it.
 		if (this.library && this.isJavaPackage(sym) && (!ts.isPropertyAccessExpression(e.parent) || ts.isAsExpression(e.parent.parent) || ts.isParenthesizedExpression(e.parent) || !!e.parent.questionDotToken)) return `JSJavaPackage(${kotlinString(name)})`;
-		// A Java package read on through `?.` (`org.nativescript?.streamdown?.SyntaxHighlighter`, testing a class is there): the runtime's view of it.
-		if (!this.library && this.isJavaPackage(sym) && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !!e.parent.questionDotToken) return `JSJavaPackage(${kotlinString(name)})`;
+		// A Java package read on through `?.`, `(com as any)`, `(<any>com)`, or `(com)`: the runtime's view of it.
+		if (!this.library && this.isJavaPackage(sym) && ((ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !!e.parent.questionDotToken) || ts.isAsExpression(e.parent) || ts.isTypeAssertionExpression(e.parent) || ts.isParenthesizedExpression(e.parent))) return `JSJavaPackage(${kotlinString(name)})`;
 		// An iOS API an Android build reaches: undefined at run time, as in NativeScript on Android.
 		const valDecls = sym?.declarations?.filter((d) => !ts.isInterfaceDeclaration(d) && !ts.isTypeAliasDeclaration(d)) ?? [];
 		if (valDecls.length && valDecls.every((d) => IOS_TYPINGS.test(d.getSourceFile().fileName))) return `${RT.jsUndefinedGlobal}(${kotlinString(name)})`;
 		const required = this.patterns.requiredCore(sym?.valueDeclaration);
 		if (required) return `${this.core?.kitClass(required) ?? KIT_NAMES_ANDROID[required] ?? required}::class.java`;
-		// A core enum or class imported under another name (`AndroidDirectory as __fs_AndroidDirectory`): the kit's of its own name.
-		if (!this.library && sym && sym.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.Class) && sym.name !== name && isCoreDeclaration(sym.declarations?.[0]) && this.core?.has(this.core.kitClass(sym.name))) return this.core.kitClass(sym.name);
+		// A core enum, class, or namespace imported under another name (`AndroidDirectory as __fs_AndroidDirectory`, `layout as coreLayout`): the kit's of its own name.
+		if (!this.library && sym && sym.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.Class | ts.SymbolFlags.ValueModule) && sym.name !== name && isCoreDeclaration(sym.declarations?.[0]) && this.core?.has(this.core.kitClass(sym.name))) {
+			const kitName = this.core.kitClass(sym.name);
+			return sym.flags & ts.SymbolFlags.ValueModule ? `org.nativescript.kit.${kitName}` : kitName;
+		}
 		// A function core exports (`booleanConverter`) used as a value: kit-android's function of that name.
 		if (!this.library && sym && sym.flags & ts.SymbolFlags.Function && isCoreDeclaration(sym.declarations?.[0]) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) {
 			// The timer functions are the runtime's (`pending.forEach(clearTimeout)`); an import under another name is the function it names.

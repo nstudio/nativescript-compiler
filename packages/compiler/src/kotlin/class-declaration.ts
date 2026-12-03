@@ -181,7 +181,7 @@ export const classDeclMethods = {
 		const expando = (!!this.library || this.keepsAdded(cls)) && !base;
 		if (expando) supertypes.push('JSExpando');
 		else if ((!base || (collection && !appBase)) && !implemented.length) supertypes.push('JSDynamic');
-		const overridden = this.overridden(cls, implemented);
+		const overridden = this.overridden(cls, implemented, !!base);
 		// Library mode: a field script leaves untyped (`object` of an event's class) where an interface it implements types it: the interface's type.
 		const interfaceFields = new Map<string, string>();
 		if (this.library)
@@ -194,8 +194,14 @@ export const classDeclMethods = {
 			}
 
 		for (const n of notOverrides) overridden.delete(n);
-		// An accessor over a property of the generated kit's class (`get width()` of a view, its open `var width`).
-		if (this.generatedKit && kitRoot) for (const m of cls.members) if (ts.isAccessor(m) && !isStatic(m) && this.core?.kitMember(kitRoot, m.name.getText())?.kind === 'var') overridden.add(m.name.getText());
+		// An accessor or property over a `var` of the generated kit's class (`get width()` / `@cssProperty placeholderColor` of a view).
+		if (this.generatedKit && kitRoot) {
+			for (const m of cls.members) {
+				if ((ts.isAccessor(m) || ts.isPropertyDeclaration(m)) && !isStatic(m) && m.name && !ts.isComputedPropertyName(m.name) && this.core?.kitMember(kitRoot, m.name.getText())?.kind === 'var') {
+					overridden.add(m.name.getText());
+				}
+			}
+		}
 		const memberOpen = open ? 'open ' : '';
 		// An app class extending the generated kit's (a page's view model, a custom view): read by name as core reads it (bindings, the Builder).
 		const byName = !this.library && ((this.generatedKit && !!kitRoot) || this.appMembersByName);

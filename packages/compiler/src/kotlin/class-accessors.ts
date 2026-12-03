@@ -78,6 +78,31 @@ export const classAccessorsMethods = {
 			lines.push(`    override var ${ident(n)}: ${ft}`, `        get() ${body}`, setter);
 			return;
 		}
+		// An accessor overriding a kit `var` property (`ViewBase.nativeViewProtected: Any?`): Kotlin `var` is invariant, so widen to the kit's type with setter casting.
+		const kitVar = !this.library && this.generatedKit && k.kitRoot && !isStatic((a.get ?? a.set)!) ? this.core?.kitMember(k.kitRoot, n) : null;
+		const kitVarType = kitVar?.kind === 'var' ? kitVar.type.trim() : null;
+		if (kitVarType && k.overridden.has(n) && (kitVarType !== t || !a.set)) {
+			if (a.get) this.widenedAccessors.set(a.get, kitVarType);
+			if (a.set) this.widenedAccessors.set(a.set, kitVarType);
+			const getter = a.get ? `        get() ${this.functionBody(a.get, kitVarType, '        ')}` : `        get() = super.${ident(n)}`;
+			let setter: string;
+			if (a.set) {
+				const p = a.set.parameters[0].name;
+				const paramName = ts.isIdentifier(p) ? ident(p.text) : '__p0';
+				const ownParamType = this.paramType(a.set.parameters[0]);
+				const body = this.functionBody(a.set, 'Unit', '        ');
+				if (ownParamType === kitVarType) {
+					setter = `        set(${paramName}) ${body}`;
+				} else {
+					const converted = this.convert('__value', kitVarType, ownParamType);
+					setter = `        set(__value) {\n            val ${paramName}: ${ownParamType} = ${converted}\n${body.slice(body.indexOf('\n') + 1)}`;
+				}
+			} else {
+				setter = `        set(value) { super.${ident(n)} = value }`;
+			}
+			lines.push(`    override var ${ident(n)}: ${kitVarType}`, getter, setter);
+			return;
+		}
 		const target = a.get && isStatic(a.get) ? statics : lines;
 		const pad = a.get && isStatic(a.get) ? '        ' : '    ';
 		const parts: string[] = [];
