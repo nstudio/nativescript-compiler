@@ -91,7 +91,7 @@ public final class HttpClient {
             if !jsIsNullish(payloadBody) && upperMethod != "GET" && upperMethod != "HEAD" {
                 if let s = payloadBody as? String {
                     settings.append(("content", s))
-                } else if let json = try? jsJSONStringifyChecked(payloadBody) {
+                } else if let json = (try? jsJSONStringifyChecked(payloadBody)) ?? nil {
                     settings.append(("content", json))
                     if jsIsNullish(headersObj) {
                         headersObj = JSObject([("Content-Type", "application/json")])

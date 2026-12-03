@@ -105,13 +105,19 @@ final class TemplateChildren: RegionHost {
                 for old in placed where !kept.contains(ObjectIdentifier(old)) {
                     if let view = old as? View { try layout.removeChild(view) }
                 }
+                var count = try Int(layout.getChildrenCount())
                 for (index, view) in next.compactMap({ $0 as? View }).enumerated() {
-                    let at = try layout.getChildIndex(view)
+                    if index < count, try layout.getChildAt(Double(index)) === view { continue }
+                    let at: Double = (view.parent === layout) ? try layout.getChildIndex(view) : -1
                     if at == Double(index) { continue }
-                    if at >= 0 { try layout.removeChild(view) }
+                    if at >= 0 {
+                        try layout.removeChild(view)
+                        count -= 1
+                    }
                     // At the end, added as a renderer adds it: core then appends the native view, where an index
                     // would place it below the native view at that position (a border's, which is no child).
-                    if try Double(index) == layout.getChildrenCount() { try layout.addChild(view) } else { _ = try layout.insertChild(view, Double(index)) }
+                    if index == count { try layout.addChild(view) } else { _ = try layout.insertChild(view, Double(index)) }
+                    count += 1
                 }
             } else if let page = owner as? Page {
                 if let bar = next.last(where: { $0 is ActionBar }) as? ActionBar, bar !== page.actionBar { page.actionBar = bar }
@@ -171,6 +177,12 @@ extension ViewBase {
         let value = jsFlat(value)
         let key = name.hasPrefix("ios:") ? String(name.dropFirst(4)) : name
         jsReport {
+            if key == "style", let obj = value as? JSObject {
+                if let st = self.style {
+                    for k in jsKeysOf(obj) { try jsSet(st, k, try jsGet(obj, k)) }
+                }
+                return
+            }
             let path = key.split(separator: ".").map(String.init)
             guard path.count > 1 else { return try self.set(key, value) }
             var target: Any? = self

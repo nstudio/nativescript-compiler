@@ -101,13 +101,19 @@ class TemplateChildren internal constructor(owner: ViewBase) : RegionHost {
                 is LayoutBase -> {
                     val kept = next.toSet()
                     for (old in placed) if (old !in kept && old is View) owner.removeChild(old)
+                    var count = owner.getChildrenCount().toInt()
                     for ((index, view) in next.filterIsInstance<View>().withIndex()) {
-                        val at = owner.getChildIndex(view)
+                        if (index < count && owner.getChildAt(index.toDouble()) === view) continue
+                        val at = if (view.parent === owner) owner.getChildIndex(view) else -1.0
                         if (at == index.toDouble()) continue
-                        if (at >= 0) owner.removeChild(view)
+                        if (at >= 0) {
+                            owner.removeChild(view)
+                            count--
+                        }
                         // At the end, added as a renderer adds it: core then appends the native view, where an index
                         // would place it below the native view at that position (a border's, which is no child).
-                        if (index.toDouble() == owner.getChildrenCount()) owner.addChild(view) else owner.insertChild(view, index.toDouble())
+                        if (index == count) owner.addChild(view) else owner.insertChild(view, index.toDouble())
+                        count++
                     }
                 }
                 is Page -> {
@@ -180,8 +186,14 @@ fun ViewBase.kitSet(name: String, given: Any?) {
     val value = jsBox(given)
     val key = if (name.startsWith("android:")) name.removePrefix("android:") else name
     jsReport {
-        // `style="color: red"`: core's `style` setter takes a string as inline CSS, which its Kotlin accessor, typed `Style`, cannot.
-        if (key == "style" && value is String) { setInlineStyle(value); return@jsReport }
+        // `style="color: red"` / `:style="{ color: 'red' }"`: core's `style` setter takes a string as inline CSS or object entries on `this.style`.
+        if (key == "style") {
+            if (value is String) { setInlineStyle(value); return@jsReport }
+            if (value is JSObject) {
+                style?.let { st -> for (k in jsKeysOf(value)) jsSet(st, k, jsGet(value, k)) }
+                return@jsReport
+            }
+        }
         val path = key.split(".")
         if (path.size == 1) {
             // A style property the view's accessor passes to its style (`backgroundColor`), which converts what the template gives;

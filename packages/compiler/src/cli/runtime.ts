@@ -69,18 +69,31 @@ export const IOS_CLI_WIDE_OPTIONS = ['forDevice', 'provision', 'teamId', 'clean'
 export const ANDROID_CLI_WIDE_OPTIONS = ['aab', 'keyStorePath', 'keyStorePassword', 'keyStoreAlias', 'keyStoreAliasPassword', 'clean', 'copyTo', 'device'] as const satisfies readonly (keyof CompileAndroidOptions)[];
 export const DOCTOR_CLI_WIDE_OPTIONS = ['json'] as const;
 
+const toDashed = (name: string) => name.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+
 /**
  * The command's own options (`context.options`) over the named CLI-wide ones. Each CLI-wide option is read by name:
  * the CLI's options service exposes them as prototype getters, which spreading or Object.assign never copies.
  */
 export function readCliOptions<T extends object>(context: CliCommandContext<any>, cliWide: readonly string[]): T {
-	const service = context.injector.get<Record<string, unknown> | undefined>('options', { optional: true });
+	const service =
+		context.injector?.get<Record<string, unknown> | undefined>('options', { optional: true }) ??
+		context.injector?.get<Record<string, unknown> | undefined>('$options', { optional: true });
+	const argv = (service?.argv && typeof service.argv === 'object' ? service.argv : undefined) as Record<string, unknown> | undefined;
+	const getOptionValue = typeof service?.getOptionValue === 'function' ? (service.getOptionValue as (name: string) => unknown).bind(service) : undefined;
 	const result: Record<string, unknown> = {};
 	for (const name of cliWide) {
-		const value = service?.[name];
+		const dashed = toDashed(name);
+		const value = service?.[name] ?? getOptionValue?.(name) ?? argv?.[name] ?? argv?.[dashed];
 		if (value !== undefined) result[name] = value;
 	}
 	for (const [name, value] of Object.entries(context.options ?? {})) {
+		if (value !== undefined) result[name] = value;
+	}
+	for (const name of cliWide) {
+		if (result[name] !== undefined) continue;
+		const dashed = toDashed(name);
+		const value = (context.options as Record<string, unknown> | undefined)?.[dashed];
 		if (value !== undefined) result[name] = value;
 	}
 	return result as T;
