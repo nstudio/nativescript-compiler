@@ -31,8 +31,9 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const components = fns.map(({ file, fn }) => reactComponent(file, texts.get(file)!, fn, screens, texts, names));
       const overrides = new Map<string, string>();
       for (const f of app.sources) { const store = zustandStore(texts.get(f)!); if (store) overrides.set(f, store); }
-      // The navigator is the app's frame, starting at the initial screen.
-      const start = screens.find((s) => s.name === initial)!;
+      // The navigator is the app's frame, starting at the initial screen (falling back to the first screen when initialRouteName doesn't match, matching @react-navigation/core).
+      const start = screens.find((s) => s.name === initial) ?? screens[0];
+      if (!start) throw new Error(`${navigatorFile ?? app.entry}: no <Navigator.Screen> found`);
       const frameName = container ?? 'Navigator';
       components.push({ name: frameName, file: join(dirname(navigatorFile!), frameName + '.react.ts'), source: `import ${start.component} from './${start.component}.react';\nexport default class ${frameName} {}\n`, props: [], template: [{ kind: 'element', tag: 'Frame', attrs: [], events: [], children: [{ kind: 'component', name: start.component, props: [], events: [] }] }] });
       return { components, modules: app.sources, overrides, root: frameName };

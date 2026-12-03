@@ -21,9 +21,13 @@ export declare namespace ts {
   export type JsxSelfClosingElement = TypeScript.JsxSelfClosingElement;
   export type Node = TypeScript.Node;
   export type NodeArray<T extends TypeScript.Node> = TypeScript.NodeArray<T>;
+  export type ObjectLiteralExpression = TypeScript.ObjectLiteralExpression;
   export type PropertyAssignment = TypeScript.PropertyAssignment;
   export type PropertySignature = TypeScript.PropertySignature;
+  export type SourceFile = TypeScript.SourceFile;
   export type StringLiteral = TypeScript.StringLiteral;
+  export type TypeElement = TypeScript.TypeElement;
+  export type TypeNode = TypeScript.TypeNode;
   export type VariableStatement = TypeScript.VariableStatement;
 }
 

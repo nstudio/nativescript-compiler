@@ -37,8 +37,8 @@ done
 
 Every item here must pass on both iOS and Android before `latest` moves.
 
-1. Run `npm run e2e:local -- --compiler 9.2.0-alpha.23` ([`scripts/e2e-local.sh`](../scripts/e2e-local.sh)). It creates the `ns create --ts` and `--ng` template apps, compiles them with that version (`.github/scripts/e2e-app.sh`) and drives them with [`e2e/`](../e2e) on an iOS Simulator and an Android emulator. It uses a booted simulator and a running emulator when it finds them, and otherwise boots or starts one. Options: `--core <ver|tag>` and `--cli <ver|tag>` (both default to `next`), `--platforms ios|android|both`, `--retries <n>`, and `--keep` to keep the temp dir. It prints a summary table and exits non-zero on any failure. The same check runs in CI as **E2E (on demand)** (`e2e.yml`).
-2. Build and launch **openjs-app** and **ns-effect-ui/apps/native** with that version on both platforms.
+1. Run `npm run e2e:local -- --compiler 9.2.0-alpha.23` ([`scripts/e2e-local.sh`](../scripts/e2e-local.sh)). It creates the `ns create --ts` and `--ng` template apps by default, compiles them with that version (`.github/scripts/e2e-app.sh`) and drives them with [`e2e/`](../e2e) on an iOS Simulator and an Android emulator. It uses a booted simulator and a running emulator when it finds them, and otherwise boots or starts one. Options: `--core <ver|tag>` and `--cli <ver|tag>` (both default to `next`), `--platforms ios|android|both`, `--templates <list|default|extra|all>` (defaults to `ts,ng`; optional on-demand coverage for `vue`, `svelte` [Svelte 5], `octane`, `solid`, `react` — never run by default), `--retries <n>`, and `--keep` to keep the temp dir. It prints a summary table and exits non-zero on any failure. The same check runs in CI as **E2E (on demand)** (`e2e.yml`), which also accepts an optional `templates` input (default `ts,ng`).
+2. Build and launch **openjs-app** and **ns-effect-ui/apps/mobile** with that version on both platforms.
 3. Move the tag on the compiler and on each adapter:
 
    ```sh

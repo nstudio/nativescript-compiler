@@ -1,14 +1,15 @@
 name: E2E (on demand)
 
-# Creates the stock TypeScript (`ns create --ts`) and Angular (`ns create --ng`) apps, compiles each with a published
-# @nstudio/nativescript-compiler (`ns compile`), installs the build on an iOS Simulator and an Android emulator, and
-# taps through it with e2e (e2e/tests). Run it after a publish, before moving a dist-tag such as `latest`.
+# Creates the template apps (`ts` and `ng` by default; optional on-demand: `vue`, `svelte`, `octane`, `solid`, `react`),
+# compiles each with a published @nstudio/nativescript-compiler (`ns compile`), installs the build on an iOS Simulator
+# and an Android emulator, and taps through it with e2e (e2e/tests). Run it after a publish, before moving a dist-tag
+# such as `latest`.
 
 on:
   workflow_dispatch:
     inputs:
       compiler:
-        description: '@nstudio/nativescript-compiler (and -angular) version or dist-tag to test'
+        description: '@nstudio/nativescript-compiler (and adapter) version or dist-tag to test'
         required: true
         default: 'alpha'
         type: string
@@ -31,6 +32,11 @@ on:
           - both
           - ios
           - android
+      templates:
+        description: 'Comma-separated templates (default: ts,ng; optional on-demand: vue,svelte,octane,solid,react, or extra / all)'
+        required: true
+        default: 'ts,ng'
+        type: string
 
 permissions:
   contents: read
@@ -45,15 +51,46 @@ env:
   NS_CLI: ${{ inputs.cli }}
 
 jobs:
+  plan:
+    name: Resolve template matrix
+    runs-on: ubuntu-latest
+    outputs:
+      templates: ${{ steps.resolve.outputs.templates }}
+    steps:
+      - name: Validate and expand templates
+        id: resolve
+        env:
+          TEMPLATES_INPUT: ${{ inputs.templates }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const allowed = new Set(["ts", "ng", "vue", "svelte", "octane", "solid", "react"]);
+            const aliases = {
+              default: ["ts", "ng"],
+              extra: ["vue", "svelte", "octane", "solid", "react"],
+              all: ["ts", "ng", "vue", "svelte", "octane", "solid", "react"],
+            };
+            const raw = (process.env.TEMPLATES_INPUT || "ts,ng").trim();
+            const list = aliases[raw] ?? raw.split(",").map((s) => s.trim()).filter(Boolean);
+            const unique = [...new Set(list)];
+            if (!unique.length) { console.error("templates must select at least one template"); process.exit(2); }
+            for (const t of unique) {
+              if (!allowed.has(t)) { console.error(`unknown template "${t}"`); process.exit(2); }
+            }
+            console.log("Selected templates:", unique.join(", "));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `templates=${JSON.stringify(unique)}\n`);
+          '
+
   ios:
     name: iOS · ${{ matrix.template }} template
+    needs: plan
     if: inputs.platforms != 'android'
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        template: [ts, ng]
+        template: ${{ fromJSON(needs.plan.outputs.templates) }}
     steps:
       - name: Select latest Xcode
         run: |
@@ -115,13 +152,14 @@ jobs:
 
   android:
     name: Android · ${{ matrix.template }} template
+    needs: plan
     if: inputs.platforms != 'ios'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        template: [ts, ng]
+        template: ${{ fromJSON(needs.plan.outputs.templates) }}
     steps:
       - name: Checkout nativescript-compiler
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

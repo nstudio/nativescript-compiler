@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # e2e-local.sh [--compiler <ver|tag>] [--core <ver|tag>] [--cli <ver|tag>] [--platforms ios|android|both]
-#              [--retries <n>] [--keep]
-# The on-demand E2E workflow (.github/workflows/e2e.yml) on this Mac: creates the stock TypeScript and Angular
-# template apps, compiles each with the published compiler (.github/scripts/e2e-app.sh), and drives them with e2e on an
-# iOS Simulator and an Android emulator. Run it against a version before moving the `latest` dist-tag to it.
+#              [--templates <list|default|extra|all>] [--retries <n>] [--keep]
+# The on-demand E2E workflow (.github/workflows/e2e.yml) on this Mac: creates the template apps (ts and ng by default;
+# optional on-demand: vue, svelte, octane, solid, react), compiles each with the published compiler
+# (.github/scripts/e2e-app.sh), and drives them with e2e on an iOS Simulator and an Android emulator. Run it against
+# a version before moving the `latest` dist-tag to it.
 #
 # Devices: $E2E_IOS_DEVICE / $E2E_ANDROID_DEVICE when set, else a booted iPhone simulator (or the newest iPhone Pro on
 # the newest iOS runtime, booted) and a running emulator (or the first AVD, started). Only the template apps
@@ -16,6 +17,7 @@ compiler=alpha
 core=next
 cli=next
 platforms=both
+templates=ts,ng
 retries=0
 keep=0
 usage() { sed -n '2,3p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -25,6 +27,7 @@ while [ $# -gt 0 ]; do
     --core) core=$2; shift 2 ;;
     --cli) cli=$2; shift 2 ;;
     --platforms) platforms=$2; shift 2 ;;
+    --templates) templates=$2; shift 2 ;;
     --retries) retries=$2; shift 2 ;;
     --keep) keep=1; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -36,6 +39,24 @@ case "$platforms" in
   ios | android) platform_list=$platforms ;;
   *) echo "--platforms must be ios, android or both" >&2; exit 2 ;;
 esac
+case "$templates" in
+  default) templates="ts,ng" ;;
+  extra) templates="vue,svelte,octane,solid,react" ;;
+  all) templates="ts,ng,vue,svelte,octane,solid,react" ;;
+esac
+template_list=""
+IFS=',' read -r -a raw_templates <<< "$templates"
+for t in "${raw_templates[@]}"; do
+  t=$(printf '%s' "$t" | tr -d '[:space:]')
+  [ -n "$t" ] || continue
+  case "$t" in
+    ts | ng | vue | svelte | octane | solid | react)
+      template_list="${template_list:+$template_list }$t"
+      ;;
+    *) echo "unknown template '$t' (expected ts, ng, vue, svelte, octane, solid, react, default, extra, or all)" >&2; exit 2 ;;
+  esac
+done
+[ -n "$template_list" ] || { echo "--templates must select at least one template" >&2; exit 2; }
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 pause() { perl -e 'select(undef, undef, undef, $ARGV[0])' "$1"; }
@@ -51,7 +72,16 @@ resolve() { # resolve <package> <version|tag>
 COMPILER=$(resolve @nstudio/nativescript-compiler "$compiler")
 CORE=$(resolve @nativescript/core "$core")
 NS_CLI=$(resolve nativescript "$cli")
-resolve @nstudio/nativescript-compiler-angular "$COMPILER" > /dev/null
+for t in $template_list; do
+  case "$t" in
+    ng) resolve @nstudio/nativescript-compiler-angular "$COMPILER" > /dev/null ;;
+    vue) resolve @nstudio/nativescript-compiler-vue "$COMPILER" > /dev/null ;;
+    svelte) resolve @nstudio/nativescript-compiler-svelte "$COMPILER" > /dev/null ;;
+    octane) resolve @nstudio/nativescript-compiler-octane "$COMPILER" > /dev/null ;;
+    solid) resolve @nstudio/nativescript-compiler-solid "$COMPILER" > /dev/null ;;
+    react) resolve @nstudio/nativescript-compiler-react "$COMPILER" > /dev/null ;;
+  esac
+done
 export COMPILER CORE NS_CLI
 
 tmp=${TMPDIR:-/tmp}
@@ -61,7 +91,7 @@ cleanup() {
   if [ "$keep" = 1 ] || [ "$failed" != 0 ]; then echo "kept $work"; else rm -rf "$work"; fi
 }
 trap cleanup EXIT
-say "@nstudio/nativescript-compiler@$COMPILER, @nativescript/core@$CORE, nativescript@$NS_CLI ($platform_list) in $work"
+say "@nstudio/nativescript-compiler@$COMPILER, @nativescript/core@$CORE, nativescript@$NS_CLI ($platform_list; templates: $template_list) in $work"
 
 json_field() { # json_field <js expression over `d`>: reads JSON on stdin
   node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));const v=($1);if(v==null||v==='')process.exit(1);console.log(v)"
@@ -120,7 +150,7 @@ results=()
 for platform in $platform_list; do
   say "$platform device"
   if [ "$platform" = ios ]; then device=$(ios_device) || device=""; else device=$(android_device) || device=""; fi
-  for template in ts ng; do
+  for template in $template_list; do
     if [ -z "$device" ]; then
       results+=("$template|$platform|-|no device")
       failed=1

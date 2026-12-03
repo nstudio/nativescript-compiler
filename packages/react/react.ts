@@ -2,6 +2,8 @@ import { dirname, relative } from 'node:path';
 import type { Attr, ComponentIR, Event, Scope, TNode } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 
+const TEXT_HOSTS = new Set(['Label', 'Button', 'TextField']);
+
 /** A screen of the app's stack navigator. */
 export interface Screen {
   name: string;
@@ -33,7 +35,11 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
     const named = i.importClause?.namedBindings;
     if ((i.moduleSpecifier as ts.StringLiteral).text === 'react-nativescript' && named && ts.isNamedImports(named)) {
       const list = named.elements.find((e) => (e.propertyName ?? e.name).text === 'ListView');
-      if (list && named.elements.length === 1) { listTag = list.name.text; continue; }
+      if (list) listTag = list.name.text;
+      const kept = named.elements.filter((e) => !['ListView', 'StyleSheet'].includes((e.propertyName ?? e.name).text));
+      if (!kept.length) continue;
+      imports.push(`import { ${kept.map((e) => e.getText()).join(', ')} } from 'react-nativescript';`);
+      continue;
     }
     const names = named && ts.isNamedImports(named) ? named.elements.map((e) => e.name.text) : [];
     const own = names.filter((n) => components.has(n));
@@ -44,12 +50,16 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
   // A screen navigates to other screens by component.
   for (const s of screens) if (s.component !== name && new RegExp(`navigate\\(\\s*['"]${s.name}['"]`).test(text) && !imports.some((i) => i.startsWith(`import ${s.component} `))) imports.push(`import ${s.component} from './${s.component}.react';`);
 
-  // Props: `{ recipe, favorite, onTap }: { recipe: Recipe; ... }`; a screen's `{ navigation, route }`.
+  // Top-level `const styles = StyleSheet.create({ key: { prop: value } })` maps folded to inline CSS strings.
+  const styleSheets = collectStyleSheets(sf);
+
+  // Props: `{ recipe, favorite, onTap }: { recipe: Recipe; ... }`; a screen's `{ navigation, route }` (inline or via a local type/interface).
   const param = fn.parameters[0];
   let routeName = '';
   let navigationName = '';
-  if (param && ts.isObjectBindingPattern(param.name) && param.type && ts.isTypeLiteralNode(param.type)) {
-    for (const m of param.type.members) {
+  const propMembers = param?.type ? resolveTypeMembers(param.type, sf) : null;
+  if (param && ts.isObjectBindingPattern(param.name) && propMembers) {
+    for (const m of propMembers) {
       if (!ts.isPropertySignature(m) || !m.type) continue;
       const p = (m.name as ts.Identifier).text;
       const t = m.type.getText();
@@ -106,10 +116,16 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
     return core.rewrite(sel.body.getText(), routeScope({ names: new Map([...scope.names, [s, init.expression.text]]) }));
   };
 
+  let usesGoBack = false;
+  const rewriteNav = (code: string) => {
+    const out = navigate(code, navigationName, screens);
+    if (out.includes('$Frame.topmost()?.goBack()')) usesGoBack = true;
+    return out;
+  };
   for (const st of body) {
     if (st === ret) continue;
     if (ts.isFunctionDeclaration(st) && st.name) {
-      fields.push(`  ${(ts.getModifiers(st as ts.FunctionDeclaration)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '')}${st.name.text}(${st.parameters.map((p) => p.getText()).join(', ')})${st.type ? `: ${st.type.getText()}` : ''} ${core.rewrite(navigate(st.body!.getText(), navigationName, screens), routeScope(scope), 'statements')}`);
+      fields.push(`  ${(ts.getModifiers(st as ts.FunctionDeclaration)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '')}${st.name.text}(${st.parameters.map((p) => p.getText()).join(', ')})${st.type ? `: ${st.type.getText()}` : ''} ${core.rewrite(rewriteNav(st.body!.getText()), routeScope(scope), 'statements')}`);
       continue;
     }
     for (const d of (st as ts.VariableStatement).declarationList.declarations) {
@@ -126,7 +142,7 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
       if (read) { fields.push(`  get ${id}() { return ${read}; }`); continue; }
       if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
         const b = ts.isBlock(init.body) ? init.body.getText() : `{ return ${init.body.getText()}; }`;
-        fields.push(`  ${(ts.getModifiers(init)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '')}${id}(${init.parameters.map((p) => p.getText()).join(', ')}) ${core.rewrite(navigate(b, navigationName, screens), routeScope(scope), 'statements')}`);
+        fields.push(`  ${(ts.getModifiers(init)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '')}${id}(${init.parameters.map((p) => p.getText()).join(', ')}) ${core.rewrite(rewriteNav(b), routeScope(scope), 'statements')}`);
         continue;
       }
       // React recomputes a body const on every render: a derived value.
@@ -157,7 +173,8 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
       const p = e.parameters[0] ? (e.parameters[0].name as ts.Identifier).text : null;
       const extra = p ? { [p]: '$event' } : {};
-      code = ts.isBlock(e.body) ? core.rewrite(e.body.getText(), local(loops, extra), 'statements') : `${core.rewrite(e.body.getText(), local(loops, extra)).slice(1, -1)};`;
+      const bodyText = rewriteNav(e.body.getText());
+      code = ts.isBlock(e.body) ? core.rewrite(bodyText, local(loops, extra), 'statements') : `${core.rewrite(bodyText, local(loops, extra)).slice(1, -1)};`;
     } else {
       const t = e.getText();
       code = `${core.rewrite(t, local(loops)).slice(1, -1)}(${arity.get(t) === 0 ? '' : '$event'});`;
@@ -185,11 +202,22 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
       }
       if (!init) attrs.push({ name, value: 'true' });
       else if (ts.isStringLiteral(init)) attrs.push({ name, value: init.text });
-      else if (ts.isJsxExpression(init) && init.expression) attrs.push({ name, method: expr(init.expression.getText(), loops) });
+      else if (ts.isJsxExpression(init) && init.expression) {
+        const inlineStyle = !isComponent && name === 'style' ? resolveStyleAttr(init.expression, styleSheets) : null;
+        if (inlineStyle != null) attrs.push({ name: 'style', value: inlineStyle });
+        else attrs.push({ name, method: expr(init.expression.getText(), loops) });
+      }
     }
     if (isComponent) return { kind: 'component', name: tag, props: attrs, events };
     const element = core.canonical(tag);
     if (!element) throw new Error(`${path}: <${tag}> is not a @nativescript/core element the release build knows`);
+    if (ts.isJsxElement(n) && TEXT_HOSTS.has(element) && !attrs.some((a) => a.name === 'text')) {
+      const folded = foldTextChildren(n.children, (code) => expr(code, loops));
+      if (folded) {
+        attrs.push(folded);
+        return { kind: 'element', tag: element, attrs, events, children: [] };
+      }
+    }
     return { kind: 'element', tag: element, attrs, events, children: ts.isJsxElement(n) ? children(n.children, loops) : [] };
   };
 
@@ -301,18 +329,132 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
     const title: Attr = 'value' in screen.title ? { name: 'title', value: screen.title.value } : { name: 'title', method: expr(screen.title.code, []) };
     template = [{ kind: 'element', tag: 'ActionBar', attrs: [title], events: [], children: [] }, ...template];
   }
+  if (usesGoBack) imports.push(`import { Frame as $Frame } from '@nativescript/core';`);
   const source = [`import { $writable, $state, $navigateTo, type EventData as $EventData } from '@nativescript/release';`, ...imports, '', `export default class ${name} {`, ...fields, ...methods, '}', ''].join('\n');
   return { name, file: `${dirname(path)}/${name}.react.ts`, source, props, template, page: !!screen };
 }
 
-/** `navigation.navigate('Detail', { recipe })` → push the Detail screen's page with those props. */
+/** `navigation.navigate('Detail', { recipe })` → push the Detail screen's page with those props; `navigation.goBack()` → Frame.topmost()?.goBack(). */
 function navigate(code: string, navigation: string, screens: Screen[]): string {
   if (!navigation) return code;
-  return code.replace(new RegExp(`\\b${navigation}\\.navigate\\(\\s*['"](\\w+)['"]\\s*,\\s*`, 'g'), (_, route) => {
-    const screen = screens.find((s) => s.name === route);
-    if (!screen) throw new Error(`navigate('${route}'): no such screen`);
-    return `$navigateTo(${screen.component}, `;
-  }).replace(new RegExp(`\\$navigateTo\\((\\w+), (\\{[^}]*\\})\\)`, 'g'), (_, c, p) => `$navigateTo(${c}, { props: ${p} })`);
+  const nav = navigation.replace(/\$/g, '\\$');
+  return code
+    .replace(new RegExp(`\\b${nav}\\.goBack\\(\\s*\\)`, 'g'), '$Frame.topmost()?.goBack()')
+    .replace(new RegExp(`\\b${nav}\\.navigate\\(\\s*['"](\\w+)['"]\\s*(?:,\\s*)?`, 'g'), (match, route) => {
+      const screen = screens.find((s) => s.name === route);
+      if (!screen) throw new Error(`navigate('${route}'): no such screen`);
+      return match.includes(',') ? `$navigateTo(${screen.component}, ` : `$navigateTo(${screen.component}`;
+    })
+    .replace(/\$navigateTo\((\w+), (\{[^}]*\})\)/g, (_, c, p) => `$navigateTo(${c}, { props: ${p} })`);
+}
+
+function resolveTypeMembers(type: ts.TypeNode, sf: ts.SourceFile): readonly ts.TypeElement[] | null {
+  if (ts.isTypeLiteralNode(type)) return type.members;
+  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+    const target = type.typeName.text;
+    for (const st of sf.statements) {
+      if (ts.isTypeAliasDeclaration(st) && st.name.text === target) return resolveTypeMembers(st.type, sf);
+      if (ts.isInterfaceDeclaration(st) && st.name.text === target) return st.members;
+    }
+  }
+  return null;
+}
+
+function cssPropertyName(prop: string): string {
+  return prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
+function styleObjectToCss(obj: ts.ObjectLiteralExpression): string | null {
+  const parts: string[] = [];
+  for (const p of obj.properties) {
+    if (!ts.isPropertyAssignment(p)) return null;
+    const rawKey = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : null;
+    if (!rawKey) return null;
+    let val: string | null = null;
+    if (ts.isStringLiteralLike(p.initializer)) val = p.initializer.text;
+    else if (ts.isNumericLiteral(p.initializer)) val = p.initializer.text;
+    else if (ts.isPrefixUnaryExpression(p.initializer) && p.initializer.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(p.initializer.operand)) val = `-${p.initializer.operand.text}`;
+    if (val == null) return null;
+    parts.push(`${cssPropertyName(rawKey)}: ${val}`);
+  }
+  return parts.join('; ');
+}
+
+function collectStyleSheets(sf: ts.SourceFile): Map<string, Map<string, string>> {
+  const sheets = new Map<string, Map<string, string>>();
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) {
+      if (!ts.isIdentifier(d.name) || !d.initializer || !ts.isCallExpression(d.initializer)) continue;
+      if (d.initializer.expression.getText() !== 'StyleSheet.create') continue;
+      const arg = d.initializer.arguments[0];
+      if (!arg || !ts.isObjectLiteralExpression(arg)) continue;
+      const entries = new Map<string, string>();
+      for (const p of arg.properties) {
+        if (!ts.isPropertyAssignment(p) || !ts.isObjectLiteralExpression(p.initializer)) continue;
+        const key = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : null;
+        if (!key) continue;
+        const css = styleObjectToCss(p.initializer);
+        if (css != null) entries.set(key, css);
+      }
+      if (entries.size) sheets.set(d.name.text, entries);
+    }
+  }
+  return sheets;
+}
+
+function resolveStyleAttr(e: ts.Expression, sheets: Map<string, Map<string, string>>): string | null {
+  if (ts.isObjectLiteralExpression(e)) return styleObjectToCss(e);
+  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) {
+    return sheets.get(e.expression.text)?.get(e.name.text) ?? null;
+  }
+  return null;
+}
+
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function foldTextChildren(list: ts.NodeArray<ts.JsxChild>, expr: (code: string) => string): Attr | null {
+  if (!list.length) return null;
+  // Only fold when children are text/expressions (not nested JSX elements like FormattedString).
+  for (const c of list) {
+    if (ts.isJsxElement(c) || ts.isJsxSelfClosingElement(c) || ts.isJsxFragment(c)) return null;
+  }
+  const pieces: ({ text: string } | { expr: string })[] = [];
+  for (const c of list) {
+    if (ts.isJsxText(c)) {
+      const cleaned = decodeHtmlEntities(c.getText().replace(/\r?\n\s*/g, ' '));
+      if (cleaned) pieces.push({ text: cleaned });
+    } else if (ts.isJsxExpression(c) && c.expression) {
+      pieces.push({ expr: c.expression.getText() });
+    }
+  }
+  // Trim leading/trailing whitespace on the outer text pieces, matching JSX text formatting.
+  if (pieces.length && 'text' in pieces[0]) {
+    pieces[0].text = pieces[0].text.replace(/^\s+/, '');
+    if (!pieces[0].text) pieces.shift();
+  }
+  if (pieces.length && 'text' in pieces[pieces.length - 1]) {
+    (pieces[pieces.length - 1] as { text: string }).text = (pieces[pieces.length - 1] as { text: string }).text.replace(/\s+$/, '');
+    if (!(pieces[pieces.length - 1] as { text: string }).text) pieces.pop();
+  }
+  if (!pieces.length) return null;
+  if (pieces.every((p): p is { text: string } => 'text' in p)) {
+    return { name: 'text', value: pieces.map((p) => p.text).join('') };
+  }
+  if (pieces.length === 1 && 'expr' in pieces[0]) {
+    return { name: 'text', method: expr(pieces[0].expr) };
+  }
+  const tpl = pieces.map((p) => ('text' in p ? p.text.replace(/[`\\$]/g, '\\$&') : `\${${p.expr}}`)).join('');
+  return { name: 'text', method: expr('`' + tpl + '`') };
 }
 
 /** The params a screen's route takes, from the navigator's param list type (`Routes`). */

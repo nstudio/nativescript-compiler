@@ -67,6 +67,7 @@ export function solidComponent(path: string, fn: ts.FunctionDeclaration, routes:
         continue;
       }
       if (ts.isCallExpression(init) && init.expression.getText() === 'useRouter') { scope.names.set(id, '$router'); continue; }
+      if (ts.isCallExpression(init) && init.expression.getText() === 'useRoute') { scope.names.set(id, `this.${id}`); continue; }
       if (paramsName && init.getText() === `${paramsName}.${id}`) continue; // `const recipe = params.recipe`
       const derived = (ts.isCallExpression(init) && init.expression.getText() === 'createMemo') || (ts.isArrowFunction(init) && !init.parameters.length);
       // A memo or an accessor is read by calling it (`color()`): the call reads the derived method.
@@ -97,6 +98,10 @@ export function solidComponent(path: string, fn: ts.FunctionDeclaration, routes:
       const id = (d.name as ts.Identifier).text;
       if (!scope.names.has(id) || scope.names.get(id) === '$router') continue;
       if (paramsName && (init.getText() === `${paramsName}.${id}` || (ts.isCallExpression(init) && init.expression.getText() === 'useParams'))) continue;
+      if (ts.isCallExpression(init) && init.expression.getText() === 'useRoute') {
+        fields.push(`  get ${id}() { return { name: ${JSON.stringify(route?.name ?? name)}, params: this }; }`);
+        continue;
+      }
       if (scope.names.get(id) === `this.$get_${id}` && !(ts.isCallExpression(init) || ts.isArrowFunction(init))) continue;
       const derive = ts.isCallExpression(init) && init.expression.getText() === 'createMemo' ? (init.arguments[0] as ts.ArrowFunction) : (ts.isArrowFunction(init) && !init.parameters.length ? init : null);
       if (derive) {

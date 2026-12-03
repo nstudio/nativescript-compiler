@@ -117,10 +117,19 @@ const kit = KIT_ANDROID;
 export const kitProjectDir = (out: string) => relative(realpathSync(out), realpathSync(kit));
 const say = (m: string) => console.log(`[ns-compiled] ${m}`);
 
+const JAVA_KEYWORDS = new Set([
+	'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const', 'continue',
+	'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float', 'for', 'goto', 'if',
+	'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new', 'package', 'private',
+	'protected', 'public', 'return', 'short', 'static', 'strictfp', 'super', 'switch', 'synchronized', 'this',
+	'throw', 'throws', 'transient', 'try', 'void', 'volatile', 'while', 'true', 'false', 'null',
+]);
+
 export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const overlay: KitOverlay | null = b.xmlRunTimeFree ? JSON.parse(readFileSync(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY, OVERLAY_FILE), 'utf8')) : null;
 	const started = Date.now();
-	const pkg = `org.nativescript.${b.name.toLowerCase()}`;
+	const pkgSegment = b.name.toLowerCase();
+	const pkg = `org.nativescript.${JAVA_KEYWORDS.has(pkgSegment) ? `${pkgSegment}app` : pkgSegment}`;
 	const sources = join(b.out, 'src', 'main', 'kotlin', ...pkg.split('.'));
 	rmSync(join(b.out, 'src'), { recursive: true, force: true });
 	mkdirSync(sources, { recursive: true });
