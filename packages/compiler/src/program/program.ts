@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { foldPlatform, type Platform } from './platform.ts';
 import { desugarConstructorFactories } from './constructor-factories.ts';
 import { desugarClassMixins } from './class-mixins.ts';
@@ -347,7 +347,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	host.resolveModuleNameLiterals = (literals, containing) =>
 		literals.map((lit) => {
 			const r = resolveLiteral(lit, containing);
-			if (r.resolvedModule) resolutions.set(`${containing}\0${lit.text}`, r.resolvedModule.resolvedFileName);
+			if (r.resolvedModule) resolutions.set(`${normPath(containing)}\0${lit.text}`, normPath(r.resolvedModule.resolvedFileName));
 			return r;
 		});
 	const localPackages = appRoot ? localFilePackages(appRoot) : new Map<string, string>();
@@ -453,13 +453,14 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			}
 			// A package the app replaces for the native build is the app's module.
 			const replacement = !m.startsWith('.') && !isAbsolute(m) ? replacements[packageOf(m)] : undefined;
-			if (replacement) return { resolvedModule: { resolvedFileName: replacement, extension: ts.Extension.Ts } };
+			if (replacement) return { resolvedModule: { resolvedFileName: normPath(replacement), extension: ts.Extension.Ts } };
 			// Node package.json `#subpath` imports (e.g. `#dev`, `#hot`), resolved with release (`production`) conditions.
 			if (plugins && m.startsWith('#')) {
 				const sub = resolvePackageImport(m, containing, platform);
 				if (sub) {
 					plugins.get(sub.packageDir);
-					const source = plugins.sourceOf(sub.file);
+					const rawSource = plugins.sourceOf(sub.file);
+					const source = rawSource ? normPath(rawSource) : null;
 					if (source) {
 						pluginFiles.add(source);
 						const extension = source.endsWith('.tsx') ? ts.Extension.Tsx : source.endsWith('.mjs') ? ts.Extension.Mjs : source.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts;
@@ -471,32 +472,34 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			// from the app or from another plugin's source (one shipped in its package sits under node_modules).
 			// A type-only import still resolves to the source where the file also imports values from the package or the
 			// package ships its own TypeScript source (so nominal brands/unique symbols never split across src/*.ts vs dist/*.d.ts).
+			const containingNorm = normPath(containing);
 			const valueImport = (st: ts.Statement) => ts.isImportDeclaration(st) && !st.importClause?.isTypeOnly && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text === m;
-			const typeOnly = !containing.startsWith('/__shims__/') && ts.isImportDeclaration(lit.parent) && !!lit.parent.importClause?.isTypeOnly && !(lit.parent.parent && ts.isSourceFile(lit.parent.parent) && lit.parent.parent.statements.some(valueImport));
+			const typeOnly = !containingNorm.startsWith('/__shims__/') && ts.isImportDeclaration(lit.parent) && !!lit.parent.importClause?.isTypeOnly && !(lit.parent.parent && ts.isSourceFile(lit.parent.parent) && lit.parent.parent.statements.some(valueImport));
 			// A plugin's augmentation of another's module augments the module the program compiles: that package's source.
-			const augments = ts.isModuleDeclaration(lit.parent) && lit.parent.name === lit && !!plugins?.all().some((p) => containing.startsWith(p.root + '/'));
+			const augments = ts.isModuleDeclaration(lit.parent) && lit.parent.name === lit && !!plugins?.all().some((p) => containingNorm.startsWith(normPath(p.root) + '/'));
 			// Every import of `rxjs` (including `import type` and `.d.ts` files like `@angular/cdk`) must resolve to the same compiled `rxjs` source so Observable/OperatorFunction types match across the whole program.
 			const sharedRxjs = m === 'rxjs' || m.startsWith('rxjs/');
 			const appNodeModules = appRoot ? resolve(appRoot, 'node_modules') : undefined;
-			if (plugins && (isSource(containing) || pluginFiles.has(containing) || augments || containing.startsWith('/__shims__/') || containing.endsWith('.d.ts')) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
+			if (plugins && (isSource(containingNorm) || pluginFiles.has(containingNorm) || augments || containingNorm.startsWith('/__shims__/') || containingNorm.endsWith('.d.ts')) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
 				const js = runtimeFile(m, modules, platform, localPackages, appNodeModules);
 				// Node builtins, scheme-prefixed and `#subpath` specifiers name no installed package.
-				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containing.endsWith('.d.ts') && !containing.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containing}\0${m}`, { file: normPath(containing), specifier: m });
+				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containingNorm.endsWith('.d.ts') && !containingNorm.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containingNorm}\0${m}`, { file: containingNorm, specifier: m });
 				const allowTypeOnly = sharedRxjs || (!!js && (plugins.hasOrShipsSource(js.packageDir) || plugins.has(js.packageDir)));
 				if (js && typeOnly && !allowTypeOnly) typeOnlyPluginFallbacks.add(js.packageDir);
-				if (js && (!containing.endsWith('.d.ts') || allowTypeOnly || augments) && (!typeOnly || allowTypeOnly)) {
+				if (js && (!containingNorm.endsWith('.d.ts') || allowTypeOnly || augments) && (!typeOnly || allowTypeOnly)) {
 					plugins.get(js.packageDir);
-					const source = plugins.sourceOf(js.file);
+					const rawSource = plugins.sourceOf(js.file);
+					const source = rawSource ? normPath(rawSource) : null;
 					// An entry whose components the front end compiles from their source keeps its declarations: claiming it
 					// would compile those components' files a second time, as plugin modules.
 					const library = !!source && !!rules.isLibraryEntry?.(m, source, [...virtual.keys()]);
 					// The entry's own declarations are the app's modules when the front end compiles their file with the app's.
-					if (source && roots.includes(source)) return { resolvedModule: { resolvedFileName: source, extension: ts.Extension.Ts } };
+					if (source && rootSet.has(source)) return { resolvedModule: { resolvedFileName: source, extension: ts.Extension.Ts } };
 					if (source && !library) {
 						pluginFiles.add(source);
-						for (const t of plugins.get(js.packageDir).typings) extraRoots.add(t);
+						for (const t of plugins.get(js.packageDir).typings) extraRoots.add(normPath(t));
 						const beside = augmentations(source);
-						if (beside) extraRoots.add(beside);
+						if (beside) extraRoots.add(normPath(beside));
 						const extension = source.endsWith('.tsx') ? ts.Extension.Tsx : source.endsWith('.mjs') ? ts.Extension.Mjs : source.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts;
 						return { resolvedModule: { resolvedFileName: source, extension } };
 					}
@@ -509,14 +512,14 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 					const deep = m.slice(packageOf(m).length).replace(/^\//, '');
 					const target = deep ? resolve(localDir, deep) : resolve(localDir, 'index');
 					for (const dts of [target + '.d.ts', resolve(target, 'index.d.ts')]) {
-						if (existsSync(dts)) return { resolvedModule: { resolvedFileName: dts, extension: ts.Extension.Dts } };
+						if (existsSync(dts)) return { resolvedModule: { resolvedFileName: normPath(dts), extension: ts.Extension.Dts } };
 					}
 				}
 			}
 			// The shims import core's types from the app's node_modules; a plugin's source is typed against the app's packages.
 			// Shims, plugins' sources and plugin components compiled with the app (outside its folder) import the app's packages.
-			const from = containing.startsWith('/__shims__/') || pluginFiles.has(containing) || (!m.startsWith('.') && !containing.startsWith(dirname(modules) + '/')) ? resolve(modules, '..', 'index.ts') : containing;
-			if (pluginFiles.has(containing) && m.startsWith('.')) return ts.resolveModuleName(m, containing, options, host);
+			const from = containingNorm.startsWith('/__shims__/') || pluginFiles.has(containingNorm) || (!m.startsWith('.') && !containingNorm.startsWith(normPath(dirname(modules)) + '/')) ? resolve(modules, '..', 'index.ts') : containing;
+			if (pluginFiles.has(containingNorm) && m.startsWith('.')) return ts.resolveModuleName(m, containing, options, host);
 			return ts.resolveModuleName(m, from, options, host);
 		}
 	};
@@ -546,7 +549,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 		program = ts.createProgram(rootNames, options, host, program);
 	}
 	// kit-android does not compile core's fetch and XMLHttpRequest yet.
-	const webGlobals = platform === 'ios' ? coreGlobalImports(program, (name) => isSource(name) || pluginFiles.has(name), modules) : new Map<string, string>();
+	const webGlobals = platform === 'ios' ? coreGlobalImports(program, (name) => isSource(name) || pluginFiles.has(normPath(name)), modules) : new Map<string, string>();
 	if (webGlobals.size) {
 		for (const [name, text] of webGlobals) files.set(name, text);
 		program = ts.createProgram(rootNames, options, host, program);
@@ -581,15 +584,18 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	const checked = Object.keys(checks).length ? ts.createProgram([...rootNames], { ...options, ...checks }, host, program) : program;
 	// A plugin's components (`<package>/<framework>`) compile with the app's but are typed by the plugin's own build, against its declarations
 	// rather than this platform's implementation.
-	const pluginRoots = (plugins?.all() ?? []).map((p) => p.root + '/');
-	const ofPlugin = (name: string) => pluginRoots.some((r) => name.startsWith(r));
+	const pluginRoots = (plugins?.all() ?? []).map((p) => normPath(p.root) + '/');
+	const ofPlugin = (name: string) => {
+		const n = normPath(name);
+		return pluginRoots.some((r) => n.startsWith(r));
+	};
 	const diagnostics = ts.getPreEmitDiagnostics(checked).filter((d) => d.category === ts.DiagnosticCategory.Error && (!d.file || (isApp(d.file.fileName) && !ofPlugin(d.file.fileName) && !otherPlatform.test(d.file.fileName))) && !(lenient && (strictOnly.has(d.code) || neverRead(d))));
 	if (diagnostics.length) {
 		const text = ts.formatDiagnostics(diagnostics.slice(0, Number(compiledEnv('DIAGNOSTICS') ?? 12)), { getCanonicalFileName: (f) => f, getCurrentDirectory: () => '/', getNewLine: () => '\n' });
 		throw new Error(`the app does not type-check as the release build sees it:\n${text}`);
 	}
-	const ordered = [...roots, ...virtual.keys(), ...pluginFiles].map((f) => program.getSourceFile(f)!).filter(Boolean);
-	return { program, checker: program.getTypeChecker(), files: ordered, pluginFiles: [...pluginFiles], resolved: (containing, specifier) => resolutions.get(`${containing}\0${specifier}`), lenient, assignsFields: defineFields === false };
+	const ordered = [...roots, ...virtual.keys(), ...pluginFiles].map((f) => program.getSourceFile(f) ?? program.getSourceFile(normPath(f))!).filter(Boolean);
+	return { program, checker: program.getTypeChecker(), files: ordered, pluginFiles: [...pluginFiles], resolved: (containing, specifier) => resolutions.get(`${normPath(containing)}\0${specifier}`), lenient, assignsFields: defineFields === false };
 }
 
 /**
@@ -826,7 +832,12 @@ function appStrictness(from: string | undefined): boolean {
  * package `.d.ts` as JSDoc `@typedef` so `import { clsx, type ClassValue } from 'clsx'` type-checks.
  */
 function pluginJsTypedefs(file: string, plugins?: PluginSources): string {
-	const owner = plugins?.all().find((p) => file.startsWith(p.root + sep) || file.startsWith(p.dir + sep));
+	const normFile = file.replace(/\\/g, '/');
+	const owner = plugins?.all().find((p) => {
+		const pr = p.root.replace(/\\/g, '/');
+		const pd = p.dir.replace(/\\/g, '/');
+		return normFile.startsWith(pr + '/') || normFile.startsWith(pd + '/');
+	});
 	if (!owner) return '';
 	const pkgPath = resolve(owner.dir, 'package.json');
 	if (!existsSync(pkgPath)) return '';

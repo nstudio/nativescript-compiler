@@ -280,9 +280,10 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 				}
 			}
 			try {
-				execFileSync('patch', ['-p1', '--forward', '--batch', '-s', '-d', targetDir, '-i', patch], { stdio: 'pipe' });
+				execFileSync('git', ['apply', '--ignore-space-change', '--ignore-whitespace', '-p1', resolve(patch)], { cwd: targetDir, stdio: 'pipe' });
 			} catch (e) {
-				throw new Error(`${name}: ${relative(options.app, patch)} does not apply to the source at ${rev ?? override}:\n${(e as { stdout?: Buffer }).stdout?.toString() ?? e}`);
+				const err = e as { stderr?: Buffer; stdout?: Buffer };
+				throw new Error(`${name}: ${relative(options.app, patch)} does not apply to the source at ${rev ?? override}:\n${err.stderr?.toString() || err.stdout?.toString() || e}`);
 			}
 			writeFileSync(join(copy, '.applied'), patch);
 		}
@@ -497,7 +498,7 @@ export function repositoryOf(pkg: any): string | null {
 }
 
 function git(cwd: string, args: string[]): string {
-	return execFileSync('git', ['-c', 'advice.detachedHead=false', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false', ...args], {
+	return execFileSync('git', ['-c', 'core.longpaths=true', '-c', 'advice.detachedHead=false', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false', ...args], {
 		cwd,
 		encoding: 'utf8',
 		env: { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' },

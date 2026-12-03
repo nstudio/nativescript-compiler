@@ -36,7 +36,10 @@ type Literal = boolean | number | string | undefined;
 
 export function reachability(program: ts.Program, resolved: (containing: string, specifier: string) => string | undefined, appFiles: readonly string[], pluginFiles: ReadonlySet<string>, platform: 'ios' | 'android', rules: ModuleRules = {}): Reach {
 	const checker = program.getTypeChecker();
-	const isPlugin = (sf: ts.SourceFile) => pluginFiles.has(sf.fileName);
+	const normPath = (p: string) => p.replace(/\\/g, '/');
+	const appFileSet = new Set(appFiles.map(normPath));
+	const pluginFileSet = new Set([...pluginFiles].map(normPath));
+	const isPlugin = (sf: ts.SourceFile) => pluginFileSet.has(normPath(sf.fileName));
 	const resolveSym = (n: ts.Node) => {
 		const s = checker.getSymbolAtLocation(n);
 		return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
@@ -57,7 +60,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 	const escaping = new Set<ts.Symbol>();
 	const calls = new Map<ts.Symbol, ts.CallExpression[]>();
 	for (const sf of program.getSourceFiles()) {
-		if (sf.isDeclarationFile || !(isPlugin(sf) || appFiles.includes(sf.fileName))) continue;
+		if (sf.isDeclarationFile || !(isPlugin(sf) || appFileSet.has(normPath(sf.fileName)))) continue;
 		const visit = (n: ts.Node) => {
 			if (ts.isShorthandPropertyAssignment(n)) {
 				const local = checker.getShorthandAssignmentValueSymbol(n);
@@ -161,7 +164,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 	// ---- Reachability.
 	const patterns = recognizePatterns(
 		checker,
-		program.getSourceFiles().filter((sf) => !sf.isDeclarationFile && (isPlugin(sf) || appFiles.includes(sf.fileName))),
+		program.getSourceFiles().filter((sf) => !sf.isDeclarationFile && (isPlugin(sf) || appFileSet.has(normPath(sf.fileName)))),
 	);
 	const declarations = new Set<ts.Node>();
 	const modules = new Set<string>();
@@ -231,29 +234,31 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 	};
 	const moduleHasSideEffect = (st: ts.Statement, file: string) => hasEffects(st) && (!sideEffectFreeFile(file) || !ts.isVariableStatement(st));
 
-	const load = (file: string) => {
+	const load = (rawFile: string) => {
+		const file = normPath(rawFile);
 		if (modules.has(file)) return;
-		const sf = program.getSourceFile(file);
+		const sf = program.getSourceFile(file) ?? program.getSourceFile(rawFile);
 		if (!sf) return;
 		modules.add(file);
 		for (const st of sf.statements) {
 			if (ts.isImportDeclaration(st) && !st.importClause) loadImport(st, sf);
 			else if (ts.isExportDeclaration(st) && st.moduleSpecifier && !st.isTypeOnly && (!st.exportClause || hasValueExports(st))) {
 				const target = importedFile(st, sf);
-				if (target && pluginFiles.has(target) && !sideEffectFreeFile(target)) load(target);
+				if (target && pluginFileSet.has(target) && !sideEffectFreeFile(target)) load(target);
 			} else if (moduleHasSideEffect(st, file)) push(st);
 		}
 	};
 	const loadImport = (st: ts.ImportDeclaration | ts.ExportDeclaration, sf: ts.SourceFile) => {
 		const target = importedFile(st, sf);
-		if (target && pluginFiles.has(target)) load(target);
+		if (target && pluginFileSet.has(target)) load(target);
 	};
 	const importedFile = (st: ts.ImportDeclaration | ts.ExportDeclaration, sf: ts.SourceFile): string | null => {
 		const spec = (st.moduleSpecifier as ts.StringLiteral).text;
 		const file = resolved(sf.fileName, spec);
-		if (file && !file.endsWith('.d.ts')) return file;
+		if (file && !file.endsWith('.d.ts')) return normPath(file);
 		// A relative import that TypeScript types with a `.d.ts` loads the platform's source at run time.
-		return spec.startsWith('.') && isPlugin(sf) ? runtimeRelative(spec, sf.fileName, platform) : (file ?? null);
+		const rel = spec.startsWith('.') && isPlugin(sf) ? runtimeRelative(spec, sf.fileName, platform) : (file ?? null);
+		return rel ? normPath(rel) : null;
 	};
 	const hasValueExports = (st: ts.ExportDeclaration) => {
 		const clause = st.exportClause;
@@ -271,7 +276,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		if (!importDecl) return sym;
 		const file = importedFile(importDecl, importDecl.getSourceFile());
 		const target = file && program.getSourceFile(file);
-		if (!target || !pluginFiles.has(file!)) return sym;
+		if (!target || !pluginFileSet.has(file!)) return sym;
 		load(file!);
 		// Through `export * from './WebGPU'` too, which the module symbol's own exports leave out.
 		const module = checker.getSymbolAtLocation(target);
@@ -283,8 +288,8 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 	const platformTwin = (sym: ts.Symbol): ts.Symbol => {
 		const file = sym.declarations?.[0]?.getSourceFile().fileName;
 		if (!file?.endsWith('.d.ts')) return sym;
-		const twin = file.replace(/\.d\.ts$/, `.${platform}.ts`);
-		const sf = pluginFiles.has(twin) ? program.getSourceFile(twin) : undefined;
+		const twin = normPath(file).replace(/\.d\.ts$/, `.${platform}.ts`);
+		const sf = pluginFileSet.has(twin) ? program.getSourceFile(twin) : undefined;
 		const module = sf && checker.getSymbolAtLocation(sf);
 		const found = module && checker.getExportsOfModule(module).find((x) => x.escapedName === sym.escapedName);
 		if (!found) return sym;
@@ -406,7 +411,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 	};
 
 	for (const f of appFiles) {
-		const sf = program.getSourceFile(f);
+		const sf = program.getSourceFile(f) ?? program.getSourceFile(normPath(f));
 		if (!sf) continue;
 		for (const st of sf.statements) {
 			if (ts.isImportDeclaration(st) && !st.importClause) loadImport(st, sf);
@@ -423,7 +428,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 			for (const st of sf.statements) {
 				if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly) continue;
 				const target = importedFile(st, sf);
-				const tsf = target && pluginFiles.has(target) && !modules.has(target) && !sideEffectFreeFile(target) ? program.getSourceFile(target) : undefined;
+				const tsf = target && pluginFileSet.has(target) && !modules.has(target) && !sideEffectFreeFile(target) ? program.getSourceFile(target) : undefined;
 				if (tsf && tsf.statements.some((s) => moduleHasSideEffect(s, target!))) {
 					load(target!);
 					more = true;
@@ -436,7 +441,10 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		modules,
 		declarations,
 		dead,
-		keeps: (st) => !isPlugin(st.getSourceFile()) || declarations.has(st) || (modules.has(st.getSourceFile().fileName) && moduleHasSideEffect(st, st.getSourceFile().fileName)),
+		keeps: (st) => {
+			const file = normPath(st.getSourceFile().fileName);
+			return !pluginFileSet.has(file) || declarations.has(st) || (modules.has(file) && moduleHasSideEffect(st, file));
+		},
 		constant,
 	};
 }

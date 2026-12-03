@@ -37,8 +37,10 @@ export class AndroidNativeAPI implements KotlinNative {
 	readonly pluginTypings = new Set<string>();
 
 	isNativeDeclaration(d: ts.Node): boolean {
-		const file = d.getSourceFile().fileName;
-		return ANDROID_TYPINGS.test(file) || this.pluginTypings.has(file);
+		const file = d.getSourceFile().fileName.replace(/\\/g, '/');
+		if (ANDROID_TYPINGS.test(file) || this.pluginTypings.has(file)) return true;
+		for (const t of this.pluginTypings) if (t.replace(/\\/g, '/') === file) return true;
+		return false;
 	}
 
 	hasMethod(className: string, method: string): boolean {
