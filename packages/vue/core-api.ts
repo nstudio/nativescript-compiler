@@ -19,6 +19,7 @@ export declare namespace ts {
   export type ObjectLiteralExpression = TypeScript.ObjectLiteralExpression;
   export type PropertyAccessExpression = TypeScript.PropertyAccessExpression;
   export type PropertyAssignment = TypeScript.PropertyAssignment;
+  export type SourceFile = TypeScript.SourceFile;
   export type Statement = TypeScript.Statement;
   export type StringLiteral = TypeScript.StringLiteral;
   export type TypeLiteralNode = TypeScript.TypeLiteralNode;

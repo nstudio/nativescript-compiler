@@ -5,7 +5,19 @@ import { basename } from 'node:path';
 import type { Attr, ComponentIR, ComponentStyle, Event, Scope, TNode, Watcher } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 
-const VUE_KEPT = new Set(['$navigateTo', '$navigateBack', '$showModal', '$closeModal', 'nextTick', 'ListItem', 'ListViewItemTapEvent']);
+const VUE_KEPT = new Set(['$navigateTo', '$navigateBack', '$showModal', '$closeModal', 'nextTick', 'ListItem', 'ListViewItemTapEvent', 'registerElement', 'getViewMeta', 'isKnownView']);
+
+export interface VueElementRegistration {
+  /** Tag key emitted into the template IR and looked up in `elementTargets` / `elementClasses`. */
+  tagKey: string;
+  /** Original exported class name (e.g. `TextField`, `Button`), used as fallback for `v-model`. */
+  className: string;
+}
+
+export interface VueComponentOptions {
+  /** Custom elements registered via `registerElement(...)` or plugin installers (e.g. `installMasonKit()`). */
+  elements?: ReadonlyMap<string, VueElementRegistration>;
+}
 
 /** What a component's script declares, as the virtual class and its template read it. */
 interface Bindings {
@@ -108,10 +120,10 @@ function readDefineEmits(b: Bindings, init: ts.CallExpression, allCode: string):
  * Options API in `<script lang="ts">`, and a template of @nativescript/core
  * elements) as a virtual class and a template.
  */
-export function vueComponent(path: string, text: string): ComponentIR {
+export function vueComponent(path: string, text: string, options: VueComponentOptions = {}): ComponentIR {
   const { descriptor, errors } = parse(text, { filename: path });
   if (errors.length) throw new Error(`${path}: ${errors[0]}`);
-  if (!descriptor.scriptSetup && descriptor.script) return vueOptions(path, descriptor);
+  if (!descriptor.scriptSetup && descriptor.script) return vueOptions(path, descriptor, options);
   const name = basename(path, '.vue');
   const script = descriptor.scriptSetup?.content ?? '';
   const sf = ts.createSourceFile(path + '.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -148,7 +160,7 @@ export function vueComponent(path: string, text: string): ComponentIR {
     for (let i = 0; i < b.fields.length; i++) b.fields[i] = emitRewrite(path, b.emits, b.fields[i], b.emitName);
   }
 
-  const { members, template } = vueTemplate(path, descriptor, b, (code) => emitRewrite(path, b.emits, code, b.emitName));
+  const { members, template } = vueTemplate(path, descriptor, b, (code) => emitRewrite(path, b.emits, code, b.emitName), options.elements);
   const preamble = [...(b.emits.size ? [`import { output } from '@nativescript/release';`] : []), ...b.types];
   const { styles, scope } = vueStyles(path, descriptor);
   return {
@@ -289,8 +301,14 @@ function classSource(name: string, descriptor: SFCDescriptor, b: Bindings, membe
 }
 
 /** The template's expressions as methods (loop variables as typed parameters) and its tree. */
-function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, preprocess: (code: string) => string = (code) => code) {
+function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, preprocess: (code: string) => string = (code) => code, customElements?: ReadonlyMap<string, VueElementRegistration>) {
   const { components, inTemplate, arity } = b;
+  const registered = new Map<string, VueElementRegistration>();
+  for (const [tag, reg] of customElements ?? []) {
+    for (const k of [tag, tag.toLowerCase(), tag.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()]) {
+      if (!registered.has(k)) registered.set(k, reg);
+    }
+  }
   const members: string[] = [];
   let next = 0;
   type Loop = { item: string; index: string; param: string };
@@ -315,6 +333,43 @@ function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, prepr
     return m;
   };
 
+  const escapeTpl = (s: string) => s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+
+  /** Converts static text and `{{ interpolation }}` children on a leaf element into a `text` attribute. */
+  const textChildAttr = (children: any[], loops: Loop[]): Attr | null => {
+    if (!children?.length || children.some((ch: any) => ch.type === 1)) return null;
+    const parts = children.filter((ch: any) => ch.type === 2 || ch.type === 5);
+    if (!parts.length) return null;
+    const hasInterp = parts.some((ch: any) => ch.type === 5);
+    if (!hasInterp) {
+      const value = parts.map((ch: any) => String(ch.content ?? '')).join('').replace(/\s+/g, ' ').trim();
+      return value ? { name: 'text', value } : null;
+    }
+    // Trim leading whitespace of first static chunk and trailing whitespace of last static chunk.
+    const tokens: { kind: 'text' | 'interp'; text: string }[] = [];
+    parts.forEach((ch: any, idx: number) => {
+      if (ch.type === 5) {
+        tokens.push({ kind: 'interp', text: String(ch.content?.content ?? '').trim() });
+      } else {
+        let t = String(ch.content ?? '').replace(/\s+/g, ' ');
+        if (idx === 0) t = t.replace(/^\s+/, '');
+        if (idx === parts.length - 1) t = t.replace(/\s+$/, '');
+        if (t) tokens.push({ kind: 'text', text: t });
+      }
+    });
+    if (!tokens.length) return null;
+    if (tokens.length === 1 && tokens[0].kind === 'interp') {
+      return { name: 'text', method: expr(tokens[0].text, loops) };
+    }
+    const tpl = '`' + tokens.map((tk) => (tk.kind === 'text' ? escapeTpl(tk.text) : `\${${tk.text}}`)).join('') + '`';
+    return { name: 'text', method: expr(tpl, loops) };
+  };
+
+  const mergeClassExpr = (staticClass: string, dynamicExp: string): string => {
+    const base = JSON.stringify(staticClass);
+    return `((__c: any) => { const __p = [${base}]; if (typeof __c === 'string') { if (__c) __p.push(__c); } else if (Array.isArray(__c)) { for (const __x of __c) if (__x) __p.push(String(__x)); } else if (__c && typeof __c === 'object') { for (const __k of Object.keys(__c)) if (__c[__k]) __p.push(__k); } return __p.join(' '); })(${dynamicExp})`;
+  };
+
   const nodes = (children: any[], loops: Loop[]): TNode[] => {
     const out: TNode[] = [];
     let chain: Extract<TNode, { kind: 'if' }> | null = null;
@@ -323,8 +378,9 @@ function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, prepr
       const dirs = c.props.filter((p: any) => p.type === 7);
       const vFor = dirs.find((d: any) => d.name === 'for');
       const vIf = dirs.find((d: any) => d.name === 'if' || d.name === 'else-if' || d.name === 'else');
-      const build = (inner: Loop[]): TNode => element(c, inner);
-      let node: TNode;
+      const isTemplate = c.tag === 'template';
+      const buildBody = (inner: Loop[]): TNode[] => (isTemplate ? nodes(c.children, inner) : [element(c, inner)]);
+      let built: TNode[];
       if (vFor) {
         const m = /^\s*(?:\(\s*([\w$]+)\s*(?:,\s*([\w$]+)\s*)?\)|([\w$]+))\s+(?:in|of)\s+([\s\S]+)$/.exec(vFor.exp.content);
         if (!m) throw new Error(`${path}: v-for "${vFor.exp.content}"`);
@@ -334,20 +390,24 @@ function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, prepr
         const loop: Loop = { item, index, param: `${item} = this.${items}(${args(loops).join(', ')})[0], ${index} = 0` };
         const inner = [...loops, loop];
         const keyDir = c.props.find((p: any) => p.type === 7 && p.name === 'bind' && p.arg?.content === 'key');
-        node = { kind: 'for', items, key: keyDir ? expr(keyDir.exp.content, inner) : null, item, index, body: [build(inner)] };
-      } else node = build(loops);
+        const body = buildBody(inner);
+        const wrappedBody = vIf && vIf.name === 'if' ? [{ kind: 'if' as const, branches: [{ cond: expr(vIf.exp.content, inner), body }] }] : body;
+        built = [{ kind: 'for', items, key: keyDir ? expr(keyDir.exp.content, inner) : null, item, index, body: wrappedBody }];
+      } else {
+        built = buildBody(loops);
+      }
       if (vIf && !vFor) {
         if (vIf.name === 'if') {
-          chain = { kind: 'if', branches: [{ cond: expr(vIf.exp.content, loops), body: [node] }] };
+          chain = { kind: 'if', branches: [{ cond: expr(vIf.exp.content, loops), body: built }] };
           out.push(chain);
         } else if (chain) {
-          chain.branches.push({ cond: vIf.name === 'else' ? null : expr(vIf.exp.content, loops), body: [node] });
+          chain.branches.push({ cond: vIf.name === 'else' ? null : expr(vIf.exp.content, loops), body: built });
           if (vIf.name === 'else') chain = null;
         }
         continue;
       }
       chain = null;
-      out.push(node);
+      out.push(...built);
     }
     return out;
   };
@@ -356,24 +416,55 @@ function vueTemplate(path: string, descriptor: SFCDescriptor, b: Bindings, prepr
     const attrs: Attr[] = [];
     const events: Event[] = [];
     const isComponent = components.has(c.tag);
+    const reg = !isComponent && !core.ELEMENTS.has(c.tag) ? (registered.get(c.tag) ?? registered.get(c.tag.toLowerCase())) : undefined;
+    let staticClass: string | null = null;
+    let dynamicClassExp: string | null = null;
     for (const p of c.props) {
-      if (p.type === 6) { if (p.name !== 'key') attrs.push({ name: p.name, value: p.value?.content ?? '' }); continue; }
-      if (p.name === 'bind' && p.arg) { if (p.arg.content !== 'key') attrs.push({ name: p.arg.content, method: expr(p.exp.content, loops) }); continue; }
+      if (p.type === 6) {
+        if (p.name === 'key') continue;
+        if (p.name === 'class' && !isComponent) {
+          staticClass = staticClass ? `${staticClass} ${p.value?.content ?? ''}`.trim() : (p.value?.content ?? '');
+          continue;
+        }
+        attrs.push({ name: p.name, value: p.value?.content ?? '' });
+        continue;
+      }
+      if (p.name === 'bind' && p.arg) {
+        if (p.arg.content === 'key') continue;
+        if (p.arg.content === 'class' && !isComponent) {
+          dynamicClassExp = p.exp.content;
+          continue;
+        }
+        attrs.push({ name: p.arg.content, method: expr(p.exp.content, loops) });
+        continue;
+      }
       if (p.name === 'on' && p.arg) { events.push({ name: p.arg.content, method: handler(p.exp.content, loops, isComponent ? 'any' : '$EventData'), ...(isComponent ? { payload: true } : {}) }); continue; }
       if (p.name === 'model') {
-        const model = core.MODELS[c.tag];
+        const model = core.MODELS[c.tag] ?? (reg ? (core.MODELS[reg.className] ?? core.MODELS[c.tag.replace(/^UI/, '')]) : undefined);
         if (!model) throw new Error(`${path}: v-model on <${c.tag}>`);
         attrs.push({ name: model.prop, method: expr(p.exp.content, loops) });
         events.push({ name: model.event, method: handler(`${p.exp.content} = $event.value as ${model.type}`, loops) });
       }
     }
-    if (components.has(c.tag)) return { kind: 'component', name: c.tag, props: attrs, events };
+    if (staticClass !== null && dynamicClassExp !== null) {
+      attrs.push({ name: 'class', method: expr(mergeClassExpr(staticClass, dynamicClassExp), loops) });
+    } else if (staticClass !== null) {
+      attrs.push({ name: 'class', value: staticClass });
+    } else if (dynamicClassExp !== null) {
+      attrs.push({ name: 'class', method: expr(dynamicClassExp, loops) });
+    }
+    if (isComponent) return { kind: 'component', name: c.tag, props: attrs, events };
+    if (!attrs.some((a) => a.name === 'text')) {
+      const textAttr = textChildAttr(c.children, loops);
+      if (textAttr) attrs.push(textAttr);
+    }
     // Vue's mountElement sets `value` after the other props (a maximum before the value it bounds).
     const value = attrs.findIndex((a) => a.name === 'value');
     if (value >= 0) attrs.push(...attrs.splice(value, 1));
-    if (!core.ELEMENTS.has(c.tag)) throw new Error(`${path}: <${c.tag}> is not a @nativescript/core element the release build knows`);
-    if (c.tag === 'ListView') return { kind: 'element', tag: c.tag, attrs, events, children: listTemplates(c, attrs, loops) };
-    return { kind: 'element', tag: c.tag, attrs, events, children: nodes(c.children, loops) };
+    const tag = core.ELEMENTS.has(c.tag) ? c.tag : reg?.tagKey;
+    if (!tag) throw new Error(`${path}: <${c.tag}> is not a @nativescript/core element the release build knows`);
+    if (tag === 'ListView') return { kind: 'element', tag, attrs, events, children: listTemplates(c, attrs, loops) };
+    return { kind: 'element', tag, attrs, events, children: nodes(c.children, loops) };
   };
 
   /**
@@ -432,7 +523,7 @@ const INSTANCE_GLOBALS = new Set(['$navigateTo', '$navigateBack', '$showModal', 
  * computed, methods, watch })`, or `setup()` returning its bindings) as a virtual class: data are
  * refs, computed properties getters, and `this.x` reads a ref's value, as Vue's instance proxy does.
  */
-function vueOptions(path: string, descriptor: SFCDescriptor): ComponentIR {
+function vueOptions(path: string, descriptor: SFCDescriptor, compOptions: VueComponentOptions = {}): ComponentIR {
   const name = basename(path, '.vue');
   const script = descriptor.script!.content;
   const sf = ts.createSourceFile(path + '.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -641,7 +732,7 @@ function vueOptions(path: string, descriptor: SFCDescriptor): ComponentIR {
   }
 
   for (const [event] of emits) b.inTemplate.names.set(`$emit_${event}`, `this.$emit_${event}`);
-  const { members, template } = vueTemplate(path, descriptor, b, (code) => emitCall(code, '$emit'));
+  const { members, template } = vueTemplate(path, descriptor, b, (code) => emitCall(code, '$emit'), compOptions.elements);
   for (const g of globals) if (!b.imports.some((i) => i.includes(g))) b.imports.push(`import { ${g} } from 'nativescript-vue';`);
   const preamble = emits.size ? [`import { output } from '@nativescript/release';`] : [];
   const { styles, scope } = vueStyles(path, descriptor);

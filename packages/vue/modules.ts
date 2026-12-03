@@ -16,6 +16,10 @@ export const modules: ModuleRules = {
     export interface ListItem<T = any> { item: T; index: number; even: boolean; odd: boolean }
     import type { ItemEventData } from '@nativescript/core';
     export interface ListViewItemTapEvent<T = any> extends ItemEventData { item: T; value: any }
+    export interface ViewMeta { skipAddToDom?: boolean; isNode?: boolean; insertChild?(parent: any, child: any, next?: any): void; removeChild?(parent: any, child: any): void; [key: string]: any }
+    export declare function registerElement(name: string, resolver: () => any, meta?: ViewMeta): void;
+    export declare function getViewMeta(name: string): ViewMeta | undefined;
+    export declare function isKnownView(name: string): boolean;
     `,
   },
   componentExtensions: ['.vue'],

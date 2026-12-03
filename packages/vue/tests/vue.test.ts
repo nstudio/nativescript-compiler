@@ -67,3 +67,136 @@ const props = defineProps<Props>();
 	// 0-arg function prop called without $event
 	assert.ok(ir.source.includes('this.onBump();'), `expected 0-arg call, got:\n${ir.source}`);
 });
+
+test('vue supports custom registered elements and v-model fallback (#59)', () => {
+	const elements = new Map([
+		['div', { tagKey: 'View', className: 'View' }],
+		['span', { tagKey: 'Text', className: 'Text' }],
+		['UIButton', { tagKey: 'Button$2', className: 'Button' }],
+		['UITextField', { tagKey: 'TextField', className: 'TextField' }],
+	]);
+	const ir = vueComponent(
+		'/app/Custom.vue',
+		`
+<template>
+  <Page>
+    <div>
+      <span>Hello</span>
+      <UIButton text="Tap" />
+      <UITextField v-model="query" />
+    </div>
+  </Page>
+</template>
+<script setup lang="ts">
+import { ref } from 'nativescript-vue';
+const query = ref('');
+</script>
+`,
+		{ elements },
+	);
+	const page = ir.template[0] as any;
+	assert.equal(page.tag, 'Page');
+	const div = page.children[0];
+	assert.equal(div.tag, 'View');
+	assert.equal(div.children[0].tag, 'Text');
+	assert.deepEqual(div.children[0].attrs, [{ name: 'text', value: 'Hello' }]);
+	assert.equal(div.children[1].tag, 'Button$2');
+	const field = div.children[2];
+	assert.equal(field.tag, 'TextField');
+	assert.ok(field.attrs.some((a: any) => a.name === 'text' && a.method), 'v-model binds text prop');
+	assert.ok(field.events.some((e: any) => e.name === 'textChange'), 'v-model binds textChange event');
+});
+
+test('vue binds text and interpolation children to text attr (#59)', () => {
+	const ir = vueComponent(
+		'/app/Text.vue',
+		`
+<template>
+  <Page>
+    <StackLayout>
+      <Label>Hello {{ name }}</Label>
+      <Label>{{ count }}</Label>
+      <Label>Plain text</Label>
+      <Label text="Explicit">Ignored</Label>
+    </StackLayout>
+  </Page>
+</template>
+<script setup lang="ts">
+import { ref } from 'nativescript-vue';
+const name = ref('world');
+const count = ref(1);
+</script>
+`,
+	);
+	const stack = (ir.template[0] as any).children[0];
+	assert.equal(stack.children[0].attrs.length, 1);
+	assert.equal(stack.children[0].attrs[0].name, 'text');
+	assert.ok(stack.children[0].attrs[0].method);
+	assert.ok(ir.source.includes('`Hello ${this.name.value}`'), ir.source);
+	assert.equal(stack.children[1].attrs[0].name, 'text');
+	assert.ok(stack.children[1].attrs[0].method);
+	assert.deepEqual(stack.children[2].attrs, [{ name: 'text', value: 'Plain text' }]);
+	assert.deepEqual(stack.children[3].attrs, [{ name: 'text', value: 'Explicit' }]);
+});
+
+test('vue flattens <template v-if / v-else-if / v-else / v-for> wrappers (#59)', () => {
+	const ir = vueComponent(
+		'/app/Tpl.vue',
+		`
+<template>
+  <Page>
+    <StackLayout>
+      <template v-if="mode === 1">
+        <Label text="a" />
+        <Label text="b" />
+      </template>
+      <template v-else-if="mode === 2">
+        <Label text="c" />
+      </template>
+      <template v-else>
+        <Label text="d" />
+      </template>
+      <template v-for="item in items" :key="item">
+        <Label :text="item" />
+      </template>
+    </StackLayout>
+  </Page>
+</template>
+<script setup lang="ts">
+const mode = 1;
+const items = ['x', 'y'];
+</script>
+`,
+	);
+	const stack = (ir.template[0] as any).children[0];
+	assert.equal(stack.children[0].kind, 'if');
+	assert.equal(stack.children[0].branches.length, 3);
+	assert.equal(stack.children[0].branches[0].body.length, 2);
+	assert.equal(stack.children[0].branches[1].body.length, 1);
+	assert.equal(stack.children[0].branches[2].cond, null);
+	assert.equal(stack.children[0].branches[2].body.length, 1);
+	assert.equal(stack.children[1].kind, 'for');
+	assert.equal(stack.children[1].body.length, 1);
+	assert.equal(stack.children[1].body[0].tag, 'Label');
+});
+
+test('vue merges static class and dynamic :class into one class attr (#59)', () => {
+	const ir = vueComponent(
+		'/app/Cls.vue',
+		`
+<template>
+  <Page>
+    <Label class="base" :class="extra" />
+  </Page>
+</template>
+<script setup lang="ts">
+const extra = 'on';
+</script>
+`,
+	);
+	const label = (ir.template[0] as any).children[0];
+	const classAttrs = label.attrs.filter((a: any) => a.name === 'class');
+	assert.equal(classAttrs.length, 1, 'emits a single merged class attr');
+	assert.ok(classAttrs[0].method, 'merged class attr uses a binding method');
+	assert.ok(ir.source.includes('"base"') && ir.source.includes('this.extra'), ir.source);
+});
