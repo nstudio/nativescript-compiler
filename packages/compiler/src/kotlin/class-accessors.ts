@@ -80,7 +80,7 @@ export const classAccessorsMethods = {
 		}
 		// An accessor overriding a kit `var` property (`ViewBase.nativeViewProtected: Any?`): Kotlin `var` is invariant, so widen to the kit's type with setter casting.
 		const kitVar = !this.library && this.generatedKit && k.kitRoot && !isStatic((a.get ?? a.set)!) ? this.core?.kitMember(k.kitRoot, n) : null;
-		const kitVarType = kitVar?.kind === 'var' ? kitVar.type.trim() : null;
+		const kitVarType = kitVar?.kind === 'var' && kitVar.mutable ? kitVar.type.trim() : null;
 		if (kitVarType && k.overridden.has(n) && (kitVarType !== t || !a.set)) {
 			if (a.get) this.widenedAccessors.set(a.get, kitVarType);
 			if (a.set) this.widenedAccessors.set(a.set, kitVarType);

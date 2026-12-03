@@ -125,11 +125,19 @@ export const classMethodsMethods = {
 				}
 			}
 			const sigMethod = baseSym ?? m;
-			lines.push('    ' + this.memberFunc(m, keyed.member, baseSym ? 'override ' : ''));
+			const ownParams = sigMethod.parameters.map((p) => this.paramType(p));
+			const ownRet = this.returnTypeOf(sigMethod);
+			const ownThrows = this.throwsInfo.fn(sigMethod);
+			const kitSym = !baseSym && !isStatic(m) && !this.library && k.kitRoot ? this.core.kitMember(k.kitRoot, keyed.member) : null;
+			const kitParams = kitSym?.kind === 'func' ? (kitSym.params ? splitTopLevel(kitSym.params).map((p) => p.slice(p.indexOf(':') + 1).trim()) : []) : null;
+			const sameKitParams = !!kitParams && kitParams.length === ownParams.length && kitParams.every((t, i) => t === ownParams[i]);
+			const overridesKit = sameKitParams && kitSym!.type === ownRet && (!ownThrows || !!kitSym!.throws);
+			const methodName = sameKitParams && !overridesKit ? `${keyed.member}_${ident(k.name)}` : keyed.member;
+			lines.push('    ' + this.memberFunc(m, methodName, baseSym || overridesKit ? 'override ' : ''));
 			if (!isStatic(m)) {
 				const rawKey = keyed.fixed && keyed.of && this.throwsInfo.expr(keyed.of) ? `(try? ${keyed.key})` : keyed.key;
 				const key = keyed.fixed || !keyed.of ? rawKey : this.storedSymbolKey(k, keyed.of, keyed.key);
-				const entry: SymbolMethod = { key, method: keyed.member, owner: ident(k.name), params: sigMethod.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(sigMethod), throws: this.throwsInfo.fn(sigMethod) };
+				const entry: SymbolMethod = { key, method: methodName, owner: ident(k.name), params: ownParams, unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: ownRet, throws: ownThrows };
 				if (this.library || k.kitRoot || k.expando || this.inheritsSymbolPlain(k)) symbolMethods.push(entry);
 				else if (!m.typeParameters?.length && !m.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(m)) k.symbolMethods.push(entry);
 			}

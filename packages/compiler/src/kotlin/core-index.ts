@@ -139,15 +139,15 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 					types.set(name, receiver);
 					const after = line.slice(ext.index + ext[0].length);
 					const [params, rest] = ext[1] === 'fun' && /^\s*\(/.test(after) ? parenthesized(after, after.indexOf('(') + 1) : [undefined, after];
-					const member: KitMember = { kind: ext[1] === 'fun' ? 'func' : 'var', static: companion, type: (/^\s*:\s*([^={]+)/.exec(rest)?.[1] ?? '').trim().replace(/\s+get\(\).*$/, '') || 'Unit', params };
+					const member: KitMember = { kind: ext[1] === 'fun' ? 'func' : 'var', static: companion, type: (/^\s*:\s*([^={]+)/.exec(rest)?.[1] ?? '').trim().replace(/\s+get\(\).*$/, '') || 'Unit', params, ...(ext[1] === 'var' ? { mutable: true } : {}) };
 					add(receiver, ext[3], member);
 					extensions.push({ receiver, member, companion });
 				}
-				const top = depth === 0 && !ext ? /^(?:@\w+\s+)*(?:lateinit\s+)?(?:val|var)\s+`?(\w+)`?\s*:\s*([^={]+)/.exec(line) : null;
+				const top = depth === 0 && !ext ? /^(?:@\w+\s+)*(?:lateinit\s+)?(val|var)\s+`?(\w+)`?\s*:\s*([^={]+)/.exec(line) : null;
 				if (top) {
 					const global = types.get(TOP_LEVEL) ?? { name: TOP_LEVEL, base: null, members: new Map(), props: new Set() };
 					types.set(TOP_LEVEL, global);
-					add(global, top[1], { kind: 'var', static: true, type: top[2].trim() });
+					add(global, top[2], { kind: 'var', static: true, type: top[3].trim(), ...(top[1] === 'var' ? { mutable: true } : {}) });
 				}
 				const fn = depth === 0 && !ext ? /^(?:inline\s+)?fun\s+(?:<[^>]*>\s*)?(\w+)\s*\(/.exec(line) : null;
 				if (fn) {
@@ -171,7 +171,7 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 					const ctor = /^\s*(?:(?:public|protected)\s+)?constructor\(/.exec(line);
 					if (ctor) add(owner.type, '<ctor>', { kind: 'func', static: false, type: owner.type.name, params: parenthesized(line, ctor.index + ctor[0].length)[0] });
 					if (made) owner.type.native = imports.get(made[1]) ?? made[1];
-					if ((m = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:override|open|final|lateinit|const|abstract|protected|public)\s+)*(?:val|var)\s+`?(\w+)`?\s*:\s*([^={]+)/.exec(line))) add(owner.type, m[1], { kind: 'var', static: isStatic, type: m[2].trim().replace(/\s+get\(\).*$/, '') });
+					if ((m = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:override|open|final|lateinit|const|abstract|protected|public)\s+)*(val|var)\s+`?(\w+)`?\s*:\s*([^={]+)/.exec(line))) add(owner.type, m[2], { kind: 'var', static: isStatic, type: m[3].trim().replace(/\s+get\(\).*$/, ''), ...(m[1] === 'var' ? { mutable: true } : {}) });
 					else if ((m = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:override|open|final|abstract|inline|operator|protected|public)\s+)*fun\s+(?:<[^>]*>\s*)?`?(\w+)`?\s*\(/.exec(line))) {
 						const [params, rest] = parenthesized(line, m.index + m[0].length);
 						add(owner.type, m[1], { kind: 'func', static: isStatic, type: (/^\s*:\s*([^={]+)/.exec(rest)?.[1] ?? 'Unit').trim(), params });

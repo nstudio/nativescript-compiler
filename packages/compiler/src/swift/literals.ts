@@ -315,9 +315,9 @@ export const literalsMethods = {
 				const asHeld = !!want && isOptional(want) && !!held && this.undefinedVars.get(held) === want;
 				const code = fn && (ts.isClassDeclaration(fn) || ts.isModuleDeclaration(fn)) ? `${identPath(this.topNames().get(fn) ?? p.name.text)}.self` : asHeld ? this.shorthandValue(p) : this.narrowed(p.name, this.shorthandValue(p));
 				const actual = fn && ts.isFunctionDeclaration(fn) ? this.functionValueType(fn) : null;
-				// A variable Swift holds optional that the checker narrowed (`{ chord }` after `if (!chord) continue`), for a field that is not.
-				const variable = fn && (ts.isVariableDeclaration(fn) || ts.isParameter(fn)) && ts.isIdentifier(fn.name) ? this.typeOf(fn.name) : null;
-				const unwrap = !!want && !isOptional(want) && !isUntyped(spelledType(want)) && !!variable && isOptional(variable) && !isUntyped(spelledType(variable)) && !isOptional(this.typeOf(p.name));
+				// A variable Swift holds optional that the checker narrowed (`{ chord }` after `if (!chord) continue`, `title ? { title } : {}`, `corner && { corner }`), for a field that is not.
+				const variable = fn && (ts.isVariableDeclaration(fn) || ts.isParameter(fn) || ts.isBindingElement(fn)) && ts.isIdentifier(fn.name) ? this.typeOf(fn.name) : null;
+				const unwrap = !!want && !isOptional(want) && !isUntyped(spelledType(want)) && !!variable && isOptional(variable) && !isUntyped(spelledType(variable)) && variable.replace(/[?!]$/, '') === want;
 				// A variable held optional while it may be undefined (`const y = ys[i]`): undefined as the field's type reads it.
 				const valueSym = this.checker.getShorthandAssignmentValueSymbol(p);
 				const undefinedVar = !!valueSym && this.undefinedVars.has(valueSym) && !!want && !isOptional(want) && !isUntyped(spelledType(want));

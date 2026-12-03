@@ -14,6 +14,8 @@ export interface KitMember {
 	available?: string;
 	/** A top-level function or variable core's index exports, which the kit forwards to its module. */
 	exported?: boolean;
+	/** Kotlin: whether a property is declared `var` (not read-only `val`). */
+	mutable?: boolean;
 }
 
 export interface KitType {

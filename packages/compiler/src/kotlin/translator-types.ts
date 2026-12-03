@@ -92,7 +92,7 @@ export interface KotlinCore {
 	/** Whether a kit type is a view (extends View). */
 	isKitView(name: string): boolean;
 	/** A member of a kit type or a type it extends, as the kit declares it. */
-	kitMember(owner: string, name: string): { kind: string; type: string; params?: string; static: boolean } | null;
+	kitMember(owner: string, name: string): { kind: string; type: string; params?: string; static: boolean; mutable?: boolean } | null;
 	owner(e: ts.Expression): { name: string; isStatic: boolean } | null;
 	coreVariable?(e: ts.Identifier): string | null;
 	superArgs?(base: string, e: ts.CallExpression, args: string[]): string[];

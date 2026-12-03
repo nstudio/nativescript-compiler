@@ -17,7 +17,7 @@ export const classMethodsMethods = {
 	 * reaches any property's setter by its symbol, core's (`isUserInteractionEnabledProperty`) included.
 	 */
 	nativeSetterProperty(this: Translator, x: ts.Expression): string | null {
-		return this.library ? null : (this.setNativeOf(x) ?? (this.generatedKit && ts.isPropertyAccessExpression(x) && x.name.text === 'setNative' ? x.expression.getText().replace(/\W+/g, '_') : null));
+		return this.library ? null : (this.setNativeOf(x) ?? (this.generatedKit && ts.isPropertyAccessExpression(x) && x.name.text === 'setNative' && (ts.isIdentifier(x.expression) || ts.isPropertyAccessExpression(x.expression)) ? x.expression.getText().replace(/\W+/g, '_') : null));
 	},
 
 	computedMethodsCode(this: Translator, k: ClassParts): void {

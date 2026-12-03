@@ -306,3 +306,49 @@ export function fromPresent() { const xs = [1, 2]; return xs?.[0]; }
 	assert.ok(code.includes('jsImplicit(xs.slice(0))?.element(0)'), `expected jsImplicit(xs.slice(0))?.element(0):\n${code}`);
 	assert.ok(code.includes('xs.element(0)'), `expected non-optional xs.element(0):\n${code}`);
 });
+
+test('Kotlin kit index distinguishes val vs var, and dynamic any[arr[i].setNative] uses jsCallMethod', () => {
+	const idx = kotlinKitIndex([join(KIT_ANDROID, 'generated/kotlin'), KIT]);
+	const androidProp = idx.get('ViewBase')?.members.get('android')?.[0];
+	assert.ok(androidProp, 'ViewBase.android exists');
+	assert.notEqual(androidProp.mutable, true, 'ViewBase.android is read-only val');
+	const { code } = translateKotlin(
+		{
+			'dyn.ts': `
+export function applyProp(view: any, group: { physical: { setNative: symbol }[] }, slot: number, val: any) {
+  view[group.physical[slot].setNative](val);
+}
+`,
+		},
+		{ lenient: true },
+	);
+	assert.ok(!code.includes('__setNative_group_physical_slot_'), `should not emit static __setNative_ on any receiver:\n${code}`);
+	assert.ok(code.includes('jsCallMethod('), `expected jsCallMethod dispatch:\n${code}`);
+});
+
+test('Swift unwraps narrowed optional shorthand properties and (param as never)[key]', () => {
+	const files = new Map([
+		[
+			'/virtual-swift/narrow.ts',
+			`
+export function f(title: string | undefined) {
+  return { ...(title ? { title } : {}), a: 1 };
+}
+export function g(corner: [number, number] | undefined, circle: number | undefined) {
+  return { ...(corner && { corner }), ...(circle != null && { circle }), a: 1 };
+}
+export class Style { color = ''; }
+export function readNever(style: Style | undefined, key: string) {
+  return (style as never)[key];
+}
+`,
+		],
+	]);
+	const prog = createProgram(['/virtual-swift/narrow.ts'], files, 'ios', modulesDir, undefined, [], {}, { strict: true });
+	const tr = new SwiftTranslator(prog.checker, new Map(), prog.files, { lenient: true });
+	const code = tr.module(prog.files[0]).code;
+	assert.ok(code.includes('title: title!'), `expected unwrapped title!:\n${code}`);
+	assert.ok(code.includes('corner: corner!'), `expected unwrapped corner!:\n${code}`);
+	assert.ok(code.includes('circle: circle!'), `expected unwrapped circle!:\n${code}`);
+	assert.ok(code.includes('style![jsKey: key]'), `expected unwrapped style![jsKey: key]:\n${code}`);
+});

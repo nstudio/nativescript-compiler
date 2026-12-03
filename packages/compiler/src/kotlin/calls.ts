@@ -476,7 +476,7 @@ export const callsMethods = {
 			return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${key}${this.untypedArgs(e)})`;
 		}
 		if (ts.isElementAccessExpression(callee)) {
-			const property = this.nativeSetterProperty(callee.argumentExpression) ?? this.setNativeOf(callee.argumentExpression);
+			const property = !this.isAny(callee.expression) ? (this.nativeSetterProperty(callee.argumentExpression) ?? this.setNativeOf(callee.argumentExpression)) : null;
 			// One a subclass declares (a plugin's `PagerBase` calling its platform class's setter): by its symbol, as script calls it.
 			const holder = this.checker.getNonNullableType(this.checker.getTypeAtLocation(callee.expression)).getSymbol()?.valueDeclaration;
 			const findSetter = (c: ts.ClassLikeDeclaration | undefined): ts.MethodDeclaration | undefined => {
