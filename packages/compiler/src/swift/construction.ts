@@ -31,8 +31,14 @@ export const constructionMethods = {
 		if (!a) return `${t}(length: 0)`;
 		const at = this.typeOf(a).replace(/!$/, '');
 		if (at === 'Double') return `${t}(length: ${this.expr(a)})`;
-		if (at === 'JSArrayBuffer') return `${t}(buffer: ${[this.expr(a), ...args.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
-		if (args.length > 1) return `${t}.from(${[this.coerce(a, 'Any?'), ...args.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
+		const optNum = (x: ts.Expression) => {
+			const xt = this.typeOf(x);
+			if (xt === 'Double?') return this.expr(x);
+			if (isUntyped(spelledType(xt))) return `(${this.expr(x)}.map { ${RT.jsToNumber}($0) })`;
+			return this.toNumber(x);
+		};
+		if (at === 'JSArrayBuffer') return `${t}(buffer: ${[this.expr(a), ...args.slice(1).map(optNum)].join(', ')})`;
+		if (args.length > 1) return `${t}.from(${[this.coerce(a, 'Any?'), ...args.slice(1).map(optNum)].join(', ')})`;
 		return this.typedArrayOf(t, a);
 	},
 
@@ -217,7 +223,12 @@ export const constructionMethods = {
 		if (name === 'ArrayBuffer' && isGlobalBuiltin) return `JSArrayBuffer(${args[0] ? this.toNumber(args[0]) : ''})`;
 		if (TYPED_ARRAYS.includes(name) && isGlobalBuiltin) return this.newTypedArray(`JS${name}`, args);
 		if (name === 'DataView' && isGlobalBuiltin) {
-			const rest = args.slice(1).map((x) => this.toNumber(x));
+			const rest = args.slice(1).map((x) => {
+				const xt = this.typeOf(x);
+				if (xt === 'Double?') return this.expr(x);
+				if (isUntyped(spelledType(xt))) return `(${this.expr(x)}.map { ${RT.jsToNumber}($0) })`;
+				return this.toNumber(x);
+			});
 			if (args[0] && this.typeOf(args[0]).replace(/!$/, '') === 'JSArrayBuffer') return `JSDataView(buffer: ${[this.expr(args[0]), ...rest].join(', ')})`;
 			return `JSDataView.from(${[args[0] ? this.coerce(args[0], 'Any?') : 'nil', ...rest].join(', ')})`;
 		}

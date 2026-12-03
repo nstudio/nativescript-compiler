@@ -728,7 +728,12 @@ export class Translator implements AsyncTranslator {
 	newBuffer(name: string, args: readonly ts.Expression[]): string {
 		const t = `JS${name}`;
 		const [a, ...rest] = args;
-		const numbers = rest.map((x) => this.toNumber(x));
+		const numbers = rest.map((x) => {
+			const xt = this.typeOf(x);
+			if (xt === 'Double?') return this.expr(x);
+			if (isUntyped(spelledType(xt))) return `(${this.expr(x)}?.let { ${RT.jsToNumber}(it) })`;
+			return this.toNumber(x);
+		});
 		if (!a) return `${t}()`;
 		const at = this.typeOf(a).replace(/\?$/, '');
 		if (name === 'ArrayBuffer') return `${t}(${this.toNumber(a)})`;
