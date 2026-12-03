@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { Translator } from '../src/kotlin/translator.ts';
+import { Translator as SwiftTranslator } from '../src/swift/translator.ts';
 import { CoreKotlin } from '../src/kotlin/core-api.ts';
 import { kotlinKitIndex, KIT } from '../src/kotlin/core-index.ts';
 import { AndroidNativeAPI } from '../src/kotlin/native/api.ts';
@@ -275,4 +276,33 @@ export function g(currentScopeTag: string, tag?: string | number) {
 	assert.ok(code.includes('val tagScope: String? = jsOr('), `expected tagScope String? initializer with jsOr:\n${code}`);
 	assert.ok(code.includes('else ""'), `expected String zero fallback on falsy &&:\n${code}`);
 	assert.ok(code.includes('{ null }'), `expected null fallback on || null:\n${code}`);
+});
+
+test('Swift lenient/library optional array indexing keeps ?.element on optional-held arrays', () => {
+	const files = new Map([
+		[
+			'/virtual-swift/arr.ts',
+			`
+export class Item {}
+export function getItems(): Item[] { return []; }
+export function fromParam(value: Item[]) { return value?.[0]; }
+export function fromLocal() { const items = getItems(); return items?.[0]; }
+export function fromCall() { return getItems()?.[0]; }
+export function fromSlice() { const xs = [1, 2]; return xs.slice(0)?.[0]; }
+export function fromPresent() { const xs = [1, 2]; return xs?.[0]; }
+`,
+		],
+	]);
+	const prog = createProgram(['/virtual-swift/arr.ts'], files, 'ios', modulesDir, undefined, [], {}, { strict: false, strictNullChecks: false }, undefined, true);
+	const tr = new SwiftTranslator(prog.checker, new Map(), prog.files, {
+		pluginFiles: prog.files.map((f) => f.fileName),
+		lenient: true,
+		library: { identities: new Set(), counterpart: () => null, moduleName: () => 'M', internalTypes: new Set(), resultShapes: new Map() },
+	});
+	const code = tr.module(prog.files[0]).code;
+	assert.ok(code.includes('value?.element(0)'), `expected value?.element(0):\n${code}`);
+	assert.ok(code.includes('items?.element(0)'), `expected items?.element(0):\n${code}`);
+	assert.ok(code.includes('jsImplicit(M.getItems())?.element(0)'), `expected jsImplicit(M.getItems())?.element(0):\n${code}`);
+	assert.ok(code.includes('jsImplicit(xs.slice(0))?.element(0)'), `expected jsImplicit(xs.slice(0))?.element(0):\n${code}`);
+	assert.ok(code.includes('xs.element(0)'), `expected non-optional xs.element(0):\n${code}`);
 });
