@@ -531,6 +531,7 @@ export class AsyncLowering {
 			if (!decl || decl.getSourceFile().isDeclarationFile) return true;
 			if (ts.isFunctionDeclaration(decl) || ts.isClassDeclaration(decl) || ts.isEnumDeclaration(decl)) return true;
 			if (ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const) return true;
+			if (ts.isParameter(decl) && (ts.isArrowFunction(decl.parent) || ts.isFunctionExpression(decl.parent)) && ts.isNewExpression(decl.parent.parent) && ts.isIdentifier(decl.parent.parent.expression) && decl.parent.parent.expression.text === 'Promise') return true;
 		}
 		return false;
 	}

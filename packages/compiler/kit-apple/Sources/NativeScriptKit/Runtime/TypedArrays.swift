@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Which typed array a view is.
 public enum JSTypedArrayKind: CaseIterable, Sendable {
@@ -990,6 +991,59 @@ public enum interop {
     }
     /// `new interop.FunctionReference(fn)`: the function, which a native callback parameter takes as it is.
     public static let FunctionReference = JSConstructor { args in args.first ?? nil }
+    /// `interop.types`: C type descriptors for `interop.sizeof(...)`.
+    public static let types: JSObject = JSObject([
+        ("id", Double(MemoryLayout<Int>.size)),
+        ("void", 0.0),
+        ("bool", Double(MemoryLayout<Bool>.size)),
+        ("int8", 1.0), ("uint8", 1.0),
+        ("int16", 2.0), ("uint16", 2.0),
+        ("int32", 4.0), ("uint32", 4.0),
+        ("int64", 8.0), ("uint64", 8.0),
+        ("float", Double(MemoryLayout<Float>.size)),
+        ("double", Double(MemoryLayout<Double>.size)),
+        ("CGFloat", Double(MemoryLayout<CGFloat>.size)),
+    ])
+    /// `interop.sizeof(type)`: byte size of a C/interop type.
+    public static func sizeof(_ type: Any?) -> Double {
+        if let n = type as? Double, n > 0 { return n }
+        return Double(MemoryLayout<Int>.size)
+    }
+    /// `interop.alloc(size)`: allocates a zeroed mutable byte buffer of `size` bytes.
+    public static func alloc(_ size: Double) -> JSArrayBuffer {
+        JSArrayBuffer(byteCount: max(0, Int(size)))
+    }
+}
+
+/// Converts a JS numeric array or typed array into an autoreleased `UnsafeMutablePointer<CGFloat>?` for CoreGraphics/ObjC calls.
+public func jsCGFloatMutablePointer(_ value: Any?) -> UnsafeMutablePointer<CGFloat>? {
+    let flat = jsFlat(value)
+    var floats: [CGFloat]
+    if let arr = flat as? JSArray<Double> {
+        floats = arr.storage.map { CGFloat($0) }
+    } else if let arr = flat as? JSFloat64Array {
+        let n = Int(arr.length)
+        floats = (0..<n).map { CGFloat(arr[jsIndex: Double($0)] ?? 0) }
+    } else if let arr = flat as? JSFloat32Array {
+        let n = Int(arr.length)
+        floats = (0..<n).map { CGFloat(arr[jsIndex: Double($0)] ?? 0) }
+    } else if let arr = flat as? JSArray<Any?> {
+        floats = arr.storage.map { CGFloat(jsToNumber($0)) }
+    } else if let arr = flat as? [Double] {
+        floats = arr.map { CGFloat($0) }
+    } else {
+        return nil
+    }
+    guard !floats.isEmpty else { return nil }
+    let byteCount = floats.count * MemoryLayout<CGFloat>.stride
+    let data = NSMutableData(bytes: &floats, length: byteCount)
+    _ = Unmanaged.passRetained(data).autorelease()
+    return data.mutableBytes.assumingMemoryBound(to: CGFloat.self)
+}
+
+/// Converts a JS numeric array or typed array into an autoreleased `UnsafePointer<CGFloat>?` for CoreGraphics/ObjC calls.
+public func jsCGFloatPointer(_ value: Any?) -> UnsafePointer<CGFloat>? {
+    jsCGFloatMutablePointer(value).map { UnsafePointer($0) }
 }
 
 /// The bytes a native API reads of a buffer or a view passed untyped (`dataWithData(buffer as any)`).

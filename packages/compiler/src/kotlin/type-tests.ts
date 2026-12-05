@@ -154,6 +154,8 @@ export const typeTestsMethods = {
 		if (isUnsupportedLibStatic(this, read, (k) => !!LIB_CONSTANTS[k])) return '"undefined"';
 		if (ts.isPropertyAccessExpression(read) && !ts.isOptionalChain(read) && mergedInterfaceMemberOf(read, this.checker)) return `${RT.jsTypeof}(${RT.jsGet}(${this.expr(read.expression)}, ${kotlinString(read.name.text)}))`;
 		if (ts.isPropertyAccessExpression(read) && this.augmentedMember(read)) return `${RT.jsTypeof}(${this.augmentedRead(read)})`;
+		// A Java package namespace (`typeof org !== 'undefined'`): always `"object"`.
+		if (this.isJavaPackage(this.resolve(ts.isPropertyAccessExpression(read) ? read.name : read))) return '"object"';
 		// An iOS API (`typeof NSDate`) or omitted ES global (`typeof FinalizationRegistry`): undefined without throwing.
 		const decls = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.declarations : undefined;
 		if (decls?.length && decls.every((d) => IOS_TYPINGS.test(d.getSourceFile().fileName))) return '"undefined"';

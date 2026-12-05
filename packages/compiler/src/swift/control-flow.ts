@@ -170,7 +170,8 @@ export const controlFlowMethods = {
 		const finThrows = this.throwsInfo.expr(s.finallyBlock);
 		if ((!finThrows && (!inClosure || hasBreakOrContinue)) || this.asyncCtx) {
 			const inner = this.nested(() => this.tryStatement(ts.factory.updateTryStatement(s, s.tryBlock, s.catchClause, undefined)));
-			return `${i}do {\n${i}    defer ${fin}\n${inner}\n${i}}`;
+			const deferFin = finThrows || /\btry\s/.test(fin) ? `{ ${RT.jsReport} { do ${fin.trimStart()} } }` : fin;
+			return `${i}do {\n${i}    defer ${deferFin}\n${inner}\n${i}}`;
 		}
 		// A finally that throws (or runs inline inside a closure): the try's completion (an error, a return) is
 		// recorded, the finally runs, and the completion is resumed after it, unless the finally throws first.

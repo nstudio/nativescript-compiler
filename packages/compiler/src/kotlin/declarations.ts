@@ -111,6 +111,10 @@ export const declarationsMethods = {
 			const asNeverInit = d.initializer && ts.isAsExpression(d.initializer) && d.initializer.type.kind === ts.SyntaxKind.NeverKeyword ? d.initializer.expression : null;
 			const rawType = this.typeOf(d.name);
 			let t = rawType === 'Unit' ? 'Any?' : rawType === 'Nothing' && asNeverInit ? this.typeOf(asNeverInit) : rawType;
+			if (!this.library && isUntyped(spelledType(t))) {
+				const sym = this.checker.getSymbolAtLocation(d.name);
+				if (sym) this.untypedDecls.add(sym);
+			}
 			const initExpr = rawType === 'Nothing' && asNeverInit ? asNeverInit : d.initializer;
 			// Non-strict `a ?? b` where `a` (`Page`, `masonkit.View`) is a subclass/impl of `b` (`View`, `masonkit.Element`): widen to `b`.
 			if (initExpr && ts.isBinaryExpression(initExpr) && initExpr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
@@ -398,8 +402,11 @@ export const declarationsMethods = {
 				if (field && !el.initializer && !isNullable(t) && !isUntyped(spelledType(t)) && (lenientOptional || heldOptional)) read = this.undefinedAs(read, t);
 				// A field emitted untyped (erased generic on a plugin interface/class) destructured as a typed binding: convert from Any?.
 				if (field && fd && !el.initializer && !isUntyped(spelledType(t)) && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && isUntyped(spelledType(this.typeOf(fd.name)))) read = this.fromAny(read, t);
-				const shapeFieldErased = !el.initializer && !isUntyped(spelledType(t)) && this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type === 'Any?';
-				if (shapeFieldErased) read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
+				const shapeFieldType = !el.initializer && !isUntyped(spelledType(t)) ? this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type : undefined;
+				if (shapeFieldType === 'Any?') read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
+				else if (!this.library && shapeFieldType && /^JS(?:Array|Record|Map|Set|Promise)</.test(shapeFieldType.replace(/\?$/, '')) && /^JS(?:Array|Record|Map|Set|Promise)</.test(t.replace(/\?$/, '')) && shapeFieldType.replace(/\?$/, '') !== t.replace(/\?$/, '')) {
+					read = this.convert(read, shapeFieldType, t);
+				}
 				// Library mode: a literal the pattern gives untyped fields (`{ m: r, m: g } = { m: … }`) builds them as `Any?`.
 				const literal = ts.isVariableDeclaration(name.parent) && name.parent.initializer && ts.isObjectLiteralExpression(name.parent.initializer) ? name.parent.initializer : undefined;
 				const built = literal && this.checker.getContextualType(literal)?.getProperty(key);

@@ -43,7 +43,8 @@ export const componentMethods = {
 
 	componentMembersCode(this: Translator, cls: ts.ClassDeclaration, props: string[], plainFields?: boolean): { params: string[]; lines: string[]; statics: string[] } {
 		if (plainFields === undefined) plainFields = this.plainFields;
-		this.props = new Set(props);
+		const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
+		this.props = new Set(props.filter((p) => !accessors.has(p)));
 		const lines: string[] = [];
 		const params: string[] = [];
 		// A component's or service's static members, in its companion object.
@@ -53,6 +54,8 @@ export const componentMethods = {
 		for (const m of cls.members) {
 			if (!isStatic(m)) continue;
 			if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) {
+				// Template alias for global `Math` (`readonly Math = Math`): would shadow `java.lang.Math` in Kotlin.
+				if (m.initializer && ts.isIdentifier(m.initializer) && m.initializer.text === 'Math' && this.resolve(m.initializer)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) continue;
 				const t = this.typeOf(m.name);
 				const constant = hasModifier(m, ts.SyntaxKind.ReadonlyKeyword);
 				statics.push(m.initializer ? `        ${constant ? 'val' : 'var'} ${ident(m.name.text)}: ${t} = ${this.stored(m.initializer, m, t)}` : `        ${this.deferredDeclaration(ident(m.name.text), t)}`);
@@ -129,6 +132,8 @@ export const componentMethods = {
 					lines.push(...this.memoField(m, name));
 					continue;
 				}
+				// Template alias for global `Math` (`readonly Math = Math`): would shadow `java.lang.Math` in Kotlin.
+				if (m.initializer && ts.isIdentifier(m.initializer) && m.initializer.text === 'Math' && this.resolve(m.initializer)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) continue;
 				const t = this.typeOf(m.name);
 				if (name === '$passed') {
 					// The props the parent gave, for a spread that passes on only those.
@@ -252,8 +257,8 @@ export const componentMethods = {
 			if (implemented && h.parent.parent === cls && !implemented.includes(this.implementedName(h))) return;
 			const t = c.getTypeAtLocation(h);
 			if (isLibDeclaration(t.getSymbol()?.declarations?.[0]) || this.untranslatedInterface(h) || this.declaredOnlyInterface(h)) return;
-			// A class implemented as an interface (core's `implements ListViewDefinition`, a subclass of its own) is no supertype.
-			if (this.library && t.getSymbol()?.declarations?.some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return;
+			// A class implemented as an interface (core's `implements ListViewDefinition`, a plugin's `implements TabsDefinition`) is no supertype.
+			if (t.getSymbol()?.declarations?.some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return;
 			// Library mode: an interface only a declaration file has is no Kotlin interface (`implementedInterfaces` leaves it out).
 			if (this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return;
 			for (const p of t.getProperties()) if (/^[A-Za-z_$][\w$]*$/.test(p.name) && !p.declarations?.every((d) => ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d))) out.add(p.name);
@@ -308,12 +313,36 @@ export const componentMethods = {
 		return implemented;
 	},
 
-	/** A child component's input held as `JSNullish<T>`: a binding's value (its method's result, or a static attribute's text) converted to it. */
+	/** A child component's input conversion: `JSNullish<T>` inputs, or binding values whose Kotlin type differs from the child input's `Signal<T>`. */
 	propValue(this: Translator, cls: ts.ClassDeclaration, child: ts.ClassDeclaration | undefined, prop: string, method: string | null): ((value: string) => string) | null {
 		const conv = this.nullishPropConversion(cls, child, prop, method, nullishType);
-		if (!conv) return null;
-		if (isUntyped(spelledType(conv.from))) return (v) => this.nullishOfAny(v, conv.inner);
-		return (v) => `JSNullish.of(${v})`;
+		if (conv) {
+			if (isUntyped(spelledType(conv.from))) return (v) => this.nullishOfAny(v, conv.inner);
+			return (v) => `JSNullish.of(${v})`;
+		}
+		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
+		if (!field || method === null) return null;
+		const ft = this.typeOf(field.name);
+		const to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
+		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
+		if (!m) return null;
+		const from = this.returnTypeOf(m);
+		if (from === to) return null;
+		const converted = this.convert('it', from, to);
+		if (converted !== 'it') return (v) => this.convert(v, from, to);
+		// `JSArray<A>` -> `JSArray<B>` where B is a structural interface/shape (`TodayCard` -> `ResourceCard`).
+		const aFrom = /^JSArray<([^?>]+)>[?]?$/.exec(from)?.[1];
+		const aTo = /^JSArray<([^?>]+)>$/.exec(to)?.[1];
+		if (aFrom && aTo && aFrom !== aTo && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), aTo) || !!this.shapes.named(aTo))) {
+			return (v) => `JSArray<${aTo}>((${v}${from.endsWith('?') ? ` ?: JSArray<${aFrom}>()` : ''}).storage.map { (jsBox(it) as? ${aTo}) ?: ${aTo}.jsView(it) }.toMutableList())`;
+		}
+		// `JSArray<T?>?` -> `JSArray<T>` (optional array of optional elements bound to non-optional array input).
+		const optArrFrom = /^JSArray<(.+)\?>\?$/.exec(from)?.[1];
+		if (optArrFrom && to === `JSArray<${optArrFrom}>`) {
+			const z = this.zero(optArrFrom);
+			return (v) => (z ? `${to}((${v})?.storage?.map { it ?: ${z} }?.toMutableList() ?: mutableListOf())` : `${to}((${v})?.storage?.filterNotNull()?.toMutableList() ?: mutableListOf())`);
+		}
+		return null;
 	},
 
 	/**

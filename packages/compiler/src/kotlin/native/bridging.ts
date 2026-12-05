@@ -59,6 +59,16 @@ export const KOTLIN_COLLECTIONS: Record<string, string> = {
 	'java/util/Iterator': 'MutableIterator',
 	'java/lang/Iterable': 'MutableIterable',
 };
+/** Read-only Kotlin collection interfaces, matching Kotlin-compiled classes/interfaces in overrides and generic signatures. */
+export const KOTLIN_READONLY_COLLECTIONS: Record<string, string> = {
+	'java/util/List': 'List',
+	'java/util/Collection': 'Collection',
+	'java/util/Set': 'Set',
+	'java/util/Map': 'Map',
+	'java/util/Map$Entry': 'Map.Entry',
+	'java/util/Iterator': 'Iterator',
+	'java/lang/Iterable': 'Iterable',
+};
 /** Java's boxes as Kotlin types name them: `ArrayList<Int>` is Java's `ArrayList<Integer>`, which `java.lang.Integer` is not in Kotlin. */
 export const KOTLIN_BOXES: Record<string, string> = {
 	'java/lang/Boolean': 'Boolean',
@@ -69,6 +79,7 @@ export const KOTLIN_BOXES: Record<string, string> = {
 	'java/lang/Short': 'Short',
 	'java/lang/Byte': 'Byte',
 	'java/lang/Character': 'Char',
+	'java/lang/Throwable': 'Throwable',
 };
 export const ANDROID_TYPINGS = /[\\/]@nativescript[\\/]types-android[\\/]|[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]*android[^\\/]*[\\/].*\.d\.ts$/i;
 

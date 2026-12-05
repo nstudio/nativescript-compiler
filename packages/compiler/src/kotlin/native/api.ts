@@ -40,6 +40,14 @@ export class AndroidNativeAPI implements KotlinNative {
 		const file = d.getSourceFile().fileName.replace(/\\/g, '/');
 		if (ANDROID_TYPINGS.test(file) || this.pluginTypings.has(file)) return true;
 		for (const t of this.pluginTypings) if (t.replace(/\\/g, '/') === file) return true;
+		// Inline ambient Java namespace declarations in plugin `.ts` files (`declare namespace com { ... }`).
+		if (!this.t.library && !d.getSourceFile().isDeclarationFile) {
+			let top: ts.ModuleDeclaration | undefined;
+			for (let cur: ts.Node | undefined = d; cur; cur = cur.parent) {
+				if (ts.isModuleDeclaration(cur)) top = cur;
+			}
+			if (top && ts.isSourceFile(top.parent) && top.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword) && /^(android|androidx|java|javax|com|org|net|io|app|kotlin|kotlinx)$/.test(top.name.text)) return true;
+		}
 		return false;
 	}
 
@@ -108,7 +116,7 @@ export class AndroidNativeAPI implements KotlinNative {
 	 * The Java methods a TypeScript method overrides. Library mode: each overload its parameters fit, as NativeScript's runtime
 	 * routes every overload of the name to the one function (`onReceivedError` of WebViewClient's two signatures).
 	 */
-	overrideTargets(fn: ts.SignatureDeclaration, classes: string[], name: string, every = !!this.t.library): Callable[] {
+	overrideTargets(fn: ts.SignatureDeclaration, classes: string[], name: string, every = !!this.t.library || this.t.inPluginFile(fn)): Callable[] {
 		const all = this.overridable(classes, name);
 		if (!all.length) {
 			const final = this.methods(classes, name, false).find((c) => c.m.access & ACC_FINAL);
@@ -123,7 +131,15 @@ export class AndroidNativeAPI implements KotlinNative {
 		if (pool.length === 1) return [pool[0]];
 		const kinds = fn.parameters.map((p) => this.kindOfType(this.t.checker.getTypeAtLocation(p.name), p));
 		const fits = pool.filter((c) => kinds.every((k, i) => k.kind === 'any' || this.score(k, c.params[i]) !== null));
-		if (fits.length === 1 || (every && fits.length)) return fits;
+		const dedupeSpecific = (list: Callable[]): Callable[] => {
+			const nonBridge = list.filter((c) => !(c.m.access & (ACC_BRIDGE | ACC_SYNTHETIC)));
+			const base = nonBridge.length ? nonBridge : list;
+			// Drop an erased/supertype overload when another candidate in the same arity has strictly more specific parameter types (e.g. `onBindViewHolder(ListViewHolder, int)` vs `onBindViewHolder(RecyclerView.ViewHolder, int)`).
+			return base.filter((a) => !base.some((b) => b !== a && b.params.length === a.params.length && this.moreSpecific(b, a)));
+		};
+		if (fits.length === 1) return fits;
+		if (every && fits.length > 1) return dedupeSpecific(fits);
+		if (every && !fits.length && pool.length) return dedupeSpecific(pool);
 		if (fits.length > 1) {
 			const nonBridge = fits.filter((c) => !(c.m.access & (ACC_BRIDGE | ACC_SYNTHETIC)));
 			if (nonBridge.length === 1) return nonBridge;

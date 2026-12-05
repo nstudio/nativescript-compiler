@@ -144,6 +144,9 @@ export const fromAnyMethods = {
 
 	/** `code`, a value of `from` that may be none, held as `to`: the one array where the front steps it (`arrayView`, `untypedArray`), else as it is. */
 	optionalArrayAs(this: Translator, code: string, from: string, to: string): string {
+		const recFrom = /^JSRecord<([^?>]+)>(\??)$/.exec(from);
+		const recTo = /^JSRecord<([^?>]+)\?>\?$/.exec(to);
+		if (recFrom && recTo && recFrom[1] === recTo[1]) return `(${code}).map { JSRecord<${recTo[1]}?>(object: $0.object) }`;
 		return this.arrayView(code, from, to, true) ?? this.untypedArray(code, from, to, true) ?? code;
 	},
 

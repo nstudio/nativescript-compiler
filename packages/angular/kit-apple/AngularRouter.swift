@@ -133,6 +133,12 @@ public final class Router {
     /// `router.events`: a `NavigationEnd` after each navigation, back navigations included.
     public let events = RxSubject<NavigationEnd>()
     private var navigationId = 0.0
+    private var lastExtras: Any? = nil
+
+    public func getCurrentNavigation() -> Any? {
+        guard let extras = lastExtras else { return nil }
+        return JSObject([("extras", extras)])
+    }
 
     private final class Entry {
         nonisolated deinit {}
@@ -234,6 +240,7 @@ public final class Router {
     }
 
     private func navigation(_ commands: [Any], _ extras: Any?, _ done: @escaping (Bool) -> Void, _ fail: @escaping (Any?) -> Void) throws {
+        if let extras, !jsIsNullish(extras) { lastExtras = extras }
         if config.isEmpty {
             let path = commands.map { jsToString($0) }.joined(separator: "/")
             guard let (route, params) = resolveFlatRoute(path), let frame = (try? Frame.topmost()) as? Frame else { return done(false) }
@@ -540,6 +547,13 @@ public final class Router {
         }
         if view !== page { page.content = view }
         if Reactivity.schedule == .task { Reactivity.detectChanges(after: pending) }
+        if let comp = entry.component {
+            let fire = { [weak frame] in
+                guard let frame else { return }
+                try? frame.notify(JSObject([("eventName", "activate"), ("object", frame), ("component", comp)]))
+            }
+            if (try? frame.hasListeners("activate")) == true { fire() } else { DispatchQueue.main.async { fire() } }
+        }
         try page.on(Page.navigatedFromEvent, { [weak self, weak outlet] (data: EventData?) in
             guard jsTruthy(data?[jsKey: "isBackNavigation"]) else { return }
             guard let self, let outlet else { return owner.dispose() }

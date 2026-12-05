@@ -5,7 +5,7 @@ import { WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
 import { SPELLING, spell, functionParts, heldType, isFunctionLiteral, isFunctionType, isMethodValue, isOptional, nullishType, optionalElementsType, optionalType, returningAny, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
-import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -264,6 +264,7 @@ export const typesMethods = {
 							.join(', ')}>`
 					: ''
 			}`;
+		if (name && shim && sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && !this.core.has(name)) return 'Any?';
 		if (name && shim && (t as ts.TypeReference).typeArguments?.length)
 			return `${name}<${c
 				.getTypeArguments(t as ts.TypeReference)
@@ -285,12 +286,12 @@ export const typesMethods = {
 		// A mixin's class is the core class it is applied to.
 		const mixin = this.mixinOf(sym);
 		if (mixin) return mixin;
-		if (name && !name.startsWith('__') && this.inNativeClassBody && this.appModule && sym?.flags! & ts.SymbolFlags.Class && sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
+		if (name && !name.startsWith('__') && this.inNativeClassBody && this.appModule && sym?.flags! & ts.SymbolFlags.Class && !isCoreDeclaration(sym?.declarations?.[0]) && sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) {
 			return `${this.appModule}.${(typeDeclOf(sym) && this.topNames().get(typeDeclOf(sym)!)) ?? name}`;
 		}
-		if (name && !name.startsWith('__')) {
-			// An interface only a declaration file has (the DOM's `MediaQueryListEvent`, `AddEventListenerOptions`, `Document`, core's `AddChildFromBuilder` in library mode) has no Swift type.
-			if (sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && ((isLibDeclaration(d) && (/lib\.dom/.test(d.getSourceFile().fileName) || (this.library && DESCRIPTORS.has(name)))) || (this.library && isCoreDeclaration(d))))) return 'Any?';
+		if (name && !name.startsWith('__') && sym && sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Enum)) {
+			// An interface only a declaration file has (the DOM's `MediaQueryListEvent`, `AddEventListenerOptions`, `Document`, lib's `Math`/`JSON`, core's `AddChildFromBuilder` in library mode) has no Swift type.
+			if (sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && ((isLibDeclaration(d) && (/lib\.dom/.test(d.getSourceFile().fileName) || name === 'Math' || name === 'JSON' || (this.library && DESCRIPTORS.has(name)))) || (this.library && isCoreDeclaration(d))))) return 'Any?';
 			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.noteUsed(name, sym);
 			// A core class its declarations name as the platform file's (`Font` of `font.ios.ts`), which the kit names apart from the common one.
 			if (!this.library && sym && sym.flags & ts.SymbolFlags.Class && isCoreDeclaration(sym.declarations?.[0])) {
@@ -316,6 +317,8 @@ export const typesMethods = {
 		if (readByKey(e, (o, k) => !!definedField(this.states, () => this.shapeFacts(), o, k))) return true;
 		if (this.declaredOnly(e)) return true;
 		if (!this.library && undeclaredReadOf(e, this.checker)) return true;
+		// An undeclared read on a native instance (`// @ts-ignore` `this.native.app` in Firebase plugins): an expando read returning nil, as the iOS runtime does.
+		if (!this.library && !this.checker.getSymbolAtLocation(e.name) && this.native.receiver(e.expression)?.isStatic === false) return true;
 		if (mergedInterfaceMemberOf(e, this.checker)) return true;
 		// What an interface adds to a native class is read and written as the native object's expando without this.
 		const held = ambientAddedMemberOf(e, this.checker);
@@ -476,7 +479,7 @@ export const typesMethods = {
 		if (this.untypedThis.has(n) || (ts.isIdentifier(n) && n.text === 'globalThis' && this.isGlobalThis(n)) || this.isAmbientGlobal(n) || this.holdsFunctionObject(n) || this.isAugmentedLibMember(n)) return 'Any?';
 		// A function reading the `this` it is called with, as a value: the function object calling it so.
 		if (!this.library && ts.isIdentifier(n) && this.thisFunction(n)) return 'Any?';
-		if ((this.library && this.holdsMethods(n)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n) || ts.isCallExpression(n) || ts.isFunctionExpression(n)) && this.carriesMethod(n))) return 'Any?';
+		if ((methodValues(this, n) && this.holdsMethods(n)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n) || ts.isCallExpression(n) || ts.isFunctionExpression(n)) && this.carriesMethod(n))) return 'Any?';
 		if (this.library && (ts.isIdentifier(n) || ts.isVariableDeclaration(n))) {
 			const own = ts.isVariableDeclaration(n) ? n : ts.isVariableDeclaration(n.parent) && n.parent.name === n ? n.parent : this.resolve(n)?.valueDeclaration;
 			const init = own && ts.isVariableDeclaration(own) && !own.type ? own.initializer : undefined;
@@ -520,9 +523,13 @@ export const typesMethods = {
 			if (impl) return this.returnTypeOf(impl);
 		}
 		// `var loaded;` assigned only in a callback: TypeScript reads it as undefined where the code reads it; Swift holds any value.
-		if (t === 'Void' && ts.isIdentifier(n) && !isWriteTarget(n)) {
-			const d = this.resolve(n)?.valueDeclaration;
+		if (t === 'Void' && (ts.isVariableDeclaration(n) || (ts.isIdentifier(n) && !isWriteTarget(n)))) {
+			const d = ts.isVariableDeclaration(n) ? n : ts.isVariableDeclaration(n.parent) && n.parent.name === n ? n.parent : this.resolve(n)?.valueDeclaration;
 			if (d && ts.isVariableDeclaration(d) && !d.type && !d.initializer && this.isAny(d.name)) return 'Any?';
+			if (d && ts.isVariableDeclaration(d) && !d.type && d.initializer) {
+				const initCall = ts.skipOuterExpressions(d.initializer);
+				if (ts.isCallExpression(initCall) && ts.isPropertyAccessExpression(initCall.expression) && ['find', 'findLast', 'pop', 'shift', 'at'].includes(initCall.expression.name.text) && this.typeOf(initCall.expression.expression).replace(/[?!]$/, '') === 'JSArray<Any?>') return 'Any?';
+			}
 		}
 		// A getter declared to give undefined (`get namespace(): string | undefined`) gives the optional its Swift property holds.
 		if (ts.isPropertyAccessExpression(n) && !isWriteTarget(n) && ['String', 'Double', 'Bool'].includes(t)) {
@@ -541,8 +548,9 @@ export const typesMethods = {
 		if ((t === 'Bool' || t === 'String' || t === 'Double') && (this.holdsUndefined(n) || isGivenNullSignalValue(n, (id) => this.resolve(id), (init) => this.nullSignalRead(init)) || this.states.lenientNullField(n))) return `${t}?`;
 		if (t === 'JSArray<String>' && this.unsetGroups(n)) return 'JSArray<String?>';
 		if (this.looseObjectDeclaration(n, t) || (isFunctionType(t) && (this.lenientAppOptional(n) || this.widenedFunctionField(n) || (ts.isPropertyAccessExpression(n) && !isWriteTarget(n) && this.states.widenedFieldRead(n))))) return optionalType(t);
-		// An element of an array literal typed `never[]` (`callbacks = []` under strict checks), which Swift holds as any value.
-		if (t === 'Never' && (ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)) return 'Any?';
+		// An element of an array literal typed `never[]` (`callbacks = []` under strict checks), or a lenient narrowed-to-never expression (not an explicit `x as never`), which Swift holds as any value.
+		const explicitAsNever = ts.isExpression(n) && ts.isAsExpression(ts.skipOuterExpressions(n, ts.OuterExpressionKinds.Parentheses));
+		if (t === 'Never' && ((!explicitAsNever && (this.lenient || this.lenientApp)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)))) return 'Any?';
 		return this.holdingNull(t, n);
 	},
 

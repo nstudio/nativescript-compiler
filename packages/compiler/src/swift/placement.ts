@@ -3,14 +3,14 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
-import { nullishSlotTypeOf, place } from '../semantics/placement.ts';
+import { nullishField, nullishSlotTypeOf, place } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
 import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { structural } from '../semantics/conversion.ts';
 import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, parseNativeType, spelledType } from '../semantics/types.ts';
 import type { Value } from '../semantics/conversion.ts';
-import { hasEnclosingTypeParameter, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
+import { hasEnclosingTypeParameter, hasModifier, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { holdsNil, notedField, resultShapeNamed } from '../semantics/shapes.ts';
 import { implementedInterfaces, isUntypedFunctionCoalesce, isUntypedFunctionElementRead, literalKey, takesReceiver } from '../semantics/lang.ts';
 import { slotOf } from '../semantics/trust.ts';
@@ -30,7 +30,11 @@ export const placementMethods = {
 			return [this.marks.tryBefore(this.tryPrefix(e) || (THROWING_CODE.test(placed) ? 'try ' : ''), placed), false];
 		}
 		// A promise of another type than the function's (`Promise<[Status, boolean]>` returned where `Promise<any>` is): its value converted.
-		const adopt = (code: string) => (own !== promise ? this.convert(code, own, promise) : code);
+		const adopt = (code: string) => {
+			if (own === promise) return code;
+			const converted = this.convert(code, own, promise);
+			return this.lenient && /\?\)\?\.then\(/.test(converted) ? `(${converted} ?? ${promise}.resolve(${this.asyncUndefined(slot.target)}))` : converted;
+		};
 		const read = this.typeOf(e);
 		if (!read.endsWith('?') && !(this.lenient && this.loose(e))) return [this.marks.tryBefore(this.tryPrefix(e), adopt(this.expr(e))), true];
 		// Lenient code's promise may be missing (a function that falls off its end): the async function then gives undefined.
@@ -93,6 +97,16 @@ export const placementMethods = {
 	signalNullishRead(this: Translator, e: ts.Expression): boolean {
 		const d = this.states.nullishRead(e);
 		return !!d && !ts.isFunctionLike(d) && /^Signal<JSNullish</.test(this.typeOf((d as ts.NamedDeclaration).name!));
+	},
+
+	/** The inner Swift type of a `JSNullish<T>` property read (`T` as the class field declared it, before expression-level element widening). */
+	nullishFieldInner(this: Translator, e: ts.Expression): string | null {
+		const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
+		if (!ts.isPropertyAccessExpression(bare) || !nullishField(this, bare)) return null;
+		const sym = this.checker.getSymbolAtLocation(bare.name);
+		const decl = sym?.valueDeclaration;
+		if (!sym || !decl || !ts.isPropertyDeclaration(decl)) return null;
+		return this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl).replace(/[?!]$/, '');
 	},
 
 	/** A `nullishHeld` variable's, parameter's or function result's `JSNullish<T>`. */
@@ -433,8 +447,8 @@ export const placementMethods = {
 			}
 			return this.ternary(bare, target, (x) => this.coerce(x, target));
 		}
-		// An array literal whose target element type differs from what `this.array(bare)` would infer (spreads or untyped `JSArray<Any?>`).
-		if (ts.isArrayLiteralExpression(bare) && /^JSArray<.+>[?!]?$/.test(target) && target.replace(/[?!]$/, '') !== 'JSArray<Never>' && (bare.elements.some(ts.isSpreadElement) || target.replace(/[?!]$/, '') === 'JSArray<Any?>')) {
+		// An array literal whose target element type differs from what `this.array(bare)` would infer (spreads, untyped `JSArray<Any?>`, or an outer `any[]` context).
+		if (ts.isArrayLiteralExpression(bare) && /^JSArray<.+>[?!]?$/.test(target) && target.replace(/[?!]$/, '') !== 'JSArray<Never>' && (bare.elements.some(ts.isSpreadElement) || target.replace(/[?!]$/, '') === 'JSArray<Any?>' || this.typeOf(bare).replace(/[?!]$/, '') === 'JSArray<Any?>' || (!!ctx && this.type(ctx, bare).replace(/[?!]$/, '') === 'JSArray<Any?>'))) {
 			return this.array(bare, target.replace(/[?!]$/, ''));
 		}
 		// A literal of another shape than where it goes (`{ spans: [] }` held as `{ spans: any[] }`): made as that shape.
@@ -474,7 +488,7 @@ export const placementMethods = {
 		// Null where a native enum is declared: the iOS runtime marshals it as 0.
 		if (this.lenient && isNullish(bare) && this.native.isEnumType(target)) return this.native.isOptionSetType(target) ? '[]' : this.native.enumFromNumber('0', target);
 		// An object literal of an event type is core's EventData over it.
-		if (ts.isObjectLiteralExpression(bare) && isNamed(spelledType(target), 'EventData')) return `EventData(jsObject: ${this.coerce(e, 'Any?')})`;
+		if (ts.isObjectLiteralExpression(bare) && isNamed(spelledType(target.replace(/[?!]$/, '')), 'EventData')) return `EventData(jsObject: ${this.coerce(e, 'Any?')})`;
 		// A function literal where its slot takes the arguments as a rest (`callback: (...args: any[]) => void`): each of its parameters from the list.
 		const restSlot = functionParts(target.replace(/^\((.*)\)[?!]$/, '$1'));
 		if ((ts.isArrowFunction(bare) || ts.isFunctionExpression(bare)) && restSlot && restSlot.rest >= 0 && !bare.parameters.some((p) => p.dotDotDotToken) && !this.carriesMethod(bare) && !this.takesRestArray(bare)) {
@@ -500,7 +514,21 @@ export const placementMethods = {
 				// Where any result is taken, Swift converts the function itself; adapting one (a throwing closure) would make a `rethrows` callee need a `try`.
 				// Only a result JavaScript would see otherwise is adapted: undefined, an enum's number, a callable function.
 				const resDiffers = have.result !== want.result && ((this.pluginFiles.has(e.getSourceFile().fileName) && isUntyped(spelledType(want.result)) && !isUntyped(spelledType(have.result))) || (/^JSPromise<Any\?>[?!]?$/.test(want.result) && /^JSPromise<.+>[?!]?$/.test(have.result)) || (want.result === 'Any?' && ['void', 'enum', 'function'].includes(this.boxStep(have.result).composite)) || (want.result === 'Void' && isUntyped(spelledType(have.result))));
-				if ((have.params.length === 0 && want.params.length > 0) || have.params.some(differs) || resDiffers) return this.convert(this.expr(e), own, targetFn);
+				if ((have.params.length === 0 && want.params.length > 0) || have.params.some(differs) || resDiffers) {
+					const restArr = this.takesRestArray(bare);
+					const prevSlot = this.closureSlots.get(bare);
+					if (!restArr) this.closureSlots.set(bare, have.params);
+					let inner: string;
+					try {
+						inner = this.expr(e);
+					} finally {
+						if (!restArr) {
+							if (prevSlot) this.closureSlots.set(bare, prevSlot);
+							else this.closureSlots.delete(bare);
+						}
+					}
+					return this.convert(inner, own, targetFn);
+				}
 			}
 		}
 		// An async function where a function returning nothing is wanted (a callback typed `() => void`): its promise is dropped.
@@ -533,7 +561,9 @@ export const placementMethods = {
 		// (`typeof index !== 'number'` of an optional number), otherwise untyped, as it may hold anything.
 		const narrowedOut = this.typeOf(e) === 'Never' && !ts.isCallExpression(bare) && !ts.isThrowStatement(e.parent);
 		const declaredOut = narrowedOut ? this.declaredTypeOf(bare) : null;
-		const source = narrowedOut ? (declaredOut && declaredOut.replace(/[?!]$/, '') === target.replace(/[?!]$/, '') ? declaredOut : 'Any?') : this.typeOf(e);
+		const memoReadDecl = !narrowedOut && ts.isCallExpression(bare) && !bare.arguments.length ? this.resolve(bare.expression)?.valueDeclaration : undefined;
+		const memoReadType = memoReadDecl && (ts.isPropertyDeclaration(memoReadDecl) || ts.isVariableDeclaration(memoReadDecl)) && this.framework.memoized(memoReadDecl, this.checker) ? this.computedType(memoReadDecl.initializer as ts.CallExpression) : null;
+		const source = narrowedOut ? (declaredOut && declaredOut.replace(/[?!]$/, '') === target.replace(/[?!]$/, '') ? declaredOut : 'Any?') : (memoReadType ?? this.typeOf(e));
 		// An untyped array where an array of a type is wanted: its elements as that type, in a new array.
 		if (source === 'JSArray<Any?>' && /^JSArray<.+>$/.test(target) && target !== source && (!ts.isArrayLiteralExpression(bare) || bare.elements.some(ts.isSpreadElement))) return this.arrayOf(this.expr(e), target.slice(8, -1));
 		if (isOptional(target) && !isUntyped(spelledType(target)) && source === 'Void' && !isNullish(bare)) {
@@ -541,7 +571,10 @@ export const placementMethods = {
 		}
 		if (target.endsWith('?') && !isUntyped(spelledType(target)) && !source.endsWith('?')) {
 			const maybe = this.maybeUndefined(e);
-			if (maybe) return optionalType(source) === target ? maybe : this.convert(maybe, optionalType(source), target);
+			if (maybe) {
+				const from = this.nullishFieldInner(e) ?? source;
+				return optionalType(from) === target ? maybe : this.convert(maybe, optionalType(from), target);
+			}
 		}
 		const box = isUntyped(spelledType(target)) ? this.boxStep(source) : null;
 		if (box?.composite === 'enum') return this.untypedEnum(this.expr(e), source);
@@ -615,7 +648,14 @@ export const placementMethods = {
 				if (d && ts.isFunctionDeclaration(d) && d.body && !d.getSourceFile().isDeclarationFile && !this.takesThis(d)) return this.boxDeclared(this.expr(e), d);
 				const propDecl = ts.isPropertyAccessExpression(bare) ? this.checker.getSymbolAtLocation(bare.name)?.valueDeclaration : undefined;
 				const lenientOptFn = !this.library && isFunctionType(source) && (this.declaredTypeOf(bare) === optionalType(source) || (this.lenient && ((!!propDecl && (ts.isPropertyDeclaration(propDecl) || ts.isParameter(propDecl))) || (!!d && ts.isParameter(d)))));
-				const fromFn = lenientOptFn ? optionalType(source) : source;
+				let fromFn = lenientOptFn ? optionalType(source) : source;
+				if (!lenientOptFn && propDecl && ts.isMethodDeclaration(propDecl) && !propDecl.getSourceFile().isDeclarationFile) {
+					const fParts = functionParts(fromFn);
+					const declRet = this.returnTypeOf(propDecl);
+					if (fParts && declRet === optionalType(fParts.result) && !isOptional(fParts.result)) {
+						fromFn = `(${fParts.params.join(', ')}) throws -> ${declRet}`;
+					}
+				}
 				return this.convert(this.expr(e), d ? this.boxedGeneric(d, ts.isFunctionDeclaration(d) && d.body && !d.getSourceFile().isDeclarationFile ? escapingFunction(functionParts(this.functionValueType(d))!) : fromFn) : fromFn, 'Any?');
 			}
 			if (/^\(.*\)[?!]?$/.test(source) && !functionParts(source.replace(/[?!]$/, ''))) return this.convert(this.expr(e), source, 'Any?');
@@ -701,13 +741,49 @@ export const placementMethods = {
 			return `(${this.expr(e)} as ${source.replace(/[?!]$/, '')}).map { ${this.convert('$0', fromPromise, 'JSPromise<Any?>')} }`;
 		}
 		// A Set or Array whose elements Swift held optional (`optionalElements`), placed where non-optional elements are declared.
-		if (!this.library && source !== target && source === optionalElementsType(target) && /^JS(Set|Array)<.+>\??$/.test(target)) {
-			const el = target.replace(/^JS(?:Set|Array)<(.*)>\??$/, '$1');
+		const flatMapCb = ts.isCallExpression(bare) && ts.isPropertyAccessExpression(bare.expression) && bare.expression.name.text === 'flatMap' && bare.arguments[0] && (ts.isArrowFunction(bare.arguments[0]) || ts.isFunctionExpression(bare.arguments[0])) ? bare.arguments[0] : null;
+		const flatMapRet = flatMapCb ? this.returnTypeOf(flatMapCb).replace(/[?!]$/, '') : null;
+		const sourceBase = (flatMapRet && flatMapRet === optionalElementsType(target.replace(/[?!]$/, '')) ? flatMapRet : source).replace(/[?!]$/, '');
+		const targetBase = target.replace(/[?!]$/, '');
+		if (!this.library && sourceBase !== targetBase && sourceBase === optionalElementsType(targetBase) && /^JS(Set|Array)<.+>$/.test(targetBase)) {
+			if (ts.isConditionalExpression(bare) && this.typeOf(bare).replace(/[?!]$/, '') === targetBase) return this.expr(e);
+			const el = targetBase.replace(/^JS(?:Set|Array)<(.*)>$/, '$1');
 			if (!isUntyped(spelledType(el))) {
-				const kind = target.startsWith('JSSet<') ? 'JSSet' : 'JSArray';
+				const kind = targetBase.startsWith('JSSet<') ? 'JSSet' : 'JSArray';
 				const code = this.expr(e);
-				return code.startsWith(`${kind}<${el}>(`) ? code : `${kind}<${el}>(${code}.map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
+				if (code.startsWith(`${kind}<${el}>(`)) return code;
+				const optSrc = source.endsWith('?') || ts.isOptionalChain(bare) || (ts.isPropertyAccessExpression(bare) && isOptional(this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) ?? ''));
+				if (optSrc && target.endsWith('?')) return `(${code}).map { ${kind}<${el}>($0.map { ${this.undefinedAs('$0', el, optionalType(el))} }) }`;
+				if (optSrc) return `${kind}<${el}>((${code} ?? ${sourceBase}()).map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
+				return `${kind}<${el}>(${code}.map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
 			}
+		}
+		// An Array or Record whose elements are non-optional placed where optional elements are declared (`JSArray<T>` -> `JSArray<T?>`, `JSRecord<T>` -> `JSRecord<T?>`).
+		const shapeField = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
+		const mapCb = !this.library && ts.isCallExpression(bare) && ts.isPropertyAccessExpression(bare.expression) && bare.expression.name.text === 'map' && bare.arguments[0] && (ts.isArrowFunction(bare.arguments[0]) || ts.isFunctionExpression(bare.arguments[0])) ? bare.arguments[0] : null;
+		const mapRet = mapCb ? this.closureResult(mapCb).target : null;
+		const mapActual = mapRet && !isOptional(mapRet) && !isUntyped(spelledType(mapRet)) ? `JSArray<${mapRet}>` : null;
+		const nullishInner = !this.library ? this.nullishFieldInner(bare) : null;
+		const nullishDecl = (ts.isPropertyAccessExpression(bare) || ts.isIdentifier(bare)) ? this.declaredTypeOf(bare) : null;
+		const widenedSource =
+			nullishInner && target.replace(/[?!]$/, '') === optionalElementsType(nullishInner) && nullishInner !== target.replace(/[?!]$/, '')
+				? optionalType(nullishInner)
+				: mapActual && target.replace(/[?!]$/, '') === optionalElementsType(mapActual)
+					? mapActual
+					: shapeField && target.replace(/[?!]$/, '') === optionalElementsType(shapeField.replace(/[?!]$/, '')) && shapeField.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')
+						? optionalType(shapeField.replace(/[?!]$/, ''))
+						: nullishDecl && /^JSNullish<(JS(?:Array|Record)<.+>)>$/.test(nullishDecl)
+							? optionalType(nullishDecl.slice('JSNullish<'.length, -1))
+							: nullishDecl && nullishDecl.endsWith('?') && !source.endsWith('?') && nullishDecl.slice(0, -1) === source
+								? nullishDecl
+								: source;
+		if (!this.library && widenedSource !== target && target.replace(/[?!]$/, '') === optionalElementsType(widenedSource.replace(/[?!]$/, '')) && /^JS(Array|Record)<.+>[?!]?$/.test(target)) {
+			const callDecl = ts.isCallExpression(bare) ? this.checker.getResolvedSignature(bare)?.getDeclaration() : undefined;
+			const callRet = callDecl && !callDecl.getSourceFile().isDeclarationFile && ts.isFunctionLike(callDecl) ? this.returnTypeOf(callDecl) : null;
+			const targetBare = target.replace(/[?!]$/, '');
+			const code = this.expr(e);
+			if ((callRet && (callRet === target || callRet === targetBare)) || code.startsWith(`${targetBare}(`)) return code;
+			return this.convert(code, widenedSource, target);
 		}
 		if (/^JSPromise<(Any\?|JSArray<Any\?>)>$/.test(source) && /^JSPromise<.*>[?!]?$/.test(target) && source !== target.replace(/[?!]$/, '')) {
 			const all = ts.isCallExpression(bare) && ts.isPropertyAccessExpression(bare.expression) && bare.expression.name.text === 'all' && ts.isIdentifier(bare.expression.expression) && bare.expression.expression.text === 'Promise' && isLibGlobal(this, bare.expression.expression) && bare.arguments.length === 1 && !ts.isArrayLiteralExpression(bare.arguments[0]) ? bare : null;
@@ -728,9 +804,15 @@ export const placementMethods = {
 			}
 		}
 		if (/^JSRecord<.+>[?!]?$/.test(source) && /^JSRecord<Any\?>[?!]?$/.test(target) && !isNamed(spelledType(source), 'JSRecord<Any?>')) return this.convert(this.expr(e), source, target);
-		// A promise of a type where a promise of any value is wanted (`let p: Promise<any> = Promise.resolve()`): its value held untyped.
-		if (/^JSPromise<.+>$/.test(source) && /^JSPromise<Any\?>[?!]?$/.test(target) && source !== 'JSPromise<Any?>') return this.convert(this.expr(e), source, 'JSPromise<Any?>');
+		// A promise of one type where a promise of another type is wanted (`Promise<File?[]>` -> `Promise<File[]>`, `Promise<string>` -> `Promise<any>`).
+		if (/^JSPromise<.+>[?!]?$/.test(source) && /^JSPromise<.+>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
 		if ((/^Rx(?:Observable|Subject|BehaviorSubject|ReplaySubject)<.+>[?!]?$/.test(source) && /^RxObservable<.+>[?!]?$/.test(target)) || (/^Signal<.+>[?!]?$/.test(source) && /^Signal<.+>[?!]?$/.test(target))) return this.convert(this.expr(e), source, target);
+		if (/^JSWeakRef<.+>[?!]?$/.test(source) && /^JSWeakRef<.+>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
+		const evFromBare = source.replace(/[?!]$/, '');
+		const evFromSimple = evFromBare.replace(/^.*\./, '');
+		if (!this.library && isNamed(spelledType(target.replace(/[?!]$/, '')), 'EventData') && !isNamed(spelledType(evFromSimple), 'EventData') && !isUntyped(spelledType(source)) && !this.core.extendsKit(evFromSimple, 'EventData') && !this.isSubclassOf(evFromSimple, 'EventData') && !!(this.classNamed(evFromBare) || this.classNamed(evFromSimple))) {
+			return this.convert(this.expr(e), source, target);
+		}
 		const spread = source !== target ? (this.restFunction(e, source, target) ?? this.defaultedFunction(e, source, target)) : null;
 		if (spread) return spread;
 		// A function declaration giving undefined where its type says a value (lenient code): its Swift result is optional.
@@ -762,8 +844,8 @@ export const placementMethods = {
 		const each = elements && this.shapeToClass(elements, /^JSArray<(\w+)>\??$/.exec(target)?.[1] ?? '');
 		const missing = isOptional(source) || (this.lenient && ts.isConditionalExpression(bare) && [bare.whenTrue, bare.whenFalse].some(isNullish));
 		if (each) return missing ? `(${this.expr(e)})?.map(${each})` : `${this.expr(e)}.map(${each})`;
-		// Library mode: a class where a subclass is declared (`this` of ViewCommon where core's declarations say View).
-		if ((this.library || this.pluginFiles.has(e.getSourceFile().fileName)) && (this.isSubclassOf(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')) || this.native.isNativeSubclass(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')))) {
+		// Library mode or lenient app/plugin: a class where a subclass is declared (`this` of ViewCommon where core's declarations say View, `BaseProduct` where `Product__index_ios` is expected).
+		if ((this.library || this.pluginFiles.has(e.getSourceFile().fileName) || this.lenientApp) && (this.isSubclassOf(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')) || this.core.extendsKit(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')) || this.native.isNativeSubclass(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')))) {
 			// Lenient code's object may be missing (`measureChild(this, this.layoutView, …)`): it stays missing.
 			if ((this.lenient || source.endsWith('!')) && !target.endsWith('?') && !source.endsWith('?')) return this.marks.castCode(this.expr(e), target.replace(/[?!]$/, ''), 'as?', true);
 			return `(${this.expr(e)} as${target.endsWith('?') || source.endsWith('?') ? '?' : '!'} ${target.replace(/[?!]$/, '')})`;
@@ -786,6 +868,12 @@ export const placementMethods = {
 		// Interfaces structurally equal (`DuoFold` for `StageFold`), or a shape implementing a protocol (`UriState` for `UriComponents`), or a tuple where an array is wanted.
 		if (source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '') && (this.isObjectShape(source.replace(/[?!]$/, '')) || this.protocols.has(source.replace(/[?!]$/, '')) || (!this.library && /^(\w+)<.+>$/.test(source.replace(/[?!]$/, '')) && this.protocols.has(target.replace(/[?!]$/, '')))) && (this.isObjectShape(target.replace(/[?!]$/, '')) || this.protocols.has(target.replace(/[?!]$/, '')))) return this.convert(this.expr(e), source, target);
 		if (/^\(.*\)$/.test(source) && !functionParts(source) && /^JSArray<.*>[?!]?$/.test(target)) return this.convert(this.expr(e), source, target);
+		// Tuple-to-tuple conversion (`(String, Any?)?` -> `(Any?, Double)`).
+		if (/^\(.*\)[?!]?$/.test(source) && /^\(.*\)[?!]?$/.test(target) && !functionParts(source.replace(/[?!]$/, '')) && !functionParts(target.replace(/[?!]$/, '')) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) {
+			const maybeTuple = this.maybeUndefined(e);
+			const fromT = maybeTuple ? optionalType(source.replace(/[?!]$/, '')) : source;
+			return this.convert(maybeTuple ?? this.expr(e), fromT, target);
+		}
 		// An array literal is made of the slot's element type already.
 		if (ts.isArrayLiteralExpression(bare) && /^JSArray<.+>[?!]?$/.test(source) && /^JSArray<.+>[?!]?$/.test(target) && ['elements', 'view'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) return this.expr(e);
 		if (/^JSArray<\w+\??>[?!]?$/.test(source) && /^JSArray<\w+\??>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
@@ -793,8 +881,19 @@ export const placementMethods = {
 		if (shapeArrField && /^JSArray<Any\?>[?!]?$/.test(shapeArrField) && /^JSArray<.+>[?!]?$/.test(target) && target.replace(/[?!]$/, '') !== 'JSArray<Any?>') {
 			return this.arrayOf(this.expr(e), target.replace(/[?!]$/, '').slice(8, -1));
 		}
+		// Lenient plugin passing a primitive dummy (`onAnimationUpdate(0)`) where an optional class type (`Tween?`) is declared.
+		if (this.lenient && ['Double', 'String', 'Bool'].includes(source) && target.endsWith('?') && this.classNamed(target.slice(0, -1))) {
+			return `((${this.expr(e)} as Any?) as? ${target.slice(0, -1)})`;
+		}
+		// Lenient app assigning a string where a plugin's iOS enum compiles as Double (`xAxis.labelTextAlign = 'center'`).
+		if (this.lenientApp && source === 'String' && target === 'Double') {
+			return `${RT.jsNumberFromString}(${this.expr(e)})`;
+		}
 		if (!this.library && /^JS(Map|Set)<.+>[?!]?$/.test(target) && this.classNamed(source.replace(/[?!]$/, '')) && !/^JS(Map|Set)</.test(source.replace(/[?!]$/, ''))) return this.fromAnyCode(this.expr(e), target);
 		if (!this.library && /^JSArray<.+>[?!]?$/.test(source) && /^JSArray<.+>[?!]?$/.test(target) && ['elements', 'view'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) return this.convert(this.expr(e), source, target);
+		if (!this.library && /^JSArray<(.+)>[?!]?$/.test(source) && /^JSArray<JSRecord<.+>>[?!]?$/.test(target) && this.isObjectShape(source.replace(/^JSArray<(.*)>[?!]?$/, '$1').replace(/[?!]$/, ''))) {
+			return this.convert(this.expr(e), source, target);
+		}
 		// A non-strict app's value that may be missing (a native read typed `T | null`) where one is declared: unwrapped where used.
 		if (this.lenientApp && !isUntyped(spelledType(target)) && !isOptional(target) && !target.endsWith('!') && source === optionalType(target) && !isFunctionType(target)) return this.marks.unwrappedCode(this.expr(e));
 		// An object where a number or string is taken (`indexOf(x, { valueOf() { return 1 } })`): converted as script converts it, by its own valueOf or toString.
@@ -805,6 +904,14 @@ export const placementMethods = {
 		const erasedForOf = !!vdecl && ts.isVariableDeclaration(vdecl) && ts.isVariableDeclarationList(vdecl.parent) && ts.isForOfStatement(vdecl.parent.parent) && ts.isPropertyAccessExpression(vdecl.parent.parent.expression) && this.shapes.named(this.typeOf(vdecl.parent.parent.expression.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === (vdecl.parent.parent as ts.ForOfStatement).expression.getText().split('.').pop())?.type?.includes('Any?');
 		const erasedShapeField = ts.isPropertyAccessExpression(bare) && this.shapes.named(this.typeOf(bare.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === bare.name.text)?.type === 'Any?';
 		if ((object !== primitive || erasedForOf || erasedShapeField) && this.genericNames.has(primitive) && hasEnclosingTypeParameter(e, primitive)) return isOptional(target) ? (isNullish(bare) ? 'nil' : this.marks.castCode(this.expr(e), primitive, 'as?')) : (erasedForOf || erasedShapeField) ? `${RT.jsConverted}(${this.expr(e)}, to: ${primitive}.self)!` : this.marks.castCode(this.expr(e), primitive, 'as!');
+		// Lenient app reading an IUO shape array field (e.g. `initialState = { behaviors: null }`) into a non-optional `JSArray<T>` slot (e.g. `signal<T[]>([]).set(...)`): coalesce nil to an empty array instead of force-unwrapping nil.
+		if (this.lenientApp && /^JSArray<.+>$/.test(target) && source === target && ts.isPropertyAccessExpression(bare) && !bare.questionDotToken) {
+			const recvName = this.typeOf(bare.expression).replace(/[?!]$/, '');
+			const isProtoObj = recvName.endsWith('Object') && this.protocols.has(recvName.slice(0, -6));
+			if (!isProtoObj && this.isObjectShape(recvName) && this.shapeHeld({ type: target }).endsWith('!')) {
+				return `((${this.expr(e)}) ?? ${target}())`;
+			}
+		}
 		return this.expr(e);
 	},
 
@@ -984,7 +1091,9 @@ export const placementMethods = {
 		const clsName = this.className(cls);
 		const implName = this.fresh('__Lit');
 		const clsType = this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(cls.name!)!);
-		const ctorLines: string[] = [];
+		const beforeSuper: string[] = [];
+		const afterSuper: string[] = [];
+		const directAssigns: string[] = [];
 		const methodLines: string[] = [];
 		const args: string[] = [];
 		const ctorParams: string[] = [];
@@ -1006,18 +1115,30 @@ export const placementMethods = {
 				const pArgs = sig.params.map((_, k) => `__a${k}`).join(', ');
 				methodLines.push(`private let ${fField}: ${fnType}`);
 				methodLines.push(`override func ${ident(key)}(${pDecls})${throws ? ' throws' : ''}${sig.ret === 'Void' ? '' : ` -> ${sig.ret}`} { ${sig.ret === 'Void' ? '' : 'return '}${throws ? 'try ' : ''}${fField}(${pArgs}) }`);
-				ctorLines.push(`self.${fField} = ${fField}`);
+				beforeSuper.push(`self.${fField} = ${fField}`);
 				continue;
 			}
 			const prop = clsType.getProperty(key)?.valueDeclaration;
-			const pt = prop && ts.isPropertyDeclaration(prop) ? this.typeOf(prop.name) : 'Any?';
+			const pt = prop && (ts.isPropertyDeclaration(prop) || ts.isAccessor(prop)) ? this.typeOf(prop.name) : 'Any?';
 			const pVal = ts.isPropertyAssignment(p) ? p.initializer : (p as ts.ShorthandPropertyAssignment).name;
 			const param = `__p_${ident(key)}`;
+			const coerced = this.coerce(pVal, pt);
 			ctorParams.push(`_ ${param}: ${pt}`);
-			args.push(this.coerce(pVal, pt));
-			ctorLines.push(`self.${ident(key)} = ${param}`);
+			args.push(coerced);
+			afterSuper.push(`self.${ident(key)} = ${param}`);
+			directAssigns.push(`${this.tryPrefix(pVal)}__v.${ident(key)} = ${coerced}`);
 		}
 		const throws = this.throwsInfo.expr(e);
-		return `{ () ${throws ? 'throws ' : ''}-> ${clsName} in final class ${implName}: ${clsName} { nonisolated deinit {}; ${methodLines.join('; ')}; init(${ctorParams.join(', ')}) { ${ctorLines.join('; ')}; super.init() } }; return ${implName}(${args.join(', ')}) }()`;
+		const clsCtor = cls.members.find(ts.isConstructorDeclaration);
+		const ctorThrows = clsCtor ? this.throwsInfo.fn(clsCtor) : false;
+		const iifeThrows = throws || ctorThrows;
+		if (!methodLines.length && !hasModifier(cls, ts.SyntaxKind.AbstractKeyword)) {
+			const vInit = `let __v = ${ctorThrows ? 'try ' : ''}${clsName}()`;
+			const body = [vInit, ...directAssigns, 'return __v'].join('; ');
+			return `${ctorThrows && !throws ? 'try ' : ''}{ () ${iifeThrows ? 'throws ' : ''}-> ${clsName} in ${body} }()`;
+		}
+		const initBody = [...beforeSuper, `${ctorThrows ? 'try ' : ''}super.init()`, ...afterSuper].join('; ');
+		const classBody = ['nonisolated deinit {}', ...methodLines, `init(${ctorParams.join(', ')})${ctorThrows ? ' throws' : ''} { ${initBody} }`].join('; ');
+		return `${ctorThrows && !throws ? 'try ' : ''}{ () ${iifeThrows ? 'throws ' : ''}-> ${clsName} in final class ${implName}: ${clsName} { ${classBody} }; return ${ctorThrows ? 'try ' : ''}${implName}(${args.join(', ')}) }()`;
 	},
 };

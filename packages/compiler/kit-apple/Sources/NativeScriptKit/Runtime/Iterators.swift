@@ -275,6 +275,13 @@ public func jsIteratorOf(_ value: Any?, _ message: String? = nil) throws -> JSIt
     case let map as JSMapProtocol:
         var entries = map.jsAnyEntries.makeIterator()
         return JSIterator<Any?> { entries.next().map { JSArray<Any?>([$0.0, $0.1]) as Any? } }
+    case let array as [Any]:
+        var i = 0
+        return JSIterator { i < array.count ? { defer { i += 1 }; return Optional(jsFromNative(array[i])) }() : nil }
+    case let nsArray as NSArray:
+        var i = 0
+        let count = nsArray.count
+        return JSIterator { i < count ? { defer { i += 1 }; return Optional(jsFromNative(nsArray.object(at: i))) }() : nil }
     default:
         if let iterator = try jsObjectIterator(value) { return iterator }
         throw JSException(JSTypeError(message ?? "\(jsToString(value)) is not iterable"))
@@ -288,6 +295,8 @@ func jsIteratedValues(_ object: Any) throws -> [Any?]? {
     case let array as JSArrayProtocol: return array.jsAnyElements
     case let typed as JSTypedArrayProtocol: return typed.jsAnyValues
     case is JSIterableValue, is JSSetProtocol, is JSMapProtocol, is JSMatch: return try jsIteratorOf(object).jsCollect()
+    case let array as [Any]: return array.map { jsFromNative($0) }
+    case let nsArray as NSArray: return (0..<nsArray.count).map { jsFromNative(nsArray.object(at: $0)) }
     default:
         guard let method = jsFlat(try jsGet(object, JSSymbol.iterator.key)), !(method is JSNull) else { return nil }
         guard jsIsFunction(method) else { throw JSException(JSTypeError("Symbol(Symbol.iterator) is not a function")) }

@@ -189,7 +189,7 @@ export const literalsMethods = {
 		const conforming = this.appInterfaces?.find((i) => i.name === name);
 		if (conforming && !(decl && ts.isInterfaceDeclaration(decl) && decl.name.text === name)) decl = conforming.type.getSymbol()?.declarations?.[0];
 		const shape = this.shapes.named(name);
-		const alias = this.checker.getNonNullableType(type).aliasSymbol?.declarations?.[0];
+		const alias = this.checker.getNonNullableType(type).aliasSymbol?.declarations?.[0] ?? conforming?.type.aliasSymbol?.declarations?.[0];
 		const joined = alias && ts.isTypeAliasDeclaration(alias) ? intersectionAliasMembers(alias, this.checker) : null;
 		let order: { name: string; type: string }[];
 		let target = name;
@@ -202,9 +202,12 @@ export const literalsMethods = {
 		else if (decl && (ts.isInterfaceDeclaration(decl) || ts.isTypeLiteralNode(decl))) order = this.interfaceFields(ts.isInterfaceDeclaration(decl) ? this.interfaceMembers(decl) : decl.members);
 		else if (joined) order = this.interfaceFields(joined);
 		else if (decl && ts.isModuleDeclaration(decl)) return this.dynamicObject(e);
-		else {
+		else if (/^\[.+:.+\]$/.test(name)) {
+			if (!e.properties.length) return `([:] as ${name})`;
+			return `(${this.dynamicObject(e)}.toDictionary() as? ${name} ?? [:])`;
+		} else {
 			const cls = classOfType(type, this.checker) ?? literalClassOf(this, e);
-			if (cls && (this.pluginFiles.has(e.getSourceFile().fileName) || hasModifier(cls, ts.SyntaxKind.AbstractKeyword))) return this.abstractClassLiteral(e, cls, name);
+			if (cls && (this.lenientApp || this.pluginFiles.has(e.getSourceFile().fileName) || hasModifier(cls, ts.SyntaxKind.AbstractKeyword))) return this.abstractClassLiteral(e, cls, name);
 			throw this.error(e, `an object literal of type ${name}`);
 		}
 		const given = new Map<string, string>();
@@ -313,7 +316,7 @@ export const literalsMethods = {
 				const want = order.find((f) => f.name === p.name.text)?.type;
 				// A variable held optional as it may be undefined, for a field held the same: its nil is the field's undefined.
 				const asHeld = !!want && isOptional(want) && !!held && this.undefinedVars.get(held) === want;
-				const code = fn && (ts.isClassDeclaration(fn) || ts.isModuleDeclaration(fn)) ? `${identPath(this.topNames().get(fn) ?? p.name.text)}.self` : asHeld ? this.shorthandValue(p) : this.narrowed(p.name, this.shorthandValue(p));
+				const code = fn && ts.isEnumDeclaration(fn) ? `${identPath(this.topNames().get(fn) ?? p.name.text)}.jsEnumObject` : fn && (ts.isClassDeclaration(fn) || ts.isModuleDeclaration(fn)) ? `${identPath(this.topNames().get(fn) ?? p.name.text)}.self` : asHeld ? this.shorthandValue(p) : this.narrowed(p.name, this.shorthandValue(p));
 				const actual = fn && ts.isFunctionDeclaration(fn) ? this.functionValueType(fn) : null;
 				// A variable Swift holds optional that the checker narrowed (`{ chord }` after `if (!chord) continue`, `title ? { title } : {}`, `corner && { corner }`), for a field that is not.
 				const variable = fn && (ts.isVariableDeclaration(fn) || ts.isParameter(fn) || ts.isBindingElement(fn)) && ts.isIdentifier(fn.name) ? this.typeOf(fn.name) : null;
@@ -321,6 +324,15 @@ export const literalsMethods = {
 				// A variable held optional while it may be undefined (`const y = ys[i]`): undefined as the field's type reads it.
 				const valueSym = this.checker.getShorthandAssignmentValueSymbol(p);
 				const undefinedVar = !!valueSym && this.undefinedVars.has(valueSym) && !!want && !isOptional(want) && !isUntyped(spelledType(want));
+				if (!actual && want && variable && variable.replace(/[?!]$/, '') !== want.replace(/[?!]$/, '') && (this.isObjectShape(variable.replace(/[?!]$/, '')) || !!this.classNamed(variable.replace(/[?!]$/, ''))) && this.isObjectShape(want.replace(/[?!]$/, ''))) {
+					const toShape = want.replace(/[?!]$/, '');
+					if (this.classNamed(variable.replace(/[?!]$/, '')) && !this.isObjectShape(variable.replace(/[?!]$/, ''))) {
+						given.set(p.name.text, isOptional(variable) || variable.endsWith('!') ? `(${code}).map { ${this.viewOf(toShape, '$0')} }` : this.viewOf(toShape, code));
+					} else {
+						given.set(p.name.text, this.convert(code, variable, want));
+					}
+					continue;
+				}
 				if (loose(want) && !actual) {
 					const untyped = isUntyped(spelledType(variable)) || this.isAny(p.name);
 					const widened = !untyped && !!variable && variable.replace(/[?!]$/, '') !== want!.replace(/[?!]$/, '') && ((/^JS(?:Array|Set|Promise)<.+>$/.test(variable.replace(/[?!]$/, '')) && /^JS(?:Array|Set|Promise)<Any\?>$/.test(want!.replace(/[?!]$/, ''))) || (/^JSArray<.+>$/.test(variable.replace(/[?!]$/, '')) && /^JSArray<.+>$/.test(want!.replace(/[?!]$/, ''))));
@@ -330,10 +342,6 @@ export const literalsMethods = {
 				// An untyped variable for a typed field (`{ tint }`, tint untyped): converted as script reads it there.
 				if (!actual && want && !isUntyped(spelledType(want)) && (isUntyped(spelledType(variable)) || this.isAny(p.name))) {
 					given.set(p.name.text, this.checkedPlacement(p.name, want, code, this.storeSlot(p.name, want, p)) ?? this.fromAny(code, want));
-					continue;
-				}
-				if (!actual && want && variable && variable.replace(/[?!]$/, '') !== want.replace(/[?!]$/, '') && this.isObjectShape(variable.replace(/[?!]$/, '')) && this.isObjectShape(want.replace(/[?!]$/, ''))) {
-					given.set(p.name.text, this.convert(code, variable, want));
 					continue;
 				}
 				given.set(p.name.text, actual && want && functionParts(want) && actual !== want ? this.convert(code, actual, want) : isUntyped(spelledType(want)) && !this.states.nilIsNull(p.name) ? this.shorthandEntry(p, want!, code) : undefinedVar ? this.undefinedAs(code, want!) : unwrap && !this.marks.isUnwrap(code) ? this.marks.unwrappedCode(code) : isUntyped(spelledType(want)) && this.states.nilIsNull(p.name) ? `${RT.jsNulled}(${code})` : code);
@@ -356,17 +364,27 @@ export const literalsMethods = {
 					continue;
 				}
 				const spread = this.checker.getTypeAtLocation(p.expression);
-				const fields = new Set(
+				const spreadProps = new Map(
 					this.checker
 						.getNonNullableType(spread)
 						.getProperties()
-						.map((x) => programSymbolKey(x, this.checker)?.member ?? x.name),
+						.map((x) => [programSymbolKey(x, this.checker)?.member ?? x.name, x]),
 				);
+				const spreadShape = this.shapes.named(this.typeOf(p.expression).replace(/[?!]$/, ''));
 				const missing = this.loose(p.expression) || this.states.spreadMayBeEmpty(p.expression);
 				for (const f of order) {
-					if (!fields.has(f.name)) continue;
-					const prev = missing ? (given.get(f.name) ?? (holdsNil(heldOf(spelledType(f.type))) || this.lenientRef(f.type) !== f.type ? 'nil' : this.zero(f.type))) : null;
-					given.set(f.name, prev ? `(${RT.jsImplicit}(${src})?.${ident(f.name)} ?? ${prev})` : `${src}.${ident(f.name)}`);
+					const sp = spreadProps.get(f.name);
+					if (!sp) continue;
+					const spreadFieldType = spreadShape?.fields.find((sf) => sf.name === f.name)?.type;
+					const optField = spreadFieldType ? isOptional(spreadFieldType) : !!(sp.flags & ts.SymbolFlags.Optional) || isOptional(this.type(this.checker.getTypeOfSymbolAtLocation(sp, p.expression), p.expression));
+					const fallback = missing || optField ? (given.get(f.name) ?? (holdsNil(heldOf(spelledType(f.type))) || this.lenientRef(f.type) !== f.type ? 'nil' : this.zero(f.type))) : null;
+					if (missing) {
+						given.set(f.name, fallback ? `(${RT.jsImplicit}(${src})?.${ident(f.name)} ?? ${fallback})` : `${src}.${ident(f.name)}`);
+					} else if (optField && fallback && (!isOptional(f.type) || given.has(f.name))) {
+						given.set(f.name, `(${src}.${ident(f.name)} ?? ${fallback})`);
+					} else {
+						given.set(f.name, `${src}.${ident(f.name)}`);
+					}
 				}
 			} else if (ts.isMethodDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();

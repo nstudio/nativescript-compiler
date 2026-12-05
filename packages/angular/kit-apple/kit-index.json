@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"core": "9.2.0-next.2",
+	"core": "9.2.0-next.3",
 	"types": {
 		"ActivatedRoute": {
 			"kind": "class",
@@ -167,11 +167,16 @@
 			"origin": "runtime",
 			"members": {
 				"attach": [{"kind":"func","type":"Void","params":[{"label":"_","name":"host","type":"Any?"}]}],
+				"component": [{"kind":"var","type":"Any?"}],
 				"current": [{"kind":"func","static":true,"type":"ElementRef","params":[]}],
-				"hosting": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"host","type":"Any?"},{"label":"_","name":"make","type":"() throws -> T"}]}],
-				"init": [{"kind":"init","static":true,"type":"ElementRef","params":[{"label":"_","name":"nativeElement","type":"Any?","default":"nil"}]}],
-				"nativeElement": [{"kind":"var","type":"Any?"}]
-			}
+				"hosting": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"host","type":"Any?"},{"label":"component","name":"component","type":"Any?","default":"nil"},{"label":"_","name":"make","type":"() throws -> T"}]}],
+				"init": [{"kind":"init","static":true,"type":"ElementRef","params":[{"label":"_","name":"nativeElement","type":"Any?","default":"nil"},{"label":"_","name":"component","type":"Any?","default":"nil"}]}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
+				"nativeElement": [{"kind":"var","type":"Any?"}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
+			},
+			"names": ["component","nativeElement"]
 		},
 		"EmbeddedViewRef": {
 			"kind": "class",
@@ -183,6 +188,7 @@
 				"detectChanges": [{"kind":"func","type":"Void","params":[]}],
 				"init": [{"kind":"init","static":true,"type":"EmbeddedViewRef","params":[{"label":"_","name":"context","type":"Any?","default":"nil"},{"label":"onDestroy","name":"onDestroy","type":"(() -> Void)?","default":"nil"}]}],
 				"markForCheck": [{"kind":"func","type":"Void","params":[]}],
+				"onDestroy": [{"kind":"func","type":"Void","params":[{"label":"_","name":"cb","type":"@escaping () -> Void"}]}],
 				"rootNodes": [{"kind":"var","type":"JSArray<Any?>"}]
 			}
 		},
@@ -454,11 +460,16 @@
 			"kind": "class",
 			"origin": "runtime",
 			"members": {
+				"_nativeModalRef": [{"kind":"var","type":"JSObject?"}],
 				"afterClosed": [{"kind":"func","type":"RxObservable<Any?>","params":[]}],
 				"close": [{"kind":"func","type":"Void","params":[{"label":"_","name":"result","type":"Any?","default":"nil"}]}],
 				"current": [{"kind":"var","static":true,"type":"NativeDialogRef"}],
-				"data": [{"kind":"var","type":"Any?"}]
-			}
+				"data": [{"kind":"var","type":"Any?"}],
+				"jsClassName": [{"kind":"var","type":"String?"}],
+				"jsKeys": [{"kind":"var","type":"[String]"}],
+				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
+			},
+			"names": ["_nativeModalRef","afterClosed","close","data"]
 		},
 		"NativeDialogService": {
 			"kind": "class",
@@ -664,6 +675,7 @@
 				"config": [{"kind":"var","type":"[RouteConfig]"}],
 				"createUrlTree": [{"kind":"func","type":"UrlTree","params":[{"label":"_","name":"commands","type":"Any?"},{"label":"_","name":"extras","type":"Any?","default":"nil"}]}],
 				"events": [{"kind":"var","type":"RxSubject<NavigationEnd>"}],
+				"getCurrentNavigation": [{"kind":"func","type":"Any?","params":[]}],
 				"initial": [{"kind":"var","type":"String"}],
 				"isActive": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"url","type":"Any?"},{"label":"_","name":"exact","type":"Any?","default":"false"}]}],
 				"navigate": [{"kind":"func","type":"JSPromise<Bool>","params":[{"label":"_","name":"commands","type":"[Any]"},{"label":"_","name":"extras","type":"Any?","default":"nil"}]}, {"kind":"func","type":"JSPromise<Bool>","params":[{"label":"_","name":"commands","type":"JSArray<Any?>"},{"label":"_","name":"extras","type":"Any?","default":"nil"}]}],
@@ -866,6 +878,7 @@
 		"importProvidersFrom": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"modules","type":"Any?..."}],"origin":"runtime"}],
 		"isPlatformBrowser": [{"kind":"func","static":true,"type":"Bool","params":[{"label":"_","name":"platformId","type":"Any?"}],"origin":"runtime"}],
 		"isPlatformServer": [{"kind":"func","static":true,"type":"Bool","params":[{"label":"_","name":"platformId","type":"Any?"}],"origin":"runtime"}],
+		"kitGenerateNativeScriptView": [{"kind":"func","static":true,"type":"JSObject","params":[{"label":"_","name":"component","type":"Any?"},{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
 		"makeEnvironmentProviders": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"providers","type":"Any?"}],"origin":"runtime"}],
 		"map": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T, Double) throws -> R"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T) throws -> R"}],"origin":"runtime"}],
 		"numberAttribute": [{"kind":"func","static":true,"type":"Double","params":[{"label":"_","name":"value","type":"Any?"},{"label":"_","name":"fallbackValue","type":"Double","default":".nan"}],"origin":"runtime"}],

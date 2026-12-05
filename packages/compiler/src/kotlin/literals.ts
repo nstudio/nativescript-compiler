@@ -157,8 +157,8 @@ export const literalsMethods = {
 			});
 			return this.construction(entries.length ? `${name}(listOf(${entries.join(', ')}))` : `${name}()`, name);
 		}
-		// Library mode: core's own EventData, holding what the literal adds beyond its fields.
-		if (name === 'EventData' && this.library) return `EventData.fromJS(${this.dynamicObject(e)})`;
+		// Library mode and generated kit: core's own EventData, holding what the literal adds beyond its fields.
+		if (name === 'EventData' && (this.library || this.generatedKit)) return `EventData.fromJS(${this.dynamicObject(e)})`;
 		if (isUntyped(spelledType(name)) || name === 'Any' || name === 'Nothing' || name === 'JSObject' || name === 'EventData') return this.dynamicObject(e);
 		if (isTypeParameterType(type, this.checker)) return this.fromAnyCode(this.dynamicObject(e), name);
 		// The generated kit: an object of an interface core declares (`TraceErrorHandler`), which core holds untyped and calls by name.
@@ -180,7 +180,7 @@ export const literalsMethods = {
 		const conforming = this.appInterfaces?.find((i) => i.name === name);
 		if (conforming && !(decl && ts.isInterfaceDeclaration(decl) && decl.name.text === name)) decl = conforming.type.getSymbol()?.declarations?.[0];
 		const shape = this.shapes.named(name);
-		const alias = this.checker.getNonNullableType(type).aliasSymbol?.declarations?.[0];
+		const alias = this.checker.getNonNullableType(type).aliasSymbol?.declarations?.[0] ?? conforming?.type.aliasSymbol?.declarations?.[0];
 		const joined = alias && ts.isTypeAliasDeclaration(alias) ? intersectionAliasMembers(alias, this.checker) : null;
 		let order: { name: string; type: string; member?: string }[];
 		let target = name;
@@ -196,7 +196,7 @@ export const literalsMethods = {
 			order = joined.map((m) => this.interfaceField(m));
 		} else if (classOfType(type, this.checker) ?? literalClassOf(this, e)) {
 			const cls = (classOfType(type, this.checker) ?? literalClassOf(this, e))!;
-			if (this.library || this.inPluginFile(e) || hasModifier(cls, ts.SyntaxKind.AbstractKeyword)) return this.classLiteral(e, cls, name);
+			if (this.library || this.lenientApp || this.inPluginFile(e) || hasModifier(cls, ts.SyntaxKind.AbstractKeyword)) return this.classLiteral(e, cls, name);
 			throw this.error(e, `an object literal of type ${name}`);
 		} else if (decl && ts.isModuleDeclaration(decl)) {
 			return this.dynamicObject(e);
@@ -344,6 +344,15 @@ export const literalsMethods = {
 				);
 				const missing = this.states.spreadMayBeEmpty(p.expression);
 				const isErrorSrc = this.typeOf(p.expression).replace(/\?$/, '') === 'JSError';
+				// A nullable expression or `.optional` getter on `JSNullish<T>` cannot be smart-cast across repeated field reads;
+				// bind it to a local temp once (unwrapped when non-missing) so every field reads cleanly.
+				const srcNullable = this.typeOf(p.expression).endsWith('?') || src.endsWith('.optional');
+				let readSrc = src;
+				if (srcNullable && !isErrorSrc) {
+					const tmp = this.fresh('__spread');
+					spreadTemps.push(missing ? `val ${tmp} = ${src}` : `val ${tmp} = (${src}) ?: ${RT.jsObjectRequired}()`);
+					readSrc = tmp;
+				}
 				for (const f of order) {
 					if (!fields.has(f.name)) continue;
 					if (isErrorSrc && !['name', 'message', 'stack', 'cause'].includes(f.name)) {
@@ -351,7 +360,7 @@ export const literalsMethods = {
 						continue;
 					}
 					const prev = missing ? (given.get(f.name) ?? 'null') : null;
-					given.set(f.name, prev === null || (prev === 'null' && !f.type.endsWith('?')) ? `${src}.${ident(f.name)}` : prev === 'null' ? `(${src})?.${ident(f.name)}` : `((${src})?.${ident(f.name)} ?: ${prev})`);
+					given.set(f.name, prev === null ? `${readSrc}.${ident(f.name)}` : prev === 'null' && !f.type.endsWith('?') ? `(${readSrc} ?: ${RT.jsObjectRequired}()).${ident(f.name)}` : prev === 'null' ? `(${readSrc})?.${ident(f.name)}` : `((${readSrc})?.${ident(f.name)} ?: ${prev})`);
 				}
 			} else if (ts.isMethodDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();
@@ -403,9 +412,8 @@ export const literalsMethods = {
 	classLiteral(this: Translator, e: ts.ObjectLiteralExpression, cls: ts.ClassDeclaration, name: string): string {
 		const lines: string[] = [];
 		const inits: string[] = [];
-		// A literal no type of the class's is at (one held as the class) has fields of its own types, which the class's fields take.
-		const own = this.checker.getTypeAtLocation(e);
-		const fields = classOfType(this.checker.getContextualType(e) ?? own, this.checker) ? own : this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(cls.name!)!);
+		// Use the target class's own declared field types so `this.field = ...` coerces into the class's Kotlin property types.
+		const fields = this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(cls.name!)!);
 		const method = (n: string) => cls.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && (!!m.body || hasModifier(m, ts.SyntaxKind.AbstractKeyword)) && m.name.getText() === n) ?? this.inheritedMethod(cls, n);
 		for (const p of e.properties) {
 			if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isMethodDeclaration(p)) throw this.error(p, `this member of an object literal of type ${name}`);
@@ -437,6 +445,11 @@ export const literalsMethods = {
 			const z = ts.isPropertyDeclaration(m) && !isStatic(m) && m.initializer && !given.has(m.name.getText()) && (!made || this.pure(m.initializer)) ? this.zero(this.typeOf(m.name)) : null;
 			return z ? [`this.${ident(m.name!.getText())} = ${z}`] : [];
 		});
+		if (!lines.length && !hasModifier(cls, ts.SyntaxKind.AbstractKeyword) && !this.extendedDecls.has(cls)) {
+			const assigns = [...resets, ...inits];
+			const ctor = `${this.className(cls)}(${made ? 'Unit' : ''})`;
+			return assigns.length ? `${ctor}.apply { ${assigns.join('; ')} }` : ctor;
+		}
 		if (resets.length || inits.length) lines.push(`init { ${[...resets, ...inits].join('; ')} }`);
 		return `object : ${this.className(cls)}(${made ? 'Unit' : ''}) { ${lines.join('; ')} }`;
 	},

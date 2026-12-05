@@ -1,6 +1,25 @@
 import Foundation
 #if canImport(UIKit)
 import UIKit
+
+/// `UIApplication.shared` returns a null pointer before `UIApplicationMain` runs even though Swift's overlay types
+/// it non-optional; guard truthiness and unwrap checks without boxing a null pointer into `Any`.
+@inline(__always)
+public func jsTruthy(_ app: UIApplication) -> Bool {
+    unsafeBitCast(app, to: UInt.self) != 0
+}
+
+@inline(__always)
+public func jsTruthy(_ app: UIApplication?) -> Bool {
+    guard let app else { return false }
+    return unsafeBitCast(app, to: UInt.self) != 0
+}
+
+@inline(__always)
+public func jsUnwrap(_ value: UIApplication?, _ key: String, null: Bool = false) throws -> UIApplication {
+    guard let value, unsafeBitCast(value, to: UInt.self) != 0 else { throw jsCannotRead(key, null) }
+    return value
+}
 #endif
 import CoreText
 
@@ -29,6 +48,7 @@ private func jsIsCFNumber(_ n: NSNumber) -> Bool {
 /// A number where native code takes a floating-point one, as the runtime marshals it: undefined is 0,
 /// and Swift holds an undefined number as NaN.
 @inline(__always) public func jsNativeNumber(_ value: Double) -> Double { value.isNaN ? 0 : value }
+@inline(__always) public func jsNativeNumber(_ value: Double?) -> Double { guard let value, !value.isNaN else { return 0 }; return value }
 
 /// A number where native code takes an integer, as the runtime marshals it: NaN and the infinities are 0,
 /// anything else truncated toward zero and clamped to the type's range.
@@ -86,8 +106,38 @@ public func jsEntries<K: Hashable, V>(_ value: Any?, _: K.Type, _: V.Type) -> [K
     guard let flat = jsFlat(value) else { return [:] }
     if let same = flat as? [K: V] { return same }
     var entries: [K: V] = [:]
-    for (key, value) in (flat as? NSDictionary) ?? [:] {
-        if let key = key as? K, let value = value as? V { entries[key] = value }
+    if let dict = flat as? NSDictionary {
+        for (key, value) in dict {
+            if let key = key as? K, let value = value as? V { entries[key] = value }
+        }
+    } else if let obj = flat as? JSDynamic {
+        for key in obj.jsKeys {
+            if let k = key as? K, let v = jsFlat(obj[jsKey: key]) as? V { entries[k] = v }
+        }
+    }
+    return entries
+}
+
+/// Bridges an `NSDictionary` or JS object into a Swift dictionary keyed/valued by `String`-backed `RawRepresentable` types (e.g. `[ConsentType: ConsentStatus]`).
+public func jsEntries<K: Hashable & RawRepresentable, V: RawRepresentable>(_ value: Any?, _: K.Type, _: V.Type) -> [K: V] where K.RawValue == String, V.RawValue == String {
+    guard let flat = jsFlat(value) else { return [:] }
+    if let same = flat as? [K: V] { return same }
+    var entries: [K: V] = [:]
+    if let dict = flat as? NSDictionary {
+        for (key, value) in dict {
+            if let k = (key as? K) ?? (key as? String).flatMap({ K(rawValue: $0) }),
+               let v = (value as? V) ?? (value as? String).flatMap({ V(rawValue: $0) }) {
+                entries[k] = v
+            }
+        }
+    } else if let obj = flat as? JSDynamic {
+        for key in obj.jsKeys {
+            let val = jsFlat(obj[jsKey: key])
+            if let k = K(rawValue: key),
+               let v = (val as? V) ?? (val as? String).flatMap({ V(rawValue: $0) }) {
+                entries[k] = v
+            }
+        }
     }
     return entries
 }
@@ -226,10 +276,16 @@ func jsNativeGet(_ object: NSObject, _ key: String) -> Any? {
     // A method: callable as JavaScript calls it, with no argument or one object.
     let none = NSSelectorFromString(key), one = NSSelectorFromString(key + ":")
     // `perform` passes and gives objects: a number, enum or boolean (`imageWithRenderingMode:`) goes through `jsNativeMethod`, by its type.
-    if object.responds(to: none), jsPerformable(type(of: object), none) {
+    if object.responds(to: none), let isVoid = jsPerformable(type(of: object), none) {
+        if isVoid {
+            return { (_: [Any?]) throws -> Any? in _ = object.perform(none); return nil } as JSFunction
+        }
         return { (_: [Any?]) throws -> Any? in jsFromNative(object.perform(none).map { jsReturned($0, none) }) } as JSFunction
     }
-    if object.responds(to: one), jsPerformable(type(of: object), one) {
+    if object.responds(to: one), let isVoid = jsPerformable(type(of: object), one) {
+        if isVoid {
+            return { (args: [Any?]) throws -> Any? in _ = object.perform(one, with: jsToNative(jsArg(args, 0))); return nil } as JSFunction
+        }
         return { (args: [Any?]) throws -> Any? in jsFromNative(object.perform(one, with: jsToNative(jsArg(args, 0))).map { jsReturned($0, one) }) } as JSFunction
     }
     if !absent {
@@ -263,17 +319,20 @@ private func jsNativeMarkAbsent(_ cls: AnyClass, _ key: String) {
 }
 
 /// Whether a method takes and gives only objects (or nothing back), as `perform` assumes; one only forwarded has no types to tell.
-private func jsPerformable(_ cls: AnyClass, _ selector: ObjectiveC.Selector) -> Bool {
-    guard let method = class_getInstanceMethod(cls, selector) else { return true }
+/// Returns `nil` when not performable, `true` when the return type is `void` (`perform`'s return register holds garbage on arm64),
+/// and `false` when it returns an object or class.
+private func jsPerformable(_ cls: AnyClass, _ selector: ObjectiveC.Selector) -> Bool? {
+    guard let method = class_getInstanceMethod(cls, selector) else { return false }
     let r = method_copyReturnType(method)
     defer { free(r) }
-    guard ["@", "v", "#"].contains(String(cString: r).prefix(1)) else { return false }
+    let ret = String(cString: r).prefix(1)
+    guard ["@", "v", "#"].contains(ret) else { return nil }
     for i in 2..<method_getNumberOfArguments(method) {
-        guard let p = method_copyArgumentType(method, i) else { return false }
+        guard let p = method_copyArgumentType(method, i) else { return nil }
         defer { free(p) }
-        if !["@", "#"].contains(String(cString: p).prefix(1)) { return false }
+        if !["@", "#"].contains(String(cString: p).prefix(1)) { return nil }
     }
-    return true
+    return ret == "v"
 }
 
 /// A method script names as the runtime does, its selector's parts joined
@@ -300,16 +359,21 @@ private func jsNativeMethod(_ object: NSObject, _ key: String) -> JSFunction? {
         var ints: [UInt] = [], doubles: [Double] = [], kept: [AnyObject] = []
         for (i, full) in argumentTypes.enumerated() {
             let value = jsArg(args, i)
-            // Structs of floating point members (`CGPoint`, `CGRect`) travel in v registers, member by member.
+            // Structs of floating point members (`CGPoint`, `CGRect`, `UIEdgeInsets`) travel in v registers, member by member.
             if full.hasPrefix("{CGPoint"), let p = jsNativeStruct(value, CGPoint.self) { doubles += [Double(p.x), Double(p.y)]; continue }
             if full.hasPrefix("{CGSize"), let z = jsNativeStruct(value, CGSize.self) { doubles += [Double(z.width), Double(z.height)]; continue }
             if full.hasPrefix("{CGRect"), let r = jsNativeStruct(value, CGRect.self) { doubles += [Double(r.origin.x), Double(r.origin.y), Double(r.width), Double(r.height)]; continue }
+            if full.hasPrefix("{UIEdgeInsets"), let e = jsNativeStruct(value, UIEdgeInsets.self) { doubles += [Double(e.top), Double(e.left), Double(e.bottom), Double(e.right)]; continue }
             if full == "@?" && jsIsFunction(value) {
                 throw JSException(JSTypeError("\(key): passing a JS function dynamically to an Objective-C block parameter requires a typed native call"))
             }
             let t = full.first ?? "?"
             switch t {
             case "@", "#":
+                let native = jsToNative(value).map { $0 as AnyObject }
+                if let native { kept.append(native) }
+                ints.append(native.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0)
+            case "^" where full.hasPrefix("^{"):
                 let native = jsToNative(value).map { $0 as AnyObject }
                 if let native { kept.append(native) }
                 ints.append(native.map { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0)
@@ -327,12 +391,13 @@ private func jsNativeMethod(_ object: NSObject, _ key: String) -> JSFunction? {
         let receiver = UInt(bitPattern: Unmanaged.passUnretained(object).toOpaque())
         let sel = unsafeBitCast(selector, to: UInt.self)
         let result: Any?
-        if fullReturnType.hasPrefix("{CGPoint") || fullReturnType.hasPrefix("{CGSize") || fullReturnType.hasPrefix("{CGRect") {
+        if fullReturnType.hasPrefix("{CGPoint") || fullReturnType.hasPrefix("{CGSize") || fullReturnType.hasPrefix("{CGRect") || fullReturnType.hasPrefix("{UIEdgeInsets") {
             typealias G = @convention(c) (UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt, Double, Double, Double, Double, Double, Double, Double, Double) -> CGRect
             let r = unsafeBitCast(send, to: G.self)(receiver, sel, ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], doubles[0], doubles[1], doubles[2], doubles[3], doubles[4], doubles[5], doubles[6], doubles[7])
             // A smaller struct of doubles comes back in the first of the same registers.
             if fullReturnType.hasPrefix("{CGPoint") { result = jsFromNative(NSValue(cgPoint: r.origin)) }
             else if fullReturnType.hasPrefix("{CGSize") { result = jsFromNative(NSValue(cgSize: CGSize(width: r.origin.x, height: r.origin.y))) }
+            else if fullReturnType.hasPrefix("{UIEdgeInsets") { result = jsFromNative(NSValue(uiEdgeInsets: UIEdgeInsets(top: r.origin.x, left: r.origin.y, bottom: r.size.width, right: r.size.height))) }
             else { result = jsFromNative(NSValue(cgRect: r)) }
             withExtendedLifetime(kept) {}
             return result
@@ -575,8 +640,40 @@ public func jsNativeSet(_ object: NSObject?, _ key: String, _ value: Any?) {
         jsExpandos(object, create: true)?[key] = value
         return
     }
+    #if canImport(UIKit)
+    if let boxed = jsNativeBoxedStruct(receiver, key, value) {
+        receiver.setValue(boxed, forKey: key)
+        return
+    }
+    #endif
     receiver.setValue(jsToNative(value), forKey: key)
 }
+
+#if canImport(UIKit)
+/// Boxes a script geometry object/struct into `NSValue` when `receiver`'s Objective-C property or setter
+/// expects a `CGRect`, `CGPoint`, `CGSize`, or `UIEdgeInsets` (required by `CALayer`/`UIView` KVC setters).
+private func jsNativeBoxedStruct(_ receiver: NSObject, _ key: String, _ value: Any?) -> NSValue? {
+    let cls: AnyClass = type(of: receiver)
+    var typePrefix: String?
+    if let attrs = jsObjCPropertyAttributes(cls, key), attrs.hasPrefix("T{") {
+        typePrefix = String(attrs.dropFirst())
+    } else {
+        let setterName = jsCustomAccessor(cls, key, "S") ?? "set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
+        if let method = class_getInstanceMethod(cls, NSSelectorFromString(setterName)),
+           let argType = method_copyArgumentType(method, 2) {
+            defer { free(argType) }
+            let encoded = String(cString: argType)
+            if encoded.hasPrefix("{") { typePrefix = encoded }
+        }
+    }
+    guard let typePrefix else { return nil }
+    if typePrefix.hasPrefix("{CGRect"), let r = jsNativeStruct(value, CGRect.self) { return NSValue(cgRect: r) }
+    if typePrefix.hasPrefix("{CGPoint"), let p = jsNativeStruct(value, CGPoint.self) { return NSValue(cgPoint: p) }
+    if typePrefix.hasPrefix("{CGSize"), let s = jsNativeStruct(value, CGSize.self) { return NSValue(cgSize: s) }
+    if typePrefix.hasPrefix("{UIEdgeInsets"), let i = jsNativeStruct(value, UIEdgeInsets.self) { return NSValue(uiEdgeInsets: i) }
+    return nil
+}
+#endif
 
 /// A native value as script reads it.
 public func jsFromNative(_ value: Any?) -> Any? {
@@ -594,6 +691,10 @@ public func jsFromNative(_ value: Any?) -> Any? {
         if type.hasPrefix("{CGPoint") { let p = nsValue.cgPointValue; return JSObject([("x", Double(p.x)), ("y", Double(p.y))]) }
     }
     #endif
+    if !(v is NSObject) {
+        if let arr = v as? [Any] { return arr as NSArray }
+        if let dict = v as? [AnyHashable: Any] { return dict as NSDictionary }
+    }
     return v
 }
 
@@ -773,7 +874,8 @@ public func jsNativeElement<T>(_ array: [T]?, _ i: Double) -> Any? {
 /// A struct where Objective-C takes a pointer to one (`CGPathAddArc(path, transform, ...)`): a copy that
 /// stays valid until the current autorelease pool drains, as the iOS runtime passes it. Undefined is null.
 public func jsStructPointer<T>(_ value: Any?, _: T.Type) -> UnsafePointer<T>? {
-    guard let v = jsFlat(value) as? T else { return nil }
+    let raw = (value as? InteropReference)?.value ?? value
+    guard let v = jsFlat(raw) as? T else { return nil }
     let held = JSStructCopy(v)
     _ = Unmanaged.passRetained(held).autorelease()
     return UnsafePointer(held.pointer)
@@ -789,6 +891,11 @@ private nonisolated final class JSStructCopy<T>: NSObject {
         pointer.deinitialize(count: 1)
         pointer.deallocate()
     }
+}
+
+/// Calls Objective-C `[Cls new]` dynamically for classes whose `init()` is marked `NS_UNAVAILABLE` in Swift.
+public func jsObjCNew<T: NSObject>(_ cls: T.Type) -> T {
+    (cls as AnyObject).perform(NSSelectorFromString("new")).takeRetainedValue() as! T
 }
 
 /// The folder of the app's bundled script in the app bundle: what NativeScript's runtime gives it as `__dirname`.

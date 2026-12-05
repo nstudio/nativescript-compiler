@@ -929,6 +929,7 @@ class View { init() throws {}
   func kitSet(_ key: String, _ value: Any?) {}
   func kitAddChild(_ view: View) {}
   func kitAddRegion() -> Region { Region() } }
+typealias ViewBase = View
 final class Label: View {}
 final class StackLayout: View {}
 final class Region { func attach(_ view: View) {} }
@@ -1079,6 +1080,7 @@ class View { init() throws {}
   func kitSet(_ key: String, _ value: Any?) {}
   func kitAddChild(_ view: View) {}
   func kitAddRegion() -> Region { Region() } }
+typealias ViewBase = View
 final class Label: View {}
 final class StackLayout: View {}
 final class Region { func attach(_ view: View) {} }
@@ -1478,7 +1480,7 @@ export class Kinds {
     const based = "import { Store } from './store';\nexport const s = new Store<number>();\n";
     const extending = "import { Injectable } from '@angular/core';\nimport { ComponentStore } from './component-store';\n@Injectable() export class Cart extends ComponentStore<string> {}\nexport const c = new Cart();\n";
     const swiftBased = translate(based, 'ios'), kotlinBased = translate(based, 'android');
-    check(/^final class Store: Source \{/m.test(swiftBased) && /super\.init\(jsNull\)/.test(swiftBased) && !/shared: Store/.test(swiftBased), "a plugin's @Injectable class extending a class keeps its base and its super call, a plain class (Swift)");
+    check(/^final class Store: Source(?:, JSInjectableType)? \{/m.test(swiftBased) && /super\.init\(jsNull\)/.test(swiftBased) && !/\bshared: Store/.test(swiftBased), "a plugin's @Injectable class extending a class keeps its base and its super call, a plain class (Swift)");
     check(/^class Store : Source \{/m.test(kotlinBased) && /constructor\(\) : super\(jsNull\)/.test(kotlinBased) && /^open class Source : JSDynamic/m.test(kotlinBased) && !/shared: Store/.test(kotlinBased), "a plugin's @Injectable class extending a class keeps its base and its super call, a plain class (Kotlin)");
     const swiftExtending = translate(extending, 'ios'), kotlinExtending = translate(extending, 'android');
     check(/^final class Cart: ComponentStore \{/m.test(swiftExtending) && /static var shared: Cart \{ Injector\.root\(Cart\.self/.test(swiftExtending), "an app's @Injectable class extending a plugin's @Injectable class extends it and is the injector's service (Swift)");
@@ -1810,7 +1812,18 @@ export function openSheet(dialogs: NativeDialogService, cmp: any, config?: Nativ
   const outlet = page(`<page-router-outlet actionBarVisibility="never" class="bg"></page-router-outlet>`);
   check(!outlet, `page-router-outlet's actionBarVisibility and class compile${outlet ? `: ${outlet}` : ''}`);
   refuses(`<page-router-outlet [actionBarVisibility]="name"></page-router-outlet>`, '[actionBarVisibility] on <page-router-outlet>', "page-router-outlet's bound inputs");
-  refuses(`<page-router-outlet (activate)="name = ''"></page-router-outlet>`, '(activate) on <page-router-outlet>', "page-router-outlet's events");
+  check(!page(`<page-router-outlet (activate)="name = ''"></page-router-outlet>`), "page-router-outlet's (activate) compiles");
+  refuses(`<page-router-outlet (customEvent)="name = ''"></page-router-outlet>`, '(customEvent) on <page-router-outlet>', "page-router-outlet's unsupported events");
+  const regHost = angularComponent(
+    '/app/resource.component.ts',
+    "import { Component } from '@angular/core';\n@Component({ selector: 'resource, [talkResource]', host: { '[rows]': 'rowsDef', class: 'card' }, template: `<GridLayout row=\"0\"></GridLayout><GridLayout row=\"1\"></GridLayout>` })\nexport class ResourceCard { rowsDef = '160, *'; }\n",
+    new Map(),
+    { elements: new Map([['resource', 'GridLayout']]) },
+  );
+  check(
+    !!regHost && regHost.template.length === 1 && regHost.template[0].kind === 'element' && regHost.template[0].tag === 'GridLayout' && regHost.template[0].children.length === 2 && regHost.template[0].attrs.some((a) => a.name === 'rows'),
+    'registerElement on a component element selector wraps template roots in that native host view and applies host bindings to it',
+  );
   check(!page(`<page-router-outlet name="tab" actionBarVisibility="auto"></page-router-outlet>`), "page-router-outlet's name and actionBarVisibility=\"auto\" (the Frame's default) compile");
   const fc = angularDirectives(['/app/fc.directive.ts'], () => "import { Directive } from '@angular/core';\n@Directive({ selector: '[formControl]', inputs: ['formControl'] })\nexport class FormControlLike { formControl: any; }\n");
   const fcPage = thrown(() => angularComponent('/app/form.component.ts', "import { Component } from '@angular/core';\nimport { FormControlLike } from './fc.directive';\n@Component({ selector: 'Form', imports: [FormControlLike], template: `<TextField [formControl]=\"form\"></TextField>` })\nexport class Form { form: any; }\n", new Map(), { directives: fc }));

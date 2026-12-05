@@ -3,7 +3,7 @@ import ts from 'typescript';
 import type { PropValue } from './render.ts';
 import { resultSlot } from '../semantics/placement.ts';
 import type { ResultSlot } from '../semantics/placement.ts';
-import { capturesThis, escapingParam, ident, isFunctionType, isMethodValue, isOptional, metatype, nullishType, optionalType, swiftString, withoutThenables, RT } from './syntax.ts';
+import { capturesThis, escapingParam, ident, isFunctionType, isMethodValue, isOptional, metatype, nullishType, optionalType, swiftString, throwingGetter, throwingSetter, withoutThenables, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { equalOption, isReadonlySignalProperty } from '../semantics/signals.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
@@ -43,8 +43,14 @@ export const componentMethods = {
 		// promise handlers keep their own: `promiseMethod` spells their chain from it.
 		if (!voidSlot && slotType && isUntyped(spelledType(own)) && slotType !== 'Void' && (this.lenient || withoutThenables(slot!.getReturnType()) === slot!.getReturnType())) return slotType;
 		// A non-strict app's closure giving a value that may be missing (a native `string | null`) where its slot says the value: the slot's.
+		// When the slot's declared return type is an untyped/generic parameter boxed to `Any?` (e.g. NgRx createSelector), preserve optionality so returning nil does not trap.
 		const sd = slot?.getDeclaration();
-		if (!voidSlot && slotType && this.lenientApp && !this.lenient && own === optionalType(slotType) && !(sd && !ts.isJSDocSignature(sd) && this.states.widenedResult(sd)) && !this.states.givesEmptyDefault(fn)) return slotType;
+		const genericOrUntypedSlot = !slotType || (!!sd && 'type' in sd && !!sd.type && !!(this.checker.getTypeFromTypeNode(sd.type).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)));
+		const typedGenericCall =
+			ts.isCallExpression(fn.parent) &&
+			((ts.isPropertyAccessExpression(fn.parent.expression) && (isKit(spelledType(this.typeOf(fn.parent.expression.expression).replace(/[?!]$/, '')), 'JSArray') || isKit(spelledType(this.typeOf(fn.parent.expression.expression).replace(/[?!]$/, '')), 'JSPromise'))) ||
+				(ts.isIdentifier(fn.parent.expression) && ['computed', 'linkedSignal'].includes(fn.parent.expression.text)));
+		if (!voidSlot && slotType && (!genericOrUntypedSlot || typedGenericCall) && this.lenientApp && !this.lenient && own === optionalType(slotType) && !(sd && !ts.isJSDocSignature(sd) && this.states.widenedResult(sd)) && !this.states.givesEmptyDefault(fn)) return slotType;
 		// A closure returning a function where its slot takes any value (`TeardownLogic`, `any`) boxes the function.
 		if (!voidSlot && isFunctionType(own) && slot && isUntyped(spelledType(this.type(slot.getReturnType(), fn)))) return 'Any?';
 		// A closure returning a function where its slot takes another function type (fewer parameters): the slot's.
@@ -54,7 +60,30 @@ export const componentMethods = {
 		if (voidSlot) return 'Void';
 		// A class's object an object type reads by name (`ValueStates.viewedClass`), where the slot wants a shape: the slot's, a view of it.
 		const viewed = !!slotType && slotType !== own && !thenable && this.isObjectShape(slotType.replace(/[?!]$/, '')) && !!this.classNamed(own) && this.states.viewedClass(this.classNamed(own)!);
-		return (slotType && slotType !== own && /^Object_/.test(own) && !thenable) || viewed ? slotType! : own;
+		if ((slotType && slotType !== own && /^Object_/.test(own) && !thenable) || viewed) return slotType!;
+		// A non-strict app's closure returning an IUO interface/shape field into an untyped/generic boxed slot
+		// (e.g. NgRx createSelector, Store.select, RxJS map): keep optional so returning nil from an IUO field does not trap.
+		if (
+			this.lenientApp &&
+			!voidSlot &&
+			ts.isCallExpression(fn.parent) &&
+			genericOrUntypedSlot &&
+			!thenable &&
+			!typedGenericCall &&
+			!isAsync(fn) &&
+			!isOptional(own) &&
+			!own.endsWith('!') &&
+			!isUntyped(spelledType(own)) &&
+			!['Void', 'String', 'Double', 'Bool'].includes(own) &&
+			!isFunctionType(own) &&
+			ts.isArrowFunction(fn) &&
+			!ts.isBlock(fn.body)
+		) {
+			const body = ts.skipParentheses(fn.body);
+			const fieldT = ts.isPropertyAccessExpression(body) ? (this.shapeOrInterfaceFieldType(body.expression, body.name.text) ?? this.declaredTypeOf(body)) : null;
+			if (fieldT && (fieldT.endsWith('!') || fieldT.endsWith('?') || this.isObjectRef(body))) return optionalType(own);
+		}
+		return own;
 	},
 
 	/** A closure literal's Swift function type, as `closure` writes it. */
@@ -96,11 +125,14 @@ export const componentMethods = {
 	/** The class's members; the caller adds `render()`. Returns the Swift lines inside the class. */
 	componentMembers(this: Translator, cls: ts.ClassDeclaration, props: string[], plainFields?: boolean): string[] {
 		if (plainFields === undefined) plainFields = this.plainFields;
-		this.props = new Set(props);
+		const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
+		this.props = new Set(props.filter((p) => !accessors.has(p)));
 		this.computed = new Set(cls.members.filter((m) => ts.isPropertyDeclaration(m) && !!this.framework.memoized(m, this.checker)).map((m) => (m.name as ts.Identifier).text));
 		this.signalFields = new Set(cls.members.filter((m) => ts.isPropertyDeclaration(m) && m.initializer && this.framework.heldSignal(this.calleeName(m.initializer))).map((m) => (m.name as ts.Identifier).text));
 		const lines: string[] = [];
+		const propInits: string[] = [];
 		const inits: string[] = [];
+		const lateInits: string[] = [];
 		const propParams: string[] = [];
 		let late = false;
 		this.indent = '    ';
@@ -123,7 +155,7 @@ export const componentMethods = {
 				if (isParamProp) {
 					const reassigned = !hasModifier(p, ts.SyntaxKind.ReadonlyKeyword) && this.isAssigned(cls, pName);
 					lines.push(`    ${reassigned ? 'var' : 'let'} ${ident(pName)}: ${pt}`);
-					inits.push(`        self.${ident(pName)} = ${ident(pName)}`);
+					propInits.push(`        self.${ident(pName)} = ${ident(pName)}`);
 				}
 			});
 		}
@@ -144,8 +176,10 @@ export const componentMethods = {
 					if (m.initializer) {
 						this.indent = '        ';
 						if (this.throwsInfo.expr(m.initializer)) fieldThrows = true;
-						inits.push(`        self.${ident(name)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, held))}`);
+						const initCode = this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, held));
 						this.indent = '    ';
+						late ||= capturesThis(m.initializer) || /\{[\s\S]*\bself\./.test(initCode);
+						(late ? lateInits : inits).push(`        self.${ident(name)} = ${initCode}`);
 					}
 					continue;
 				}
@@ -157,11 +191,11 @@ export const componentMethods = {
 					lines.push(`    let ${ident(name)}: Signal<${t}>`);
 					const unset = this.framework.unsetError(m, given);
 					if (unset !== undefined) {
-						inits.push(`        self.${ident(name)} = ${this.newSignal(t, `unset: ${swiftString(unset)}`, 'identity')}`);
+						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, `unset: ${swiftString(unset)}`, 'identity')}`);
 						continue;
 					}
 					propParams.push(`${ident(name)}: ${t}${given === undefined ? '' : ` = ${given}`}`);
-					inits.push(`        self.${ident(name)} = ${this.newSignal(t, ident(name), 'identity')}`);
+					propInits.push(`        self.${ident(name)} = ${this.newSignal(t, ident(name), 'identity')}`);
 					continue;
 				}
 				if (field && 'lines' in field) {
@@ -189,7 +223,7 @@ export const componentMethods = {
 					// The props the parent gave, for a spread that passes on only those.
 					lines.push(`    let _passed: Set<String>`);
 					propParams.push(`_passed: Set<String> = []`);
-					inits.push(`        self._passed = _passed`);
+					propInits.push(`        self._passed = _passed`);
 					continue;
 				}
 				// A field without an initializer is a field like any other where the framework declares props otherwise.
@@ -202,20 +236,21 @@ export const componentMethods = {
 					lines.push(`    let ${ident(name)}: Signal<${pt}>`);
 					// A callback prop is kept in its signal, so it outlives the initializer; a prop the parent may leave out is undefined.
 					propParams.push(`${ident(name)}: ${isFunctionType(pt) ? '@escaping ' : ''}${pt}${m.questionToken && (pt.endsWith('?') || pt.startsWith('JSNullish<')) ? ' = nil' : ''}`);
-					inits.push(`        self.${ident(name)} = ${this.newSignal(pt, ident(name), 'identity')}`);
+					propInits.push(`        self.${ident(name)} = ${this.newSignal(pt, ident(name), 'identity')}`);
 					continue;
 				}
 				// A field the class assigns after construction (a script's `let`) is a Swift `var`.
 				const reassigned = !hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) && this.isAssigned(cls, name);
 				// Swift lets a closure capture self, or a method run, only once every stored property has a
-				// value: from the first initializer that needs `this` so, fields start nil.
-				late ||= capturesThis(m.initializer);
-				if (late) lines.push(`    var ${ident(name)}: ${isFunctionType(t) ? `(${t})!` : t.endsWith('?') ? t : `${t}!`}`);
-				else lines.push(`    ${reassigned ? 'var' : 'let'} ${ident(name)}: ${t}`);
+				// value: from the first initializer that needs `this` so (including lowered Swift closures referencing `self.`), fields start nil.
 				this.indent = '        ';
 				if (this.throwsInfo.expr(m.initializer)) fieldThrows = true;
-				inits.push(`        self.${ident(name)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);
+				const initCode = this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t));
 				this.indent = '    ';
+				late ||= capturesThis(m.initializer) || /\{[\s\S]*\bself\./.test(initCode);
+				if (late) lines.push(`    var ${ident(name)}: ${isFunctionType(t) ? `(${t})!` : t.endsWith('?') ? t : `${t}!`}`);
+				else lines.push(`    ${reassigned ? 'var' : 'let'} ${ident(name)}: ${t}`);
+				(late ? lateInits : inits).push(`        self.${ident(name)} = ${initCode}`);
 				continue;
 			}
 			if (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) {
@@ -234,12 +269,38 @@ export const componentMethods = {
 				} else if (set) {
 					const t = get ? this.returnTypeOf(get) : this.typeOf(set.parameters[0].name);
 					const fallback = isOptional(t) || t.endsWith('!') || isUntyped(spelledType(t)) ? 'nil' : (this.zero(t) ?? `${RT.jsNativeZero}(${metatype(t)})`);
-					const getPart = get ? (this.throwsInfo.fn(get) ? `        get { ${RT.jsReported} { () throws -> ${t} in${this.functionBody(get, t, '        ').slice(1)} ?? ${fallback} }` : `        get ${this.functionBody(get, t, '        ')}`) : `        get { ${fallback} }`;
+					let getPart: string;
+					if (get && this.throwsInfo.fn(get)) {
+						if (this.throwingBodyOf(get)) {
+							const method = throwingGetter(aName);
+							lines.push(`    ${sMod}func ${method}() throws -> ${t} ${this.functionBody(get, t, '    ')}`);
+							getPart = `        get { ${RT.jsReported} { try self.${method}() } ?? ${fallback} }`;
+						} else {
+							getPart = `        get { ${RT.jsReported} { () throws -> ${t} in${this.functionBody(get, t, '        ').slice(1)} ?? ${fallback} }`;
+						}
+					} else if (get) {
+						getPart = `        get ${this.functionBody(get, t, '        ')}`;
+					} else {
+						getPart = `        get { ${fallback} }`;
+					}
 					const p = set.parameters[0].name as ts.Identifier;
 					const body = this.functionBody(set, 'Void', '        ');
 					const own = this.typeOf(p);
-					const bound = !this.isRead(p) ? '' : get && own !== t && own.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '') ? `            let ${ident(p.text)}: ${own} = ${this.convert('newValue', t.replace(/!$/, '?'), own)}\n` : `            let ${ident(p.text)} = newValue\n`;
-					const setPart = this.throwsInfo.fn(set) ? `        set {\n${bound}            ${RT.jsReport} ${body.trimStart()}\n        }` : `        set {\n${bound}            do ${body.trimStart()}\n        }`;
+					const bound = !this.isRead(p)
+						? ''
+						: this.states.nullishHeld(set.parameters[0])
+							? `            let ${ident(p.text)} = newValue\n`
+							: get && own !== t && own.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '')
+								? `            let ${ident(p.text)}: ${own} = ${this.convert('newValue', t.replace(/!$/, '?'), own)}\n`
+								: `            let ${ident(p.text)} = newValue\n`;
+					let setPart: string;
+					if (this.throwingBodyOf(set)) {
+						const method = throwingSetter(aName);
+						lines.push(`    ${sMod}func ${method}(_ newValue: ${t}) throws {\n${bound}            do ${body.trimStart()}\n    }`);
+						setPart = `        set { ${RT.jsReport} { try self.${method}(newValue) } }`;
+					} else {
+						setPart = this.throwsInfo.fn(set) ? `        set {\n${bound}            ${RT.jsReport} ${body.trimStart()}\n        }` : `        set {\n${bound}            do ${body.trimStart()}\n        }`;
+					}
 					lines.push(`    ${sMod}var ${ident(aName)}: ${t} {`, getPart, setPart, '    }');
 				}
 				continue;
@@ -261,24 +322,26 @@ export const componentMethods = {
 			this.declare(m.name.text, { kind: 'var', type: t });
 			lines.push(`    var ${ident(m.name.text)}: ${t}`);
 		}
-		// If the component keeps a real superclass (e.g. `@Component extends @Directive`), chain `super.init()` before constructor body.
+		// If the component keeps a real superclass (e.g. `@Component extends @Directive`), chain `super.init()` before late initializers and constructor body.
 		const baseCls = this.sourceBase(cls);
 		const baseThrows = !!baseCls && this.throwsInfo.initThrows(baseCls);
+		const initBody = [...propInits, ...inits];
 		if (baseCls) {
-			inits.push(`        ${baseThrows ? 'try ' : ''}super.init()`);
+			initBody.push(`        ${baseThrows ? 'try ' : ''}super.init()`);
 		}
+		initBody.push(...lateInits);
 		// The constructor's body runs once every field is set; what it throws is reported, as a failed creation is.
 		const bodyStmts = nonSuperStatements(ctor);
 		if (bodyStmts.length) {
 			this.indent = '            ';
 			const body = this.statements([...bodyStmts]);
-			inits.push(`        ${this.throwsInfo.statements(bodyStmts) ? RT.jsReport : 'do'} {\n${body.join('\n')}\n        }`);
+			initBody.push(`        ${this.throwsInfo.statements(bodyStmts) ? RT.jsReport : 'do'} {\n${body.join('\n')}\n        }`);
 		}
 		this.indent = '';
 		const throws = convenienceZeroArg || fieldThrows || baseThrows ? ' throws' : '';
 		if (throws && cls.name) this.throwingInits.add(cls.name.text);
 		const overrideInit = !!baseCls && !propParams.length ? 'override ' : '';
-		lines.push(`    ${overrideInit}init(${propParams.join(', ')})${throws} {`, ...inits, '    }');
+		lines.push(`    ${overrideInit}init(${propParams.join(', ')})${throws} {`, ...initBody, '    }');
 		if (convenienceZeroArg) {
 			lines.push(`    convenience init() throws {\n        try self.init(${ctorInjectVals.join(', ')})\n    }`);
 		}
@@ -306,12 +369,36 @@ export const componentMethods = {
 		return isUntyped(spelledType(t)) ? t : (/^JSArray<(.*)>\??$/.exec(t)?.[1] ?? null);
 	},
 
-	/** A child component's input held as `JSNullish<T>`: a binding's value (its method's result, or a static attribute's text) converted to it. */
+	/** A child component's input conversion: `JSNullish<T>` inputs, or binding values whose Swift type differs from the child input's `Signal<T>`. */
 	propValue(this: Translator, cls: ts.ClassDeclaration, child: ts.ClassDeclaration | undefined, prop: string, method: string | null): PropValue | null {
 		const conv = this.nullishPropConversion(cls, child, prop, method, nullishType);
-		if (!conv) return null;
-		if (isUntyped(spelledType(conv.from))) return { convert: (v) => `try ${conv.to}(any: ${v})`, throws: true };
-		return { convert: (v) => `${conv.to}(${v})`, throws: false };
+		if (conv) {
+			if (isUntyped(spelledType(conv.from))) return { convert: (v) => `try ${conv.to}(any: ${v})`, throws: true };
+			return { convert: (v) => `${conv.to}(${v})`, throws: false };
+		}
+		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
+		if (!field || method === null) return null;
+		const ft = this.typeOf(field.name);
+		const to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
+		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
+		if (!m) return null;
+		const from = this.returnTypeOf(m);
+		if (from === to) return null;
+		const converted = this.convert('$0', from, to);
+		if (converted !== '$0') return { convert: (v) => this.convert(v, from, to), throws: /\btry\b/.test(converted) };
+		// `JSArray<A>` -> `JSArray<B>` where B is a structural interface/shape (`TodayCard` -> `ResourceCard`).
+		const aFrom = /^JSArray<([^?>]+)>[?!]?$/.exec(from)?.[1];
+		const aTo = /^JSArray<([^?>]+)>$/.exec(to)?.[1];
+		if (aFrom && aTo && aFrom !== aTo && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), aTo) || !!this.shapes.named(aTo))) {
+			return { convert: (v) => `JSArray<${aTo}>((${v}${from.endsWith('?') ? ` ?? JSArray<${aFrom}>()` : ''}).storage.map { (jsFlat($0) as? ${aTo}) ?? ${aTo}.jsView($0) })`, throws: false };
+		}
+		// `JSArray<T?>?` -> `JSArray<T>` (optional array of optional elements bound to non-optional array input).
+		const optArrFrom = /^JSArray<(.+)\?>\?$/.exec(from)?.[1];
+		if (optArrFrom && to === `JSArray<${optArrFrom}>`) {
+			const z = this.zero(optArrFrom);
+			return { convert: (v) => (z ? `${to}((${v})?.storage.map { $0 ?? ${z} } ?? [])` : `${to}((${v})?.storage.compactMap { $0 } ?? [])`), throws: false };
+		}
+		return null;
 	},
 
 	/** Whether a component's method or getter throws, so its caller in `render()` reports what it throws. */

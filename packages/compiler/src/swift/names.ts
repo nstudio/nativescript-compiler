@@ -45,6 +45,7 @@ export const namesMethods = {
 			this.refuseIntl(e);
 			return 'jsIntl';
 		}
+		if ((name === 'Math' || name === 'JSON') && isLibDeclaration(this.resolve(e)?.declarations?.[0])) return 'nil';
 		if (name === 'globalThis' && this.isGlobalThis(e)) return 'jsGlobalThis';
 		const libDecl = this.resolve(e)?.declarations?.[0];
 		// Library mode: core's `global` is the program's global object; the Android SDK's namespaces exist only there.
@@ -69,15 +70,23 @@ export const namesMethods = {
 		// An app's own declarations file too (`declare var __CI__`, which its bundler defines): undefined where nothing sets it.
 		const appAmbient = !this.library && isAppDeclarationFile(libDecl);
 		if (libDecl && ts.isVariableDeclaration(libDecl) && ((!libDecl.getSourceFile().isDeclarationFile && hasModifier(libDecl.parent.parent, ts.SyntaxKind.DeclareKeyword)) || appAmbient)) {
-			const sdk = this.native.declaredConstant(e);
+			const sdk = this.native.declaredConstant(e) ?? this.native.identifier(e);
 			if (sdk) return sdk;
 			return this.fromAnyCode(`jsGlobalThis[jsKey: ${swiftString(name)}]`, this.typeOf(e));
 		}
 		// A global function core or the app only declares (`zonedCallback`, which core's globals set), as a value: the global object's.
-		if (!this.library && libDecl && ts.isFunctionDeclaration(libDecl) && !libDecl.body && (appAmbient || isCoreDeclaration(libDecl)) && ts.isSourceFile(libDecl.parent) && !hasModifier(libDecl, ts.SyntaxKind.ExportKeyword)) return 'jsGlobalThis[jsKey: ' + swiftString(name) + ']';
+		if (!this.library && libDecl && ts.isFunctionDeclaration(libDecl) && !libDecl.body && (appAmbient || isCoreDeclaration(libDecl)) && ts.isSourceFile(libDecl.parent) && !hasModifier(libDecl, ts.SyntaxKind.ExportKeyword)) {
+			const nativeFn = this.native.identifier(e);
+			if (nativeFn) return nativeFn;
+			return 'jsGlobalThis[jsKey: ' + swiftString(name) + ']';
+		}
 		// `Object` as a value, not the receiver of a call the translation knows (`(<any>Object).entries(o)`): its functions as script has them.
 		if (name === 'Object' && isLibDeclaration(libDecl) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)) return 'jsObjectBuiltin';
 		if (name === 'parseFloat' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return RT.jsParseFloat;
+		if (name === 'decodeURIComponent' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsDecodeURIComponent';
+		if (name === 'encodeURIComponent' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsEncodeURIComponent';
+		if (name === 'decodeURI' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsDecodeURI';
+		if (name === 'encodeURI' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsEncodeURI';
 		const builtinValue = this.builtinConstructorValue(e, libDecl);
 		if (builtinValue) return builtinValue;
 		// `if (!console)`: a compiled program always has its console.
@@ -111,7 +120,7 @@ export const namesMethods = {
 		const top = sym?.valueDeclaration;
 		const topLevel = !!top && (ts.isFunctionDeclaration(top) ? ts.isSourceFile(top.parent) : ts.isVariableDeclaration(top) && ts.isVariableStatement(top.parent.parent) && ts.isSourceFile(top.parent.parent.parent));
 		const cls = ts.findAncestor(e, ts.isClassLike);
-		const qualified = this.appModule && topLevel && cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref) ? `${this.appModule}.${ref}` : ref;
+		const qualified = this.appModule && topLevel && cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref) ? `${this.appModule}.${ref}` : !this.library && ref === 'time' && sym?.declarations?.some((d) => isCoreDeclaration(d)) ? 'NativeScriptKit.time' : ref;
 		if (top && ts.isVariableDeclaration(top) && this.facts.tdzBindings().has(top) && !(top.parent.flags & ts.NodeFlags.Const) && !isWriteTarget(e)) {
 			return this.narrowed(e, `__tdz_get_${ref.replace(/^.*\./, '').replace(/`/g, '')}()`);
 		}
@@ -165,7 +174,7 @@ export const namesMethods = {
 	 * Swift, or a native module's the app imports), which a program type of that name would hide from the app.
 	 */
 	swiftTypeClash(this: Translator, name: string): boolean {
-		return !this.library && (SWIFT_NATIVE_TYPES.has(name) || runtimeTypeName(name) || this.appSwiftNames.has(name) || this.importedTypeNames().has(name));
+		return !this.library && (SWIFT_NATIVE_TYPES.has(name) || runtimeTypeName(name) || this.appSwiftNames.has(name) || this.nativeModules.includes(name) || this.importedTypeNames().has(name));
 	},
 	/** The Swift type names of `nativeModules` and of the SDK modules whose declarations the program's code names. */
 	importedTypeNames(this: Translator): Set<string> {

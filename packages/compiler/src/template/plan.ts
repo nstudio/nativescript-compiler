@@ -113,7 +113,7 @@ export type Step =
 	| { kind: 'bindAttr'; view: string; name: string; call: Call; mode: 'check' | 'effect'; slots: boolean }
 	/** Steps run only when the parent gave the prop a spread passes on. */
 	| { kind: 'ifPassed'; prop: string; steps: Step[] }
-	| { kind: 'directive'; name: string; view: string; make: Call }
+	| { kind: 'directive'; name: string; view: string; component?: string; make: Call }
 	| { kind: 'checkRun'; read: Call; run: Call }
 	| { kind: 'flushChanges'; target: string }
 	| { kind: 'checkSet'; view: string; prop: string; call: Call }
@@ -386,13 +386,13 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 	 * listeners on the view; its content and after-view hooks, which `end` adds once the element's children are written.
 	 * Under `passes` an input a static attribute gives is set as the directive is made, in the creation pass.
 	 */
-	const directed = (uses: DirectiveUse[] | undefined, outer: readonly Loop[], view: string): { loops: readonly Loop[]; end: () => void } => {
+	const directed = (uses: DirectiveUse[] | undefined, outer: readonly Loop[], view: string, component?: string): { loops: readonly Loop[]; end: () => void } => {
 		let loops = outer;
 		const content: Step[] = [],
 			after: Step[] = [];
 		for (const u of uses ?? []) {
 			const d = `d${n++}`;
-			say({ kind: 'directive', name: d, view, make: call(u.make, loops) });
+			say({ kind: 'directive', name: d, view, ...(component ? { component } : {}), make: call(u.make, loops) });
 			queried(u.queries, loops, view, d);
 			const inner = [...loops, { item: u.name, itemExpr: d }];
 			if (u.destroy) say({ kind: 'cleanup', call: call(u.destroy, inner) });
@@ -513,7 +513,7 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 			} else {
 				say({ kind: 'createView', view, component: cv, member: members(node.name).create, update: u });
 				queried(node.queries, loops, view, cv);
-				const { end: endDir } = directed(node.directives, loops, view);
+				const { end: endDir } = directed(node.directives, loops, view, cv);
 				events();
 				attach(view, parent, region, 'created');
 				endDir();
@@ -587,6 +587,7 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 					const named = 'value' in name && name.value !== 'true' ? name.value : null;
 					say({ kind: 'outlet', view: v, call: outlet.call, name: named, primary: named === outlet.primary });
 					for (const a of node.attrs) if (a !== name) attr(v, a, scope);
+					for (const e of node.events) listener({ kind: 'listen', view: v, event: e.name, call: call(e.method, scope, ['event']), when: e.when ? call(e.when, scope) : null, ifPassed: e.ifPassed ?? null });
 					attach(v, parent, region, 'created');
 				} else if (node.kind === 'element') {
 					say({ kind: 'create', view: v, tag: node.tag });
@@ -596,7 +597,7 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 					queried(node.queries, loops, v, v);
 					const { loops: own, end } = directed(node.directives, loops, v);
 					scope = own;
-					const isList = TEMPLATE_HOSTS.has(node.tag);
+					const isList = TEMPLATE_HOSTS.has(node.tag) && (node.tag !== 'Pager' || node.attrs.some((a) => a.name === 'items') || node.children.some((ch) => ch.kind === 'template'));
 					const props = () => {
 						for (const a of node.attrs) if (!isList || !LIST_BINDINGS.has(a.name)) attr(v, a, own);
 						for (const e of node.events) listener({ kind: 'listen', view: v, event: e.name, call: call(e.method, own, ['event']), when: e.when ? call(e.when, own) : null, ifPassed: e.ifPassed ?? null });

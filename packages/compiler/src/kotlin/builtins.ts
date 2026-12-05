@@ -86,8 +86,18 @@ export const builtinMethods = {
 		const t = `${this.expr(target)}${q}`;
 		const rawTarget = this.typeOf(target).replace(/\?$/, '');
 		const targetBase = ts.skipOuterExpressions(target);
-		const shapeEl = !this.library && ts.isPropertyAccessExpression(targetBase) ? /^JSArray<(.+)>\??$/.exec(this.shapes.named(this.typeOf(targetBase.expression).replace(/\?$/, ''))?.fields.find((x) => x.name === targetBase.name.text)?.type ?? '')?.[1] : undefined;
-		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
+		const shapeEl = !this.library && ts.isPropertyAccessExpression(targetBase) ? /^JSArray<(.+)>\??$/.exec(this.shapeOrInterfaceFieldType(targetBase.expression, targetBase.name.text) ?? '')?.[1] : undefined;
+		const objValuesEl =
+			!this.library && ts.isCallExpression(targetBase) && ts.isPropertyAccessExpression(targetBase.expression) && targetBase.expression.name.text === 'values' && ts.isIdentifier(targetBase.expression.expression) && targetBase.expression.expression.text === 'Object' && targetBase.arguments[0]
+				? (() => {
+						const arg = ts.skipOuterExpressions(targetBase.arguments[0]);
+						const argDecl = ts.isIdentifier(arg) ? this.resolve(arg)?.valueDeclaration : undefined;
+						const argT = (argDecl && ts.isVariableDeclaration(argDecl) ? this.typeOf(argDecl.name) : null) ?? this.declaredTypeOf(arg) ?? this.typeOf(arg);
+						return /^JSRecord<(.+)>\??$/.exec(argT)?.[1];
+					})()
+				: undefined;
+		const declArrEl = !this.library ? /^JSArray<(.+)>\??$/.exec(this.declaredTypeOf(targetBase) ?? '')?.[1] : undefined;
+		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (declArrEl === 'Any?' ? declArrEl : undefined) ?? objValuesEl ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
 		const elOf = () => (this.subst.has(target) ? (/^JSArray<(.*)>\(/.exec(this.subst.get(target)!)?.[1] ?? el) : el);
 		const element = elOf();
 		// Elements held untyped (not a tuple's, which Kotlin holds as its Pair): a literal declaring their type is adapted.
@@ -356,7 +366,8 @@ export const builtinMethods = {
 	},
 
 	stringMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression, receiver?: string): string {
-		const t = !this.library && this.declaredTypeOf(target) === 'Any?' ? this.fromAny(this.expr(target), 'String') : (receiver ?? this.expr(target));
+		const raw = !this.library && this.declaredTypeOf(target) === 'Any?' ? this.fromAny(this.expr(target), 'String') : (receiver ?? this.expr(target));
+		const t = !receiver && !this.isAsserted(raw) && (this.typeOf(target).endsWith('?') || this.declaredTypeOf(target)?.endsWith('?') || ts.isOptionalChain(target) || (this.lenientApp && !this.library && ts.isIdentifier(target) && raw === ident(target.text) && this.states.heldOptional(target))) ? this.present(raw, name, target) : raw;
 		const first = e.arguments[0];
 		if (boxedReplacement(name, e, this.checker)) return this.boxedReplace(name, t, e);
 		const asserted = !!first && name !== 'matchAll' && assertedPattern(first, this.checker);

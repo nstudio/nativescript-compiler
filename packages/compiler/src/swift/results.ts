@@ -9,7 +9,7 @@ import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGe
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
 import { baseMethod } from '../semantics/classes.ts';
-import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const resultsMethods = {
 	/** A function type's result as its group holds it (`widenedResult`). */
@@ -269,6 +269,7 @@ export const resultsMethods = {
 	/** Checked without strictNullChecks, a library call's `T | undefined` (`map.get(k)`) reads as `T`; Swift still says it may be missing. */
 	libMayBeUndefined(this: Translator, e: ts.CallExpression): boolean {
 		if (!(this.lenient || this.lenientApp) || isOptional(this.typeOf(e)) || this.isAny(e)) return false;
+		if (ts.isPropertyAccessExpression(e.expression) && ['find', 'findLast', 'pop', 'shift', 'at'].includes(e.expression.name.text) && isKit(spelledType(this.typeOf(e.expression.expression).replace(/[?!]$/, '')), 'JSArray')) return true;
 		const sig = this.checker.getResolvedSignature(e)?.getDeclaration();
 		const t = sig && !ts.isJSDocSignature(sig) ? sig.type : undefined;
 		return !!t && isLibDeclaration(sig as ts.Declaration) && ts.isUnionTypeNode(t) && t.types.some((x) => x.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword));

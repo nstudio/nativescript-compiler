@@ -485,12 +485,16 @@ public final class HttpRequest: JSDynamic, JSMemberKeyed {
         let hasBody = fourth != nil || upper == "POST" || upper == "PUT" || upper == "PATCH" || upper == "JSONP"
         self.body = hasBody ? third : nil
         let opt = jsFlat(hasBody ? fourth : third)
-        self.headers = (jsFlat((try? jsGet(opt, "headers")) ?? nil) as? HttpHeaders) ?? HttpHeaders((try? jsGet(opt, "headers")) ?? nil)
-        self.params = (jsFlat((try? jsGet(opt, "params")) ?? nil) as? HttpParams) ?? HttpParams((try? jsGet(opt, "params")) ?? nil)
-        self.context = (jsFlat((try? jsGet(opt, "context")) ?? nil) as? HttpContext) ?? HttpContext()
-        self.responseType = ((try? jsGet(opt, "responseType")) as? String) ?? "json"
-        self.withCredentials = jsTruthy((try? jsGet(opt, "withCredentials")) ?? false)
-        self.reportProgress = jsTruthy((try? jsGet(opt, "reportProgress")) ?? false)
+        let hasOpt = !jsIsNullish(opt)
+        let rawHeaders = hasOpt ? ((try? jsGet(opt, "headers")) ?? nil) : nil
+        let rawParams = hasOpt ? ((try? jsGet(opt, "params")) ?? nil) : nil
+        let rawContext = hasOpt ? ((try? jsGet(opt, "context")) ?? nil) : nil
+        self.headers = (jsFlat(rawHeaders) as? HttpHeaders) ?? HttpHeaders(rawHeaders)
+        self.params = (jsFlat(rawParams) as? HttpParams) ?? HttpParams(rawParams)
+        self.context = (jsFlat(rawContext) as? HttpContext) ?? HttpContext()
+        self.responseType = (hasOpt ? ((try? jsGet(opt, "responseType")) as? String) : nil) ?? "json"
+        self.withCredentials = hasOpt && jsTruthy((try? jsGet(opt, "withCredentials")) ?? false)
+        self.reportProgress = hasOpt && jsTruthy((try? jsGet(opt, "reportProgress")) ?? false)
     }
 
     public var urlWithParams: String {

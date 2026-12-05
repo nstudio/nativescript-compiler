@@ -819,6 +819,11 @@ export function hostView(): any {
   return inject(ElementRef).nativeElement;
 }
 
+/** The host component instance a directive is being made on (for custom ControlValueAccessor components). */
+export function hostComponent(): any {
+  return (inject(ElementRef) as any).component;
+}
+
 /** The markForCheck of the view a directive is being made in, for the forms runtime, which a compiled template gives it. */
 export function viewChecker(): () => void {
   const cd = inject(ChangeDetectorRef);

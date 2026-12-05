@@ -467,7 +467,13 @@ export const overridesMethods = {
 		if (!ts.isIdentifier(e)) return false;
 		const decls = this.resolve(e)?.declarations ?? [];
 		if (!decls.length) return false;
-		if (!this.library) return decls.every((d) => /[\\/](?:windows|linux)\.d\.ts$/.test(d.getSourceFile().fileName));
+		if (!this.library) {
+			return decls.every(
+				(d) =>
+					/[\\/](?:windows|linux)\.d\.ts$/.test(d.getSourceFile().fileName) ||
+					(d.getSourceFile().isDeclarationFile && ts.isClassDeclaration(d) && !!d.heritageClauses?.some((h) => h.types.some((t) => t.expression.getText() === 'NSObject'))),
+			);
+		}
 		return decls.every((d) => !d.getSourceFile().isDeclarationFile && ((ts.isModuleDeclaration(d) && hasModifier(d, ts.SyntaxKind.DeclareKeyword)) || (ts.isVariableDeclaration(d) && ts.isVariableStatement(d.parent.parent) && hasModifier(d.parent.parent, ts.SyntaxKind.DeclareKeyword))));
 	},
 
@@ -503,7 +509,7 @@ export const overridesMethods = {
 	},
 
 	isJavaPackage(this: Translator, sym: ts.Symbol | undefined): boolean {
-		return !!sym && !!(sym.flags & ts.SymbolFlags.Namespace) && !(sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Enum)) && !!sym.declarations?.length && sym.declarations.every((d) => !!this.native?.isNativeDeclaration(d));
+		return !!sym && !!(sym.flags & ts.SymbolFlags.Namespace) && !(sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Enum)) && !!sym.declarations?.length && sym.declarations.some((d) => !!this.native?.isNativeDeclaration(d)) && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile || hasModifier(d, ts.SyntaxKind.DeclareKeyword));
 	},
 
 	/** Library mode: a place read and written by key (`info.runCount` of an untyped object, a Java object's expando), for `+=` and `++`. */
@@ -642,7 +648,7 @@ export const overridesMethods = {
 				if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && ts.findAncestor(n.parent, ts.isFunctionLike)) add(n.name.text, n);
 				ts.forEachChild(n, local);
 			};
-			if (this.library) ts.forEachChild(sf, local);
+			ts.forEachChild(sf, local);
 		}
 		this.renamedTop = new Map(this.typeRenames);
 		// Core's functions the program imports (`booleanConverter`), which kit-android declares at its top level: a program's
@@ -680,6 +686,7 @@ export const overridesMethods = {
 			for (const x of list) {
 				if (x === keep) continue;
 				const to = renamed(name, x.file);
+				this.renamedTop.set(x.decl, to);
 				for (const d of declarationsNamedWith(x.decl, x.file, name, this.checker)) this.renamedTop.set(d, to);
 			}
 		}

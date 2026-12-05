@@ -10,23 +10,62 @@ val jsImportMeta: JSObject = JSObject(listOf("url" to "file:///app/bundle.mjs"))
 
 /** `URL`: an absolute URL, resolved against a base. */
 class JSURL(url: Any?, base: Any? = null) : JSDynamic, JSStringConvertible {
-    val href: String = run {
+    private var uri: java.net.URI = run {
         val text = jsToString(url)
         try {
-            if (jsIsNullish(base)) java.net.URI(text).also { if (!it.isAbsolute) throw IllegalArgumentException() }.toString()
-            else java.net.URI(jsToString(base)).resolve(text).toString()
+            if (jsIsNullish(base)) java.net.URI(text).also { if (!it.isAbsolute) throw IllegalArgumentException() }
+            else java.net.URI(jsToString(base)).resolve(text)
         } catch (_: Exception) {
             throw JSException(JSTypeError("Invalid URL: $text"))
         }
     }
 
+    var protocol: String = uri.scheme?.let { "$it:" } ?: ""
+    var hostname: String = uri.host ?: ""
+    var port: String = if (uri.port >= 0) uri.port.toString() else ""
+    var pathname: String = uri.rawPath?.ifEmpty { "/" } ?: "/"
+    var search: String = uri.rawQuery?.let { "?$it" } ?: ""
+    var hash: String = uri.rawFragment?.let { "#$it" } ?: ""
+
+    val host: String
+        get() = if (port.isNotEmpty()) "$hostname:$port" else hostname
+
+    val origin: String
+        get() = if (protocol.isNotEmpty() && host.isNotEmpty()) "$protocol//$host" else "null"
+
+    val href: String
+        get() {
+            val auth = if (host.isNotEmpty()) "//$host" else ""
+            val q = if (search.isNotEmpty() && !search.startsWith("?")) "?$search" else search
+            val f = if (hash.isNotEmpty() && !hash.startsWith("#")) "#$hash" else hash
+            return "$protocol$auth$pathname$q$f"
+        }
+
     override fun toString(): String = href
     override fun jsGet(key: String): Any? = when (key) {
         "href" -> href
+        "protocol" -> protocol
+        "hostname" -> hostname
+        "host" -> host
+        "port" -> port
+        "pathname" -> pathname
+        "search" -> search
+        "hash" -> hash
+        "origin" -> origin
         "toString" -> JSMethod { _, _ -> href }
         else -> null
     }
-    override fun jsSet(key: String, value: Any?) {}
+    override fun jsSet(key: String, value: Any?) {
+        val s = jsToString(value)
+        when (key) {
+            "protocol" -> protocol = s
+            "hostname" -> hostname = s
+            "port" -> port = s
+            "pathname" -> pathname = s
+            "search" -> search = s
+            "hash" -> hash = s
+        }
+    }
     override val jsKeys: List<String> get() = emptyList()
     override val jsClassName: String? get() = "URL"
 }

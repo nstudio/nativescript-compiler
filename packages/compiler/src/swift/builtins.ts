@@ -10,7 +10,7 @@ import { argumentRunsConversion, numberMember } from '../semantics/apis/number.t
 import { promiseMember } from '../semantics/apis/promise.ts';
 import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
-import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, optionalType, splitTopLevel, undefinedAbsent, RT } from './syntax.ts';
+import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, optionalElementsType, optionalType, splitTopLevel, undefinedAbsent, RT } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays } from '../semantics/lang.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { ELEMENT_CALLBACKS } from '../semantics/forms/flow.ts';
@@ -148,7 +148,7 @@ export const builtinMethods = {
 			literalCallback(
 				slot.map((p) => spelledType(p)),
 				own.map((p) => spelledType(p)),
-			) !== 'as-is';
+			) !== 'as-is' || own.some((p, k) => k < slot.length && isOptional(slot[k]) && !isOptional(p) && !p.endsWith('!'));
 		const minArity = opts?.minArity ?? 0;
 		if (!adaptParams && own.length >= minArity && !opts?.wrapResult) return null;
 		const read = (name: string, from: string, to: string) => (to === from ? name : isUntyped(spelledType(from)) && isUntyped(spelledType(heldType(to))) && !isOptional(to) ? this.presentFromAny(name, to) : this.convert(name, from, to));
@@ -203,6 +203,21 @@ export const builtinMethods = {
 		if (!shapeField && ts.isPropertyAccessExpression(target)) {
 			const propDecl = this.checker.getSymbolAtLocation(target.name)?.valueDeclaration;
 			if (propDecl && ts.isPropertySignature(propDecl) && ts.isInterfaceDeclaration(propDecl.parent) && propDecl.parent.typeParameters?.length) shapeField = this.typeOf(propDecl);
+		}
+		// `Object.values(state.entities).map(...)` where `entities` is held as `JSRecord<Any?>` or `JSRecord<T?>`:
+		// Swift's `.values` produces `JSArray<Any?>` or `JSArray<T?>`.
+		if (!shapeField && ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.getText() === 'Object.values' && target.arguments[0]) {
+			const arg0 = target.arguments[0];
+			const argPropDecl = ts.isPropertyAccessExpression(arg0) ? this.checker.getSymbolAtLocation(arg0.name)?.valueDeclaration : undefined;
+			const genericInterfaceProp = argPropDecl && ts.isPropertySignature(argPropDecl) && ts.isInterfaceDeclaration(argPropDecl.parent) && argPropDecl.parent.typeParameters?.length ? this.typeOf(argPropDecl) : undefined;
+			const argType = ts.isPropertyAccessExpression(arg0)
+				? (this.shapes.named(this.typeOf(arg0.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === arg0.name.text)?.type ?? genericInterfaceProp ?? this.declaredTypeOf(arg0) ?? this.typeOf(arg0))
+				: (this.declaredTypeOf(arg0) ?? this.typeOf(arg0));
+			if (/^(JSRecord<Any\?>|JSObject|Any)[?!]?$/.test(argType)) shapeField = 'JSArray<Any?>';
+			else {
+				const rec = /^JSRecord<(.+)>[?!]?$/.exec(argType);
+				if (rec) shapeField = `JSArray<${rec[1]}>`;
+			}
 		}
 		const held = shapeField && /^JSArray<.+>[?!]?$/.test(shapeField) ? shapeField : this.typeOf(target);
 		// Lenient code holds arrays implicitly unwrapped, where `map` and `flatMap` would be Optional's.
@@ -317,7 +332,7 @@ export const builtinMethods = {
 					// A function value taking elements of another Swift type (an untyped array's): each element converted.
 					// A built-in conversion (`map(Number)`) is written as a closure of the element already.
 					const isLiteral = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback);
-					const literal = isLiteral && isUntyped(spelledType(el)) ? this.literalCallbackAdapter(callback, [el, 'Double', `JSArray<${el}>`], ['__e', '__i', '__a']) : null;
+					const literal = isLiteral && (isUntyped(spelledType(el)) || isOptional(el)) ? this.literalCallbackAdapter(callback, [el, 'Double', `JSArray<${el}>`], ['__e', '__i', '__a']) : null;
 					if (literal) return `${t}.${name}(${literal})`;
 					const held = isLiteral ? null : !(ts.isIdentifier(callback) && this.builtinConstructorValue(callback, this.resolve(callback)?.declarations?.[0])) ? functionParts(this.functionValueOf(callback)) : null;
 					const want = held && !isLiteral ? (name === 'map' ? this.typeOf(e).replace(/^JSArray<(.*)>$/, '$1') : name === 'forEach' ? 'Void' : held.result) : held?.result;
@@ -340,6 +355,14 @@ export const builtinMethods = {
 					}
 					if (isLiteral && name === 'flatMap') {
 						const cbRet = this.returnTypeOf(callback);
+						if (/^JSArray<.*>\?$/.test(cbRet)) {
+							const inner = cbRet.slice(0, -1);
+							const arity = Math.max(1, Math.min(3, callback.parameters.length));
+							const params = ['__e', '__i', '__a'].slice(0, arity);
+							const types = [el, 'Double', `JSArray<${el}>`];
+							const throwing = this.throwsInfo.fn(callback);
+							return `${t}.flatMap({ (${params.map((p, k) => `${p}: ${types[k]}`).join(', ')}) ${throwing ? 'throws ' : ''}-> ${inner} in ${this.marks.tryIf(throwing, `(${this.fn(callback)})(${params.join(', ')})`)} ?? ${inner}() })`;
+						}
 						if (!/^JSArray</.test(cbRet.replace(/[?!]$/, ''))) {
 							const flatOut = /^JSArray<(.*)>[?!]?$/.exec(this.typeOf(e))?.[1] ?? cbRet;
 							const arity = Math.max(1, Math.min(3, callback.parameters.length));
@@ -399,7 +422,8 @@ export const builtinMethods = {
 				let f = this.fn(callback);
 				// A function value typed otherwise than the accumulator and elements: each converted.
 				const held = !ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback) ? functionParts(this.functionValueOf(callback)) : null;
-				const acc = init ? this.typeOf(e) : el;
+				const cbAcc = init && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && callback.parameters[0] && this.states.optionalElements(callback.parameters[0]) ? optionalElementsType(this.typeOf(e)) : null;
+				const acc = init ? (cbAcc ?? this.typeOf(e)) : el;
 				const slot = [acc, el, 'Double', `JSArray<${el}>`];
 				const adapted = init ? this.optionalElementChoice(callback, target, el, slot, [1], acc) || this.optionalElementCallback(callback, target, el, slot, [1]) : null;
 				const literal = (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && isUntyped(spelledType(el)) ? this.literalCallbackAdapter(callback, slot, ['__a', '__e', '__i', '__r'], acc) : null;
@@ -409,7 +433,7 @@ export const builtinMethods = {
 					const throwing = this.valueThrows(callback);
 					f = `{ (__a: ${acc}, __e: ${el}) ${throwing ? 'throws ' : ''}-> ${acc} in ${this.convert(this.marks.tryIf(throwing, `(${this.expr(callback)})(${this.convert('__a', acc, held.params[0])}, ${this.convert('__e', el, held.params[1])})`), held.result, acc)} }`;
 				}
-				return init ? `${t}.${name}(${f}, ${this.coerce(init, this.typeOf(e))})` : `${t}.${name}(${f})`;
+				return init ? `${t}.${name}(${f}, ${this.coerce(init, acc)})` : `${t}.${name}(${f})`;
 			}
 		}
 		throw this.error(e, `Array.${name}`);
@@ -455,7 +479,7 @@ export const builtinMethods = {
 		// A receiver already checked present (`jsUnwrap(x, "trim")`, a chain's `__v`) takes no `?? ""`: it would infer
 		// `jsUnwrap`'s result optional, letting nil through. Other substitutions (a closure's `String?` parameter) still need it.
 		const present = this.subst.has(target) && (rawT.startsWith(`${RT.jsUnwrap}(`) || this.marks.isUnwrap(rawT) || /^__v\w*$/.test(rawT));
-		const t = isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') && !present ? `(${rawT} ?? "")` : rawT;
+		const t = rawT.includes(`${RT.jsNullishCoalesce}(`) ? `${RT.jsToString}(${rawT})` : isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') && !present ? `(${rawT} ?? "")` : rawT;
 		return this.marks.leading(this.stringMethodOf(name, e, t), rawT);
 	},
 
@@ -506,9 +530,9 @@ export const builtinMethods = {
 			case 'search':
 				return `${RT.jsSearch}(${t}, ${RT.jsRegExpFrom}(${untyped ?? (first ? this.coerce(first, 'Any?') : 'nil')}))`;
 			case 'replace':
-				return untyped && e.arguments[1] && this.isString(e.arguments[1]) ? `${RT.jsReplace}(${t}, untyped: ${untyped}, ${a[1]})` : `${RT.jsReplace}(${t}, ${first && this.isString(first) ? this.str(first) : a[0]}, ${a[1]})`;
+				return untyped && e.arguments[1] && this.isString(e.arguments[1]) ? `${RT.jsReplace}(${t}, untyped: ${untyped}, ${this.str(e.arguments[1])})` : `${RT.jsReplace}(${t}, ${first && this.isString(first) ? this.str(first) : a[0]}, ${e.arguments[1] ? this.str(e.arguments[1]) : '""'})`;
 			case 'replaceAll':
-				return untyped && e.arguments[1] && this.isString(e.arguments[1]) ? `${RT.jsReplaceAll}(${t}, untyped: ${untyped}, ${a[1]})` : `${RT.jsReplaceAll}(${t}, ${a[0]}, ${a[1]})`;
+				return untyped && e.arguments[1] && this.isString(e.arguments[1]) ? `${RT.jsReplaceAll}(${t}, untyped: ${untyped}, ${this.str(e.arguments[1])})` : `${RT.jsReplaceAll}(${t}, ${a[0]}, ${e.arguments[1] ? this.str(e.arguments[1]) : '""'})`;
 			case 'charAt':
 				return `${RT.jsCharAt}(${t}, ${a[0] ?? '0'})`;
 			case 'charCodeAt':
@@ -675,9 +699,17 @@ export const builtinMethods = {
 
 	promiseMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression): string {
 		// A promise an optional chain may not make (`this.hud?.animate(…).catch(…)`): nothing chained runs without it.
-		const t = `${this.expr(target)}${ts.isOptionalChain(target) && this.typeOf(target).endsWith('?') ? '?' : ''}`;
+		const targetT = this.typeOf(target);
+		const targetOpt = targetT.endsWith('?') || (ts.isCallExpression(target) && (this.calledType(target) ?? '').endsWith('?'));
+		const t = `${this.expr(target)}${targetOpt ? (ts.isOptionalChain(target) ? '?' : '!') : ''}`;
 		const [f, g] = e.arguments;
-		const value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
+		let value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
+		if (value === 'JSArray<Any?>' && ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'all' && target.arguments[0]) {
+			const src = target.arguments[0];
+			const srcType = (ts.isIdentifier(src) ? this.declaredTypeOf(src) : null) ?? this.typeOf(src);
+			const typed = /^JSArray<JSPromise<(.*)>>$/.exec(srcType);
+			if (typed) value = `JSArray<${typed[1]}>`;
+		}
 		switch (promiseMember(name)?.op) {
 			case 'then': {
 				const adopt = (f && returnsPromise(this, f)) || (g && returnsPromise(this, g));
@@ -707,7 +739,7 @@ export const builtinMethods = {
 					onFulfilled = `{ (__v: Any?) throws -> ${ret} in ${ret === 'Void' ? call : `return ${call}`} }`;
 				}
 				// A handler giving nothing where the chain is of any value (`const p: Promise<unknown> = q.then(() => {})`): undefined.
-				if (f && !adopt && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && this.closureResult(f).target === 'Void' && /^JSPromise<Any\?>[?!]?$/.test(this.typeOf(e))) {
+				if (f && !adopt && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && this.closureResult(f).target === 'Void' && /^JSPromise<Any\?>[?!]?$/.test(this.typeOf(e)) && !(ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && this.returnType === 'JSPromise<Void>')) {
 					onFulfilled = `{ (__v: ${value}) throws -> Any? in try (${onFulfilled})(${ignores || f.parameters.length ? '__v' : ''}); return nil }`;
 				}
 				// A handler giving a promise on one path and nothing on another (`if (video) return load()`): undefined where it gives none.
@@ -729,6 +761,12 @@ export const builtinMethods = {
 				const other = g && (ts.isArrowFunction(g) || ts.isFunctionExpression(g)) ? this.returnTypeOf(g) : undefined;
 				if (!adopt && f && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && this.closureResult(f).target === 'Never' && other && other !== 'Never') {
 					onFulfilled = `{ (__v: ${value}) throws -> ${other} in try (${onFulfilled})(${ignores || f.parameters.length ? '__v' : ''}) }`;
+				}
+				// A handler returning a union including a promise (`boolean | Promise<boolean>`, typed `Any?`) where `.then()` produces a typed `JSPromise<R>`: adopt dynamically.
+				const resPromise = !adopt && f && !hasRejected && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && isUntyped(spelledType(this.closureResult(f).target)) ? /^JSPromise<(.+)>[?!]?$/.exec(this.typeOf(e))?.[1] : undefined;
+				if (resPromise && !isUntyped(spelledType(resPromise))) {
+					const call = this.marks.tryCode(`(${onFulfilled})(${ignores || (f as ts.ArrowFunction).parameters.length ? '__v' : ''})`);
+					return `${t}.thenAdopt({ (__v: ${value}) throws -> JSPromise<${resPromise}> in let __r: Any? = ${call}; return ${RT.jsPromiseOf}(__r) { ${resPromise === 'Void' ? '_ in ()' : this.presentFromAny('$0', resPromise)} } })`;
 				}
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}(${[onFulfilled, hasRejected && this.rejectionHandler(g, f && !nullFulfilled && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) ? this.returnTypeOf(f) : nullFulfilled ? value : undefined)].filter(Boolean).join(', ')})`;
 			}
@@ -825,11 +863,24 @@ export const builtinMethods = {
 					return this.ignoringThisArg(e, target, () => `${t}.forEach(${cb})`);
 				}
 				// The map passes (value, key); a callback declaring fewer parameters ignores the rest.
-				const params = f.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).map((p) => `${ident((p.name as ts.Identifier).text)}: ${this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : this.typeOf(p.name)}`);
 				const types = v ? [v, k] : [k, k];
+				const binds: string[] = [];
+				const params = f.parameters
+					.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'))
+					.map((p, idx) => {
+						const pname = ident((p.name as ts.Identifier).text);
+						const pt = this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : this.typeOf(p.name);
+						const held = types[idx];
+						if (held && isUntyped(spelledType(held)) && !isUntyped(spelledType(pt))) {
+							const tmp = this.fresh('__e');
+							binds.push(`${this.indent}    let ${pname} = ${this.fromAnyCode(tmp, pt, true)}`);
+							return `${tmp}: ${held}`;
+						}
+						return `${pname}: ${pt}`;
+					});
 				while (params.length < 2) params.push(`_: ${types[params.length]}`);
-				const throws = this.throwsInfo.fn(f) ? 'throws ' : '';
-				return this.ignoringThisArg(e, target, () => `${t}.forEach { (${params.join(', ')}) ${throws}-> Void in${this.functionBody(f, 'Void', this.indent).slice(1)}`);
+				const throws = this.throwsInfo.fn(f) || binds.some((b) => /\btry\b/.test(b)) ? 'throws ' : '';
+				return this.ignoringThisArg(e, target, () => `${t}.forEach { (${params.join(', ')}) ${throws}-> Void in${binds.length ? `\n${binds.join('\n')}` : ''}${this.functionBody(f, 'Void', this.indent).slice(1)}`);
 			}
 		}
 		throw this.error(e, `${type.startsWith('JSMap') ? 'Map' : 'Set'}.${name}`);

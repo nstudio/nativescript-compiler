@@ -33,6 +33,7 @@ export interface ComponentInfo {
 	props: string[];
 	members: ComponentMembers;
 	className?: string;
+	fragment?: boolean;
 }
 
 /**

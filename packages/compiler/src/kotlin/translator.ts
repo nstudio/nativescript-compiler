@@ -108,6 +108,8 @@ export class Translator implements AsyncTranslator {
 	readonly patterns: Patterns;
 	/** Classes some class extends, by declaration (an import may rename them). */
 	extendedDecls = new Set<ts.Node>();
+	/** Mixin extension properties already emitted in this package (`Target.prop`), avoiding duplicate Kotlin declarations across `.common`/`.android` files. */
+	emittedMixinProps = new Set<string>();
 	classExprs = new ClassExprRegistry();
 	/**
 	 * Parameters and fields Kotlin declares nullable where TypeScript's type is
@@ -453,6 +455,10 @@ export class Translator implements AsyncTranslator {
 
 	// ---- Statements --------------------------------------------------------------------------------
 
+	/** Variables and parameters emitted with Kotlin type `Any?`, even where TS control flow narrows them. */
+	untypedDecls = new Set<ts.Symbol>();
+	/** Cached emitted Kotlin field types per interface name for `shapeOrInterfaceFieldType`. */
+	interfaceFieldsCache = new Map<string, ShapeField[]>();
 	/** Variables a function declared before them reads: declared first, assigned where they are declared. */
 	forwardDeclared = new Set<ts.VariableDeclaration>();
 	/** A function's `var`s declared at the top of its body (see `scopedVars`). */

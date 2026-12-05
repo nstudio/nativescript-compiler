@@ -121,6 +121,17 @@ public func jsKeysOf(_ value: Any?) -> [String] {
     if !(value is AnyClass), let dynamic = value as? JSDynamic { return dynamic.jsKeys }
     if let dictionary = value as? [String: Any] { return Array(dictionary.keys).sorted() }
     if let array = value as? JSArrayProtocol { return (0..<array.jsLength).filter(array.jsHasElement).map(String.init) + (jsSideProperties(array, create: false)?.keys ?? []) }
+    if let v = jsFlat(value), !(v is Any.Type), !(v is JSNull), !(v is NSObject), type(of: v) is AnyClass {
+        var keys: [String] = []
+        var m: Mirror? = Mirror(reflecting: v)
+        while let cur = m {
+            for child in cur.children {
+                if let label = child.label, !label.hasPrefix("js"), !keys.contains(label) { keys.append(label) }
+            }
+            m = cur.superclassMirror
+        }
+        return keys
+    }
     return []
 }
 
@@ -475,8 +486,9 @@ public func jsNumberToString(_ x: Double, radix: Double?) throws -> String { try
 /// An untyped value read as a dictionary-typed object: a record already, or a record of an object's keys
 /// (keeping a class instance's dynamic lookup as a fallback for methods and getters).
 public func jsRecordOf<T>(_ value: Any?, _ element: (Any?) throws -> T) rethrows -> JSRecord<T> {
-    if let record = jsFlat(value) as? JSRecord<T> { return record }
-    guard let object = jsFlat(value) as? JSDynamic else { return JSRecord<T>() }
+    let flat = jsFlat(value)
+    if let record = flat as? JSRecord<T> { return record }
+    guard !(flat is Any.Type), let object = flat as? JSDynamic else { return JSRecord<T>() }
     if T.self == Any?.self, let jsObj = object as? JSObject { return JSRecord<T>(object: jsObj) }
     let record = JSRecord(try object.jsKeys.map { ($0, try element(object[jsKey: $0])) })
     if !(object is JSObject) || (object as? JSObject)?.jsPrototype != nil { record.backing = object }

@@ -354,3 +354,43 @@ private fun hmac(data: ByteArray, key: ByteArray, hash: String): ByteArray {
     val algorithm = "Hmac" + hash.replace("-", "")
     return Mac.getInstance(algorithm).apply { init(SecretKeySpec(key, algorithm)) }.doFinal(data)
 }
+
+/** `FormData`: multipart/form-data key-value entries for HTTP/fetch requests. */
+class FormData : JSDynamic {
+    private val pairs = mutableListOf<Pair<String, Any?>>()
+
+    fun append(name: String, value: Any?, fileName: String? = null) {
+        pairs.add(name to (if (fileName != null) jsObjectOf("value" to value, "fileName" to fileName) else value))
+    }
+
+    fun set(name: String, value: Any?, fileName: String? = null) {
+        pairs.removeAll { it.first == name }
+        append(name, value, fileName)
+    }
+
+    fun delete(name: String) { pairs.removeAll { it.first == name } }
+    fun get(name: String): Any? = pairs.firstOrNull { it.first == name }?.second
+    fun getAll(name: String): JSArray<Any?> = JSArray(pairs.filter { it.first == name }.map { it.second }.toMutableList())
+    fun has(name: String): Boolean = pairs.any { it.first == name }
+    fun entries(): JSArray<Pair<String, Any?>> = JSArray(pairs.toMutableList())
+    fun keys(): JSArray<String> = JSArray(pairs.map { it.first }.toMutableList())
+    fun values(): JSArray<Any?> = JSArray(pairs.map { it.second }.toMutableList())
+    fun forEach(fn: (Any?, String, FormData) -> Unit) { for ((k, v) in pairs.toList()) fn(v, k, this) }
+
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String get() = "FormData"
+    override fun jsGet(key: String): Any? = when (key) {
+        "append" -> jsFunction { a -> append(jsToString(a.getOrNull(0)), a.getOrNull(1), a.getOrNull(2)?.let { if (jsIsNullish(it)) null else jsToString(it) }); null }
+        "set" -> jsFunction { a -> set(jsToString(a.getOrNull(0)), a.getOrNull(1), a.getOrNull(2)?.let { if (jsIsNullish(it)) null else jsToString(it) }); null }
+        "delete" -> jsFunction { a -> delete(jsToString(a.getOrNull(0))); null }
+        "get" -> jsFunction { a -> get(jsToString(a.getOrNull(0))) }
+        "getAll" -> jsFunction { a -> getAll(jsToString(a.getOrNull(0))) }
+        "has" -> jsFunction { a -> has(jsToString(a.getOrNull(0))) }
+        "entries" -> jsFunction { _ -> entries() }
+        "keys" -> jsFunction { _ -> keys() }
+        "values" -> jsFunction { _ -> values() }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+    override fun jsHasMember(key: String): Boolean = false
+}

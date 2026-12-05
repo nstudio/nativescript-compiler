@@ -95,6 +95,7 @@ export const loopsMethods = {
 		if (this.isAny(e)) return `${RT.jsIteratorOf}(${this.expr(e)}).jsCollect()`;
 		const code = this.expr(e);
 		if (code.startsWith(`(${RT.jsCallMethodIfPresent}(`) || code.startsWith(`${RT.jsCallMethodIfPresent}(`)) return `${RT.jsIteratorOf}(${code}).jsCollect()`;
+		if (this.typeOf(e).endsWith('?') || this.declaredTypeOf(e)?.endsWith('?')) return `(${code} ?: ${RT.jsObjectRequired}())`;
 		return code;
 	},
 

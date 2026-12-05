@@ -579,12 +579,12 @@ internal fun jsPromiseAllSettledCore(thenables: List<JSThenable>): JSPromise<JSA
 
 /** `Promise.all([a, b])` over promises of different types. */
 @Suppress("UNCHECKED_CAST")
-fun <A, B> jsPromiseAll(a: JSPromise<A>, b: JSPromise<B>): JSPromise<Pair<A, B>> =
-    jsPromiseAllCore(listOf(a, b)) { v -> Pair(v[0] as A, v[1] as B) }
+fun <A, B> jsPromiseAll(a: JSPromise<A>?, b: JSPromise<B>?): JSPromise<Pair<A, B>> =
+    jsPromiseAllCore(listOf(a ?: JSPromise.resolve<Any?>(null), b ?: JSPromise.resolve<Any?>(null))) { v -> Pair(v[0] as A, v[1] as B) }
 
 @Suppress("UNCHECKED_CAST")
-fun <A, B, C> jsPromiseAll(a: JSPromise<A>, b: JSPromise<B>, c: JSPromise<C>): JSPromise<Triple<A, B, C>> =
-    jsPromiseAllCore(listOf(a, b, c)) { v -> Triple(v[0] as A, v[1] as B, v[2] as C) }
+fun <A, B, C> jsPromiseAll(a: JSPromise<A>?, b: JSPromise<B>?, c: JSPromise<C>?): JSPromise<Triple<A, B, C>> =
+    jsPromiseAllCore(listOf(a ?: JSPromise.resolve<Any?>(null), b ?: JSPromise.resolve<Any?>(null), c ?: JSPromise.resolve<Any?>(null))) { v -> Triple(v[0] as A, v[1] as B, v[2] as C) }
 
 // await and async functions
 
@@ -641,7 +641,12 @@ class JSAsync<T> {
     }
 
     /** `return promise`: adopted through a NewPromiseResolveThenableJob, two ticks later than `return await`. */
-    fun returnPromise(other: JSPromise<*>) {
+    fun returnPromise(other: JSPromise<*>?) {
+        if (other == null) {
+            @Suppress("UNCHECKED_CAST")
+            returnValue(null as T)
+            return
+        }
         if (settled) return
         settled = true
         promise.adopt(other)

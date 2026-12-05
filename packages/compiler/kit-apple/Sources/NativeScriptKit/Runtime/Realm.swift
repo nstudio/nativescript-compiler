@@ -64,7 +64,9 @@ public final class JSRealm: @unchecked Sendable {
             ("Number", jsNumberConstructor),
             ("Boolean", jsBooleanConstructor),
             ("Date", jsDateBuiltin),
+            ("zonedCallback", jsFunction("zonedCallback", 1) { a in jsArg(a, 0) }),
         ])
+        self.global.isGlobal = true
         self.loop = JSEventLoopState(isMain: isMain)
         self.microtasks = JSMicrotasks()
         if isMain {

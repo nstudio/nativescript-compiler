@@ -17,7 +17,7 @@ class JSDate(ms: Double) : JSDynamic, JSStringConvertible {
     constructor() : this(now())
 
     /** `new Date(text)`, parsed as `Date.parse` does. */
-    constructor(text: String) : this(parse(text))
+    constructor(text: String?) : this(if (text == null) Double.NaN else parse(text))
 
     /** `new Date(year, month, day?, hours?, minutes?, seconds?, ms?)` in local time; years 0–99 mean 1900–1999. */
     constructor(year: Double, month: Double, day: Double = 1.0, hours: Double = 0.0, minutes: Double = 0.0, seconds: Double = 0.0, ms: Double = 0.0) :
@@ -571,3 +571,6 @@ fun jsNewDate(value: Any?): JSDate = when (val v = jsBox(value)) {
     is JSDate -> JSDate(v.valueOf())
     else -> JSDate(jsToNumber(v))
 }
+
+/** `@nativescript/core/profiling` `time()`: monotonic uptime in milliseconds. */
+fun time(): Double = System.nanoTime().toDouble() / 1_000_000.0

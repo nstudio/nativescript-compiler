@@ -175,3 +175,20 @@ class HttpClient private constructor() {
 typealias KitHttpClient = HttpClient
 typealias KitNativeDialogRef = NativeDialogRef
 typealias KitNativeDialogService = NativeDialogService
+
+/** `generateNativeScriptView(component, { injector })`: renders an Angular component into a NativeScript View + ComponentRef. */
+fun kitGenerateNativeScriptView(component: Any?, options: Any? = null): JSObject {
+    val injector = jsBox(jsGetOptional(options, "injector")) as? Injector
+    val owner = Owner(null)
+    val pending = Reactivity.pending()
+    val factory = jsBox(component) as? ComponentFactory
+    val view: View = if (factory != null) {
+        owner.run { EffectOrder.detached { Injector.runInContext(injector) { factory.make() } } }
+    } else {
+        ContentView()
+    }
+    Reactivity.detectChanges(after = pending)
+    val ref = ComponentRef(view, ElementRef(view), injector ?: Injector.shared)
+    ref.hostView.onDestroy { owner.dispose() }
+    return JSObject("firstNativeLikeView" to view, "ref" to ref)
+}

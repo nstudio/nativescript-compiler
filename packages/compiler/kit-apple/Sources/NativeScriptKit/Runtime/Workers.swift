@@ -5,7 +5,7 @@ import Foundation
 /// `URL`: an absolute URL, resolved against an optional base.
 public final class JSURL: JSDynamic, JSStringConvertible, JSHostObject {
     nonisolated deinit {}
-    public let href: String
+    private var components: URLComponents
 
     public init(_ url: Any?, _ base: Any? = nil) throws {
         let text = jsToString(url)
@@ -20,10 +20,90 @@ public final class JSURL: JSDynamic, JSStringConvertible, JSHostObject {
                 resolved = nil
             }
         }
-        guard let finalURL = resolved else {
+        guard let finalURL = resolved, let comps = URLComponents(url: finalURL, resolvingAgainstBaseURL: true) else {
             throw JSException(JSTypeError("Invalid URL: \(text)"))
         }
-        self.href = finalURL.absoluteString
+        self.components = comps
+    }
+
+    public var href: String {
+        get { components.string ?? "" }
+        set {
+            if let u = URL(string: newValue), u.scheme != nil, let c = URLComponents(url: u, resolvingAgainstBaseURL: true) {
+                components = c
+            }
+        }
+    }
+
+    public var `protocol`: String {
+        get { components.scheme.map { "\($0):" } ?? "" }
+        set { components.scheme = newValue.hasSuffix(":") ? String(newValue.dropLast()) : newValue }
+    }
+
+    public var hostname: String {
+        get { components.host ?? "" }
+        set { components.host = newValue.isEmpty ? nil : newValue }
+    }
+
+    public var port: String {
+        get { components.port.map { String($0) } ?? "" }
+        set { components.port = Int(newValue) }
+    }
+
+    public var host: String {
+        get {
+            let h = hostname
+            let p = port
+            return p.isEmpty ? h : "\(h):\(p)"
+        }
+        set {
+            if let colon = newValue.lastIndex(of: ":") {
+                hostname = String(newValue[..<colon])
+                port = String(newValue[newValue.index(after: colon)...])
+            } else {
+                hostname = newValue
+                port = ""
+            }
+        }
+    }
+
+    public var origin: String {
+        let proto = self.protocol
+        let h = self.host
+        return proto.isEmpty || h.isEmpty ? "null" : "\(proto)//\(h)"
+    }
+
+    public var pathname: String {
+        get { components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath }
+        set { components.percentEncodedPath = newValue.hasPrefix("/") ? newValue : "/\(newValue)" }
+    }
+
+    public var search: String {
+        get {
+            guard let q = components.percentEncodedQuery, !q.isEmpty else { return "" }
+            return "?\(q)"
+        }
+        set {
+            if newValue.isEmpty {
+                components.percentEncodedQuery = nil
+            } else {
+                components.percentEncodedQuery = newValue.hasPrefix("?") ? String(newValue.dropFirst()) : newValue
+            }
+        }
+    }
+
+    public var hash: String {
+        get {
+            guard let f = components.percentEncodedFragment, !f.isEmpty else { return "" }
+            return "#\(f)"
+        }
+        set {
+            if newValue.isEmpty {
+                components.percentEncodedFragment = nil
+            } else {
+                components.percentEncodedFragment = newValue.hasPrefix("#") ? String(newValue.dropFirst()) : newValue
+            }
+        }
     }
 
     public func toString() -> String { href }
@@ -32,11 +112,31 @@ public final class JSURL: JSDynamic, JSStringConvertible, JSHostObject {
         get {
             switch key {
             case "href": return href
+            case "protocol": return self.protocol
+            case "host": return host
+            case "hostname": return hostname
+            case "port": return port
+            case "origin": return origin
+            case "pathname": return pathname
+            case "search": return search
+            case "hash": return hash
             case "toString": return { _, _ in self.href } as JSMethod
             default: return nil
             }
         }
-        set {}
+        set {
+            switch key {
+            case "href": href = jsToString(newValue)
+            case "protocol": self.protocol = jsToString(newValue)
+            case "host": host = jsToString(newValue)
+            case "hostname": hostname = jsToString(newValue)
+            case "port": port = jsToString(newValue)
+            case "pathname": pathname = jsToString(newValue)
+            case "search": search = jsToString(newValue)
+            case "hash": hash = jsToString(newValue)
+            default: break
+            }
+        }
     }
 
     public var jsKeys: [String] { [] }

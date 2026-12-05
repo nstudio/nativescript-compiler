@@ -116,7 +116,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				steps(s.steps, depth + 1);
 				return say(depth, '}');
 			case 'directive':
-				return say(depth, `val ${s.name} = ${kit('directiveHost')}(${s.view}) { ${call(s.make)} }`);
+				return say(depth, `val ${s.name} = ${kit('directiveHost')}(${s.view}${s.component ? `, ${s.component}` : ''}) { ${call(s.make)} }`);
 			case 'checkRun':
 				return say(depth, check(s.read, run(s.run)));
 			case 'flushChanges':

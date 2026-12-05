@@ -40,10 +40,12 @@ export const expressionsMethods = {
 		if (this.heldParts.has(e)) return this.subst.get(e)!;
 		if (globalProxyUse(e, this.checker)) throw this.limit(e, 'proxy', '`Proxy`');
 		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) return `${this.nullishCode(e)}${this.lenientApp ? '.jsAny' : '.optional'}`;
-		if (nullishField(this, e) && !this.nullishCalls.has(e) && !this.subst.has(e)) {
+		const shapeNonNullish = !this.library && ts.isPropertyAccessExpression(e) && (() => { const sf = this.shapeOrInterfaceFieldType(e.expression, e.name.text); return !!sf && !sf.startsWith('JSNullish<'); })();
+		if (nullishField(this, e) && !shapeNonNullish && !this.nullishCalls.has(e) && !this.subst.has(e)) {
 			const use = this.states.nullishFieldUse(e);
 			const m = use === 'member' && this.states.nullishMemberKey(e);
-			return m ? `${this.nullishCode(e)}.${m.set ? 'presentToSet' : 'present'}(${kotlinString(m.key)})` : `${this.nullishCode(e)}${use === 'converted' ? '.jsAny' : '.optional'}`;
+			const q = ts.isOptionalChain(e) ? '?' : '';
+			return m ? `${this.nullishCode(e)}${q}.${m.set ? 'presentToSet' : 'present'}(${kotlinString(m.key)})` : `${this.nullishCode(e)}${q}.${use === 'converted' ? 'jsAny' : 'optional'}`;
 		}
 		if (!this.nullishReceivers.has(e) && this.states.nullishElementReceiver(e)) {
 			this.nullishReceivers.add(e);
@@ -327,6 +329,12 @@ export const expressionsMethods = {
 				if (!this.library && this.readsArguments(decl)) {
 					const adapted = this.functionRefAdapter(e, this.typeOf(e));
 					if (adapted) return adapted;
+				}
+				if (this.appModule && member.startsWith(`${this.appModule}.`)) {
+					const kinds = decl.parameters.map((p) => this.paramType(p));
+					const names = kinds.map((_, k) => this.marks.pureCode(`__p${k}`));
+					const params = names.map((n, k) => `${n}: ${kinds[k]}`).join(', ');
+					return `{ ${params}${names.length ? ' -> ' : ''}${member}(${names.join(', ')}) }`;
 				}
 				const dot = member.lastIndexOf('.');
 				return dot < 0 ? `::${member}` : `${member.slice(0, dot)}::${member.slice(dot + 1)}`;

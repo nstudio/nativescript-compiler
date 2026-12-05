@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_STATIC, javaTypeName, type JavaClass } from './classfiles.ts';
 import { ARRAY_OF, KOTLIN_PRIMITIVE, atom, contains, extensionClasses, functionOf, propertyName, scopeOf, skipCasts, withRealm, type Extension, type Raw } from './bridging.ts';
 import type { AndroidNativeAPI } from './api.ts';
-import { ident, optionalType } from '../syntax.ts';
+import { ident, optionalType, RT } from '../syntax.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { refersToThis } from '../../semantics/ast.ts';
 
@@ -240,22 +240,30 @@ export const nativeExtendMethods = {
 		if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'create' || !ts.isIdentifier(callee.expression) || callee.expression.text !== 'Array' || e.arguments.length !== 2) return null;
 		if (!(this.t.resolve(callee) ?? this.t.resolve(callee.name))?.declarations?.some((d) => this.isNativeDeclaration(d))) return null;
 		const [type, length] = e.arguments;
-		let el: string;
-		if (ts.isStringLiteralLike(type) && /^\[+([ZBCSIJFD]|L[\w.$]+;)$/.test(type.text)) {
-			// A JVM descriptor (`'[I'`): an array of arrays.
-			el = type.text.replace(/\./g, '/');
-		} else if (ts.isStringLiteralLike(type)) {
-			const prim = Object.keys(ARRAY_OF).find((k) => ARRAY_OF[k] === type.text);
-			const cls = prim ? null : this.classpath.get(type.text.replace(/\./g, '/'));
-			if (!prim && !cls) throw this.t.error(type, `Array.create of ${type.text} (no class file of that name on the classpath)`, 'native');
-			el = prim ?? `L${cls!.name};`;
-		} else {
-			const cls = this.untypedClass(type) ?? this.classOf(this.classSymbol(type), type);
-			if (!cls) throw this.t.error(type, `Array.create of ${type.getText()} (not a Java class)`, 'native');
-			el = `L${cls.name};`;
-		}
 		const n = `${atom(this.t.toNumber(length))}.toInt()`;
-		return { code: ARRAY_OF[el] ? `${KOTLIN_PRIMITIVE[el]}Array(${n})` : `arrayOfNulls<${this.kotlinType(el, 'Any?')}>(${n})`, desc: `[${el}` };
+		const make = (ty: ts.Expression): Raw => {
+			if (ts.isConditionalExpression(ty)) {
+				const t1 = make(ty.whenTrue);
+				const t2 = make(ty.whenFalse);
+				return { code: `(if (${RT.jsTruthy}(${this.t.expr(ty.condition)})) ${t1.code} else ${t2.code})`, desc: 'Ljava/lang/Object;' };
+			}
+			let el: string;
+			if (ts.isStringLiteralLike(ty) && /^\[+([ZBCSIJFD]|L[\w.$]+;)$/.test(ty.text)) {
+				// A JVM descriptor (`'[I'`): an array of arrays.
+				el = ty.text.replace(/\./g, '/');
+			} else if (ts.isStringLiteralLike(ty)) {
+				const prim = Object.keys(ARRAY_OF).find((k) => ARRAY_OF[k] === ty.text);
+				const cls = prim ? null : this.classpath.get(ty.text.replace(/\./g, '/'));
+				if (!prim && !cls) throw this.t.error(ty, `Array.create of ${ty.text} (no class file of that name on the classpath)`, 'native');
+				el = prim ?? `L${cls!.name};`;
+			} else {
+				const cls = this.untypedClass(ty) ?? this.classOf(this.classSymbol(ty), ty);
+				if (!cls) throw this.t.error(ty, `Array.create of ${ty.getText()} (not a Java class)`, 'native');
+				el = `L${cls.name};`;
+			}
+			return { code: ARRAY_OF[el] ? `${KOTLIN_PRIMITIVE[el]}Array(${n})` : `arrayOfNulls<${this.kotlinType(el, 'Any?')}>(${n})`, desc: `[${el}` };
+		};
+		return make(type);
 	},
 
 	/** A `const` holding an `Array.create(…)`: the Java array's type, for choosing an overload. */

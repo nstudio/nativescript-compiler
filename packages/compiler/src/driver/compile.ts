@@ -417,7 +417,36 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	// The files the translated code says it came from: a component's source for its virtual class, a module's own file for a replacement of it.
 	const sourceLines = o.sourceLines === false ? null : new SourceLines(new Map([...components.map((c) => [c.file, componentSource(c)] as const), ...[...overrides.keys()].map((f) => [f, f] as const)]));
 	for (const c of components) if (c.templateLines) sourceLines?.pin(c.file, c.templateLines.file, c.templateLines.lines);
-	if (sourceLines) sourceLines.name = (file) => sourceName(file);
+	if (sourceLines) {
+		// Track source basenames across the module: Swift derives `#fileID` from the last path component of
+		// `#sourceLocation(file:)`, so colliding basenames (e.g. multiple plugins' `index.ios.ts`) flatten `/` → `.`.
+		let baseOwners: Map<string, Set<string>> | null = null;
+		const owners = () => {
+			if (baseOwners) return baseOwners;
+			baseOwners = new Map<string, Set<string>>();
+			const noteBase = (file: string) => {
+				const shown = sourceName(file);
+				const base = shown.split('/').pop() ?? shown;
+				let set = baseOwners!.get(base);
+				if (!set) baseOwners!.set(base, (set = new Set()));
+				set.add(shown);
+			};
+			for (const sf of sourceFiles) noteBase(sf.fileName);
+			for (const c of components) {
+				noteBase(c.file);
+				const src = componentSource(c);
+				if (src) noteBase(src);
+				if (c.templateLines) noteBase(c.templateLines.file);
+			}
+			return baseOwners;
+		};
+		sourceLines.name = (file) => sourceName(file);
+		sourceLines.swiftName = (file) => {
+			const shown = sourceName(file);
+			const base = shown.split('/').pop() ?? shown;
+			return (owners().get(base)?.size ?? 0) > 1 ? shown.replace(/\//g, '.') : shown;
+		};
+	}
 	// Constructs no compiled release runs, all of them with their TypeScript lines, before anything is translated.
 	const pluginSet = new Set(pluginFiles);
 	const appSourceFiles = sourceFiles.filter((f) => !pluginSet.has(f.fileName));

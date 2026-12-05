@@ -92,7 +92,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 	};
 	/** A branch's or row's views, in the region's scope when it has one. */
 	const views = (s: Scope | null, viewMark: boolean, depth: number, body: (d: number) => void) => {
-		const wrap = s ? scope(s, '[View]') : null;
+		const wrap = s ? scope(s, '[ViewBase]') : null;
 		const d = wrap ? depth + 1 : depth;
 		if (wrap) say(depth + 1, wrap);
 		if (viewMark) say(d + 1, 'let __view = EffectOrder.current');
@@ -132,7 +132,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				return say(depth, '}');
 			case 'directive': {
 				const made = call(s.make);
-				return say(depth, `let ${s.name} = ${made.startsWith('try ') ? 'try ' : ''}${kit('directiveHost')}(${s.view}) { ${made} }`);
+				return say(depth, `let ${s.name} = ${made.startsWith('try ') ? 'try ' : ''}${kit('directiveHost')}(${s.view}${s.component ? `, component: ${s.component}` : ''}) { ${made} }`);
 			}
 			case 'checkRun':
 				return say(depth, `${kit('check')}({ ${call(s.read)} }) { ${throws(s.run.method) ? `let __v = $0; ${run(s.run, '__v')}` : run(s.run)} }`);
@@ -299,7 +299,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				const key = keyed(s.key ? call(s.key) : '');
 				const element = options.itemType?.(s.items.method);
 				// Untyped items (`Any?`) are iterated as JavaScript iterates them.
-				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : `Array(${call(s.items)})`;
+				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : `jsForEachItems(${call(s.items)})`;
 				const items = `{ ${element ? `() throws -> [${element}] in ` : ''}${read} }`;
 				// Iterating reads the array through its tracker: pushing to an array a ref holds re-renders the rows.
 				say(depth, opening(s.fragment, items, key));

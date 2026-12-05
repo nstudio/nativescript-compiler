@@ -340,7 +340,7 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
         if jsIsFunction(v) { return JSPrototypes.builtin("Function") }
         // An object literal's (or interface value's / JSRecord's) class: a plain object.
         if v is JSObjectConvertible { return JSPrototypes.objectPrototype }
-        if let d = v as? JSDynamic, d.jsClassName == nil { return JSPrototypes.objectPrototype }
+        if !(v is Any.Type), let d = v as? JSDynamic, d.jsClassName == nil { return JSPrototypes.objectPrototype }
         if jsIsObject(v) { return JSPrototypes.of(type(of: v as AnyObject)) }
         return JSPrototypes.objectPrototype
     }

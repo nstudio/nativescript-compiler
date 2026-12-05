@@ -8,6 +8,7 @@ import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
 import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
+import { isShimDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -222,8 +223,10 @@ export const globalCallsMethods = {
 			return actual === 'Unit' || isUntyped(spelledType(actual)) ? code : isNullable(actual) ? this.fromAny(code, actual) : this.fromAnyCode(code, actual, true);
 		}
 		const packageGeneric = !!decl && this.pluginFiles.has(decl.getSourceFile().fileName) && !!decl.typeParameters?.length;
-		if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile) return code;
-		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || holdsGenericResult(decl, this.checker) || (!!decl.typeParameters?.length && isUntyped(spelledType(this.returnTypeOf(decl as ts.SignatureDeclaration)))))) {
+		const declRet = decl && !ts.isJSDocSignature(decl) ? this.returnTypeOf(decl as ts.SignatureDeclaration) : '';
+		const shimGeneric = !!decl && !ts.isJSDocSignature(decl) && (isShimDeclaration(decl) || decl.getSourceFile().fileName.includes('/@angular/')) && !!decl.typeParameters?.length && (isUntyped(spelledType(declRet)) || decl.typeParameters.some((tp) => tp.name.text === declRet.replace(/\?$/, '')));
+		if (!decl || ts.isJSDocSignature(decl) || (decl.getSourceFile().isDeclarationFile && !shimGeneric)) return code;
+		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || shimGeneric || holdsGenericResult(decl, this.checker) || (!!decl.typeParameters?.length && isUntyped(spelledType(declRet))))) {
 			const fn = implementationOf(decl) ?? decl;
 			const t = this.typeOf(e);
 			return t.replace(/\?$/, '') === 'Double' && bindsByResult(fn, (p) => !this.erasesTypeParameter(p), (p) => this.paramType(p), this.checker) ? `(${code} as ${t})` : code;

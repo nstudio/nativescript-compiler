@@ -1,6 +1,6 @@
 // Values converted between script and native code: arguments into native parameters, native results into script's.
 import ts from 'typescript';
-import { BUFFER_SOURCE, INTEGERS, NUMBERS, base, blockType, bridge, integral, onlyTested, optional, posted, typedCollection, unwrapAs } from './bridging.ts';
+import { BRIDGED, BUFFER_SOURCE, INTEGERS, NUMBERS, base, blockType, bridge, integral, onlyTested, optional, posted, typedCollection, unwrapAs } from './bridging.ts';
 import { nativeBridging, type BridgeClass } from '../../semantics/conversion.ts';
 import { CF_CLASSES, balanced, functionParts, optionalType, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
@@ -40,7 +40,12 @@ export const nativeConversionsMethods = {
 	toSwift(this: NativeAPI, e: ts.Expression, target: SwiftType): string {
 		target = this.numericAlias(target);
 		const t = this.t;
-		while ((ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) && ['any', 'unknown', 'never'].includes(e.type.getText())) e = e.expression;
+		let unchecked = false;
+		while ((ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) && ['any', 'unknown', 'never'].includes(e.type.getText())) {
+			unchecked = true;
+			e = e.expression;
+		}
+		if (ts.isNonNullExpression(e) && (e.expression.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e.expression) && e.expression.text === 'undefined'))) e = e.expression;
 		const b = base(target);
 		// null for a collection Swift marks nonnull: the empty one, as Objective-C reads nil.
 		// null for a struct: its zero value, as the runtime marshals it.
@@ -67,10 +72,25 @@ export const nativeConversionsMethods = {
 		if (bridged) return bridged;
 		const held = this.heldBlock(t.expr(e), source, target);
 		if (held) return held;
+		// An untyped value (`callback: any`) passed where Swift takes a Void block: wrap it dynamically.
+		const untypedBlock = isUntyped(spelledType(source)) ? blockType(this.unalias(target)) : null;
+		if (untypedBlock && untypedBlock.result === 'Void') {
+			const escapedParams = untypedBlock.params.map((p) => this.blockParamType(p));
+			const block = `@Sendable (${escapedParams.join(', ')}) -> Void`;
+			const enter = posted(untypedBlock.result, untypedBlock.params) ? RT.jsEnter : RT.jsEnterAwaiting;
+			const args = untypedBlock.params.map((p, k) => this.blockParam(`__b${k}`, p, 'Any?'));
+			const call = `_ = try ${RT.jsCall}(__f${args.length ? `, ${args.join(', ')}` : ''})`;
+			const wrap = `{ (__f: Any?) -> ${block} in ${enter} { (${escapedParams.map((p, k) => `__b${k}: ${p}`).join(', ')}) in ${RT.jsReport} { ${call} } } }`;
+			return optional(target) ? `{ (__o: Any?) -> (${block})? in ${RT.jsIsNullish}(__o) ? nil : (${wrap})(__o) }(${t.expr(e)})` : `(${wrap})(${t.expr(e)})`;
+		}
+		// A CoreGraphics alpha enum (`CGImageAlphaInfo`) where `CGBitmapInfo` is expected (`CGContext(bitmapInfo:)`).
+		if (b === 'CGBitmapInfo' && base(source) === 'CGImageAlphaInfo') {
+			return optional(source) ? `(${t.expr(e)}).map { CGBitmapInfo(rawValue: $0.rawValue) }${optional(target) ? '' : ' ?? CGBitmapInfo()'}` : `CGBitmapInfo(rawValue: ${t.expr(e)}.rawValue)`;
+		}
 		// An untyped value where Swift takes a string: a missing one reads as empty, as Objective-C reads nil; anything else as its string.
 		if (isUntyped(spelledType(source)) && b === 'String') return optional(target) ? `${RT.jsNativeString}(${t.expr(e)})` : `${RT.jsStringOrEmpty}(${t.expr(e)})`;
-		// An object where a protocol is taken (`recognizer.delegate = navigationController`): Objective-C asks the object whether it conforms.
-		if (/^any [A-Z]\w*$/.test(b) && /^[A-Z][\w.]*[?!]?$/.test(source) && !this.isEnumType(base(source)) && !this.isStructType(base(source)) && !['Double', 'String', 'Bool'].includes(base(source))) return this.asProtocol(e, source, target, b, `(${t.expr(e)} as? ${b})${optional(target) ? '' : '!'}`);
+		// An object where a protocol is taken (`recognizer.delegate = navigationController`, `app.delegate = currentDelegate`): Objective-C asks the object whether it conforms.
+		if (/^any [A-Z]\w*$/.test(b) && (isUntyped(spelledType(source)) || (/^[A-Z][\w.]*[?!]?$/.test(source) && !this.isEnumType(base(source)) && !this.isStructType(base(source)) && !['Double', 'String', 'Bool'].includes(base(source))))) return this.asProtocol(e, source, target, b, `(${t.expr(e)} as? ${b})${optional(target) ? '' : '!'}`);
 		// An untyped value where Swift takes a BOOL: its truthiness, as the runtime marshals it.
 		if (isUntyped(spelledType(source)) && b === 'Bool') return `${RT.jsTruthy}(${t.expr(e)})`;
 		// A boolean or string held optional (declared `boolean | undefined`) where Swift takes one: a missing one as Objective-C reads nil.
@@ -84,6 +104,21 @@ export const nativeConversionsMethods = {
 		if (/^Unsafe(Mutable)?RawPointer$/.test(b) && BUFFER_SOURCE.test(source)) {
 			const bytes = b === 'UnsafeRawPointer' ? `${RT.jsNativeBytes}(${t.expr(e)})` : `${RT.jsNativeBytes}(${t.expr(e)}).map { UnsafeMutableRawPointer(mutating: $0) }`;
 			return this.t.marks.unwrappedIf(bytes, !optional(target));
+		}
+		const bytePtr = /^Unsafe(Mutable)?Pointer<(UInt8|Int8)>$/.exec(b);
+		if (bytePtr && BUFFER_SOURCE.test(source)) {
+			const bound = `${RT.jsNativeBytes}(${t.expr(e)}).map { $0.assumingMemoryBound(to: ${bytePtr[2]}.self) }`;
+			const ptr = bytePtr[1] ? `${bound}.map { UnsafeMutablePointer(mutating: $0) }` : bound;
+			return this.t.marks.unwrappedIf(ptr, !optional(target));
+		}
+		if (/^UnsafePointer<CGFloat>$/.test(b) && (isUntyped(spelledType(source)) || /^JSArray<Double>[?!]?$/.test(source) || BUFFER_SOURCE.test(source))) {
+			return this.t.marks.unwrappedIf(`jsCGFloatPointer(${t.expr(e)})`, !optional(target));
+		}
+		if (/^UnsafeMutablePointer<CGFloat>$/.test(b) && (isUntyped(spelledType(source)) || /^JSArray<Double>[?!]?$/.test(source) || BUFFER_SOURCE.test(source))) {
+			return this.t.marks.unwrappedIf(`jsCGFloatMutablePointer(${t.expr(e)})`, !optional(target));
+		}
+		if (b === 'CFArray' && /^JSArray<.+>[?!]?$/.test(source)) {
+			return optional(source) ? `((${t.expr(e)}?.storage ?? []) as CFArray)` : `(${t.expr(e)}.storage as CFArray)`;
 		}
 		// A script Date where Swift takes a Foundation Date: the same instant.
 		if (b === 'Date' && base(source) === 'JSDate') return source.endsWith('?') ? this.t.marks.unwrappedIf(`${t.expr(e)}.map { ${RT.jsNativeDate}($0) }`, !optional(target)) : `${RT.jsNativeDate}(${t.expr(e)})`;
@@ -101,7 +136,7 @@ export const nativeConversionsMethods = {
 			return `&${t.expr(e)}${optional(source) ? '!' : ''}[pointee: ${objectPointee}.self]`;
 		}
 		const pointed = /^UnsafePointer<(\w+)>$/.exec(b)?.[1];
-		if (pointed && this.isStructType(pointed) && (isUntyped(spelledType(source)) || base(source) === pointed)) return this.t.marks.unwrappedIf(`${RT.jsStructPointer}(${t.expr(e)}, ${pointed}.self)`, !optional(target));
+		if (pointed && this.isStructType(pointed) && (isUntyped(spelledType(source)) || base(source) === pointed || base(source) === 'InteropReference')) return this.t.marks.unwrappedIf(`${RT.jsStructPointer}(${t.expr(e)}, ${pointed}.self)`, !optional(target));
 		// By the function, not the type's initializer: core declares a class named Selector (CSS selectors).
 		if (b === 'Selector' && ts.isStringLiteralLike(e)) return `NSSelectorFromString(${JSON.stringify(this.exposedSelector(e.text))})`;
 		// A constant naming a method (`GestureEvents.touchDown`): its value, as a literal is; any other string as it is when it runs.
@@ -110,6 +145,9 @@ export const nativeConversionsMethods = {
 			if (literal.isStringLiteral()) return `NSSelectorFromString(${JSON.stringify(this.exposedSelector(literal.value))})`;
 			return `NSSelectorFromString(${t.expr(e)})`;
 		}
+		if (NUMBERS.has(b) && this.isEnumType(base(source))) {
+			return optional(source) ? `(${t.expr(e)}).map { ${b}($0.rawValue) }${optional(target) ? '' : ' ?? 0'}` : `${b}(${t.expr(e)}.rawValue)`;
+		}
 		if (NUMBERS.has(b)) return this.bridged(e, source, target) ?? (ts.isNumericLiteral(e) ? t.expr(e) : `${RT.jsNativeNumber}(${t.expr(e)})`);
 		if (this.isNumericConstants(b) && ['Double', 'Double?', 'Any?'].includes(source)) {
 			const raw = this.typedConstantsRaw(b)!;
@@ -117,10 +155,15 @@ export const nativeConversionsMethods = {
 			if (isUntyped(spelledType(source))) return `${b}(rawValue: ${integral(`${RT.jsToNumber}(${t.expr(e)})`, raw)})`;
 			return `(${t.expr(e)}).map { ${b}(rawValue: ${integral('$0', raw)}) }${optional(target) ? '' : ` ?? ${b}(rawValue: 0)`}`;
 		}
-		if (source === 'Double' && this.isEnumType(b)) {
+		if ((source === 'Double' || source === 'Double?') && this.isEnumType(b)) {
 			// A number where Swift takes an enum or option set: its raw value.
 			const raw = this.rawTypeOf(b);
-			return this.isOptionSet(b) ? `${b}(rawValue: ${integral(t.expr(e), raw)})` : `${RT.jsNativeEnum}(${b}.self, ${integral(t.expr(e), raw)})`;
+			const make = (v: string) => (this.isOptionSet(b) ? `${b}(rawValue: ${integral(v, raw)})` : `${RT.jsNativeEnum}(${b}.self, ${integral(v, raw)})`);
+			if (source === 'Double?') {
+				const fallback = this.isOptionSet(b) ? '[]' : make('0');
+				return `(${t.expr(e)}).map { ${make('$0')} }${optional(target) ? '' : ` ?? ${fallback}`}`;
+			}
+			return make(t.expr(e));
 		}
 		// An untyped value where Swift takes a native enum or option set: the number the runtime marshals.
 		if (isUntyped(spelledType(source)) && this.isEnumType(b)) return this.enumFromNumber(`${RT.jsToNumber}(${t.expr(e)})`, b);
@@ -131,12 +174,15 @@ export const nativeConversionsMethods = {
 		const bridged7 = base(source) === b ? null : this.bridged(e, source, target);
 		if (bridged7 !== null) return bridged7;
 		// An untyped value where Swift takes a native object (or one conforming to a protocol: `any UIInteraction`).
-		const cls = b.replace(/^any /, '');
+		const unwrappedB = b.replace(/^\((.*)\)$/, '$1');
+		const cls = unwrappedB.replace(/^any /, '');
+		// A geometry struct the runtime gives script as an object (`{ width, height }`, `window.screen.bounds`): the struct again.
+		if (['CGRect', 'CGSize', 'CGPoint', 'UIEdgeInsets'].includes(cls) && base(source) !== cls) {
+			return optional(target) ? `${RT.jsNativeStruct}(${t.expr(e)}, ${cls}.self)` : `${RT.jsNativeStructPresent}(${t.expr(e)}, ${cls}.self)`;
+		}
 		if (isUntyped(spelledType(source)) && /^[A-Z]\w*$/.test(cls) && !this.isEnumType(cls) && !NUMBERS.has(cls) && cls !== 'String' && cls !== 'Bool') {
 			if (CF_CLASSES.has(cls)) return optional(target) ? `${RT.jsForeign}(${t.expr(e)}, ${cls}.self)` : `${RT.jsForeignPresent}(${t.expr(e)}, ${cls}.self)`;
-			// A geometry struct the runtime gives script as an object (`window.screen.bounds`): the struct again.
-			if (['CGRect', 'CGSize', 'CGPoint', 'UIEdgeInsets'].includes(cls)) return optional(target) ? `${RT.jsNativeStruct}(${t.expr(e)}, ${cls}.self)` : `${RT.jsNativeStructPresent}(${t.expr(e)}, ${cls}.self)`;
-			return optional(target) ? (b === 'Any' ? `${RT.jsFlat}(${t.expr(e)})` : `(${RT.jsFlat}(${t.expr(e)}) as? ${b})`) : `${RT.jsNativeObject}(${t.expr(e)}, ${b.startsWith('any ') ? `(${b})` : b}.self)`;
+			return optional(target) ? (unwrappedB === 'Any' ? `${RT.jsFlat}(${t.expr(e)})` : `(${RT.jsFlat}(${t.expr(e)}) as? ${unwrappedB})`) : `${RT.jsNativeObject}(${t.expr(e)}, ${unwrappedB.startsWith('any ') ? `(${unwrappedB})` : unwrappedB}.self)`;
 		}
 		// An object where Swift takes one conforming to a protocol its class may not declare (a delegate the runtime would accept): checked when it runs.
 		if (b.startsWith('any ') && source.replace(/[?!]$/, '') !== b && /^(\w+\.)?[A-Z]\w*$/.test(source.replace(/[?!]$/, '')) && base(source) !== 'String') return this.asProtocol(e, source, target, b, optional(target) ? this.t.marks.castCode(t.expr(e), b, 'as?') : this.t.marks.castCode(t.expr(e), b, 'as!'));
@@ -148,7 +194,7 @@ export const nativeConversionsMethods = {
 		}
 		if (isKit(spelledType(source), 'JSArray') && b.startsWith('[') && !b.includes(':')) {
 			if (ts.isArrayLiteralExpression(e) && !e.elements.length) return '[]';
-			const array = source.endsWith('?') ? `(${t.expr(e)} ?? JSArray())` : t.expr(e);
+			const array = source.endsWith('?') || t.lenient || optional(t.declaredTypeOf(e) ?? '') ? `(${t.expr(e)} ?? JSArray())` : t.expr(e);
 			if (b === '[Any]') return `${array}.storage.map { $0 as Any }`;
 			const from = source.replace(/\?$/, '').slice('JSArray<'.length, -1),
 				to = b.slice(1, -1);
@@ -157,12 +203,20 @@ export const nativeConversionsMethods = {
 			if (from === 'Double' && this.isEnumType(to)) return `${array}.storage.map { ${this.enumFromNumber('$0', to)} }`;
 			return typedCollection(`${array}.storage`, b)!;
 		}
+		if (isKit(spelledType(source), 'JSMap') && /^\[.+:.+\]$/.test(b)) {
+			const map = source.endsWith('?') || t.lenient || optional(t.declaredTypeOf(e) ?? '') ? `(${t.expr(e)} ?? JSMap())` : t.expr(e);
+			return `Dictionary(${map}.map { ($0.0, $0.1) }, uniquingKeysWith: { _, b in b })`;
+		}
 		// An array typed loosely in TypeScript where Swift takes typed elements (`[UIBarButtonItemGroup]`).
 		if (source === '[Any]' && b.startsWith('[') && b !== '[Any]') return typedCollection(t.expr(e), b) ?? this.t.marks.castCode(t.expr(e), b, 'as!');
 		// An untyped value where Swift takes an array (`initWithActivityItems(items, null)`): its elements as the runtime marshals them.
 		if (isUntyped(spelledType(source)) && /^\[[^:]*\]$/.test(b)) {
 			const array = (value: string) => (b === '[Any]' ? `${RT.jsToNativeArray}(${value})` : typedCollection(`${RT.jsToNativeArray}(${value})`, b)!);
 			return optional(target) ? `${RT.jsUnlessNullish}(${t.expr(e)}, { ${array('$0')} })` : array(t.expr(e));
+		}
+		// An untyped value where Swift takes a typed dictionary (`Analytics.setConsent(dict)`): bridged via `jsEntries`.
+		if (isUntyped(spelledType(source)) && /^\[.+:.+\]$/.test(b)) {
+			return optional(target) ? `${RT.jsUnlessNullish}(${t.expr(e)}, { ${typedCollection('$0', b)!} })` : typedCollection(t.expr(e), b)!;
 		}
 		// A possibly missing option set where Swift takes one: none of the options.
 		if (!optional(target) && source.endsWith('?') && this.isOptionSet(b)) return `(${t.expr(e)} ?? [])`;
@@ -191,6 +245,8 @@ export const nativeConversionsMethods = {
 		if (!optional(target) && optional(source) && base(source) === b && !['Any', 'Double', 'String', 'Bool'].includes(b)) return this.t.marks.unwrappedCode(t.expr(e));
 		// An object that may be missing where Swift takes any value: passed as it is held, nil included, as the runtime passes it.
 		if (b === 'Any' && !optional(target) && (optional(source) || t.lenientRef(source) !== source)) return `(${t.expr(e)} as Any)`;
+		// An unchecked cast (`token as never` / `x as any`) passed where Swift takes `Data`: bridge dynamically if it actually holds `Data`.
+		if (unchecked && b === 'Data' && base(source) !== 'Data') return optional(target) ? `((${t.expr(e)} as Any) as? Data)` : `(((${t.expr(e)} as Any) as? Data) ?? Data())`;
 		return t.expr(e);
 	},
 
@@ -275,7 +331,7 @@ export const nativeConversionsMethods = {
 				return own && balanced(own) ? own : `${b}(${RT.jsNativeNumber}(${n}))`;
 			}
 			case 'struct':
-				return ts.isObjectLiteralExpression(ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses)) ? code : `${RT.jsNativeStructOf}(${code}, { ${this.structFrom(b, '$0')} })`;
+				return ts.isObjectLiteralExpression(ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses)) && code.startsWith(`${b}(`) ? code : `${RT.jsNativeStructOf}(${code}, { ${this.structFrom(b, '$0')} })`;
 			case 'dictionaryEntries':
 				return each((x) => typedCollection(`${RT.jsToNativeDictionary}(${x})`, b)!);
 			case 'entries':
@@ -331,7 +387,7 @@ export const nativeConversionsMethods = {
 		// A number-backed constant (`UIFontWeightBold`), a number to TypeScript.
 		if (tsType === 'Double' && NUMBERS.has(this.constantsRaw(b) ?? '')) return optional(swiftType) ? `Double(${code}!.rawValue)` : `Double(${code}.rawValue)`;
 		// Lenient code tests a missing one (`textField.textContentType !== undefined`): held as script holds undefined.
-		if (/^String\??$/.test(tsType) && this.isStringConstants(b)) return optional(swiftType) ? (tsType.endsWith('?') ? `${code}?.rawValue` : this.t.lenient ? this.t.marks.implicitOf(`${code}?.rawValue`) : `${code}!.rawValue`) : `${code}.rawValue`;
+		if (/^String\??$/.test(tsType) && this.isStringConstants(b)) return optional(swiftType) ? (tsType.endsWith('?') ? `${code}?.rawValue` : this.t.lenient ? `(${code}?.rawValue ?? "")` : `${code}!.rawValue`) : `${code}.rawValue`;
 		// A Foundation or Core Foundation collection (`NSDictionary(dictionary:)`, `CTFontCopyVariation`) where TypeScript reads the bridged Swift collection.
 		if (/^(?:NS(Mutable)?(Dictionary|Array|Set)|CFDictionary)$/.test(b) && tsType.startsWith('[')) {
 			const to = tsType.replace(/\?$/, '');
@@ -339,6 +395,10 @@ export const nativeConversionsMethods = {
 			return typedCollection(code, to) ?? this.t.marks.castCode(code, to, 'as!');
 		}
 		if (b.startsWith('[') && isKit(spelledType(tsType), 'JSArray')) return `JSArray(${code}${optional(swiftType) ? ' ?? []' : ''})`;
+		if (b === 'AnyClass' && /\.Type\??$/.test(tsType)) {
+			const to = tsType.replace(/\?$/, '');
+			return optional(tsType) ? `(${code} as? ${to})` : `(${code} as! ${to})`;
+		}
 		// Lenient code: a native object that may be nil is held as script holds null, unwrapped only where used.
 		if (swiftType.endsWith('?') && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) return this.absentAs(code, tsType);
 		return code;
@@ -353,7 +413,7 @@ export const nativeConversionsMethods = {
 		const params = fnType.params;
 		const names = fn.parameters.map((p, k) => (ts.isIdentifier(p.name) ? p.name.text : `__p${k}`));
 		// A block's own block parameters (`completion` of a deferred menu's provider) escape: Objective-C marks none noescape here.
-		const swiftParams = params.map((p, k) => `__b${k}: ${/->/.test(p) && !/[?!]$/.test(p.trim()) && !p.startsWith('@escaping') ? `@escaping ${p}` : p}`);
+		const swiftParams = params.map((p, k) => `__b${k}: ${this.blockParamType(p)}`);
 		const binds = params
 			.map((p, k) => {
 				if (!names[k]) return '';
@@ -378,17 +438,52 @@ export const nativeConversionsMethods = {
 		return `${posted(ret, params) ? RT.jsEnter : RT.jsEnterAwaiting} { (${swiftParams.join(', ')}) -> ${ret} in ${run} }`;
 	},
 
-	/** A function value (Swift's are `throws`) where Swift takes a block returning nothing: called through one, what it throws reported. */
+	/** Qualifies a native block parameter type that collides with a compiled class/kit/pod type or is a bridged Foundation value type, and marks block-typed parameters `@escaping`. */
+	blockParamType(this: NativeAPI, p: string): string {
+		const b = base(p);
+		let qp = p;
+		if (/^[A-Z]\w*$/.test(b)) {
+			const isBridgedFoundation = Object.values(BRIDGED).includes(b) && b !== 'String' && b !== 'UTType';
+			const matchingMods = ['Foundation', 'UIKit', ...this.modules].filter((m) => {
+				if (m === 'Foundation' && isBridgedFoundation) return true;
+				const tbl = nativeTable(m);
+				return Object.values(tbl.classes).some((c) => c.swift === b) || Object.values(tbl.structs).some((s) => s.swift === b) || Object.values(tbl.enums).some((e) => e.swift === b);
+			});
+			if (matchingMods.length > 1 || (matchingMods.length === 1 && (this.t.classNamed(b) || this.t.isKitType(b) || isBridgedFoundation))) {
+				qp = p.replace(b, `${matchingMods[0]}.${b}`);
+			}
+		}
+		return /->/.test(qp) && !/[?!]$/.test(qp.trim()) && !qp.startsWith('@escaping') ? `@escaping ${qp}` : qp;
+	},
+
+	/** A function value (Swift's are `throws`) where Swift takes a block: called through one, what it throws reported. */
 	heldBlock(this: NativeAPI, code: string, source: string, target: SwiftType): string | null {
 		const unwrapped = /^\(.*\)[?!]$/.test(source) && blockType(source.slice(1, -2)) ? source.slice(1, -2) : source;
 		const fn = /\bthrows\b/.test(unwrapped) ? blockType(unwrapped) : null;
 		const want = blockType(this.unalias(target));
-		if (!fn || !want || want.result !== 'Void' || fn.params.length > want.params.length) return null;
+		if (!fn || !want || fn.params.length > want.params.length) return null;
 		const args = fn.params.map((p, k) => this.blockParam(`__b${k}`, want.params[k], p.replace(/^@escaping /, '')));
-		const report = `${RT.jsReport} { try __f(${args.join(', ')}) }`;
+		const call = `try __f(${args.join(', ')})`;
+		let body: string;
+		if (want.result === 'Void') {
+			body = `${RT.jsReport} { ${fn.result === 'Void' ? '' : '_ = '}${call} }`;
+		} else {
+			const retVal = `${RT.jsReportedOrZero} { ${call} }`;
+			const converted =
+				want.result === 'Any'
+					? `(${retVal} ?? NSNull())`
+					: want.result === 'Bool'
+						? `${RT.jsTruthy}(${retVal})`
+						: this.isEnumType(base(want.result))
+							? this.enumFromNumber(fn.result === 'Double' ? retVal : `${RT.jsToNumber}(${retVal})`, base(want.result))
+							: this.toSwiftValue(retVal, fn.result, want.result);
+			body = `return ${converted}`;
+		}
 		// Sendable, as the SDK may declare the block (its table's types leave that out): it enters script on the main thread.
-		const block = /^@Sendable\b/.test(want.text) ? want.text : `@Sendable ${want.text}`;
-		const wrap = `{ (__f: @escaping ${unwrapped}) -> ${block} in ${posted('Void', want.params) ? RT.jsEnter : RT.jsEnterAwaiting} { (${want.params.map((p, k) => `__b${k}: ${p}`).join(', ')}) in ${report} } }`;
+		const escapedParams = want.params.map((p) => this.blockParamType(p));
+		const block = `@Sendable (${escapedParams.join(', ')}) -> ${want.result}`;
+		const enter = posted(want.result, want.params) ? RT.jsEnter : RT.jsEnterAwaiting;
+		const wrap = `{ (__f: @escaping ${unwrapped}) -> ${block} in ${enter} { (${escapedParams.map((p, k) => `__b${k}: ${p}`).join(', ')})${want.result === 'Void' ? '' : ` -> ${want.result}`} in ${body} } }`;
 		// An optional block parameter takes the function through an optional: lenient code holds a missing one (`fn || null`) as nil though its type says present.
 		if (unwrapped === source) return optional(target) ? `{ (__o: (${unwrapped})?) -> (${block})? in __o.map(${wrap}) }(${code})` : `${wrap}(${code})`;
 		return this.t.marks.unwrappedIf(`(${code}).map(${wrap})`, !optional(target));
@@ -414,6 +509,7 @@ export const nativeConversionsMethods = {
 		const plain = swiftType.replace(/^@escaping\s+/, '').trim();
 		if (functionParts(plain) && functionParts(tsType) && plain !== tsType) return this.t.convert(code, plain, tsType);
 		// A Foundation value type the TypeScript declarations name by its class (`Notification` as `NSNotification`).
+		if (isUntyped(spelledType(tsType)) && b === 'Notification') return optional(swiftType) ? `(${code} as NSNotification?)` : `(${code} as NSNotification)`;
 		const bridged = bridge(code, swiftType, tsType);
 		if (bridged) return bridged;
 		if (b === 'Date' && base(tsType) === 'JSDate') return optional(swiftType) ? unwrapAs(this.t.marks, `${code}.map { JSDate($0) }`, tsType, this.t.lenient && this.t.lenientRef(tsType) !== tsType) : `JSDate(${code})`;

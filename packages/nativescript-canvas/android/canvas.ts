@@ -1,4 +1,4 @@
-import { Application, EventData, Utils, View, isUserInteractionEnabledProperty } from '@nativescript/core';
+import { Application, EventData, Screen, Utils, View, isUserInteractionEnabledProperty } from '@nativescript/core';
 
 /**
  * @nativescript/canvas in a compiled Android app: the plugin's view over its NSCCanvas and its contexts over
@@ -84,6 +84,16 @@ export class Canvas extends View {
 
 	[isUserInteractionEnabledProperty.setNative](value: boolean) {
 		this._canvas.setIgnoreTouchEvents(!value);
+	}
+
+	get clientWidth(): number {
+		const width = this.getMeasuredWidth();
+		return width === 0 ? 0 : Math.floor(width / Screen.mainScreen.scale);
+	}
+
+	get clientHeight(): number {
+		const height = this.getMeasuredHeight();
+		return height === 0 ? 0 : Math.floor(height / Screen.mainScreen.scale);
 	}
 
 	// @ts-ignore: the drawing buffer's size in pixels, as the plugin's canvas has it (its layout size is the style's).

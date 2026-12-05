@@ -218,7 +218,8 @@ export const nativeOverloadsMethods = {
 		return args
 			.map((a, k) => {
 				const desc = chosen.params[k];
-				const nonNull = !!chosen.m.nonNullParams?.[k];
+				const ownerCls = this.classpath.get(chosen.m.owner);
+				const nonNull = !!chosen.m.nonNullParams?.[k] || (!!ownerCls?.kotlin && !chosen.m.nullableParams?.[k]);
 				const generic = chosen.m.signature ? signatureTypes(chosen.m.signature) : null;
 				const at = call.arguments?.indexOf(a) ?? -1;
 				const native = { nullable: !!chosen.m.nullableParams?.[k], nonNull, signature: generic && generic.params.length === chosen.params.length ? generic.params[k] : undefined, typeVar };
@@ -228,9 +229,15 @@ export const nativeOverloadsMethods = {
 				if (ts.skipOuterExpressions(rawArg).kind === ts.SyntaxKind.NullKeyword && !nonNull && (desc.startsWith('L') || desc.startsWith('['))) code = 'null';
 				// Kotlin resolves the overload again: a null or untyped argument names the parameter type it means.
 				const loose = this.kind(a).kind;
-				if (overloaded && (desc.startsWith('L') || desc.startsWith('[')) && (loose === 'null' || loose === 'any')) code = cast(code, `${this.kotlinType(desc, 'Any?')}${nonNull && loose === 'any' ? '' : '?'}`);
+				const castDesc = native.signature && !/\bT[A-Z]?;|<[A-Z];/.test(native.signature) ? native.signature : desc;
+				if (overloaded && (desc.startsWith('L') || desc.startsWith('[')) && (loose === 'null' || loose === 'any')) code = cast(code, `${this.kotlinType(castDesc, 'Any?')}${nonNull && loose === 'any' ? '' : '?'}`);
 				// An array where Kotlin declares `vararg`: spread, or Kotlin passes it as one element.
-				if (k === last && code !== 'null') return `*${code.endsWith('?)') ? this.t.asserted(code) : /\?\.to\w*Array\(\)$/.test(code) ? `(${code} ?: arrayOf())` : atom(code)}`;
+				if (k === last && code !== 'null') {
+					const bareArg = ts.skipOuterExpressions(rawArg);
+					const heldCreated = ts.isIdentifier(bareArg) ? this.t.createdArrays.get(this.t.resolve(bareArg)!) : undefined;
+					if (heldCreated && desc.startsWith('[L')) return `*(${code} as ${this.kotlinType(castDesc, 'Any?')})`;
+					return `*${code.endsWith('?)') ? this.t.asserted(code) : /\?\.to\w*Array\(\)$/.test(code) ? `(${code} ?: arrayOf())` : atom(code)}`;
+				}
 				// `getMethod(name, null)`: Java's null array is no arguments there.
 				if (k === last && code === 'null' && args.length === chosen.params.length) return '*arrayOf()';
 				return code;

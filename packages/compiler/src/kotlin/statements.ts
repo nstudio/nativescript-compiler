@@ -147,7 +147,7 @@ export const statementsMethods = {
 			this.translating = at;
 		}
 		// The statement's own `return`s, at its indent; an anonymous function's inside it (deeper) return from that function.
-		if (this.lambdaReturn && ts.isReturnStatement(s)) {
+		if (this.lambdaReturn && !this.asyncCtx && ts.isReturnStatement(s)) {
 			const at = /^[ \t]*/.exec(code)![0];
 			code = code.replace(/(^|\n)([ \t]*)return\b(?!@)/g, (m, start: string, pad: string) => (pad === at ? `${start}${pad}return@${this.lambdaReturn}` : m));
 		}
@@ -227,6 +227,11 @@ export const statementsMethods = {
 			}
 			return this.loopBody(() => {
 				const label = this.takeLabel();
+				const seqDecl = this.declaredTypeOf(s.expression) ?? indexed;
+				if (!this.library && ts.isIdentifier(decl.name) && !mutable && (seqDecl === 'Any?' || /^JS(?:Array|Set|Iterable)<Any\?>\??$/.test(seqDecl))) {
+					const sym = this.checker.getSymbolAtLocation(decl.name);
+					if (sym) this.untypedDecls.add(sym);
+				}
 				if (ts.isIdentifier(decl.name) && !mutable) return `${i}${label}for (${ident(decl.name.text)} in ${seq}) ${this.block(s.statement)}`;
 				const item = this.fresh('__item');
 				const body = this.block(s.statement);
@@ -306,9 +311,10 @@ export const statementsMethods = {
 		if (ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) {
 			if (ts.isClassDeclaration(s) && this.capturesNothing(s)) {
 				// Core's and plugins' lazily defined classes (`@NativeClass class Impl extends android.…` inside `initializeX()`): declared once, at the top level.
+				const target = this.patterns.mixinTarget(s);
 				const saved = this.indent;
 				try {
-					this.hoisted.push(this.classDecl(s));
+					this.hoisted.push(target ? this.mixinDecl(s, target) : this.classDecl(s));
 				} finally {
 					this.indent = saved;
 				}

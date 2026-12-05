@@ -8,6 +8,7 @@ import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
+import { programBase } from '../semantics/classes.ts';
 
 export const typeFactsMethods = {
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
@@ -25,6 +26,7 @@ export const typeFactsMethods = {
 		// A member's type is its getter's, for a write as well.
 		const decl = accessedDeclaration(sym);
 		if (!sym || !decl) return null;
+		if (!this.library && this.untypedDecls.has(sym)) return 'Any?';
 		// A write into an erased generic member (`points: P[]`) gives it what it holds; reads convert at `property`.
 		const erased = isWriteTarget(e) ? this.erasedMemberType(decl) : null;
 		if (erased) return erased;
@@ -49,15 +51,27 @@ export const typeFactsMethods = {
 		if (ts.isParameter(decl) && (decl.questionToken || this.states.nullishHeld(decl) || (ts.isParameterPropertyDeclaration(decl, decl.parent) && this.states.mayBeNull(decl)))) t = optionalType(t);
 		// Not in library mode: the kit generator registers every core file as a plugin file, and core's fields are declared non-null.
 		const pluginUninitField = !this.library && ts.isPropertyDeclaration(decl) && !isStatic(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && (!decl.initializer || decl.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(decl.initializer) && decl.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
+		let overriddenPluginUninitField = false;
+		if (!this.library && ts.isGetAccessorDeclaration(decl) && !isStatic(decl) && ts.isClassLike(decl.parent) && this.pluginFiles.has(decl.getSourceFile().fileName) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit') {
+			const accName = decl.name.getText();
+			for (let b = programBase(decl.parent, this.checker); b; b = programBase(b, this.checker)) {
+				const baseProp = b.members.find((bm): bm is ts.PropertyDeclaration => ts.isPropertyDeclaration(bm) && !isStatic(bm) && bm.name.getText() === accName);
+				if (baseProp) {
+					overriddenPluginUninitField = this.pluginFiles.has(b.getSourceFile().fileName) && (!baseProp.initializer || baseProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(baseProp.initializer) && baseProp.initializer.text === 'undefined'));
+					break;
+				}
+			}
+		}
 		const ifaceSym = !this.library && ts.isPropertySignature(decl) && ts.isInterfaceDeclaration(decl.parent) && this.pluginFiles.has(decl.getSourceFile().fileName) ? this.checker.getSymbolAtLocation(decl.parent.name) : undefined;
 		const classExprDecl = ifaceSym?.valueDeclaration && (ts.isClassDeclaration(ifaceSym.valueDeclaration) ? ifaceSym.valueDeclaration : ts.isVariableDeclaration(ifaceSym.valueDeclaration) && ifaceSym.valueDeclaration.initializer && ts.isClassExpression(ifaceSym.valueDeclaration.initializer) ? ifaceSym.valueDeclaration.initializer : undefined);
 		const classProp = classExprDecl?.members.find((cm): cm is ts.PropertyDeclaration => ts.isPropertyDeclaration(cm) && !isStatic(cm) && cm.name.getText() === decl.name.getText());
 		const pluginUninitClassExprField = !!classProp && (!classProp.initializer || classProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(classProp.initializer) && classProp.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
 		const deferredField = ts.isPropertyDeclaration(decl) && this.deferredNullableField(decl, t);
-		if ((this.nullableDecls.has(sym) || deferredField || pluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
+		if ((this.nullableDecls.has(sym) || deferredField || pluginUninitField || overriddenPluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
 		if (this.holdingNull(t, e)) t = t.replace(/>$/, '?>');
 		if (this.overUntypedField(decl)) return 'Any?';
-		return this.heldSignal(e) ?? t;
+		const sig = this.heldSignal(e);
+		return sig ? (isNullable(t) ? optionalType(sig) : sig) : t;
 	},
 
 	/** Library mode: an argument to a parameter the program's method declares nullable in Kotlin (lenient, `bundle: Bundle?`), which takes it unwrapped or not. */

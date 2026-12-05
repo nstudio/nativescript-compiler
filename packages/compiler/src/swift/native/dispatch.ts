@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { CF_CLASSES, functionParts, metatype, RT } from '../syntax.ts';
 import { posted } from './bridging.ts';
-import { lookupClass, lookupInit, moduleOfDeclaration, nativeTable, type NativeClass, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
+import { lookupClass, lookupInit, lookupTypealias, moduleOfDeclaration, nativeTable, type NativeClass, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import { compareText } from '../../program/order.ts';
 import { newerVersion } from '../../semantics/lang.ts';
 
@@ -70,29 +70,36 @@ interface Candidate {
  */
 export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>, deploymentTarget: string, defined: Record<string, string[]> = {}, declared: (name: string) => boolean = () => false, readonly: ReadonlySet<string> = new Set()): string | null {
 	const candidates: Candidate[] = [];
+	const missing = new Set<string>();
 	for (const module of modules) {
 		// A class its headers declare and its binary does not define is no class at run time.
 		const built = defined[module] ? new Set(defined[module]) : null;
 		for (const [js, cls] of Object.entries(nativeTable(module).classes)) {
 			if (cls.kind !== 'class' || cls.extension || cls.module !== module) continue;
-			if (built && !built.has(js)) continue;
+			if (built && !built.has(js)) {
+				missing.add(cls.swift);
+				missing.add(`${module}.${cls.swift}`);
+				continue;
+			}
 			let depth = 0;
 			for (let b = cls.base; b; b = lookupClass(module, b)?.base) depth++;
 			candidates.push({ js, cls, depth });
 		}
 	}
+	for (const { cls } of candidates) missing.delete(cls.swift);
 	// A subclass's member before the one it inherits.
 	candidates.sort((a, b) => b.depth - a.depth || compareText(a.js, b.js));
 	// A class name two modules declare is written with its module's.
 	const named = new Map<string, number>();
 	for (const { cls } of candidates) named.set(cls.swift, (named.get(cls.swift) ?? 0) + 1);
-	const qualified = (cls: NativeClass) => named.get(cls.swift)! > 1 || (declared(cls.swift) && !declared(cls.module));
+	const moduleShadowed = (m: string) => declared(m) || named.has(m);
+	const qualified = (cls: NativeClass) => !moduleShadowed(cls.module) && (named.get(cls.swift)! > 1 || !['Foundation', 'UIKit'].includes(cls.module) || declared(cls.swift));
 	const typeName = (cls: NativeClass) => (qualified(cls) ? `${cls.module}.${cls.swift}` : cls.swift);
 	// The same names inside the members' types (a block's parameter, an argument's class, or a colliding enum).
 	const hidden = new Map(candidates.filter(({ cls }) => named.get(cls.swift) === 1 && qualified(cls)).map(({ cls }) => [cls.swift, typeName(cls)]));
 	for (const module of modules) {
 		for (const e of Object.values(nativeTable(module).enums)) {
-			if (e.swift && !hidden.has(e.swift) && declared(e.swift) && !declared(module)) hidden.set(e.swift, `${module}.${e.swift}`);
+			if (e.swift && !hidden.has(e.swift) && declared(e.swift) && !moduleShadowed(module)) hidden.set(e.swift, `${module}.${e.swift}`);
 		}
 	}
 	const typed = (type: SwiftType) => (hidden.size ? type.replace(/(?<![\w.])[A-Z]\w*/g, (n) => hidden.get(n) ?? n) : type);
@@ -114,7 +121,7 @@ export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>,
 				if (m.kind === 'property') {
 					const p = m as NativeProperty;
 					if (u.get) get.push(guarded(p.introduced, `if ${self} { return .some(${fromNative(`o.${p.swift}`, typed(p.type))}) }`));
-					const value = !p.readonly && u.set && !readonly.has(`${cls.module}.${js}.${name}`) ? toNative('value', typed(p.type)) : null;
+					const value = !p.readonly && u.set && !readonly.has(`${cls.module}.${js}.${name}`) ? toNative('value', typed(p.type), missing, cls.module, typed) : null;
 					if (value) set.push(guarded(p.introduced, `if ${self} { o.${p.swift} = ${value}; return true }`));
 					continue;
 				}
@@ -122,17 +129,22 @@ export function nativeDispatch(modules: string[], uses: Map<string, UntypedUse>,
 				const method = { ...(m as NativeMethod), params: (m as NativeMethod).params.map(typed), returns: typed((m as NativeMethod).returns) };
 				const given = method.params.length - (method.errorParam === undefined ? 0 : 1);
 				if (!u.arities.has(given)) continue;
-				const args = argumentList(method);
+				const appDelegate = method.swift === 'application' && ['applicationOpenURLOptions', 'applicationOpenURLSourceApplicationAnnotation'].includes(name) && !method.params[0]?.endsWith('?');
+				// `UIApplicationDelegate.application(_:open:sourceApplication:annotation:)` declares `annotation: Any` (non-optional).
+				const argMethod = appDelegate && name === 'applicationOpenURLSourceApplicationAnnotation' && method.params[3] === 'Any?' ? { ...method, params: method.params.map((p, k) => (k === 3 ? 'Any' : p)) } : method;
+				const args = argumentList(argMethod, missing, cls.module, typed);
 				if (args === null) continue;
-				const invoke = `${method.throws ? 'try ' : ''}o.${method.swift}(${args})`;
+				const invoke = appDelegate ? `((o as any UIApplicationDelegate).application?(${args}) ?? false)` : `${method.throws ? 'try ' : ''}o.${method.swift}(${args})`;
 				call.push(guarded(method.introduced, `if ${self}, arguments.count == ${given} { ${method.returns === 'Void' ? `${invoke}; return .some(nil)` : `return .some(${fromNative(invoke, method.returns)})`} }`));
 			}
 			// `Cls.alloc().initWithFrame(rect)`: the class's initializer, on what `alloc` gave.
+			// Per Swift automatic initializer inheritance, a subclass declaring its own initializers does not inherit superclass ones unless redeclared.
 			if (/^init([A-Z]|$)/.test(name)) {
-				const init = name === 'init' ? null : lookupInit(cls.module, js, name);
+				const ownInit = Object.hasOwn(cls.inits, name) ? cls.inits[name] : null;
+				const init = name === 'init' ? null : ownInit ?? (Object.keys(cls.inits).length === 0 && !cls.swiftInits?.length ? lookupInit(cls.module, js, name) : null);
 				const given = init ? init.params.length - (init.errorParam === undefined ? 0 : 1) : 0;
 				if (init && u.arities.has(given)) {
-					const args = argumentList({ ...init, params: init.params.map(typed) });
+					const args = argumentList({ ...init, params: init.params.map(typed) }, missing, cls.module, typed);
 					if (args !== null) call.push(guarded(init.introduced, `if let a = object as? JSNativeAllocation, a.cls == ${typeName(cls)}.self { return .some(${init.throws ? 'try ' : ''}${typeName(cls)}(${args})) }`));
 				}
 			}
@@ -164,12 +176,12 @@ ${fn('call(_ object: AnyObject, _ key: String, _ arguments: [Any?]) throws -> An
 }
 
 /** A method's arguments from the call's, or null when one of its parameters takes nothing script can give (a block). */
-function argumentList(m: NativeMethod): string | null {
+function argumentList(m: NativeMethod, missing: ReadonlySet<string>, module: string, typed: (t: SwiftType) => SwiftType): string | null {
 	const out: string[] = [];
 	let k = 0;
 	for (let i = 0; i < m.params.length; i++) {
 		if (i === m.errorParam) continue;
-		const value = toNative(`${RT.jsArg}(arguments, ${k++})`, m.params[i]);
+		const value = toNative(`${RT.jsArg}(arguments, ${k++})`, m.params[i], missing, module, typed);
 		if (value === null) return null;
 		out.push(`${m.labels[i] ? `${m.labels[i]}: ` : ''}${value}`);
 	}
@@ -181,9 +193,17 @@ const FLOATS = new Set(['Float', 'CGFloat', 'Double']);
 const STRUCTS = new Set(['CGRect', 'CGSize', 'CGPoint', 'UIEdgeInsets']);
 
 /** Script's value as a native parameter of this type, as the runtime marshals it; null for a type it cannot marshal here. */
-function toNative(code: string, type: SwiftType): string | null {
-	const optional = /[?!]$/.test(type);
-	const t = type.replace(/[?!]$/, '').replace(/^\((.*)\)$/, (whole, inner) => (functionParts(inner) ? inner : whole));
+function toNative(code: string, type: SwiftType, missing: ReadonlySet<string>, module: string, typed: (t: SwiftType) => SwiftType): string | null {
+	if (missing.size && (type.match(/(?<![\w.])[A-Z]\w*(?:\.[A-Z]\w*)?/g) ?? []).some((n) => missing.has(n))) return null;
+	let optional = /[?!]$/.test(type);
+	let t = type.replace(/[?!]$/, '').replace(/^(?:@(?:escaping|Sendable)\s+)+/, '').replace(/^\((.*)\)$/, (whole, inner) => (functionParts(inner) ? inner : whole));
+	const alias = lookupTypealias(module, t) ?? (t.includes('.') ? lookupTypealias(module, t.slice(t.indexOf('.') + 1)) : null);
+	if (alias) {
+		const resolved = typed(alias);
+		if (missing.size && (resolved.match(/(?<![\w.])[A-Z]\w*(?:\.[A-Z]\w*)?/g) ?? []).some((n) => missing.has(n))) return null;
+		optional ||= /[?!]$/.test(resolved);
+		t = resolved.replace(/[?!]$/, '').replace(/^(?:@(?:escaping|Sendable)\s+)+/, '').replace(/^\((.*)\)$/, (whole, inner) => (functionParts(inner) ? inner : whole));
+	}
 	if (/->/.test(t)) {
 		const block = blockOf(code, t);
 		// The block typed as the property's: Swift's type checker gives up on the conditional's sendable closure otherwise.
@@ -213,7 +233,7 @@ function toNative(code: string, type: SwiftType): string | null {
 /** A script function as a block of this type, which calls it with the block's arguments as script reads them; null for a block returning a value. */
 function blockOf(code: string, type: SwiftType): string | null {
 	const fn = functionParts(type.replace(/@(escaping|Sendable) /g, ''));
-	if (!fn || fn.result !== 'Void' || fn.params.some((p) => /->/.test(p))) return null;
+	if (!fn || (fn.result !== 'Void' && fn.result !== '()') || fn.params.some((p) => /->/.test(p))) return null;
 	const params = fn.params.map((p, k) => `__b${k}: ${p}`);
 	const args = fn.params.map((p, k) => fromNative(`__b${k}`, p));
 	const report = `${RT.jsReport} { _ = try ${RT.jsCall}(__f${args.map((a) => `, ${a}`).join('')}) }`;

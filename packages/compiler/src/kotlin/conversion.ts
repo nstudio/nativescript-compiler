@@ -503,7 +503,7 @@ export const conversionMethods = {
 				const rawTyped = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, 'Any?'].join(', ')}>`;
 				const names = fn.params.map((_, k) => this.marks.pureCode(`__p${k}`));
 				const invoke = `${rawTyped}(__f${kind === 'both' ? ', false' : ''})(${names.join(', ')})`;
-				const wrap = (x: string) => `(${x}.let { __f -> { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${this.fromAny(invoke, fn.ret)} } })`;
+				const wrap = (x: string) => `kotlin.run<(${fn.params.join(', ')}) -> ${fn.ret}> { val __f = ${x}; { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${this.fromAny(invoke, fn.ret)} } }`;
 				return /\)\?$/.test(type) ? `${RT.jsUnlessNullish}(${code}) { ${wrap('it')} }` : wrap(code);
 			}
 			const typed = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, fn.ret].join(', ')}>`;

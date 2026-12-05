@@ -35,6 +35,8 @@ export interface KotlinNative {
 	jvmHoldsNil?(d: ts.Declaration): boolean;
 	identifier(e: ts.Identifier): string | null;
 	property(e: ts.PropertyAccessExpression): string | null;
+	/** A Java class named through an untyped package root (`(<any>com).foo.Bar`). */
+	untypedClass?(e: ts.Expression): object | null;
 	/** A Java enum's constant read by name (`DrawOrder[name]`). */
 	enumConstantByName?(e: ts.ElementAccessExpression): string | null;
 	/** A method of a Java object read as a value through an optional chain (`layout?.getImeInsets`). */

@@ -37,7 +37,7 @@ export const exprStatementsMethods = {
 		const replaced = this.patterns.prototypeMethod(e);
 		if (replaced) {
 			// A Page's native view made by a plugin (gesturehandler's PageLayout): the kit's factory hook, `this` the page.
-			if (replaced.target === 'Page' && replaced.method === 'createNativeView') {
+			if (!this.generatedKit && replaced.target === 'Page' && replaced.method === 'createNativeView') {
 				const ret = this.returnTypeOf(replaced.fn);
 				return `Page.nativeViewFactory = fun Page.(): ${ret} ${this.functionBody(replaced.fn, ret, this.indent)}`;
 			}

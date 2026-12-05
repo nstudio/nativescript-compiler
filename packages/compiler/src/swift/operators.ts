@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { BUILTIN_CLASSES } from './library.ts';
 import { ERRORS } from '../semantics/globals.ts';
-import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
+import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalElementsType, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { asOperation, assignmentOf, readWrite } from '../semantics/lang.ts';
 import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/placement.ts';
@@ -93,28 +93,30 @@ export const operatorsMethods = {
 		const keyed = () => this.states.unsetNullField(e.left) && this.states.nullableEntry(e.left, () => this.expr(e.left));
 		const held = this.optionalNumberOperand(e.left);
 		if (arithmetic[op] && held !== null && !this.isString(e.right)) return assigned(() => arithmetic[op]!(held, untyped ? untypedConversion(this, untyped, e.right) : this.toNumber(e.right)));
+		const untypedElem = ts.isElementAccessExpression(e.left) && /^JS(?:Array|Record)<Any\?>[?!]?$/.test(this.declaredTypeOf(e.left.expression) ?? '');
+		const untypedLeft = this.isAny(e.left) || isUntyped(spelledType(this.declaredTypeOf(e.left))) || untypedElem;
 		switch (op) {
 			case K.EqualsToken:
 				return this.assignment(e);
 			// An untyped variable holds whatever the operation gives: a string, or a number.
 			case K.PlusEqualsToken: {
 				if (untyped?.kind === 'add') return assigned(() => `${RT.jsAddThrowing}(${l()}, ${this.coerce(e.right, 'Any?')})`);
-				if (this.isAny(e.left) || isUntyped(spelledType(this.declaredTypeOf(e.left)))) return assigned(() => `${RT.jsAdd}(${l()}, ${this.coerce(e.right, 'Any?')})`);
+				if (untypedLeft) return assigned(() => `${RT.jsAdd}(${l()}, ${this.coerce(e.right, 'Any?')})`);
 				const added = () => (untyped?.kind === 'concat' ? concatOperand(this, e.right, untyped) : this.str(e.right));
 				// A string that may be undefined is converted as JavaScript adds it (`undefined + 'x'` is "undefinedx").
 				if (this.typeOf(e.left) === 'String?' || this.declaredTypeOf(e.left) === 'String?') return assigned(() => `${keyed() ? `${RT.jsToString}(${keyed()})` : this.states.nilIsNull(e.left) ? this.str(e.left) : `${RT.jsToString}(${this.expr(e.left)} as Any?)`} + ${added()}`);
 				return this.isString(e.left) ? `${target()} += ${added()}` : `${target()} += ${untyped ? untypedConversion(this, untyped, e.right) : this.toNumber(e.right)}`;
 			}
 			case K.MinusEqualsToken:
-				return this.isAny(e.left) ? assigned(() => `${this.toNumber(e.left)} - (${this.toNumber(e.right)})`) : `${target()} -= ${this.toNumber(e.right)}`;
+				return untypedLeft ? assigned(() => `${untypedElem ? `${RT.jsToNumber}(${l()})` : this.toNumber(e.left)} - (${this.toNumber(e.right)})`) : `${target()} -= ${this.toNumber(e.right)}`;
 			case K.AsteriskEqualsToken:
-				return this.isAny(e.left) ? assigned(() => `${this.toNumber(e.left)} * (${this.toNumber(e.right)})`) : `${target()} *= ${this.toNumber(e.right)}`;
+				return untypedLeft ? assigned(() => `${untypedElem ? `${RT.jsToNumber}(${l()})` : this.toNumber(e.left)} * (${this.toNumber(e.right)})`) : `${target()} *= ${this.toNumber(e.right)}`;
 			case K.SlashEqualsToken:
-				return this.isAny(e.left) ? assigned(() => `${this.toNumber(e.left)} / (${this.toNumber(e.right)})`) : `${target()} /= ${this.toNumber(e.right)}`;
+				return untypedLeft ? assigned(() => `${untypedElem ? `${RT.jsToNumber}(${l()})` : this.toNumber(e.left)} / (${this.toNumber(e.right)})`) : `${target()} /= ${this.toNumber(e.right)}`;
 			case K.PercentEqualsToken:
-				return assigned(() => `${RT.jsMod}(${this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`);
+				return assigned(() => `${RT.jsMod}(${untypedElem ? `${RT.jsToNumber}(${l()})` : untypedLeft ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`);
 			case K.AsteriskAsteriskEqualsToken:
-				return assigned(() => `${RT.jsPow}(${this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`);
+				return assigned(() => `${RT.jsPow}(${untypedElem ? `${RT.jsToNumber}(${l()})` : untypedLeft ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`);
 			case K.QuestionQuestionEqualsToken: {
 				const arrRead = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSArray') ? `${this.expr(e.left.expression)}.element(${this.toNumber(e.left.argumentExpression)})` : null;
 				if (arrRead) return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${arrRead}) { ${this.tryPrefix(e)}${this.assignment(e)} }`);
@@ -216,7 +218,10 @@ export const operatorsMethods = {
 				// TypeScript types `s ?? 1` as the string `s` is declared; a missing `s` gives the fallback as a string.
 				// Parenthesized: the optional may be a conditional (`x == nil ? nil : T(jsObject: x)`), which binds looser than `??`.
 				if (maybe) {
-					const right = t === 'String' && this.typeOf(e.right) !== 'String' ? this.str(e.right) : this.coerce(e.right, t);
+					const ltField = ts.isPropertyAccessExpression(left) ? this.shapeOrInterfaceFieldType(left.expression, left.name.text)?.replace(/[?!]$/, '') : undefined;
+					const ltPlain = ltField ?? lt.replace(/[?!]$/, '');
+					const rightTarget = t === optionalElementsType(ltPlain) && ltPlain !== t ? ltPlain : t;
+					const right = rightTarget === 'String' && this.typeOf(e.right) !== 'String' ? this.str(e.right) : this.coerce(e.right, rightTarget);
 					const checked = this.marks.requiredOf(right);
 					return checked ? this.marks.tryCode(this.marks.helper('jsObjectRequired', `((${maybe}) ?? ${checked})`)) : this.marks.leading(`((${maybe}) ?? ${right})`, maybe);
 				}
@@ -224,11 +229,14 @@ export const operatorsMethods = {
 				if (this.isAny(e.left)) return `${RT.jsNullishCoalesce}(${l()}, ${this.coerce(e.right, 'Any?')})`;
 				// A Swift closure an untyped whole may give is held as script holds a function, which an untyped call can call.
 				if (isUntyped(spelledType(t)) && isFunctionType(unwrapFunction(lt))) return `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
-				// An optional of another type than the whole's untyped value (`parts[k] ?? 1`): its nil is missing, not a value.
-				if (isUntyped(spelledType(t)) && isOptional(lt) && !isUntyped(spelledType(lt))) return `${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`;
-				// A left side Swift holds as no optional is never missing.
-				if (!isOptional(lt) && !lt.endsWith('!') && !isUntyped(spelledType(lt)) && lt === t && !inOptionalChain(e.left) && this.definitelyPresent(e.left)) return l();
-				const right = this.coerce(e.right, t),
+				// An optional of another type than the whole's untyped value (`parts[k] ?? 1`, lenient `buffer ?? null`): its nil is missing, not a value.
+				if (isUntyped(spelledType(t)) && (isOptional(lt) || (this.lenient && this.lenientRef(lt) !== lt)) && !isUntyped(spelledType(lt))) return `${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`;
+				// A left side Swift holds as no optional is never missing (e.g. template interpolation `weekdays.indexOf(day) ?? ""`).
+				if (!isOptional(lt) && !lt.endsWith('!') && !isUntyped(spelledType(lt)) && (lt === t || (ts.isStringLiteral(e.right) && e.right.text === '')) && !inOptionalChain(e.left) && this.definitelyPresent(e.left)) return l();
+				const ltField2 = ts.isPropertyAccessExpression(left) ? this.shapeOrInterfaceFieldType(left.expression, left.name.text)?.replace(/[?!]$/, '') : undefined;
+				const ltPlain2 = ltField2 ?? lt.replace(/[?!]$/, '');
+				const rightTarget2 = t.replace(/[?!]$/, '') === optionalElementsType(ltPlain2) && ltPlain2 !== t.replace(/[?!]$/, '') ? (t.endsWith('?') ? optionalType(ltPlain2) : ltPlain2) : t;
+				const right = this.coerce(e.right, rightTarget2),
 					checked = this.marks.requiredOf(right);
 				if (checked) return this.marks.tryCode(this.marks.helper('jsObjectRequired', `(${l()} ?? ${checked})`));
 				const lc = l();
@@ -254,7 +262,12 @@ export const operatorsMethods = {
 				if (op === K.AmpersandAmpersandToken && ts.isBinaryExpression(left) && left.operatorToken.kind === K.AmpersandAmpersandToken && ts.isPropertyAccessExpression(left.right) && left.right.expression.getText() === left.left.getText() && this.resolve(left.right.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d))) left = left.left;
 				else left = e.left;
 				// JavaScript returns an operand, not a Bool.
-				const t = this.typeOf(e);
+				// In lenient TS `sub || base` (e.g. `parent.page || rootView`) can be typed as `sub`, though runtime returns `base` when `sub` is missing.
+				const rawT = this.typeOf(e);
+				const rawBare = rawT.replace(/[?!]$/, '');
+				const rightBare = this.typeOf(e.right).replace(/[?!]$/, '');
+				const widenedBase = op === K.BarBarToken && rightBare && rawBare !== rightBare && (this.isSubclassOf(rawBare, rightBare) || this.core.extendsKit(rawBare, rightBare));
+				const t = widenedBase ? (rawT.endsWith('?') ? optionalType(rightBare) : rightBare) : rawT;
 				const v = this.fresh('__v');
 				const right = t === 'Bool' ? this.cond(e.right) : this.coerce(e.right, t);
 				const lt = this.tryPrefix(left) ? 'try ' : '';
@@ -265,8 +278,9 @@ export const operatorsMethods = {
 				while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
 				const chain = op === K.BarBarToken && ts.isPropertyAccessExpression(inner) && !!inner.questionDotToken;
 				if (chain) this.optionalReads.set(inner, false);
-				// A call that may give undefined (lenient code): the operand is the optional itself, falsy when missing.
-				const missing = (ts.isCallExpression(inner) || ts.isElementAccessExpression(inner) || ts.isIdentifier(inner) || assertedLeft) && !isOptional(this.typeOf(left)) ? this.maybeUndefined(inner) : null;
+				// A call or chained lookup that may give undefined (lenient code or indexed access): the operand is the optional itself, falsy when missing.
+				const chainedOr = ts.isBinaryExpression(inner) && (inner.operatorToken.kind === K.BarBarToken || inner.operatorToken.kind === K.QuestionQuestionToken);
+				const missing = (ts.isCallExpression(inner) || ts.isElementAccessExpression(inner) || ts.isIdentifier(inner) || chainedOr || assertedLeft) && !isOptional(this.typeOf(left)) ? this.maybeUndefined(inner) : null;
 				const leftCode = missing ?? this.expr(left);
 				const leftType = missing || this.optionalReads.get(inner) ? optionalType(this.typeOf(left)) : this.typeOf(left);
 				this.optionalReads.delete(inner);
@@ -294,25 +308,37 @@ export const operatorsMethods = {
 													t.endsWith('?') && op === K.AmpersandAmpersandToken && this.isObjectRef(left) && leftType.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '')
 													? 'nil'
 													: v;
+				const leftDecl = `let ${v}${leftCode === 'nil' ? ': Any?' : ''} = ${this.marks.tryBefore(lt, leftCode)}`;
+				// `a || b` of two distinct function types (`descriptor.get || descriptor.set`): box both as `Any?` in separate returns so Swift does not unify incompatible closure types.
+				if (op === K.BarBarToken && isFunctionType(unwrapFunction(leftType)) && isFunctionType(unwrapFunction(t)) && unwrapFunction(leftType) !== unwrapFunction(t)) {
+					return `({ () ${throws}-> Any? in ${leftDecl}; if ${RT.jsTruthy}(${v}) { return ${this.convert(v, leftType, 'Any?')} }; return ${rt}${this.coerce(e.right, 'Any?')} }())`;
+				}
 				// Lenient code: `a && a.b` where a is an object and the result is not: a falsy a is undefined, read as the result's type reads it.
 				// An object result: a falsy object operand is missing, so the result is.
 				if (this.lenient && op === K.AmpersandAmpersandToken && !isUntyped(spelledType(t)) && this.lenientRef(t) !== t && (leftType.endsWith('?') || this.lenientRef(leftType) !== leftType)) {
-					return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in let ${v} = ${this.marks.tryBefore(lt, leftCode)}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
+					return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
 				}
 				if ((this.lenient || this.lenientApp) && op === K.AmpersandAmpersandToken && leftValue === v && leftType.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '') && !isUntyped(spelledType(t))) {
 					const z = this.zero(t);
-					if (z) return `({ () ${throws}-> ${t} in let ${v} = ${this.marks.tryBefore(lt, leftCode)}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : ${z} }())`;
-					if (this.lenientRef(t) !== t || (this.lenientApp && !isFunctionType(t))) return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in let ${v} = ${this.marks.tryBefore(lt, leftCode)}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
+					if (z) return `({ () ${throws}-> ${t} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : ${z} }())`;
+					if (this.lenientRef(t) !== t || (this.lenientApp && !isFunctionType(t))) return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
 				}
 				// `a || b` of objects of one class: an object is truthy exactly when it is there.
+				const leftShapeField = op === K.BarBarToken && ts.isPropertyAccessExpression(inner) ? this.shapeOrInterfaceFieldType(inner.expression, inner.name.text) : undefined;
+				const leftShapeBare = leftShapeField?.replace(/[?!]$/, '');
 				const sameObject = op === K.BarBarToken && this.isObjectRef(left) && this.isObjectRef(e.right) && !isFunctionType(t.replace(/^\((.*)\)[?!]$/, '$1')) && leftType.replace(/[?!]$/, '') === t.replace(/[?!]$/, '') && !leftCode.startsWith('try ');
+				if (sameObject && leftShapeBare && t.replace(/[?!]$/, '') === optionalElementsType(leftShapeBare) && leftShapeBare !== t.replace(/[?!]$/, '')) {
+					if (ts.isArrayLiteralExpression(e.right) && !e.right.elements.length) return this.marks.leading(`(${leftCode} ?? ${leftShapeBare}())`, leftCode);
+					return this.marks.leading(`(${this.convert(leftCode, optionalType(leftShapeBare), optionalType(t.replace(/[?!]$/, '')))} ?? ${right})`, leftCode);
+				}
 				if (sameObject && ((leftValue === `${RT.jsPresent}(${v})` && leftType === optionalType(t)) || (leftValue === v && t.endsWith('?')))) return this.marks.leading(`(${leftCode} ?? ${right})`, leftCode);
 				// Lenient code: `a || b` of objects is undefined when both are (`span.style.backgroundColor || parent.backgroundColor`).
 				if (sameObject && /[?!]$/.test(leftType) && this.lenient && !isUntyped(spelledType(t)) && this.lenientRef(t) !== t && !t.endsWith('!')) return this.marks.leading(`((${leftCode} ?? ${right}) as ${optionalType(t)})`, leftCode);
+				const orBody = widenedBase ? `if ${RT.jsTruthy}(${v}) { return ${leftValue} }; return ${rt}${right}` : `return ${RT.jsTruthy}(${v}) ? ${leftValue} : ${rt}${right}`;
 				if (this.lenient && op === K.BarBarToken && !isUntyped(spelledType(t)) && this.lenientRef(t) !== t && !t.endsWith('!')) {
-					return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in let ${v} = ${this.marks.tryBefore(lt, leftCode)}; return ${RT.jsTruthy}(${v}) ? ${leftValue} : ${rt}${right} }())`);
+					return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; ${orBody} }())`);
 				}
-				return op === K.BarBarToken ? `({ () ${throws}-> ${t} in let ${v} = ${this.marks.tryBefore(lt, leftCode)}; return ${RT.jsTruthy}(${v}) ? ${leftValue} : ${rt}${right} }())` : `({ () ${throws}-> ${t} in let ${v} = ${this.marks.tryBefore(lt, leftCode)}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : ${leftValue} }())`;
+				return op === K.BarBarToken ? `({ () ${throws}-> ${t} in ${leftDecl}; ${orBody} }())` : `({ () ${throws}-> ${t} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : ${leftValue} }())`;
 			}
 			case K.InstanceOfKeyword: {
 				const hi = hasInstanceClass(e.right, this.checker);
@@ -325,6 +351,13 @@ export const operatorsMethods = {
 				// The library's classes: the runtime's type of any of their instances (a promise of any result).
 				const builtin = BUILTIN_CLASSES[name];
 				if (builtin && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) return `(${l()} is ${builtin})`;
+				// A native Apple/CocoaPod class referenced without TS types (e.g. `data instanceof NSNull` in a JS plugin).
+				if (ts.isIdentifier(e.right) && this.isAny(e.right)) {
+					const nat = this.native.globalNative(e.right.text);
+					if (nat?.isClass) {
+						return `(${RT.jsIdentity}(${this.observed(e.left)}) is ${nat.name})`;
+					}
+				}
 				// A class held as a value (`e instanceof C`, C a parameter): tested against the class it holds.
 				if (!(ts.isIdentifier(e.right) && ((this.resolve(e.right)?.flags ?? 0) & ts.SymbolFlags.Class || ERRORS[name])) && this.isAny(e.right) && !isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) {
 					return `${RT.jsInstanceOf}(${this.coerce(e.left, 'Any?')}, ${this.expr(e.right)})`;

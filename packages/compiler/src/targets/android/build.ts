@@ -436,11 +436,14 @@ project(":kit").projectDir = file(${kotlinString(kitProjectDir(b.out))})
 	// The adapter's Kotlin for this build's kit, compiled into the kit's project.
 	const { android: adapterKotlin, androidGenerated } = b.context.adapter.kit;
 	const adapterSources = [adapterKotlin, androidGenerated].filter((d): d is string => !!d && existsSync(d));
+	const googleServicesSrc = [join(appResources, 'src', 'google-services.json'), join(appResources, 'google-services.json')].find((p) => existsSync(p));
+	if (googleServicesSrc) writeFileSync(join(b.out, 'google-services.json'), readFileSync(googleServicesSrc));
+	const needsJetifier = native.dependencies.some((d) => d.coords.startsWith('com.android.support:'));
 	writeFileSync(
 		join(b.out, 'gradle.properties'),
 		`org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 android.useAndroidX=true
-nativescriptWidgetsAar=${slash(widgets)}
+${needsJetifier ? 'android.enableJetifier=true\n' : ''}nativescriptWidgetsAar=${slash(widgets)}
 ${overlay ? `kitOverlay=${slash(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY))}\nkitOverlayReplaces=${overlay.replaces.join(',')}\n` : ''}${adapterSources.length ? `kitAdapterSources=${adapterSources.map(slash).join(',')}\n` : ''}`,
 	);
 	const appGradlePath = join(appResources, 'app.gradle');
@@ -451,9 +454,28 @@ ${overlay ? `kitOverlay=${slash(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY))
 	const minSdkClamp = existsSync(appGradlePath)
 		? `\nif ((android.defaultConfig.minSdk ?: 0) < ${native.minSdk}) {\n    android.defaultConfig.minSdk = ${native.minSdk}\n}\n`
 		: '';
+	const buildscriptBlock = native.buildscriptClasspath.length
+		? `buildscript {
+    repositories {
+        google()
+        mavenCentral()
+${native.buildscriptRepositories.map((r) => `        maven { url = uri(${kotlinString(r)}) }\n`).join('')}    }
+    dependencies {
+${native.buildscriptClasspath.map((c) => `        classpath(${kotlinString(c)})\n`).join('')}    }
+}
+
+`
+		: '';
+	const depLine = (d: (typeof native.dependencies)[number]) => {
+		const spec = d.platform ? `platform(${kotlinString(d.coords)})` : kotlinString(d.coords);
+		if (!d.excludes?.length) return `    ${d.configuration}(${spec})\n`;
+		const ex = d.excludes.map((e) => `        exclude(${[e.group !== undefined ? `group = ${kotlinString(e.group)}` : '', e.module !== undefined ? `module = ${kotlinString(e.module)}` : ''].filter(Boolean).join(', ')})\n`).join('');
+		return `    ${d.configuration}(${spec}) {\n${ex}    }\n`;
+	};
+	const appliedPlugins = native.plugins.filter((p) => p !== 'com.google.gms.google-services' || !!googleServicesSrc);
 	writeFileSync(
 		join(b.out, 'build.gradle.kts'),
-		`plugins {
+		`${buildscriptBlock}plugins {
     id("com.android.application") version "8.12.1"
     id("com.android.library") version "8.12.1" apply false
     id("org.jetbrains.kotlin.android") version "2.2.20"
@@ -504,7 +526,7 @@ kotlin {
 
 dependencies {
     implementation(project(":kit"))
-${native.archives.map((a) => `    implementation(files(${kotlinString(a)}))\n`).join('')}${native.dependencies.map((d) => `    ${d.configuration}(${kotlinString(d.coords)})\n`).join('')}${native.constraints.length ? `    constraints {\n${native.constraints.map((d) => `        ${d.configuration}(${kotlinString(d.coords)})\n`).join('')}    }\n` : ''}}
+${native.archives.map((a) => `    implementation(files(${kotlinString(a)}))\n`).join('')}${native.dependencies.map(depLine).join('')}${native.constraints.length ? `    constraints {\n${native.constraints.map((d) => `        ${d.configuration}(${kotlinString(d.coords)})\n`).join('')}    }\n` : ''}}
 ${native.excludes.length ? `\nconfigurations.all {\n${native.excludes.map((e) => `    exclude(${[e.group !== undefined ? `group = ${kotlinString(e.group)}` : '', e.module !== undefined ? `module = ${kotlinString(e.module)}` : ''].filter(Boolean).join(', ')})\n`).join('')}}\n` : ''}${
 			overlays.length
 				? `
@@ -515,7 +537,7 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 }
 `
 				: ''
-		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}`,
+		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}${appliedPlugins.length ? '\n' + appliedPlugins.map((p) => `apply(plugin = ${kotlinString(p)})\n`).join('') : ''}`,
 	);
 	// The app's members are reached by name through reflection, as the kit's are.
 	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}`);

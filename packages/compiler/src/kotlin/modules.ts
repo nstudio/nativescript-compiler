@@ -508,6 +508,12 @@ export const modulesMethods = {
 		const decl = first && ts.isFunctionDeclaration(first) && !first.body ? (implementationOf(first) ?? first) : first;
 		if (!decl || !ts.isFunctionDeclaration(decl) || !decl.body || decl.getSourceFile().isDeclarationFile || this.implicitThis(decl)) return null;
 		const ref = this.unshadowed(e, decl, ident(this.topNames().get(decl) ?? target!.name));
+		if (this.appModule && ref.startsWith(`${this.appModule}.`)) {
+			const kinds = decl.parameters.map((p) => this.paramType(p));
+			const names = kinds.map((_, k) => this.marks.pureCode(`__p${k}`));
+			const params = names.map((n, k) => `${n}: ${kinds[k]}`).join(', ');
+			return `{ ${params}${names.length ? ' -> ' : ''}${ref}(${names.join(', ')}) }`;
+		}
 		const dot = ref.lastIndexOf('.');
 		return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
 	},
@@ -605,6 +611,33 @@ export const modulesMethods = {
 				return this.objectClass(name, this.interfaceFields(all), null);
 			},
 		});
+	},
+
+	/** The emitted Kotlin field type for property `prop` on a shape or interface object class (`ResourcesBySection.resources`). */
+	shapeOrInterfaceFieldType(this: Translator, ownerExpr: ts.Expression, prop: string): string | undefined {
+		const owner = this.typeOf(ownerExpr).replace(/[?!]$/, '');
+		const shaped = this.shapes.named(owner)?.fields.find((f) => f.name === prop)?.type;
+		if (shaped) return shaped;
+		let fields = this.interfaceFieldsCache.get(owner);
+		if (!fields) {
+			const ot = this.checker.getNonNullableType(this.checker.getTypeAtLocation(ownerExpr));
+			const decl = ot.getSymbol()?.declarations?.[0];
+			const alias = ot.aliasSymbol?.declarations?.[0];
+			const members =
+				decl && ts.isInterfaceDeclaration(decl)
+					? this.withInherited(decl, decl.members)
+					: decl && ts.isTypeLiteralNode(decl)
+						? decl.members
+						: alias && ts.isTypeAliasDeclaration(alias)
+							? ts.isTypeLiteralNode(alias.type)
+								? alias.type.members
+								: intersectionAliasMembers(alias, this.checker)
+							: null;
+			if (!members) return undefined;
+			fields = this.interfaceFields(members);
+			this.interfaceFieldsCache.set(owner, fields);
+		}
+		return fields.find((f) => f.name === prop)?.type;
 	},
 
 	/** An object type's fields: its properties, and its methods as fields holding functions, the first of each name. */

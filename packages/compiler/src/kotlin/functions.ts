@@ -50,6 +50,7 @@ export const functionsMethods = {
 			const selfParam = implicit.length ? implicit : selfType ? [`__this: ${lenientThis ? optionalType(selfType) : selfType}`] : [];
 			return [...selfParam, '__arguments: JSArray<Any?>'].join(', ');
 		}
+		let hasDefault = false;
 		return [
 			...implicit,
 			...fn.parameters.map((p, k) => {
@@ -61,9 +62,26 @@ export const functionsMethods = {
 				}
 				const name = this.baseParamNames.get(p) ?? (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`);
 				if (p.dotDotDotToken) return `${name}: ${this.typeOf(p.name)}`;
-				if (this.typeTested(p)) return `${name}: Any?`;
+				const hadDefault = hasDefault;
+				if (this.typeTested(p)) {
+					if (!this.library && ts.isIdentifier(p.name)) {
+						const sym = this.checker.getSymbolAtLocation(p.name);
+						if (sym) this.untypedDecls.add(sym);
+					}
+					const given = !closure && !override && (p.questionToken || p.initializer || hadDefault) ? ' = null' : '';
+					if (given) hasDefault = true;
+					return `${name}: Any?${given}`;
+				}
 				let t = this.typeOf(p.name);
-				if (this.states.nullishHeld(p)) return `${name}: ${nullishType(t)}${!closure && (p.questionToken || p.initializer) ? ' = JSNullish.Undefined' : ''}`;
+				if (!this.library && isUntyped(spelledType(t)) && ts.isIdentifier(p.name)) {
+					const sym = this.checker.getSymbolAtLocation(p.name);
+					if (sym) this.untypedDecls.add(sym);
+				}
+				if (this.states.nullishHeld(p)) {
+					const given = !closure && (p.questionToken || p.initializer) ? ' = JSNullish.Undefined' : '';
+					if (given) hasDefault = true;
+					return `${name}: ${nullishType(t)}${given}`;
+				}
 				// Library mode: a local function's object parameter it tests (`const addDrawable = (is) => { if (is) … }`) takes null, as script passes it.
 				const localFunction = (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && ts.isVariableDeclaration(fn.parent);
 				if (this.library && localFunction && ts.isIdentifier(p.name) && !t.endsWith('?') && this.isObjectType(t) && !isFunctionType(t) && this.truthTested(p.name)) {
@@ -78,11 +96,18 @@ export const functionsMethods = {
 				}
 				let given = '';
 				if (p.questionToken || (p.initializer && !this.templateParams)) {
-					if (!closure && this.constantDefault(p)) given = ` = ${this.stored(p.initializer!, p, t)}`;
-					else if (!(override && this.constantDefault(p))) {
+					if (!closure && this.constantDefault(p)) {
+						given = ` = ${this.stored(p.initializer!, p, t)}`;
+						hasDefault = true;
+					} else if (!(override && this.constantDefault(p))) {
 						t = optionalType(t);
-						if (!closure) given = ' = null';
+						if (!closure) {
+							given = ' = null';
+							hasDefault = true;
+						}
 					}
+				} else if (!closure && !override && hadDefault && (isNullable(t) || isUntyped(spelledType(t)))) {
+					given = ' = null';
 				}
 				return `${name}: ${t}${given}`;
 			}),

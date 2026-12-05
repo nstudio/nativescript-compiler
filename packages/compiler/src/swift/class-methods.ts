@@ -118,6 +118,8 @@ export const classMethodsMethods = {
 			return;
 		}
 		if (keyed?.key) {
+			// JS last-definition-wins: if a later method in the same class defines the same computed symbol, skip this earlier one.
+			if (k.cls.members.some((bm, idx) => idx > k.cls.members.indexOf(m) && ts.isMethodDeclaration(bm) && !!bm.body && isStatic(bm) === isStatic(m) && ts.isComputedPropertyName(bm.name) && this.symbolMember(bm.name)?.member === keyed.member)) return;
 			let baseSym: ts.MethodDeclaration | undefined;
 			if (!isStatic(m)) {
 				for (let b = this.sourceBase(k.cls); b && !baseSym; b = this.sourceBase(b)) {
@@ -237,7 +239,14 @@ export const classMethodsMethods = {
 		const sameParams = (a: ts.MethodDeclaration, b: ts.MethodDeclaration) => {
 			const x = this.signatureOf(a).params,
 				y = this.signatureOf(b).params;
-			return x.length === y.length && x.every((p, k) => p.type === y[k].type);
+			return (
+				x.length === y.length &&
+				x.every((p, k) => {
+					const pt = p.type.replace(/[?!]$/, ''),
+						qt = y[k].type.replace(/[?!]$/, '');
+					return pt === qt || this.isSubclassOf(qt, pt);
+				})
+			);
 		};
 		const modifiers = isStatic(m) ? (overriddenStatic && sameParams(m, overriddenStatic) ? 'override class ' : 'class ') : (inherited.has(n) && (!!overridden || !kitRoot || !!kit)) || overridesCollection ? 'override ' : '';
 		if (!isStatic(m) && !generic && !extra.length && isMemoizeDecorator(m, this.checker)) {

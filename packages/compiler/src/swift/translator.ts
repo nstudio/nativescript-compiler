@@ -53,6 +53,7 @@ export class Translator implements AsyncTranslator {
 		}
 	}
 	interfaces = new Map<string, { file: string; code: () => string }>();
+	interfaceFieldsCache = new Map<string, ShapeField[]>();
 	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>();
 	shaping = new Set<ts.Type>();
 	/** The types `type()` is spelling, outermost first, each with whether it is on a cycle. */
@@ -150,6 +151,7 @@ export class Translator implements AsyncTranslator {
 	gatedFields = new Map<ts.Node, number>();
 
 	ownCalls = new Set<ts.Node>();
+	skippedPreludeParams: Set<ts.ParameterDeclaration> | null = null;
 
 	compiledSymbols = new Map<ts.Symbol, ts.Symbol | null>();
 	/** Library mode: generated classes whose names the hand-ported kit also declares. */

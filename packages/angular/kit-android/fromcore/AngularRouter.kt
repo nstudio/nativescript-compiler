@@ -88,6 +88,12 @@ class Router {
     /** `router.events`: a NavigationEnd after each navigation, back navigations included. */
     val events = RxSubject<NavigationEnd>()
     private var navigationId = 0.0
+    private var lastExtras: Any? = null
+
+    fun getCurrentNavigation(): Any? {
+        val extras = lastExtras ?: return null
+        return JSObject("extras" to extras)
+    }
 
     /** [match]: the routes the page's URL resolved through; [component]: the routed component, kept for canDeactivate guards. */
     private class Entry(val owner: Owner, val route: ActivatedRoute, val match: Match?) {
@@ -186,6 +192,7 @@ class Router {
     }
 
     private fun navigation(commands: List<Any?>, extras: Any?, done: (Boolean) -> Unit, fail: (Any?) -> Unit) {
+        if (!jsIsNullish(extras)) lastExtras = extras
         if (config.isEmpty()) {
             val path = commands.joinToString("/") { jsToString(it) }
             val (route, params) = resolveFlatRoute(path) ?: return done(false)
@@ -498,6 +505,12 @@ class Router {
         }
         if (view !== page) page.content = view
         if (Reactivity.schedule == Reactivity.Schedule.TASK) Reactivity.detectChanges(after = pending)
+        entry.component?.let { comp ->
+            val fire = {
+                frame.notify(JSObject("eventName" to "activate", "object" to frame, "component" to comp))
+            }
+            if (frame.hasListeners("activate")) fire() else jsSetTimeout(fire)
+        }
         val outletRef = outlet?.let { java.lang.ref.WeakReference(it) }
         page.on(PageBase.navigatedFromEvent, { data ->
             if (jsTruthy(jsGet(data, "isBackNavigation"))) {

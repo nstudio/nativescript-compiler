@@ -247,8 +247,37 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			taken.add(file.toLowerCase());
 			writeFileSync(join(sourcesDir, file + '.swift'), header(m.file) + located(m.code));
 		}
-		const shapes = SourceLines.strip((translator.interfacesOutside(new Set(translated.map((m) => m.file))) + translator.shapesCode()).trim());
-		if (shapes) writeFileSync(join(sourcesDir, '__Objects.swift'), `// Compiled by ns-compiled: the app's object literals without a declared type.\nimport Foundation\nimport NativeScriptKit\n${native.modules.length || /\bUI[A-Z]/.test(shapes) ? `import UIKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}` : ''}${SDK_IMPORTS}\n${shapes}\n`);
+		const extInterfaces = SourceLines.strip(translator.interfacesOutside(new Set(translated.map((m) => m.file))).trim());
+		const { objects: rawObjectDecls, cells: rawCellDecls } = translator.shapesParts(true);
+		const objectDecls = [...(extInterfaces ? [extInterfaces] : []), ...rawObjectDecls.map((d) => SourceLines.strip(d).trim()).filter(Boolean)];
+		const cellDecls = rawCellDecls.map((d) => SourceLines.strip(d).trim()).filter(Boolean);
+		const writeObjectShard = (fileName: string, body: string, comment: string) => {
+			writeFileSync(join(sourcesDir, fileName), `// Compiled by ns-compiled: ${comment}\nimport Foundation\nimport NativeScriptKit\n${native.modules.length || /\bUI[A-Z]/.test(body) ? `import UIKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}` : ''}${SDK_IMPORTS}\n${body}\n`);
+		};
+		const shardDecls = (decls: string[], maxLines = 4000): string[] => {
+			const shards: string[] = [];
+			let cur: string[] = [];
+			let curLines = 0;
+			for (const d of decls) {
+				const n = d.split('\n').length + 2;
+				if (cur.length && curLines + n > maxLines) {
+					shards.push(cur.join('\n\n'));
+					cur = [];
+					curLines = 0;
+				}
+				cur.push(d);
+				curLines += n;
+			}
+			if (cur.length) shards.push(cur.join('\n\n'));
+			return shards;
+		};
+		const totalShapeLines = [...objectDecls, ...cellDecls].reduce((sum, d) => sum + d.split('\n').length + 2, 0);
+		if (totalShapeLines > 0 && totalShapeLines <= 4000) {
+			writeObjectShard('__Objects.swift', [...objectDecls, ...cellDecls].join('\n\n'), "the app's object literals without a declared type.");
+		} else {
+			shardDecls(objectDecls).forEach((body, idx) => writeObjectShard(`__Objects_${idx}.swift`, body, `the app's object literals without a declared type (shard ${idx}).`));
+			shardDecls(cellDecls).forEach((body, idx) => writeObjectShard(`__FunctionCells_${idx}.swift`, body, `the app's function wrapper cells (shard ${idx}).`));
+		}
 		const isWorker = (file: string) => !!translator.workerScripts?.has(file.replace(/\\/g, '/'));
 		const workerRegs = translated
 			.filter((m) => isWorker(m.file))

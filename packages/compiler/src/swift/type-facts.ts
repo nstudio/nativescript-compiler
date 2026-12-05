@@ -3,12 +3,12 @@ import ts from 'typescript';
 import { implicitType, isFunctionType, isNullish, isOptional, nullishType, optionalType, shapeName } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { implementedOptionalMembers, largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
-import { accessedDeclaration, assignedValues, wellKnownMember } from '../semantics/lang.ts';
+import { accessedDeclaration, assignedValues, methodValues, wellKnownMember } from '../semantics/lang.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
-import { programBase, spellCollectionBase, spellInstantiatedCollection } from '../semantics/classes.ts';
+import { programBase, prototypeDecorated, spellCollectionBase, spellInstantiatedCollection } from '../semantics/classes.ts';
 
 export const typeFactsMethods = {
 	/** `signal<Person>(null)` where null checks are off: the signal holds the null its type does not admit. */
@@ -262,7 +262,7 @@ export const typeFactsMethods = {
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
 		if (this.states.heldNullish(e)) return 'Any?';
 		if (ts.isElementAccessExpression(e) && isNamed(spelledType(this.typeOf(e.expression)), 'JSRecord<Any?>')) return 'Any?';
-		if ((this.library && this.holdsMethods(e)) || this.holdsFunctionObject(e)) return 'Any?';
+		if ((methodValues(this, e) && this.holdsMethods(e)) || this.holdsFunctionObject(e)) return 'Any?';
 		const sym = this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
 		// A member of a mapped type (`Partial<T>`): optional where `T` declares it required.
 		if (sym && !sym.valueDeclaration && sym.flags & ts.SymbolFlags.Optional && sym.declarations?.length) {
@@ -293,6 +293,14 @@ export const typeFactsMethods = {
 		}
 		if (!(ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl) || ts.isBindingElement(decl) || ts.isGetAccessorDeclaration(decl))) return null;
 		const t = this.holdingNull(this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl), e);
+		if (ts.isPropertyDeclaration(decl) && prototypeDecorated(this, decl)) return optionalType(t);
+		// A property read on an object literal unified with a conforming app interface whose own property is optional (`ResourcesBySection.resources?`).
+		if (ts.isPropertyAccessExpression(e) && !isOptional(t) && !isUntyped(spelledType(t))) {
+			const recvName = this.typeOf(e.expression).replace(/[?!]$/, '');
+			const iface = (this.appInterfaces ??= this.appInterfaceList()).find((i) => i.name === recvName);
+			const ifaceProp = iface?.type.getProperty(e.name.text);
+			if (ifaceProp && ifaceProp.flags & ts.SymbolFlags.Optional) return optionalType(t);
+		}
 		const cls = ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword ? ts.findAncestor(e, ts.isClassLike) : undefined;
 		const ownProp = ts.isPropertyDeclaration(decl) ? decl : cls?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && !isStatic(m) && ts.isIdentifier(m.name) && m.name.text === (e as ts.PropertyAccessExpression).name.text);
 		const nonOptProp = !!ownProp && !isStatic(ownProp) && !isOptional(t) && !this.states.nullishHeld(ownProp) && !/[?!]$/.test(this.fieldType(t).split(' = ')[0]);

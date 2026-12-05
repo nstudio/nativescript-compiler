@@ -176,7 +176,7 @@ export const operatorsMethods = {
 				}
 				if (this.isAny(e.left)) {
 					const code = `${RT.jsNullishCoalesce}(${l()}) { ${this.coerce(e.right, 'Any?')} }`;
-					return (this.library || this.states.heldNullish(ts.skipOuterExpressions(e.left))) && !isUntyped(spelledType(t)) ? this.fromAnyCode(code, t, true) : code;
+					return !isUntyped(spelledType(t)) ? this.fromAnyCode(code, t, true) : code;
 				}
 				// A read converting undefined (a record's entry asserted its type): the fallback applies where it is undefined.
 				const held = ['String', 'Double', 'Boolean'].includes(t) && this.typeOf(e.left) === t ? this.convertedOptional(e.left, t) : null;

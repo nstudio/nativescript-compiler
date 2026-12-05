@@ -1401,6 +1401,15 @@ extension JSArray {
         }
         return JSArray<T>(out)
     }
+    /// `array.flat()` for an array of optional arrays (`[undefined, [a]].flat()` -> `[undefined, a]`).
+    public func flat<T>() -> JSArray<T?> where Element == JSArray<T>? {
+        var out: [T?] = []
+        each { v, _ in
+            if let v { out += v.elements.map { $0 as T? } } else { out.append(nil) }
+            return true
+        }
+        return JSArray<T?>(out)
+    }
 }
 
 extension JSArray where Element == Any? {

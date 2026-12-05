@@ -339,6 +339,12 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	const augmenting = new Map<string, string | null>();
 	const augmentations = (source: string) => {
 		if (!augmenting.has(source)) {
+			// Platform files (`*.ios.ts` / `*.android.ts`) inline `declare module` augmentations in `pluginDeclaredExports`
+			// so augmented methods refer to the compiled `.ios.ts` classes instead of duplicate `.d.ts` classes.
+			if (source.endsWith(`.${platform}.ts`)) {
+				augmenting.set(source, null);
+				return null;
+			}
 			const beside = source.replace(/(\.(ios|android))?\.tsx?$/, '.d.ts');
 			augmenting.set(source, beside !== source && existsSync(beside) && /^\s*declare module ['"]/m.test(readFileSync(beside, 'utf8')) ? beside : null);
 		}
@@ -548,8 +554,8 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 		for (const [name, text] of named) files.set(name, text);
 		program = ts.createProgram(rootNames, options, host, program);
 	}
-	// kit-android does not compile core's fetch and XMLHttpRequest yet.
-	const webGlobals = platform === 'ios' ? coreGlobalImports(program, (name) => isSource(name) || pluginFiles.has(normPath(name)), modules) : new Map<string, string>();
+	// kit-android does not compile core's fetch and XMLHttpRequest yet, but it does compile core's dialogs (`alert`, `confirm`, ...).
+	const webGlobals = coreGlobalImports(program, (name) => isSource(name) || pluginFiles.has(normPath(name)), modules, platform === 'ios' ? undefined : new Set(['@nativescript/core/ui/dialogs']));
 	if (webGlobals.size) {
 		for (const [name, text] of webGlobals) files.set(name, text);
 		program = ts.createProgram(rootNames, options, host, program);
@@ -695,9 +701,9 @@ const CORE_GLOBALS: [module: string, names: string[]][] = [
  * modules at its end, where the import moves no line: `fetch(…)` is then core's `fetch`, as the kit has it.
  * A core whose module has no typed declarations (a fetch before core's own TypeScript one) is left out.
  */
-function coreGlobalImports(program: ts.Program, isApp: (name: string) => boolean, modules: string): Map<string, string> {
+function coreGlobalImports(program: ts.Program, isApp: (name: string) => boolean, modules: string, onlyModules?: ReadonlySet<string>): Map<string, string> {
 	const checker = program.getTypeChecker() as ts.TypeChecker & { resolveName(name: string, at: ts.Node, meaning: ts.SymbolFlags, excludeGlobals: boolean): ts.Symbol | undefined };
-	const available = CORE_GLOBALS.filter(([m]) => existsSync(resolve(modules, m, 'index.d.ts')));
+	const available = CORE_GLOBALS.filter(([m]) => (!onlyModules || onlyModules.has(m)) && existsSync(resolve(modules, m, 'index.d.ts')));
 	const wanted = new Map(available.flatMap(([m, names]) => names.map((n) => [n.replace(/^type /, ''), { module: m, spec: n }] as const)));
 	const K = ts.SyntaxKind;
 	const named = (n: ts.Identifier): boolean => {
@@ -869,7 +875,9 @@ function pluginJsTypedefs(file: string, plugins?: PluginSources): string {
  */
 export function pluginDeclaredExports(code: string, file: string, platform: Platform): string {
 	const stem = file.endsWith(`.${platform}.ts`) ? file.slice(0, -`.${platform}.ts`.length) : null;
-	if (!stem || !existsSync(`${stem}.d.ts`)) return code;
+	if (!stem) return code;
+	const dtsFile = existsSync(`${stem}.d.ts`) ? `${stem}.d.ts` : basename(stem) !== 'index' && existsSync(resolve(dirname(file), 'index.d.ts')) ? resolve(dirname(file), 'index.d.ts') : null;
+	if (!dtsFile) return code;
 	const exportsOf = (sf: ts.SourceFile) => {
 		const exported = new Set<string>(),
 			local = new Map<string, 'type' | 'value'>(),
@@ -903,28 +911,163 @@ export function pluginDeclaredExports(code: string, file: string, platform: Plat
 		return { exported, local, stars, from };
 	};
 	const ownSf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
-	const declaredSf = ts.createSourceFile(`${stem}.d.ts`, readFileSync(`${stem}.d.ts`, 'utf8'), ts.ScriptTarget.Latest, false);
+	const declaredSf = ts.createSourceFile(dtsFile, readFileSync(dtsFile, 'utf8'), ts.ScriptTarget.Latest, false);
 	const own = exportsOf(ownSf);
 	const declared = exportsOf(declaredSf);
-	// Give unannotated exported functions in a plugin's platform file their sibling `.d.ts` return type so callers see the published contract.
-	const dtsFnReturn = new Map<string, number>();
+	const relBase = `./${basename(dtsFile, '.d.ts')}`;
+	const BUILTIN_TYPES = new Set(['Promise', 'Array', 'ReadonlyArray', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Record', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract', 'NonNullable', 'ReturnType', 'Parameters', 'Date', 'RegExp', 'Error', 'ArrayBuffer', 'Uint8Array', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array', 'Float64Array', 'Object', 'Function', 'Symbol']);
+	const typeRefsIn = (node: ts.Node): string[] => {
+		const refs: string[] = [];
+		const visit = (n: ts.Node) => {
+			if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) refs.push(n.typeName.text);
+			ts.forEachChild(n, visit);
+		};
+		visit(node);
+		return refs;
+	};
+	// Give unannotated exported functions in a plugin's platform file their sibling `.d.ts` return type so callers see the published contract,
+	// unless the return type refers to a type already declared in `ownSf` (where `import(relBase)` would split it from module augmentations).
+	const dtsFns = new Map<string, ts.FunctionDeclaration[]>();
 	for (const st of declaredSf.statements) {
 		if (!ts.isFunctionDeclaration(st) || !st.name || !st.type || st.typeParameters?.length) continue;
-		dtsFnReturn.set(st.name.text, (dtsFnReturn.get(st.name.text) ?? 0) + 1);
+		const list = dtsFns.get(st.name.text) ?? [];
+		list.push(st);
+		dtsFns.set(st.name.text, list);
 	}
-	const fnEdits: { at: number; text: string }[] = [];
-	const relBase = `./${basename(stem)}`;
+	const edits: { at: number; text: string }[] = [];
 	for (const st of ownSf.statements) {
 		if (!ts.isFunctionDeclaration(st) || !st.name || st.type || !st.body || st.typeParameters?.length) continue;
 		const isExported = !!ts.getModifiers(st)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-		if (!isExported || dtsFnReturn.get(st.name.text) !== 1) continue;
-		fnEdits.push({ at: st.body.getStart(ownSf), text: `: ReturnType<typeof import(${JSON.stringify(relBase)}).${st.name.text}> ` });
+		const sigs = dtsFns.get(st.name.text);
+		if (!isExported || !sigs || sigs.length !== 1) continue;
+		const refs = typeRefsIn(sigs[0].type!);
+		if (refs.some((r) => own.local.has(r))) continue;
+		edits.push({ at: st.body.getStart(ownSf), text: `: ReturnType<typeof import(${JSON.stringify(relBase)}).${st.name.text}> ` });
+	}
+	// Align class methods in the platform file with the sibling `.d.ts` contract:
+	// - optional trailing parameters where `.d.ts` allows fewer arguments (e.g. `pause()`, `getItem(src)`);
+	// - return types for unannotated methods whose `.d.ts` return type uses in-scope types (e.g. `static signIn(): Promise<User>`);
+	// - declaration-merged interfaces for overloaded inherited methods (e.g. `Canvas.getContext('2d')`, `Task.on('progress', ...)`).
+	const dtsTypes = new Map<string, (ts.ClassElement | ts.TypeElement)[]>();
+	for (const st of declaredSf.statements) {
+		if ((ts.isClassDeclaration(st) || ts.isInterfaceDeclaration(st)) && st.name) {
+			dtsTypes.set(st.name.text, [...(dtsTypes.get(st.name.text) ?? []), ...st.members]);
+		}
+	}
+	const lines: string[] = [];
+	const typeImports = new Map<string, Set<string>>();
+	const needType = (name: string): boolean => {
+		if (own.local.has(name) || BUILTIN_TYPES.has(name)) return true;
+		const spec = declared.from.get(name);
+		if (spec) {
+			const set = typeImports.get(spec) ?? new Set<string>();
+			set.add(name);
+			typeImports.set(spec, set);
+			return true;
+		}
+		if (declared.exported.has(name)) {
+			const set = typeImports.get(relBase) ?? new Set<string>();
+			set.add(name);
+			typeImports.set(relBase, set);
+			return true;
+		}
+		return false;
+	};
+	const isStaticMember = (m: ts.Node) => ts.canHaveModifiers(m) && !!ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword);
+	const memberKey = (m: ts.ClassElement | ts.TypeElement) => (m.name && ts.isIdentifier(m.name) ? `${isStaticMember(m) ? 'static:' : ''}${m.name.text}` : null);
+	const requiredParamCount = (params: ts.NodeArray<ts.ParameterDeclaration>) => {
+		let count = 0;
+		for (const p of params) {
+			if (p.questionToken || p.initializer || p.dotDotDotToken) break;
+			count++;
+		}
+		return count;
+	};
+	for (const st of ownSf.statements) {
+		if (!ts.isClassDeclaration(st) || !st.name) continue;
+		const dtsMembers = dtsTypes.get(st.name.text);
+		if (!dtsMembers?.length) continue;
+		const byKey = new Map<string, (ts.MethodDeclaration | ts.MethodSignature)[]>();
+		for (const m of dtsMembers) {
+			if (!ts.isMethodDeclaration(m) && !ts.isMethodSignature(m)) continue;
+			const k = memberKey(m);
+			if (!k) continue;
+			const list = byKey.get(k) ?? [];
+			list.push(m);
+			byKey.set(k, list);
+		}
+		const ownMethodKeys = new Set<string>();
+		for (const m of st.members) {
+			if (!ts.isMethodDeclaration(m) || !m.body || m.typeParameters?.length) continue;
+			const k = memberKey(m);
+			if (!k) continue;
+			ownMethodKeys.add(k);
+			const sigs = byKey.get(k);
+			if (!sigs?.length) continue;
+			const minReq = Math.min(...sigs.map((s) => requiredParamCount(s.parameters)));
+			for (let i = minReq; i < m.parameters.length; i++) {
+				const p = m.parameters[i];
+				if (!p.questionToken && !p.initializer && !p.dotDotDotToken) edits.push({ at: p.name.getEnd(), text: '?' });
+			}
+			if (!m.type && sigs.length === 1 && sigs[0].type && !sigs[0].typeParameters?.length) {
+				const refs = typeRefsIn(sigs[0].type);
+				if (refs.every(needType)) edits.push({ at: m.body.getStart(ownSf), text: `: ${sigs[0].type.getText(declaredSf)} ` });
+			}
+		}
+		const merged: string[] = [];
+		for (const [k, sigs] of byKey) {
+			if (k.startsWith('static:') || ownMethodKeys.has(k) || sigs.length < 2) continue;
+			if (sigs.some((s) => s.typeParameters?.length)) continue;
+			const refs = sigs.flatMap((s) => [...s.parameters.flatMap((p) => (p.type ? typeRefsIn(p.type) : [])), ...(s.type ? typeRefsIn(s.type) : [])]);
+			if (!refs.every(needType)) continue;
+			for (const s of sigs) merged.push(`  ${s.getText(declaredSf).replace(/^(?:public|private|protected|abstract|readonly)\s+/, '').replace(/;\s*$/, '')};`);
+		}
+		if (merged.length) {
+			const isExported = !!ts.getModifiers(st)?.some((x) => x.kind === ts.SyntaxKind.ExportKeyword);
+			lines.push(`${isExported ? 'export ' : ''}interface ${st.name.text} {\n${merged.join('\n')}\n}`);
+		}
+	}
+	// Inline `declare module '...'` augmentations (and any sibling interfaces they reference, such as Firebase's
+	// `declare module '@nativescript/firebase-core' { export interface Firebase extends FirebaseAnalytics {} }`)
+	// into the platform `.ts` file so return types bind to the compiled `.ts` classes instead of duplicate `.d.ts` classes.
+	const declIfaces = new Map<string, ts.InterfaceDeclaration | ts.TypeAliasDeclaration>();
+	for (const st of declaredSf.statements) {
+		if ((ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) && st.name) declIfaces.set(st.name.text, st);
+	}
+	const inlinedIfaces = new Set<string>();
+	const inlineIface = (name: string) => {
+		if (inlinedIfaces.has(name) || own.local.has(name)) return;
+		const decl = declIfaces.get(name);
+		if (!decl) return;
+		inlinedIfaces.add(name);
+		for (const ref of typeRefsIn(decl)) {
+			if (declIfaces.has(ref)) inlineIface(ref);
+			else needType(ref);
+		}
+		// Strip invalid `static ` modifiers on interface members (present in `@nativescript/firebase-*` `.d.ts` files).
+		lines.push(decl.getText(declaredSf).replace(/^(\s*)static\s+/gm, '$1'));
+	};
+	for (const st of declaredSf.statements) {
+		if (!ts.isModuleDeclaration(st) || !ts.isStringLiteral(st.name)) continue;
+		for (const ref of typeRefsIn(st)) {
+			if (declIfaces.has(ref)) inlineIface(ref);
+			else needType(ref);
+		}
+		// Also walk heritage clauses (`extends FirebaseAnalytics`) inside the module declaration.
+		const visitHeritage = (n: ts.Node) => {
+			if (ts.isExpressionWithTypeArguments(n) && ts.isIdentifier(n.expression)) {
+				if (declIfaces.has(n.expression.text)) inlineIface(n.expression.text);
+			}
+			ts.forEachChild(n, visitHeritage);
+		};
+		visitHeritage(st);
+		lines.push(st.getText(declaredSf));
 	}
 	let patched = code;
-	for (const e of fnEdits.sort((a, b) => b.at - a.at)) patched = patched.slice(0, e.at) + e.text + patched.slice(e.at);
-	const lines: string[] = [];
+	for (const e of edits.sort((a, b) => b.at - a.at)) patched = patched.slice(0, e.at) + e.text + patched.slice(e.at);
+	for (const [spec, names] of typeImports) lines.unshift(`import type { ${[...names].join(', ')} } from ${JSON.stringify(spec)};`);
 	for (const name of declared.exported) {
-		if (own.exported.has(name)) continue;
+		if (own.exported.has(name) || inlinedIfaces.has(name)) continue;
 		const spec = declared.from.get(name);
 		if (own.local.has(name)) lines.push(`export { ${name} };`);
 		else if (spec) lines.push(`export { ${name} } from ${JSON.stringify(spec)};`);

@@ -24,10 +24,14 @@ private enum ViewMetaRegistry {
         if let resolver = jsFlat(resolver), !jsIsNullish(resolver), let ctor = try? jsCall(resolver) {
             if let cls = ctor as? Any.Type {
                 byType[ObjectIdentifier(cls)] = entry
-                byName[String(describing: cls).lowercased()] = entry
+                let raw = String(describing: cls)
+                byName[raw.lowercased()] = entry
+                let short = raw.split(separator: "__").first.map(String.init) ?? raw
+                byName[short.lowercased()] = entry
+            } else {
+                let name = jsConstructorName(ctor)
+                if !name.isEmpty, name != "Object" { byName[name.lowercased()] = entry }
             }
-            let name = jsConstructorName(ctor)
-            if !name.isEmpty, name != "Object" { byName[name.lowercased()] = entry }
         }
     }
 
@@ -407,6 +411,97 @@ extension View {
         listItems(items) { [weak self] elements in
             current = elements
             self?.kitSet("items", JSArray<Any?>(elements.map { $0 as Any? }))
+        }
+    }
+
+    /// Optional-sequence overload of `bind(items:)` (e.g. `activity?.resources` returning `JSArray<T>?`):
+    /// preserves the underlying array reference identity in `listOptionalItems` so unchanged arrays never reload.
+    public func bind<Items: Sequence>(items: @escaping () throws -> Items?, templates: [String] = ["default"], selector: ((Items.Element, Double) throws -> String)? = nil,
+                                      render: ((String, ListRow<Items.Element>) throws -> View)? = nil) {
+        typealias Item = Items.Element
+        var current: [Item] = []
+        let rowScope = RowScope()
+        let reports = RenderReports("\(jsConstructorName(self)) item template")
+        if render != nil {
+            kitSet("itemTemplates", JSArray<Any?>(templates.map { key in
+                JSObject([("key", key), ("createView", { (_: [Any?]) throws -> Any? in nil } as JSFunction)]) as Any?
+            }))
+        }
+        if let selector {
+            kitSet("itemTemplateSelector", { (args: [Any?]) throws -> Any? in
+                let index = jsToNumber(args.count > 1 ? args[1] : nil)
+                guard index >= 0, Int(index) < current.count else { return templates.first }
+                return selectedTemplate(selector, current[Int(index)], index)
+            } as JSFunction)
+        }
+        kitOn("itemLoading") { data in
+            let index = jsToNumber(data[jsKey: "index"])
+            guard index >= 0, Int(index) < current.count else { return }
+            let item = current[Int(index)]
+            let key = selector.map { selectedTemplate($0, item, index) } ?? templates.first ?? "default"
+            if let view = data[jsKey: "view"] as? ViewBase, let row = view[jsKey: listRowKey.key] as? ListRow<Item>,
+               view[jsKey: listTemplateKey.key] as? String == key {
+                let before = Reactivity.pending()
+                row.item.value = item
+                row.index.value = index
+                Reactivity.flushScoped(after: before)
+                return
+            }
+            guard let render else { return }
+            let row = ListRow(item, index)
+            guard let view = rowView(rowScope, reports, { try render(key, row) }) else { return }
+            view[jsKey: listRowKey.key] = row
+            view[jsKey: listTemplateKey.key] = key
+            data[jsKey: "view"] = view
+        }
+        listOptionalItems(items) { [weak self] elements in
+            current = elements
+            self?.kitSet("items", JSArray<Any?>(elements.map { $0 as Any? }))
+        }
+    }
+
+    /// Untyped overload of `bind(items:)` (e.g. `items` typed `any`): preserves the source object identity in
+    /// `listAnyItems` so unchanged arrays never reload.
+    public func bind(items: @escaping () throws -> Any?, templates: [String] = ["default"], selector: ((Any?, Double) throws -> String)? = nil,
+                     render: ((String, ListRow<Any?>) throws -> View)? = nil) {
+        var current: [Any?] = []
+        let rowScope = RowScope()
+        let reports = RenderReports("\(jsConstructorName(self)) item template")
+        if render != nil {
+            kitSet("itemTemplates", JSArray<Any?>(templates.map { key in
+                JSObject([("key", key), ("createView", { (_: [Any?]) throws -> Any? in nil } as JSFunction)]) as Any?
+            }))
+        }
+        if let selector {
+            kitSet("itemTemplateSelector", { (args: [Any?]) throws -> Any? in
+                let index = jsToNumber(args.count > 1 ? args[1] : nil)
+                guard index >= 0, Int(index) < current.count else { return templates.first }
+                return selectedTemplate(selector, current[Int(index)], index)
+            } as JSFunction)
+        }
+        kitOn("itemLoading") { data in
+            let index = jsToNumber(data[jsKey: "index"])
+            guard index >= 0, Int(index) < current.count else { return }
+            let item = current[Int(index)]
+            let key = selector.map { selectedTemplate($0, item, index) } ?? templates.first ?? "default"
+            if let view = data[jsKey: "view"] as? ViewBase, let row = view[jsKey: listRowKey.key] as? ListRow<Any?>,
+               view[jsKey: listTemplateKey.key] as? String == key {
+                let before = Reactivity.pending()
+                row.item.value = item
+                row.index.value = index
+                Reactivity.flushScoped(after: before)
+                return
+            }
+            guard let render else { return }
+            let row = ListRow(item, index)
+            guard let view = rowView(rowScope, reports, { try render(key, row) }) else { return }
+            view[jsKey: listRowKey.key] = row
+            view[jsKey: listTemplateKey.key] = key
+            data[jsKey: "view"] = view
+        }
+        listAnyItems(items) { [weak self] elements in
+            current = elements
+            self?.kitSet("items", JSArray<Any?>(elements))
         }
     }
 

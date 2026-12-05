@@ -3,7 +3,7 @@
 import ts from 'typescript';
 import { nativeTable, type SwiftType } from './sdk.ts';
 import type { SwiftMarks } from '../marks.ts';
-import { RT } from '../syntax.ts';
+import { RT, THROWING_CODE } from '../syntax.ts';
 
 /** A buffer, a view of one, or an untyped value that may be either. */
 export const BUFFER_SOURCE = /^(JSArrayBuffer|JSDataView|JSArrayBufferView|JS(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64|BigInt64|BigUint64)Array|Any)\??$/;
@@ -115,7 +115,8 @@ export function exportedByModule(decl: ts.Node): boolean {
 /** A call given `&__nsError` (`errorOut`): the error it writes thrown, as the iOS runtime throws it. */
 export function withErrorOut(call: string, returns: SwiftType): string {
 	const ret = returns === 'Void' ? 'Void' : returns;
-	const body = returns === 'Void' ? `${call}; if let __nsError { throw __nsError }` : `let __r = ${call}; if let __nsError { throw __nsError }; return __r`;
+	const prefix = !call.startsWith('try ') && THROWING_CODE.test(call) ? 'try ' : '';
+	const body = returns === 'Void' ? `${prefix}${call}; if let __nsError { throw __nsError }` : `let __r = ${prefix}${call}; if let __nsError { throw __nsError }; return __r`;
 	return `({ () throws -> ${ret} in var __nsError: NSError? = nil; ${body} }())`;
 }
 
@@ -238,9 +239,12 @@ export function onMainThread(code: string, ret: string, indent = '', names: stri
 }
 
 /** The first statement of a method native code may call from any thread: from another, the call is made again on the main thread. */
-export function enteredGuard(name: string, labels: (string | null)[], params: string[], ret: string, indent: string, escaping?: number[], names = params.map((_, k) => `__a${k}`)): string {
+export function enteredGuard(name: string, labels: (string | null)[], params: string[], ret: string, indent: string, escaping?: number[], names = params.map((_, k) => `__a${k}`), throws = false): string {
 	const call = `self.${name}(${params.map((_, k) => (labels[k] && labels[k] !== '_' ? `${labels[k]}: ${names[k]}` : names[k])).join(', ')})`;
-	return `${indent}if ${RT.jsOffScriptThread}() { ${posted(ret, params, escaping) ? `${RT.jsLater} { ${call} }; return` : `return ${RT.jsAwait} { ${call} }`} }`;
+	if (posted(ret, params, escaping)) {
+		return `${indent}if ${RT.jsOffScriptThread}() { ${RT.jsLater} { ${throws ? `_ = try? ${call}` : call} }; return }`;
+	}
+	return `${indent}if ${RT.jsOffScriptThread}() { return ${RT.jsAwait} { ${throws ? `${RT.jsReportedOrZero} { try ${call} }` : call} } }`;
 }
 
 /** A value boxed for any slot (`(x as Any?)`) as its own value, parenthesized (`(x)`); any other code as it is. */

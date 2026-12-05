@@ -237,11 +237,13 @@ const SHIMS: Record<string, string> = {
       backToPreviousPage(): void;
       canGoBack(options?: any): boolean;
       canGoBackToPreviousPage(): boolean;
+      getCurrentNavigation(): any;
       /** A route guard of the route registered under \`route\`, called with Angular's arguments for its kind. */
       addGuard(route: number, kind: string, guard: (a: any, b: any, c: any, d: any) => any): void;
     }
     export declare class KitNativeDialogRef { static readonly current: KitNativeDialogRef; readonly data: any; close(result?: any): void; afterClosed(): RxObservable<any> }
     export declare class KitNativeDialogService { static readonly shared: KitNativeDialogService; open(component: any, config?: any): KitNativeDialogRef }
+    export declare function kitGenerateNativeScriptView(component: any, options?: any): { firstNativeLikeView: any; ref: any };
     /** A component's own injector, from its @Component providers: classes, and { provide, useClass | useValue | useFactory | useExisting }. */
     export declare class NodeInjector { static enter(providers: any[]): NodeInjector; provideSelf(instance: any): void; leave(): void }
     /** A template's \`@let\`, read once on each check of its view; \`of\` only types a template method's parameter. */
@@ -267,6 +269,7 @@ const SHIMS: Record<string, string> = {
     }
     export declare function isPlatformBrowser(platformId: Object): boolean;
     export declare function isPlatformServer(platformId: Object): boolean;
+    export { formatDate } from '@angular#common-runtime';
     export declare const DOCUMENT: import('@angular/core').InjectionToken<typeof globalThis extends { document: infer D } ? D : any>;
     export declare const IMAGE_CONFIG: import('@angular/core').InjectionToken<any>;
     export declare const CommonModule: any;
@@ -699,7 +702,7 @@ const SHIMS: Record<string, string> = {
     import type { UrlTree } from '@angular#kit';
     export type NavigationExtras = any;
     export declare class RouterExtensions {
-      readonly router: { readonly url: string; readonly events: Observable<any>; readonly routerState: any };
+      readonly router: { readonly url: string; readonly events: Observable<any>; readonly routerState: any; getCurrentNavigation(): any };
       readonly url: string;
       readonly events: Observable<any>;
       navigate(commands: any[], extras?: NavigationExtras): Promise<boolean>;
@@ -712,6 +715,7 @@ const SHIMS: Record<string, string> = {
     export declare const NativeDialogModule: any;
     export declare const NATIVE_DIALOG_DATA: import('@angular/core').InjectionToken<any>;
     export declare function registerElement(name: string, resolver: () => any, meta?: any): void;
+    export declare function generateNativeScriptView<T = any>(component: any, options?: { injector?: any }): { firstNativeLikeView: any; ref: any };
     export declare function getViewClass(elementName: string): any;
     export declare function getViewMeta(nodeName: string): any;
     export declare function isKnownView(elementName: string): boolean;
@@ -771,6 +775,7 @@ export const modules: ModuleRules = {
   fallbackShims: { rxjs: RXJS },
   substitutions: {
     ...Object.fromEntries(['@angular/common/http', '@angular/core/rxjs-interop', '@angular/router', '@nativescript/angular'].map((m) => [m, { file: RX_FILE, sourcesOnly: true }])),
+    '@angular#common-runtime': { file: join(RUNTIME, 'angular.ts') },
     '@angular#rx': { file: RX_FILE, sourcesOnly: true, otherwise: '@angular#kit' },
     // Its controls are read untyped as often as typed (`form.get('name').value`).
     '@angular/forms': { file: FORMS_FILE, membersByName: true },

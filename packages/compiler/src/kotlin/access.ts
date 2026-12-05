@@ -80,13 +80,18 @@ export const accessMethods = {
 			return isUntyped(spelledType(t)) ? read : this.fromAnyCode(read, t, true);
 		}
 		if (isSelf(target, this.subst) && this.props.has(name)) return propSignal(e, this.checker, this.framework) ? `this.${ident(name)}` : `this.${ident(name)}.value`;
+		// Skipped template alias field (`readonly Math = Math`) on a component: refer directly to `Math`.
+		if (isSelf(target, this.subst) && name === 'Math') {
+			const fd = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
+			if (fd && ts.isPropertyDeclaration(fd) && fd.initializer && ts.isIdentifier(fd.initializer) && fd.initializer.text === 'Math' && isLibGlobal(this, fd.initializer)) return 'Math';
+		}
 		// A value this platform's code never has (the iOS half of `__APPLE__ ? x : null`, narrowed to never): read by name.
 		if (!this.library && this.typeOf(target) === 'Nothing' && !isWriteTarget(e)) return `${RT.jsGet}(${ts.isIdentifier(target) ? ident(target.text) : this.coerce(target, 'Any?')}, ${kotlinString(name)})`;
 		if (name === 'raw' && this.symbolName(target) === 'TemplateStringsArray') return `${RT.jsTemplateRaw}(${this.expr(target)})`;
 		if (name === 'description' && this.typeOf(target) === 'JSSymbol') return `${this.expr(target)}.jsDescription`;
 		if (this.isAmbient(e)) return `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})`;
-		// Library mode: a Java package used as a value (`const graphics = androidx.core.graphics`), or read on through `?.`.
-		if (this.isJavaPackage(this.resolve(e.name)) && (this.library ? !ts.isPropertyAccessExpression(e.parent) || !!e.parent.questionDotToken : ts.isPropertyAccessExpression(e.parent) && !!e.parent.questionDotToken)) return `JSJavaPackage(${kotlinString(e.getText().replace(/\s+|\?/g, ''))})`;
+		// A Java package used as a value (`const graphics = androidx.core.graphics`, `android.support.v7` fallback), or read on through `?.`.
+		if (this.isJavaPackage(this.resolve(e.name)) && (this.library ? !ts.isPropertyAccessExpression(e.parent) || !!e.parent.questionDotToken : (ts.isPropertyAccessExpression(e.parent) && (!!e.parent.questionDotToken || (e.getText().replace(/\s+/g, '') === 'android.support'))) || !ts.isPropertyAccessExpression(e.parent))) return `JSJavaPackage(${kotlinString(e.getText().replace(/\s+|\?/g, ''))})`;
 		if (name === 'prototype') this.refuseClassPrototype(e);
 		// `Function.prototype`: a function doing nothing.
 		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && this.resolve(target)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return 'JSFunction { null }';
@@ -160,31 +165,32 @@ export const accessMethods = {
 				.replace(/^JSRecord<(.*)>$/, '$1');
 			return `${RT.jsRecordOrNull}<${value}>(${this.expr(target)}${e.questionDotToken || this.typeOf(target).endsWith('?') ? '?' : ''}.groups)`;
 		}
-		const method = e.questionDotToken && !isWriteTarget(e) ? this.native?.methodValue?.(e) : null;
+		const targetDeclaredUntyped = !this.library && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
+		const method = e.questionDotToken && !isWriteTarget(e) && !targetDeclaredUntyped ? this.native?.methodValue?.(e) : null;
 		if (method) return method;
-		const coreEarly = e.questionDotToken && !this.untypedThis.has(target) ? this.core?.property(e) : null;
+		const coreEarly = e.questionDotToken && !this.untypedThis.has(target) && !targetDeclaredUntyped ? this.core?.property(e) : null;
 		if (coreEarly) return coreEarly;
-		const maybeChain = e.questionDotToken ? this.maybeUndefined(e) : null;
+		const maybeChain = e.questionDotToken && !targetDeclaredUntyped ? this.maybeUndefined(e) : null;
 		// An array the chain reads an element of (`group?.items[i]`): the element read goes on with the chain.
 		const intoElement = ts.isElementAccessExpression(e.parent) && e.parent.expression === e && !!(e.parent.flags & ts.NodeFlags.OptionalChain) && !isWriteTarget(e.parent) && isKit(spelledType(this.typeOf(e)), 'JSArray');
 		if (maybeChain) return intoElement ? maybeChain : this.undefinedAs(maybeChain, this.typeOf(e));
-		const kit = isWriteTarget(e) ? null : (this.core?.augmentedRead(e) ?? null);
+		const kit = isWriteTarget(e) || targetDeclaredUntyped ? null : (this.core?.augmentedRead(e) ?? null);
 		if (kit !== null) {
 			const t = this.typeOf(e);
 			if (['String', 'Double', 'Boolean'].includes(t) && convertedRead(e)) return this.undefinedAs(this.fromAny(kit, optionalType(t)), t);
 			return this.fromAnyCode(kit, t, true);
 		}
-		const core = this.untypedThis.has(target) ? null : this.core?.property(e);
+		const core = this.untypedThis.has(target) || targetDeclaredUntyped ? null : this.core?.property(e);
 		if (core) return core;
 		const ce = constClassExpr(target, this.checker);
 		if (ce) return `${this.emitClassExprCode(ce)}.${ident(name)}`;
-		if (this.isExpando(e)) {
+		if (this.isExpando(e) && !this.native?.untypedClass?.(e) && !this.native?.untypedClass?.(target)) {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			if (!isWriteTarget(e) && ['String', 'Double', 'Boolean'].includes(t) && convertedRead(e) && augmentedPropertyRead(e, this.checker)) return this.undefinedAs(this.fromAny(code, optionalType(t)), t);
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 		}
-		const native = this.native?.property(e);
+		const native = targetDeclaredUntyped ? null : this.native?.property(e);
 		if (native) return native;
 		// Library mode: a Java class used as a value (`const compat = androidx.core.view.ViewCompat`).
 		const p = e.parent;
@@ -216,9 +222,12 @@ export const accessMethods = {
 			return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t, true);
 		}
 		// An event's object typed as the view that raises it (`args: { object: Chart }`): the generated kit's EventData holds an Observable.
-		if (this.generatedKit && name === 'object' && isNamed(spelledType(base), 'EventData', false) && !e.questionDotToken && !isWriteTarget(e)) {
+		if (this.generatedKit && name === 'object' && isNamed(spelledType(base), 'EventData', false) && !isWriteTarget(e)) {
 			const t = this.typeOf(e);
-			if (!isUntyped(spelledType(t)) && !/^Observable\??$/.test(t)) return `(${base.endsWith('?') ? this.present(this.expr(target), 'object', target) : this.expr(target)}.\`object\` as ${t})`;
+			if (!isUntyped(spelledType(t)) && !/^Observable\??$/.test(t)) {
+				if (e.questionDotToken) return `(${this.expr(target)}?.\`object\` as? ${t.replace(/\?$/, '')})`;
+				return `(${base.endsWith('?') ? this.present(this.expr(target), 'object', target) : this.expr(target)}.\`object\` as ${t})`;
+			}
 		}
 		// The generated kit's EventData holds its object nullable: a member read through it (`args.object.get(…)`) reads it present.
 		if (this.generatedKit && name === 'object' && isNamed(spelledType(base), 'EventData', false) && !e.questionDotToken && !isWriteTarget(e) && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !e.parent.questionDotToken) {
@@ -233,8 +242,10 @@ export const accessMethods = {
 			const code = this.expr(target);
 			// A non-strict app's name Kotlin declares nullable though its type says present (an object-typed parameter).
 			const held = this.lenientApp && !this.library && ts.isIdentifier(target) && code === ident(target.text) && this.states.heldOptional(target);
-			const proven = (base.endsWith('?') || held) && ts.isIdentifier(target) && code === ident(target.text) && this.smartCast(target);
-			return ((base.endsWith('?') || held) && !proven && !e.questionDotToken && !inChain && !isSelf(target, this.subst)) || this.isAsserted(code) ? this.present(code, name, target, isWriteTarget(e)) : code;
+			const declNullable = !this.library && (this.declaredTypeOf(target)?.endsWith('?') ?? false);
+			const targetOptChain = !this.library && ts.isOptionalChain(target) && !base.endsWith('?');
+			const proven = (base.endsWith('?') || held || declNullable) && ts.isIdentifier(target) && code === ident(target.text) && this.smartCast(target);
+			return ((base.endsWith('?') || held || declNullable || targetOptChain) && !proven && !e.questionDotToken && !inChain && !isSelf(target, this.subst)) || this.isAsserted(code) ? this.present(code, name, target, isWriteTarget(e)) : code;
 		};
 		if (name === 'length' && this.isString(target)) {
 			if (!e.questionDotToken && !inChain && ts.isIdentifier(target) && this.stringBuilders.has(this.resolve(target)!)) return `${ident(target.text)}.length.toDouble()`;
@@ -243,7 +254,8 @@ export const accessMethods = {
 		}
 		if (name === 'length' && (base.startsWith('Pair<') || base.startsWith('Triple<'))) return base.startsWith('Pair<') ? '2.0' : '3.0';
 		const staticOwn = this.staticOwnRead(e);
-		if (this.isAny(target) && !staticOwn) {
+		const targetUntyped = this.isAny(target) || (!this.library && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
+		if (targetUntyped && !staticOwn) {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			// Library mode: a member an untyped object may lack, as script reads it (its type's undefined).

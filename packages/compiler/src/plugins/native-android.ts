@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { archiveClasses } from '../kotlin/native/classfiles.ts';
+import { archiveClasses, newer } from '../kotlin/native/classfiles.ts';
 import type { PluginSource } from './source.ts';
 import { cacheDir, gradleWrapper, KIT_ANDROID } from '../driver/paths.ts';
 import { byName, compareText } from '../program/order.ts';
@@ -26,7 +26,7 @@ export interface PluginNativeAndroid {
 	/** The AARs and jars the app links (absolute). */
 	archives: string[];
 	/** The Maven dependencies the plugins declare, as the app declares them. */
-	dependencies: { configuration: 'implementation' | 'compileOnly' | 'runtimeOnly' | 'annotationProcessor'; coords: string }[];
+	dependencies: { configuration: 'implementation' | 'compileOnly' | 'runtimeOnly' | 'annotationProcessor'; coords: string; platform?: boolean; excludes?: DependencyExclude[] }[];
 	/** Maven repositories the plugins declare beyond Google's and Maven Central. */
 	repositories: string[];
 	/** The app's minimum SDK: the kit's, or the highest a plugin asks for. */
@@ -39,6 +39,12 @@ export interface PluginNativeAndroid {
 	keepRules: string[];
 	/** Modules the plugins exclude from every configuration. */
 	excludes: DependencyExclude[];
+	/** Buildscript classpath dependencies from plugins' `buildscript.gradle`. */
+	buildscriptClasspath: string[];
+	/** Buildscript repositories beyond Google's and Maven Central. */
+	buildscriptRepositories: string[];
+	/** Gradle plugins applied by plugins' `include.gradle` (e.g. `com.google.gms.google-services`). */
+	plugins: string[];
 }
 
 export interface AndroidPluginOptions {
@@ -57,8 +63,8 @@ const DEFAULT_CACHE = cacheDir('android-plugins');
 const GRADLE_CACHE = join(homedir(), '.gradle', 'caches', 'modules-2', 'files-2.1');
 const kit = KIT_ANDROID;
 
-/** Read by the NativeScript runtime's metadata generator and the CLI's livesync, not by a build. */
-const IGNORED = /^(native-api-usage\.json|sync|\.DS_Store|.*\.md)$/i;
+/** Read by the NativeScript runtime's metadata generator, IDE metadata, and the CLI's livesync, not by a build. */
+const IGNORED = /^(native-api-usage\.json|sync|\.DS_Store|.*\.md|.*\.iml)$/i;
 
 interface Library {
 	source: PluginSource;
@@ -70,7 +76,7 @@ interface Library {
 }
 
 /** Transitive NativeScript plugin dependencies (e.g. `@triniwiz/nativescript-masonkit` -> `@nativescript/font-manager`) that ship `platforms/android`. */
-function withTransitiveNativeAndroid(sources: PluginSource[]): PluginSource[] {
+function withTransitiveNativeAndroid(sources: PluginSource[], app?: string): PluginSource[] {
 	const seen = new Set(sources.map((s) => s.name));
 	const queue = [...sources];
 	const out = [...sources];
@@ -81,6 +87,66 @@ function withTransitiveNativeAndroid(sources: PluginSource[]): PluginSource[] {
 			if (dirname(dir) === dir) return null;
 		}
 	};
+	// Direct NativeScript Android plugins referenced from native Kotlin/Java in App_Resources/Android/src/main/java
+	// (e.g. `@nativescript/widgets` for `import org.nativescript.widgets.AppWidgetProvider`) even when not imported in TS.
+	if (app) {
+		const appJava = join(app, 'App_Resources', 'Android', 'src', 'main', 'java');
+		const appPkgPath = join(app, 'package.json');
+		if (existsSync(appJava) && existsSync(appPkgPath)) {
+			const imported = new Set<string>();
+			const scanJava = (d: string) => {
+				for (const e of readdirSync(d, { withFileTypes: true })) {
+					const p = join(d, e.name);
+					if (e.isDirectory()) scanJava(p);
+					else if (/\.(?:kt|java)$/.test(e.name)) {
+						for (const m of readFileSync(p, 'utf8').matchAll(/^\s*import\s+([a-zA-Z_][\w.]*)/gm)) imported.add(m[1]);
+					}
+				}
+			};
+			scanJava(appJava);
+			if (imported.size) {
+				try {
+					const deps = Object.keys(JSON.parse(readFileSync(appPkgPath, 'utf8')).dependencies ?? {});
+					for (const dep of deps) {
+						if (seen.has(dep) || dep === '@nativescript/core') continue;
+						const depDir = resolveDep(app, dep);
+						const platDir = depDir ? join(depDir, 'platforms', 'android') : null;
+						if (!depDir || !platDir || !existsSync(platDir)) continue;
+						const providesImported = (() => {
+							const checkDir = (d: string): boolean => {
+								for (const e of readdirSync(d, { withFileTypes: true })) {
+									const p = join(d, e.name);
+									if (e.isDirectory()) {
+										if (e.name !== '.gradle' && checkDir(p)) return true;
+									} else if (/\.(?:aar|jar)$/.test(e.name)) {
+										const classes = archiveClasses(p);
+										if (classes.some((c) => imported.has(c.replace(/\//g, '.')))) return true;
+									} else if (/\.(?:kt|java)$/.test(e.name)) {
+										const txt = readFileSync(p, 'utf8');
+										const pkg = /^\s*package\s+([a-zA-Z_][\w.]*)/m.exec(txt)?.[1];
+										const cls = /\b(?:class|interface|object)\s+([A-Z]\w*)/.exec(txt)?.[1];
+										if (pkg && cls && imported.has(`${pkg}.${cls}`)) return true;
+									}
+								}
+								return false;
+							};
+							return checkDir(platDir);
+						})();
+						if (providesImported) {
+							seen.add(dep);
+							let version = '0.0.0';
+							try {
+								version = JSON.parse(readFileSync(join(depDir, 'package.json'), 'utf8')).version ?? version;
+							} catch {}
+							const added: PluginSource = { ...(sources[0] ?? ({} as PluginSource)), name: dep, version, dir: depDir };
+							out.push(added);
+							queue.push(added);
+						}
+					}
+				} catch {}
+			}
+		}
+	}
 	while (queue.length) {
 		const cur = queue.shift()!;
 		const pkgPath = join(cur.dir, 'package.json');
@@ -113,17 +179,19 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 	const errors: string[] = [];
 	const archives: string[] = [];
 	const includes: IncludeGradle[] = [];
+	const buildscripts: BuildscriptGradle[] = [];
 	const libraries: Library[] = [];
 	// Plugins that only declare dependencies: built as empty libraries once, for Gradle to fetch what the translation reads classes from.
 	const fetches: Library[] = [];
-	for (const source of withTransitiveNativeAndroid(sources).sort((a, b) => compareText(a.name, b.name))) {
+	for (const source of withTransitiveNativeAndroid(sources, options.app).sort((a, b) => compareText(a.name, b.name))) {
 		const dir = join(source.dir, 'platforms', 'android');
 		if (!existsSync(dir)) continue;
 		const fail = (file: string, why: string) => errors.push(`${source.name}@${source.version}: ${relative(source.dir, file)}: ${why}`);
 		const short = source.name.split('/').pop()!.replace(/-/g, '_');
 		const replaced = join(dir, `${short}.aar`);
 		let manifest: string | null = null,
-			includeFile: string | null = null;
+			includeFile: string | null = null,
+			buildscriptFile: string | null = null;
 		const sourceSets: string[] = [],
 			shipped: string[] = [];
 		const walk = (d: string) => {
@@ -131,19 +199,28 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 				const p = join(d, f);
 				const top = d === dir;
 				if (statSync(p).isDirectory()) {
+					if (f === '.gradle') continue;
 					if (f === 'java' || f === 'res') sourceSets.push(p);
 					else if (f === 'assets' || f === 'jniLibs' || f === 'cpp') fail(p, `${f}/ is not supported yet`);
 					else walk(p);
 				} else if (IGNORED.test(f)) continue;
 				else if (top && f === 'AndroidManifest.xml') manifest = p;
 				else if (top && f === 'include.gradle') includeFile = p;
+				else if (top && f === 'buildscript.gradle') buildscriptFile = p;
 				else if (/\.(aar|jar)$/.test(f)) shipped.push(p);
-				else if (/^(buildscript|rootbuildscript|include-settings|before-plugins)\.gradle$/.test(f)) fail(p, 'is not supported yet');
+				else if (/^(rootbuildscript|include-settings|before-plugins)\.gradle$/.test(f)) fail(p, 'is not supported yet');
 				else if (f.endsWith('.so')) fail(p, 'native libraries are not supported yet');
 				else fail(p, 'not a file the build knows what to do with');
 			}
 		};
 		walk(dir);
+		if (buildscriptFile) {
+			try {
+				buildscripts.push(parseBuildscriptGradle(readFileSync(buildscriptFile, 'utf8')));
+			} catch (e) {
+				fail(buildscriptFile, (e as Error).message);
+			}
+		}
 		let include: IncludeGradle | null = null;
 		if (includeFile) {
 			try {
@@ -170,8 +247,8 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 	}
 	if (errors.length) throw new Error(`plugins' Android code that cannot be built yet:\n  ${errors.join('\n  ')}`);
 
-	const dependencies = includes.flatMap((i) => i.dependencies);
-	const sharedDeps = [...new Map(dependencies.filter((d) => d.configuration !== 'annotationProcessor').map((d) => [d.coords, d.coords])).values()];
+	const dependencies = dedupePlatformDeps(includes.flatMap((i) => i.dependencies));
+	const sharedDeps = [...new Map(dependencies.filter((d) => d.configuration !== 'annotationProcessor').map((d) => [`${d.platform ? 'p:' : ''}${d.coords}`, d])).values()];
 	const sharedRepos = [...new Set(includes.flatMap((i) => i.repositories))];
 	// A cached AAR is rebuilt when a dependency it declares is not in Gradle's cache: the translation reads its classes from there.
 	const stale = libraries.filter((l) => !existsSync(l.aar) || l.include?.dependencies.some((d) => !inGradleCache(d.coords)));
@@ -180,14 +257,50 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 
 	return {
 		archives,
-		dependencies: [...new Map(dependencies.map((d) => [`${d.configuration} ${d.coords}`, d])).values()],
+		dependencies,
 		repositories: [...new Set(includes.flatMap((i) => i.repositories))],
 		minSdk: Math.max(KIT_MIN_SDK, ...includes.map((i) => i.minSdk ?? 0)),
 		constraints: [...new Map(includes.flatMap((i) => i.constraints).map((d) => [`${d.configuration} ${d.coords}`, d])).values()],
 		packaging: { excludes: [...new Set(includes.flatMap((i) => i.packaging.excludes))], pickFirsts: [...new Set(includes.flatMap((i) => i.packaging.pickFirsts))] },
 		excludes: [...new Map(includes.flatMap((i) => i.excludes).map((e) => [`${e.group ?? ''}:${e.module ?? ''}`, e])).values()],
 		keepRules: topPackages(archives.flatMap(archiveClasses)).map(keepRule),
+		buildscriptClasspath: highestVersionPerArtifact(buildscripts.flatMap((b) => b.classpath)),
+		buildscriptRepositories: [...new Set(buildscripts.flatMap((b) => b.repositories))],
+		plugins: [...new Set(includes.flatMap((i) => i.plugins))],
 	};
+}
+
+/** Deduplicates dependencies, picking the highest version when multiple plugins declare the same `platform(...)` BOM. */
+function dedupePlatformDeps(deps: PluginNativeAndroid['dependencies']): PluginNativeAndroid['dependencies'] {
+	const bom = new Map<string, PluginNativeAndroid['dependencies'][number]>();
+	const rest = new Map<string, PluginNativeAndroid['dependencies'][number]>();
+	for (const d of deps) {
+		if (d.platform) {
+			const [group, artifact, version] = d.coords.split(':');
+			const key = `${d.configuration} ${group}:${artifact}`;
+			const prev = bom.get(key);
+			const prevVer = prev?.coords.split(':')[2];
+			if (!prev || (version && (!prevVer || newer(version, prevVer)))) bom.set(key, d);
+		} else {
+			const key = `${d.configuration} ${d.coords}`;
+			const prev = rest.get(key);
+			if (!prev) rest.set(key, d);
+			else if (d.excludes?.length) rest.set(key, { ...prev, excludes: [...(prev.excludes ?? []), ...d.excludes] });
+		}
+	}
+	return [...bom.values(), ...rest.values()];
+}
+
+function highestVersionPerArtifact(coordsList: string[]): string[] {
+	const best = new Map<string, string>();
+	for (const coords of coordsList) {
+		const [group, artifact, version] = coords.split(':');
+		const key = `${group}:${artifact}`;
+		const prev = best.get(key);
+		const prevVer = prev?.split(':')[2];
+		if (!prev || (version && (!prevVer || newer(version, prevVer)))) best.set(key, coords);
+	}
+	return [...best.values()];
 }
 
 function keepRule(p: string): string {
@@ -206,7 +319,7 @@ function libraryHash(dir: string, replaced: string): string {
 		.sort(byName)
 		.filter((e) => e.isFile())
 		.map((e) => join(e.parentPath, e.name))
-		.filter((f) => f !== replaced)
+		.filter((f) => f !== replaced && !relative(dir, f).split(/[/\\]/).includes('.gradle'))
 		.sort();
 	for (const f of files) h.update(relative(dir, f)).update('\0').update(readFileSync(f)).update('\0');
 	return h.digest('hex').slice(0, 16);
@@ -214,11 +327,12 @@ function libraryHash(dir: string, replaced: string): string {
 
 function inGradleCache(coords: string): boolean {
 	const [group, artifact, version] = coords.split(':');
-	return !version || /[+\[\]()]/.test(version) || existsSync(join(GRADLE_CACHE, group, artifact, version));
+	if (!version) return existsSync(join(GRADLE_CACHE, group, artifact));
+	return /[+\[\]()]/.test(version) || existsSync(join(GRADLE_CACHE, group, artifact, version));
 }
 
 /** One Gradle build of every library not in the cache, a subproject each, with the kit's wrapper. */
-function buildLibraries(libraries: Library[], options: AndroidPluginOptions, sharedDeps: string[] = [], sharedRepos: string[] = []) {
+function buildLibraries(libraries: Library[], options: AndroidPluginOptions, sharedDeps: PluginNativeAndroid['dependencies'] = [], sharedRepos: string[] = []) {
 	const cache = options.cache ?? DEFAULT_CACHE;
 	mkdirSync(cache, { recursive: true });
 	const root = mkdtempSync(join(cache, '.build-'));
@@ -241,7 +355,8 @@ function buildLibraries(libraries: Library[], options: AndroidPluginOptions, sha
 rootProject.name = 'ns-compiled-plugins'
 ${libraries.map((_, i) => `include ':p${i}'\n`).join('')}`,
 		);
-		writeFileSync(join(root, 'gradle.properties'), 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\n');
+		const needsJetifier = sharedDeps.some((d) => d.coords.startsWith('com.android.support:'));
+		writeFileSync(join(root, 'gradle.properties'), `org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\n${needsJetifier ? 'android.enableJetifier=true\n' : ''}`);
 		libraries.forEach((l, i) => {
 			const project = join(root, `p${i}`);
 			const main = join(project, 'src', 'main');
@@ -278,7 +393,7 @@ repositories {
 ${sharedRepos.map((r) => `    maven { url = ${q(r)} }`).join('\n')}
 }
 
-${sharedDeps.length ? `dependencies {\n${sharedDeps.map((c) => `    implementation ${q(c)}`).join('\n')}\n}\n` : ''}
+${sharedDeps.length ? `dependencies {\n${sharedDeps.map((d) => `    implementation ${d.platform ? `platform(${q(d.coords)})` : q(d.coords)}`).join('\n')}\n}\n` : ''}
 ${l.include?.libraryBlocks.join('\n\n') ?? ''}
 `,
 			);
@@ -315,9 +430,16 @@ export interface IncludeGradle {
 	packaging: { excludes: string[]; pickFirsts: string[] };
 	/** `configurations { all*.exclude group: …, module: … }`: modules no configuration resolves. */
 	excludes: DependencyExclude[];
+	/** Gradle plugin IDs applied via `apply plugin: '…'` (top-level or inside `if (!project.hasProperty("tempBuild"))`). */
+	plugins: string[];
 	/** Its `import` lines and its `dependencies` and `repositories` blocks as written, for the plugin's own build. */
 	imports: string[];
 	libraryBlocks: string[];
+}
+
+export interface BuildscriptGradle {
+	classpath: string[];
+	repositories: string[];
 }
 
 export interface DependencyExclude {
@@ -335,7 +457,98 @@ interface Token {
 }
 
 const CONFIGURATIONS: Record<string, PluginNativeAndroid['dependencies'][number]['configuration']> = { implementation: 'implementation', api: 'implementation', compileOnly: 'compileOnly', runtimeOnly: 'runtimeOnly', annotationProcessor: 'annotationProcessor' };
-const KNOWN_REPOSITORIES = new Set(['google', 'mavenCentral']);
+const KNOWN_REPOSITORIES = new Set(['google', 'mavenCentral', 'jcenter', 'mavenLocal']);
+
+/** Reads `platforms/android/buildscript.gradle`: `repositories { … }` and `dependencies { classpath '…' }`. */
+export function parseBuildscriptGradle(text: string): BuildscriptGradle {
+	const tokens = lex(text);
+	const lines = text.split('\n');
+	let i = 0;
+	const out: BuildscriptGradle = { classpath: [], repositories: [] };
+	const peek = (k = 0) => tokens[Math.min(i + k, tokens.length - 1)];
+	const is = (t: Token, kind: Token['kind'], text?: string) => t.kind === kind && (text === undefined || t.text === text);
+	const unsupported = (t: Token): never => {
+		throw new Error(`line ${t.line}: \`${lines[t.line - 1].trim()}\` is not supported in buildscript.gradle yet`);
+	};
+	const expect = (kind: Token['kind'], text?: string) => {
+		const t = peek();
+		if (!is(t, kind, text)) unsupported(t);
+		i++;
+		return t;
+	};
+	const skipBreaks = () => {
+		while (is(peek(), 'nl') || is(peek(), 'punct', ';')) i++;
+	};
+	const endOfStatement = () => {
+		const t = peek();
+		if (!(is(t, 'nl') || is(t, 'punct', ';') || is(t, 'punct', '}') || is(t, 'end'))) unsupported(t);
+	};
+	const stringArgument = () => {
+		if (is(peek(), 'punct', '(')) {
+			i++;
+			const s = expect('str').text;
+			expect('punct', ')');
+			return s;
+		}
+		return expect('str').text;
+	};
+	const blockOf = (name: string) => is(peek(), 'id', name) && nextSignificant(tokens, i + 1)?.text === '{';
+	const statements = (statement: (t: Token) => void) => {
+		skipBreaks();
+		expect('punct', '{');
+		for (;;) {
+			skipBreaks();
+			const t = peek();
+			if (is(t, 'punct', '}')) {
+				i++;
+				return;
+			}
+			if (is(t, 'end')) unsupported(t);
+			statement(t);
+			endOfStatement();
+		}
+	};
+	for (;;) {
+		skipBreaks();
+		const t = peek();
+		if (is(t, 'end')) break;
+		if (blockOf('repositories')) {
+			i++;
+			statements((s) => {
+				if (is(s, 'id') && KNOWN_REPOSITORIES.has(s.text)) {
+					i++;
+					expect('punct', '(');
+					expect('punct', ')');
+					return;
+				}
+				if (!is(s, 'id', 'maven')) unsupported(s);
+				i++;
+				let url: string | null = null;
+				statements((m) => {
+					if (!is(m, 'id', 'url') || url) unsupported(m);
+					i++;
+					if (is(peek(), 'punct', '=')) i++;
+					if (is(peek(), 'id', 'uri')) i++;
+					url = stringArgument();
+				});
+				if (!url) unsupported(s);
+				out.repositories.push(url!);
+			});
+		} else if (blockOf('dependencies')) {
+			i++;
+			statements((s) => {
+				if (!is(s, 'id', 'classpath')) unsupported(s);
+				i++;
+				const coords = stringArgument();
+				if (!/^[\w.-]+:[\w.-]+:[^:\s]+$/.test(coords)) unsupported(s);
+				out.classpath.push(coords);
+			});
+		} else {
+			unsupported(t);
+		}
+	}
+	return out;
+}
 
 /**
  * The parts of an include.gradle the app's build takes: `dependencies` of
@@ -349,7 +562,7 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 	const tokens = lex(text);
 	const lines = text.split('\n');
 	let i = 0;
-	const out: IncludeGradle = { dependencies: [], repositories: [], minSdk: null, constraints: [], packaging: { excludes: [], pickFirsts: [] }, excludes: [], imports: [], libraryBlocks: [] };
+	const out: IncludeGradle = { dependencies: [], repositories: [], minSdk: null, constraints: [], packaging: { excludes: [], pickFirsts: [] }, excludes: [], plugins: [], imports: [], libraryBlocks: [] };
 	const peek = (k = 0) => tokens[Math.min(i + k, tokens.length - 1)];
 	const is = (t: Token, kind: Token['kind'], text?: string) => t.kind === kind && (text === undefined || t.text === text);
 	const unsupported = (t: Token): never => {
@@ -393,6 +606,39 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 		if (is(tokens[k], 'id', 'else')) unsupported(tokens[k]);
 		return true;
 	};
+	/** `if (!project.hasProperty("tempBuild")) { … }`: runs for the app's build (not the plugin's tempBuild); parse its body. */
+	const notTempBuildBranch = (statement: (t: Token) => void) => {
+		const want = ['if', '(', '!', 'project', '.', 'hasProperty', '(', null, ')', ')'];
+		if (!want.every((w, k) => (w === null ? is(peek(k), 'str') && peek(k).text === 'tempBuild' : peek(k).text === w))) return false;
+		i += want.length;
+		statements(statement);
+		let k = i;
+		while (is(tokens[k], 'nl')) k++;
+		if (is(tokens[k], 'id', 'else')) unsupported(tokens[k]);
+		return true;
+	};
+	/** `if (project.hasProperty("x")) { … }` inside `dependencies`: optional override when the app passes `-Px`; skipped without `-Px`. */
+	const optionalPropertyOverride = () => {
+		const want = ['if', '(', 'project', '.', 'hasProperty', '(', null, ')', ')'];
+		if (!want.every((w, k) => (w === null ? is(peek(k), 'str') : peek(k).text === w))) return false;
+		i += want.length;
+		skipBreaks();
+		skipBlock();
+		let k = i;
+		while (is(tokens[k], 'nl')) k++;
+		if (is(tokens[k], 'id', 'else')) unsupported(tokens[k]);
+		return true;
+	};
+	/** `apply plugin: 'com.google.gms.google-services'` or `apply(plugin: '…')`. */
+	const applyPlugin = () => {
+		expect('id', 'apply');
+		const paren = is(peek(), 'punct', '(');
+		if (paren) i++;
+		expect('id', 'plugin');
+		expect('punct', ':');
+		out.plugins.push(literal(expect('str')));
+		if (paren) expect('punct', ')');
+	};
 	/** Statements up to the closing brace of a block whose `{` is next, each handled by `statement`. */
 	const statements = (statement: (t: Token) => void): Token => {
 		skipBreaks();
@@ -411,28 +657,50 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 			}
 		}
 	};
-	/** `def x = project.hasProperty('x') ? project.x : 'default'`: the default, as a build that sets no such property reads it. */
+	/** `def x = "default"`, `def x = project.hasProperty('x') ? project.x : 'default'`, or `def x = { -> project.hasProperty('x') ? x : 'default' }`. */
 	const defaults = new Map<string, string>();
 	const literal = (t: Token) => {
 		if (t.kind !== 'str') unsupported(t);
 		if (!t.interpolated) return t.text;
-		return t.text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, braced, bare) => defaults.get(braced ?? bare) ?? unsupported(t));
+		return t.text.replace(/\$(?:\{(\w+)(?:\(\))?\}|(\w+))/g, (_, braced, bare) => defaults.get(braced ?? bare) ?? unsupported(t));
 	};
 	const definition = () => {
 		expect('id', 'def');
 		const name = expect('id').text;
 		expect('punct', '=');
+		// Plain literal: `def room_version = "2.5.2"`
+		if (is(peek(), 'str')) {
+			defaults.set(name, stringArgument());
+			return;
+		}
+		// Zero-arg closure: `def computeX = { -> project.hasProperty("x") ? x : "default" }`
+		const closure = is(peek(), 'punct', '{');
+		if (closure) {
+			i++;
+			skipBreaks();
+			if (is(peek(), 'punct', '-') && is(peek(1), 'punct', '>')) {
+				i += 2;
+				skipBreaks();
+			}
+		}
 		for (const w of ['project', '.', 'hasProperty']) expect(is(peek(), 'id') ? 'id' : 'punct', w);
 		const property = stringArgument();
 		expect('punct', '?');
-		expect('id', 'project');
-		expect('punct', '.');
-		if (is(peek(), 'id', 'property')) {
-			i++;
-			if (stringArgument() !== property) unsupported(peek());
-		} else if (expect('id').text !== property) unsupported(peek());
+		if (is(peek(), 'id', 'project') && is(peek(1), 'punct', '.')) {
+			i += 2;
+			if (is(peek(), 'id', 'property')) {
+				i++;
+				if (stringArgument() !== property) unsupported(peek());
+			} else if (expect('id').text !== property) unsupported(peek());
+		} else if (expect('id').text !== property) {
+			unsupported(peek());
+		}
 		expect('punct', ':');
 		defaults.set(name, stringArgument());
+		if (closure) {
+			skipBreaks();
+			expect('punct', '}');
+		}
 	};
 	const stringArgument = () => {
 		if (is(peek(), 'punct', '(')) {
@@ -458,6 +726,7 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 					definition();
 					return;
 				}
+				if (optionalPropertyOverride()) return;
 				if (blockOf('constraints')) {
 					i++;
 					statements((c) => {
@@ -475,9 +744,18 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 				const configuration = CONFIGURATIONS[s.text];
 				if (!is(s, 'id') || !configuration) unsupported(s);
 				i++;
+				const platform = is(peek(), 'id', 'platform');
+				if (platform) i++;
 				const coords = stringArgument();
-				if (!/^[\w.-]+:[\w.-]+:[^:\s]+$/.test(coords)) unsupported(s);
-				out.dependencies.push({ configuration, coords });
+				if (!/^[\w.-]+:[\w.-]+(?::[^:\s]+)?$/.test(coords)) unsupported(s);
+				const depExcludes: DependencyExclude[] = [];
+				if (is(peek(), 'punct', '{')) {
+					statements((e) => {
+						if (!is(e, 'id', 'exclude')) unsupported(e);
+						depExcludes.push(parseExclude());
+					});
+				}
+				out.dependencies.push({ configuration, coords, ...(platform ? { platform: true } : {}), ...(depExcludes.length ? { excludes: depExcludes } : {}) });
 			});
 			out.libraryBlocks.push(text.slice(t.start, close.end));
 		} else if (blockOf('allprojects')) {
@@ -679,6 +957,16 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 					if (paren) expect('punct', ')');
 				});
 			});
+		} else if (is(t, 'id', 'apply')) {
+			applyPlugin();
+		} else if (notTempBuildBranch((s) => {
+			if (is(s, 'id', 'apply')) {
+				applyPlugin();
+				return;
+			}
+			unsupported(s);
+		})) {
+			/* handled */
 		} else if (!tempBuildBranch()) unsupported(t);
 	}
 	return out;
@@ -692,18 +980,18 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 			if (is(peek(), 'punct', '*')) {
 				i++;
 				expect('punct', '.');
-				exclude();
+				out.excludes.push(parseExclude());
 				return;
 			}
 			statements((e) => {
 				if (!is(e, 'id')) unsupported(e);
-				exclude();
+				out.excludes.push(parseExclude());
 			});
 		});
 	}
 
 	/** `exclude group: 'g', module: 'm'`, either key optional. */
-	function exclude() {
+	function parseExclude(): DependencyExclude {
 		const start = expect('id', 'exclude');
 		const paren = is(peek(), 'punct', '(');
 		if (paren) i++;
@@ -718,7 +1006,7 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 		}
 		if (paren) expect('punct', ')');
 		if (!found.group && !found.module) unsupported(start);
-		out.excludes.push(found);
+		return found;
 	}
 
 	function repositories(): Token {

@@ -61,8 +61,8 @@ export const argumentsMethods = {
 				}
 			}
 		}
-		// Library mode: an override's parameter is the topmost declaration's, which Kotlin's signature has (`appOverride`).
-		const root = this.library && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) ? this.rootMethod(decl.parent) : null;
+		// An override's parameter is the topmost declaration's, which Kotlin's signature has (`appOverride`).
+		const root = !pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) ? this.rootMethod(decl.parent) : null;
 		if (root && root !== decl!.parent && root.parameters[k] && !root.parameters[k].dotDotDotToken) pt = this.paramType(root.parameters[k]);
 		// A plugin's object parameter is nullable in Kotlin: what is passed needs no unwrap.
 		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && appDeclared && ((!!(decl.parent as ts.FunctionLikeDeclaration).body && this.states.mayBeNull(decl)) || this.states.widened(decl))) pt = optionalType(pt);

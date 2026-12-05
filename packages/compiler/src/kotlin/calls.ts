@@ -94,7 +94,10 @@ export const callsMethods = {
 		}
 		if (!e.arguments.length && callableSignal(this.framework.signalKind(this.symbolName(callee)))) {
 			if (ts.isPropertyAccessExpression(callee) && isSelf(callee.expression, this.subst) && this.props.has(callee.name.text)) return `this.${ident(callee.name.text)}.value`;
-			return this.framework.signalKind(this.symbolName(callee)) === 'computed' && this.isKotlinComputedProperty(callee) ? this.expr(callee) : `${this.expr(callee)}.value`;
+			if (this.framework.signalKind(this.symbolName(callee)) === 'computed' && this.isKotlinComputedProperty(callee)) return this.expr(callee);
+			const sigExpr = this.expr(callee);
+			const sigNullable = !this.library && (this.declaredTypeOf(callee)?.endsWith('?') || this.typeOf(callee).endsWith('?'));
+			return `${sigNullable ? `(${sigExpr} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : sigExpr}.value`;
 		}
 		if (callee.kind === ts.SyntaxKind.SuperKeyword) throw this.error(e, 'super() outside the start of a constructor');
 		const dynImport = hookedDynamicImport(e, this.framework.hooks);
@@ -102,7 +105,12 @@ export const callsMethods = {
 		// `getWindow<UIWindow>?.()`: the type arguments are only TypeScript's, and a function declaration is always there.
 		const declaredFunction = (x: ts.Expression) => ts.isIdentifier(x) && !!this.resolve(x)?.declarations?.some(ts.isFunctionDeclaration);
 		if (ts.isExpressionWithTypeArguments(callee) && (!e.questionDotToken || declaredFunction(callee.expression))) return this.call(recalled(e, callee.expression, callee.typeArguments));
-		if (e.questionDotToken && (this.isAny(callee) || (ts.isElementAccessExpression(callee) && superReadByKey(callee, this.checker)))) {
+		const calleeShapeUntyped = !this.library && ts.isPropertyAccessExpression(callee) && this.shapeOrInterfaceFieldType(callee.expression, callee.name.text) === 'Any?';
+		if (e.questionDotToken && (this.isAny(callee) || calleeShapeUntyped || (ts.isElementAccessExpression(callee) && superReadByKey(callee, this.checker)))) {
+			if (ts.isPropertyAccessExpression(callee)) {
+				const nativeOpt = this.native?.call(e);
+				if (nativeOpt) return nativeOpt;
+			}
 			if (ts.isElementAccessExpression(callee) && callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
 				return `${RT.jsCallOptional}(super.jsGet(${this.propertyKey(callee.argumentExpression)})${this.untypedArgs(e)})`;
 			}
@@ -160,8 +168,15 @@ export const callsMethods = {
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
 			const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
-			const isFunctionValue = !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
-			const call = `${this.narrowed(callee, nsMember)}(${this.args(e, isFunctionValue ? undefined : this.arity(e)).join(', ')})`;
+			const nsValDecl = ts.isPropertyAccessExpression(callee) ? this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration : undefined;
+			const isNsFunctionVal = !!nsValDecl && ts.isVariableDeclaration(nsValDecl);
+			const isFunctionValue = isNsFunctionVal || !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
+			const nsArgs = this.args(e, isFunctionValue ? undefined : this.arity(e));
+			if (isNsFunctionVal) {
+				const fnParts = functionTypeParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)\?$/, '$1'));
+				for (let k = nsArgs.length; fnParts && k < fnParts.params.length; k++) nsArgs.push(fnParts.params[k] === 'Unit' ? 'Unit' : 'null');
+			}
+			const call = `${this.narrowed(callee, nsMember)}(${nsArgs.join(', ')})`;
 			const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
 			const rt = this.typeOf(e);
 			const result = impl && isUntyped(spelledType(this.returnTypeOf(impl))) && rt !== 'Unit' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
@@ -252,7 +267,8 @@ export const callsMethods = {
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
 			const untypedJavaField = this.library && ts.isPropertyAccessExpression(target) && this.untypedJavaFields().has(this.checker.getSymbolAtLocation(target.name)?.valueDeclaration as ts.Node);
-			const core = untypedJavaField ? null : (this.core?.call(e) ?? this.native?.call(e));
+			const targetUntyped = !this.library && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
+			const core = untypedJavaField || targetUntyped ? null : (this.core?.call(e) ?? this.native?.call(e));
 			if (core) return core;
 			let bare: ts.Expression = target;
 			while (ts.isParenthesizedExpression(bare) || ts.isAsExpression(bare) || ts.isTypeAssertionExpression(bare)) bare = bare.expression;
@@ -262,7 +278,7 @@ export const callsMethods = {
 			const staticOwn = target.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) && !!d.body && isStatic(d));
 			// `(<any>Object).entries(x)`: the library's own function, whatever the assertion says.
 			if (!this.library && inner !== target && ts.isIdentifier(inner) && isLibGlobal(this, inner)) return this.staticCall(inner.text, method, e);
-			if ((this.isAny(target) && !staticOwn) || (!this.library && this.isGlobalObject(target))) {
+			if (((this.isAny(target) || targetUntyped) && !staticOwn) || (!this.library && this.isGlobalObject(target))) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
 				const code = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.isGlobalObject(target) ? 'jsGlobalThis' : this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
@@ -391,7 +407,7 @@ export const callsMethods = {
 			// A field holding a function (an overloaded method type, its first signature's): the arguments script leaves out are undefined.
 			// So does an object type's method its class holds as a field (`waitUntilTestElementLayoutIsValid(timeoutSec?)`).
 			const signatureField = !!held && ts.isMethodSignature(held) && this.isFunctionField(this.checker.getSymbolAtLocation(callee.name)!);
-			const field = !!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || signatureField || (this.library && (ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held)))) ? functionTypeParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)\?$/, '$1')) : null;
+			const field = !!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || ts.isVariableDeclaration(held) || signatureField || ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held)) ? functionTypeParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)\?$/, '$1')) : null;
 			for (let k = args.length; field && k < field.params.length; k++) args.push(field.params[k] === 'Unit' ? 'Unit' : 'null');
 			// Kotlin's super calls take every argument: those script leaves out are the defaults the parameters declare.
 			if (target.kind === ts.SyntaxKind.SuperKeyword) {
@@ -434,7 +450,7 @@ export const callsMethods = {
 					.getNonNullableType(this.checker.getTypeAtLocation(callee))
 					.getCallSignatures()
 					.some((sig) => !!sig.thisParameter);
-			if (thisField || (this.library && (this.isThisValue(callee) || (methodField && this.thisValues().symbols.has(methodField))))) {
+			if (thisField || (!q && (this.library || this.pluginFiles.size > 0) && (this.isThisValue(callee) || (methodField && this.thisValues().symbols.has(methodField))))) {
 				const code = `${RT.jsCallMethod}(${this.coerce(target, 'Any?')}, ${kotlinString(method)}${this.untypedArgs(e)})`;
 				return this.typeOf(e) === 'Unit' || this.isAny(e) ? code : this.fromAnyCode(code, this.typeOf(e), true);
 			}
@@ -449,14 +465,22 @@ export const callsMethods = {
 			if (/^JSWeakRef</.test(this.typeOf(target)) && ['get', 'deref'].includes(method) && !q && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !e.parent.questionDotToken) call = this.present(call, e.parent.name.text);
 			// An override taking its base's signature gives what the base's result type holds.
 			const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
-			if (decl && ts.isMethodDeclaration(decl) && decl.body && ts.isClassLike(decl.parent) && !q) {
-				let root: ts.MethodDeclaration = decl;
-				for (let b = this.inheritedMethod(root.parent as ts.ClassLikeDeclaration, method); b; b = this.inheritedMethod(b.parent as ts.ClassLikeDeclaration, method)) root = b;
-				const emitted = this.returnTypeOf(root),
-					own = this.typeOf(e);
-				if (root !== decl && emitted !== 'Unit' && emitted !== this.returnTypeOf(decl)) return this.convert(this.fromPluginCall(e, call), emitted, own);
-				// A fluent method returning `this` (`ElementBuilder.attr(): this`) called on a subclass (`NativeElement`, `HtmlElement`): cast to the subclass.
-				if (decl.type?.kind === ts.SyntaxKind.ThisType && emitted !== 'Unit' && emitted.replace(/\?$/, '') !== own.replace(/\?$/, '')) return this.convert(this.fromPluginCall(e, call), emitted, own);
+			if (decl && (ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl)) && ts.isClassLike(decl.parent) && !q) {
+				const own = this.typeOf(e);
+				const kitRoot = this.kitRootOf(decl.parent);
+				const kitMember = kitRoot ? this.core?.kitMember(kitRoot, method) : null;
+				if (!this.library && kitMember && kitMember.type === 'Unit' && own !== 'Unit' && (decl.type?.kind === ts.SyntaxKind.ThisType || this.returnTypeOf(decl) !== 'Unit')) {
+					const fluent = `(${receiverCode}).also { it.${member && this.isCompiledMethod(member) ? this.compiledMethodIdent(member, named) : ident(named)}(${args.join(', ')}) }`;
+					return this.fromPluginCall(e, fluent);
+				}
+				if (ts.isMethodDeclaration(decl) && decl.body) {
+					let root: ts.MethodDeclaration = decl;
+					for (let b = this.inheritedMethod(root.parent as ts.ClassLikeDeclaration, method); b; b = this.inheritedMethod(b.parent as ts.ClassLikeDeclaration, method)) root = b;
+					const emitted = this.returnTypeOf(root);
+					if (root !== decl && emitted !== 'Unit' && emitted !== this.returnTypeOf(decl)) return this.convert(this.fromPluginCall(e, call), emitted, own);
+					// A fluent method returning `this` (`ElementBuilder.attr(): this`) called on a subclass (`NativeElement`, `HtmlElement`): cast to the subclass.
+					if (decl.type?.kind === ts.SyntaxKind.ThisType && emitted !== 'Unit' && emitted.replace(/\?$/, '') !== own.replace(/\?$/, '')) return this.convert(this.fromPluginCall(e, call), emitted, own);
+				}
 			}
 			return this.fromPluginCall(e, call);
 		}

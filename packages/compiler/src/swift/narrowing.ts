@@ -4,7 +4,8 @@ import ts from 'typescript';
 import { storedOperand } from '../semantics/placement.ts';
 import { functionParts, ident, isOptional, optionalType, swiftString } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { isSelf } from '../semantics/lang.ts';
+import { accessedDeclaration, isSelf } from '../semantics/lang.ts';
+import { prototypeDecorated } from '../semantics/classes.ts';
 import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { byKey, symbolField } from '../semantics/spelled.ts';
@@ -91,8 +92,8 @@ export const narrowingMethods = {
 		const declared = this.declaredTypeOf(e);
 		if (!declared) return null;
 		const actual = this.typeOf(e);
-		// Narrowed to `never` (a branch the checker deems unreachable): the declared value as it is.
-		if (declared === actual || isUntyped(spelledType(actual)) || actual === 'Never') return null;
+		// Narrowed to `never` (a branch the checker deems unreachable), or `let x = undefined` typed `undefined` (`Void`) on an untyped variable: keep the declared value.
+		if (declared === actual || isUntyped(spelledType(actual)) || actual === 'Never' || (actual === 'Void' && isUntyped(spelledType(declared)))) return null;
 		if (declared === optionalType(actual)) {
 			if (sym?.valueDeclaration && ts.isBindingElement(sym.valueDeclaration) && ts.isArrayBindingPattern(sym.valueDeclaration.parent) && ts.isIdentifier(sym.valueDeclaration.name) && !this.undefinedVars.has(sym) && !this.states.optionalBinding(sym.valueDeclaration.name) && !this.typeOf(sym.valueDeclaration.name).endsWith('?')) return null;
 			// Inside an optional chain (`group?.items[i]`): the chain goes on through the optional.
@@ -102,7 +103,8 @@ export const narrowingMethods = {
 			// `Error.stack`, optional in the ES library, is always a string in the runtime (`JSError.stack`).
 			if (ts.isPropertyAccessExpression(e) && e.name.text === 'stack' && isLibDeclaration(this.checker.getSymbolAtLocation(e.name)?.declarations?.[0])) return null;
 			const propSym = ts.isPropertyAccessExpression(e) ? this.checker.getSymbolAtLocation(e.name) : undefined;
-			if ((this.states.narrowedMissing(e) || (!!propSym && this.states.shapeFieldOptional(propSym))) && ['String', 'Double', 'Bool'].includes(actual)) return (code) => this.undefinedAs(code, actual, declared);
+			const propDecl = propSym ? accessedDeclaration(propSym) : undefined;
+			if ((this.states.narrowedMissing(e) || (!!propSym && this.states.shapeFieldOptional(propSym)) || (!!propDecl && ts.isPropertyDeclaration(propDecl) && prototypeDecorated(this, propDecl))) && ['String', 'Double', 'Bool'].includes(actual)) return (code) => this.undefinedAs(code, actual, declared);
 			if (this.requiredNarrowed(e)) return (code) => this.marks.tryCode(this.marks.helper('jsObjectRequired', code));
 			return ts.isOptionalChain(e) ? (code) => this.marks.unwrappedCode(`(${code})`) : (code) => this.marks.unwrappedCode(code);
 		}
@@ -110,8 +112,16 @@ export const narrowingMethods = {
 		if (ts.isPropertyAccessExpression(e) && this.convertingMember(e)) return null;
 		if (isUntyped(spelledType(declared))) return (code) => this.fromAny(code, actual);
 		// A collection Swift holds as one type whatever TypeScript narrows it to (`frames[time]` of a `new Array()` is held as
-		// the record its reads make it): a cast between two of these generic classes could only fail.
-		if (/^JS(Array|Record)</.test(declared) && /^JS(Array|Record)</.test(actual)) return null;
+		// the record its reads make it): a cast between two of these generic classes could only fail. Still unwrap when Swift holds it optional.
+		if (/^JS(Array|Record)</.test(declared) && /^JS(Array|Record)</.test(actual)) {
+			if (declared.endsWith('?') && !actual.endsWith('?')) {
+				if (this.optionalReads.has(e)) return 'optional';
+				const p = e.parent;
+				if (ts.isOptionalChain(e) && (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === e && ts.isOptionalChain(p)) return null;
+				return ts.isOptionalChain(e) ? (code) => this.marks.unwrappedCode(`(${code})`) : (code) => this.marks.unwrappedCode(code);
+			}
+			return null;
+		}
 		// An array narrowed to a fixed-length tuple (`...args: [A] | [B, C]` after `args.length === 1`): extract elements instead of force-casting JSArray to a Swift tuple.
 		if (/^JSArray<.+>[?!]?$/.test(declared) && /^\(.*\)[?!]?$/.test(actual) && !functionParts(actual.replace(/[?!]$/, ''))) return (code) => this.convert(code, declared, actual);
 		if (declared.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectRef(e)) return (code) => (this.marks.alreadyAs(code, actual) ? code : this.narrowCast(e, code, actual));

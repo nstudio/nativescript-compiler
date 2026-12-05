@@ -358,6 +358,40 @@ public func listItems<Items: Sequence>(_ read: @escaping () throws -> Items, _ a
     }
 }
 
+/// Optional-sequence variant of `listItems` (e.g. `activity?.resources` returning `JSArray<T>?`):
+/// preserves the underlying `Sequence` reference identity (`jsSameValue`) so unchanged arrays never reload.
+public func listOptionalItems<Items: Sequence>(_ read: @escaping () throws -> Items?, _ apply: @escaping ([Items.Element]) -> Void) {
+    var given: Any?
+    var applied: [Items.Element]?
+    Effect {
+        let items: Items?
+        do { items = try read() } catch { jsReportUncaught(jsCaught(error)); return }
+        let elements = items.map(Array.init) ?? []
+        if let previous = applied, jsSameValue(items as Any?, given), previous.count == elements.count,
+           zip(previous, elements).allSatisfy({ jsSameValue($0 as Any?, $1 as Any?) }) { return }
+        given = items
+        applied = elements
+        untrack { apply(elements) }
+    }
+}
+
+/// Untyped variant of `listItems` (e.g. `items` typed `any`): preserves the source object identity (`jsSameValue`)
+/// so unchanged `JSArray` / `ObservableArray` references never reload.
+public func listAnyItems(_ read: @escaping () throws -> Any?, _ apply: @escaping ([Any?]) -> Void) {
+    var given: Any?
+    var applied: [Any?]?
+    Effect {
+        let raw: Any?
+        do { raw = try read() } catch { jsReportUncaught(jsCaught(error)); return }
+        let elements = jsForEachItems(raw)
+        if let previous = applied, jsSameValue(raw, given), previous.count == elements.count,
+           zip(previous, elements).allSatisfy({ jsSameValue($0, $1) }) { return }
+        given = raw
+        applied = elements
+        untrack { apply(elements) }
+    }
+}
+
 /// A sectioned list's sections and their rows, read in an effect: snapshots both the outer sections and every
 /// section's rows so in-place mutations of a section's row array are detected.
 public func listSections<Sections: Sequence, Item>(_ read: @escaping () throws -> Sections, rows: @escaping (Sections.Element) -> [Item], _ apply: @escaping ([Sections.Element], [[Item]]) -> Void) {
@@ -494,7 +528,7 @@ public final class Memo<T>: Versioned, MemoReader, JSDynamic {
 
 /// The `equal` of a signal's options, read by name; `default` when they give none.
 public func jsEqualOption<T>(_ options: Any?, default fallback: @escaping (T, T) -> Bool) -> (T, T) throws -> Bool {
-    guard let equal = (try? jsGet(options, "equal")) ?? nil, !jsIsNullish(equal) else { return fallback }
+    guard !jsIsNullish(options), let equal = (try? jsGet(options, "equal")) ?? nil, !jsIsNullish(equal) else { return fallback }
     return { a, b in jsTruthy(try jsCall(equal, a, b)) }
 }
 

@@ -299,10 +299,12 @@ export const classDeclMethods = {
 		})) {
 			const kit = k.kitRoot ? this.core?.kitMember(k.kitRoot, key) : null;
 			const kitParams = kit?.kind === 'func' && !kit.static && kit.params ? splitTopLevel(kit.params).map((p) => p.split(':').slice(1).join(':').trim().replace(/\s*=.*$/, '')) : null;
-			const args = m.parameters.map((p, idx) => this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${idx})`), kitParams?.[idx] ?? this.paramType(p), true));
+			const root = this.rootMethod(m);
+			const sigParams = kitParams ?? root.parameters.map((p) => this.paramType(p));
+			const args = sigParams.map((pt, idx) => this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${idx})`), pt, true));
 			const call = `__o.${this.methodIdent(key)}(${args.join(', ')})`;
-			const body = this.returnTypeOf(m) === 'Unit' ? `${call}; null` : call;
-			this.staticInits.push(`    JSPrototypes.of(${owner}::class.java).defineProperty(${kotlinString(key)}, JSPropertyDescriptor(value = JSMethod(${m.parameters.length}) { __this, __a -> val __o = ${RT.jsBox}(__this) as? ${owner} ?: throw JSException(JSTypeError("Illegal invocation")); ${body} }, hasValue = true, enumerable = false, writable = true, configurable = true))`);
+			const body = this.returnTypeOf(root) === 'Unit' ? `${call}; null` : call;
+			this.staticInits.push(`    JSPrototypes.of(${owner}::class.java).defineProperty(${kotlinString(key)}, JSPropertyDescriptor(value = JSMethod(${sigParams.length}) { __this, __a -> val __o = ${RT.jsBox}(__this) as? ${owner} ?: throw JSException(JSTypeError("Illegal invocation")); ${body} }, hasValue = true, enumerable = false, writable = true, configurable = true))`);
 		}
 	},
 

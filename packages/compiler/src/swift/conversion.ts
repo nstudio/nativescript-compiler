@@ -1,10 +1,10 @@
 // Conversions between Swift representations: object classes, casts, boxing, key plans.
 import ts from 'typescript';
-import { escapingFunction, escapingParam, functionParts, ident, isOptional, optionalType, scriptLength, splitTopLevel, swiftString, unwrapFunction, RT, type FunctionParts } from './syntax.ts';
+import { escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isOptional, optionalType, scriptLength, splitTopLevel, swiftString, unwrapFunction, RT, type FunctionParts } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { keyedClass, notedField } from '../semantics/shapes.ts';
 import { plan, structural, type Value } from '../semantics/conversion.ts';
-import { isNamed, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
+import { isKit, isNamed, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -227,10 +227,48 @@ export const conversionMethods = {
 			code = value.code;
 		if (to.replace(/[?!]$/, '') === 'Double' && /^[A-Z]\w*\.[A-Za-z_]\w*$/.test(code) && this.native.isEnumType(code.split('.')[0])) return `Double(${code}.rawValue)`;
 		if (from === to) return code;
-		const widened = /^JSArray<(String|Double|Bool)>$/.exec(from);
-		if (widened && to === `JSArray<${widened[1]}?>`) return `${to}(${code}.storage.map { $0 })`;
-		const widenedRef = /^JSArray<([^?>]+)>$/.exec(from);
-		if (!this.library && widenedRef && to === `JSArray<${widenedRef[1]}?>`) return `(${code}).jsView(as: ${widenedRef[1]}?.self)`;
+		const widened = /^JSArray<([^?>]+)>(\??)$/.exec(from);
+		const widenedTo = /^JSArray<([^?>]+)\?>(\??)$/.exec(to);
+		if (widened && widenedTo && widened[1] === widenedTo[1]) {
+			const el = widened[1];
+			if (['String', 'Double', 'Bool'].includes(el)) {
+				return widened[2] ? `${code}.map { JSArray<${el}?>($0.storage.map { $0 }) }` : `JSArray<${el}?>(${code}.storage.map { $0 })`;
+			}
+			if (!this.library) {
+				return widened[2] || widenedTo[2] ? `(${code} as JSArray<${el}>?).map { $0.jsView(as: ${el}?.self) }` : `(${code}).jsView(as: ${el}?.self)`;
+			}
+		}
+		const narrowedArr = /^JSArray<(.+)\?>([?!]?)$/.exec(from);
+		if (narrowedArr && /^JSArray<(.+)>(\??)$/.exec(to)?.[1] === narrowedArr[1]) {
+			const el = narrowedArr[1];
+			const z = this.zero(el);
+			const toOpt = to.endsWith('?');
+			if (narrowedArr[2] && toOpt) return `(${code}).map { JSArray<${el}>($0.storage.${z ? `map { $0 ?? ${z} }` : 'compactMap { $0 }'}) }`;
+			const storage = narrowedArr[2] ? `(${code}?.storage ?? [])` : `${code}.storage`;
+			return z ? `JSArray<${el}>(${storage}.map { $0 ?? ${z} })` : `JSArray<${el}>(${storage}.compactMap { $0 })`;
+		}
+		// `JSRecord<T>` (or optional `JSRecord<T>?`) widened to `JSRecord<T?>` / `JSRecord<T?>?`.
+		const recFrom = /^JSRecord<([^?>]+)>(\??)$/.exec(from);
+		const recTo = /^JSRecord<([^?>]+)\?>(\??)$/.exec(to);
+		if (recFrom && recTo && recFrom[1] === recTo[1]) {
+			const make = (r: string) => `JSRecord<${recTo[1]}?>(object: (${r}).object)`;
+			return recFrom[2] ? `${code}.map { ${make('$0')} }` : make(code);
+		}
+		// `JSWeakRef<Sub>` (or optional) widened to `JSWeakRef<AnyObject>` (or a base class): a weak ref to the same target.
+		const weakFrom = /^JSWeakRef<(.+)>([?!]?)$/.exec(from);
+		const weakTo = /^JSWeakRef<(.+)>([?!]?)$/.exec(to);
+		if (weakFrom && weakTo && weakFrom[1] !== weakTo[1] && (weakTo[1] === 'AnyObject' || this.isSubclassOf(weakFrom[1], weakTo[1]))) {
+			const toT = `JSWeakRef<${weakTo[1]}>`;
+			const wrapped = `(${code} as JSWeakRef<${weakFrom[1]}>?).flatMap { $0.deref() }.map { ${toT}($0) }`;
+			return weakTo[2] || this.lenient ? wrapped : this.marks.unwrappedCode(wrapped);
+		}
+		// A script class implementing `EventData` (not inheriting kit's `EventData` class): wrapped in `EventData(jsObject:)` sharing its dynamic backing.
+		const fromBare = from.replace(/[?!]$/, '');
+		const fromSimple = fromBare.replace(/^.*\./, '');
+		if (!this.library && isNamed(spelledType(to.replace(/[?!]$/, '')), 'EventData') && !isNamed(spelledType(fromSimple), 'EventData') && !isUntyped(spelledType(from)) && !this.core.extendsKit(fromSimple, 'EventData') && !this.isSubclassOf(fromSimple, 'EventData') && !!(this.classNamed(fromBare) || this.classNamed(fromSimple))) {
+			if (isOptional(to) || this.lenient) return `(${code} as ${fromBare}?).map { EventData(jsObject: $0) }`;
+			return `EventData(jsObject: ${code})`;
+		}
 		if (isNamed(spelledType(from), 'JSMatch') && to === 'JSArray<String?>') return `${code}${/[?!]$/.test(from) ? '!' : ''}.values`;
 		const rxFrom = /^Rx(?:Observable|Subject|BehaviorSubject|ReplaySubject)<(.+)>[?!]?$/.exec(from)?.[1],
 			rxTo = /^RxObservable<(.+)>[?!]?$/.exec(to)?.[1];
@@ -244,6 +282,7 @@ export const conversionMethods = {
 		// A promise of a value where a promise of any value is wanted (`unzip(): Promise<any>` returning a `Promise<string>`): the same settlement.
 		const settles = /^JSPromise<(.+)>([?!]?)$/.exec(from);
 		if (settles && !isUntyped(spelledType(settles[1])) && /^JSPromise<Any\?>[?!]?$/.test(to)) {
+			if (code.startsWith('JSPromise<Any?>.')) return code;
 			const widened = `.then { (__v: ${settles[1]}) -> Any? in ${this.convert('__v', settles[1], 'Any?')} }`;
 			return settles[2] ? this.marks.unwrappedIf(`(${code}).map { $0${widened} }`, !to.endsWith('?')) : `(${code})${widened}`;
 		}
@@ -340,6 +379,17 @@ export const conversionMethods = {
 		if (isUntyped(spelledType(from))) return this.fromAny(code, to);
 		// An event's data read as the object type a handler declares (`({ window }: { window: NativeWindow })`).
 		if (from === 'EventData' && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), to.replace(/\?$/, '')) || !!this.shapes.named(to.replace(/\?$/, '')))) return this.fromAny(code, to);
+		// A class or object implementing EventData passed where EventData is expected (`ListViewScrollEventData` -> `EventData`).
+		if (to.replace(/[?!]$/, '') === 'EventData' && from.replace(/[?!]$/, '') !== 'EventData') {
+			return isOptional(from) || from.endsWith('!') ? (isOptional(to) ? `${code}.map { EventData(jsObject: $0) }` : `EventData(jsObject: ${code})`) : `EventData(jsObject: ${code})`;
+		}
+		// A tuple cast or passed as an array (`(String, String) as readonly string[]`).
+		if (from.startsWith('(') && !hasTopLevelArrow(from) && isKit(spelledType(to.replace(/[?!]$/, '')), 'JSArray')) {
+			const items = splitTopLevel(from.slice(1, -1));
+			const el = to.replace(/[?!]$/, '').replace(/^JSArray<(.*)>$/, '$1');
+			const tmp = this.fresh('__t');
+			return `{ let ${tmp} = ${code}; return JSArray<${el}>([${items.map((item, k) => this.convert(`${tmp}.${k}`, item.trim(), el)).join(', ')}]) }()`;
+		}
 		const f = functionParts(unwrapFunction(from, false));
 		const g = functionParts(unwrapFunction(to, false));
 		if (g && /^FunctionCell_\w+\.script(?:OrNil)?\(/.test(code)) return this.fromAny(code, to);
@@ -369,7 +419,15 @@ export const conversionMethods = {
 							? /^JSArray<Any\?>$/.test(p.replace(/^@escaping /, ''))
 								? 'JSArray<Any?>()'
 								: 'nil'
-							: this.convert(`__q${k}`, g.params[k].replace(/^@escaping /, ''), p.replace(/^@escaping /, '')),
+							: (() => {
+									const qt = g.params[k].replace(/^@escaping /, '');
+									const pt = p.replace(/^@escaping /, '');
+									if (isUntyped(spelledType(qt)) && !isOptional(pt) && !isUntyped(spelledType(pt))) {
+										const v = this.presentFromAny(`__q${k}`, pt);
+										return this.marks.afterTry(v) ?? v;
+									}
+									return this.convert(`__q${k}`, qt, pt);
+								})(),
 				);
 			} finally {
 				[this.optionalSlot, this.underTry] = saved;
@@ -399,6 +457,7 @@ export const conversionMethods = {
 		const pf = /^JSPromise<(.*)>[?!]?$/.exec(from)?.[1],
 			pt = /^JSPromise<(.*)>[?!]?$/.exec(to)?.[1];
 		if (pf && pt && pf !== pt) {
+			if (code.startsWith(`JSPromise<${pt}>.`)) return code;
 			observers.keep?.('swift', 'promise', from, to, this.currentFile, !!this.library);
 			// An untyped promise is read as the same promise, its reactions in the ticks they would have in JavaScript.
 			if (isUntyped(spelledType(pf)) && !this.lenient && !isOptional(from)) return `${RT.jsPromiseOf}(${code}) { ${pt === 'Void' ? '_ in ()' : this.presentFromAny('$0', pt)} }`;
@@ -420,24 +479,50 @@ export const conversionMethods = {
 			const each = (x: string) => `JSArray<${arrayTo}>(${x}.storage.map { (__e: ${arrayFrom}) -> ${arrayTo} in ${this.convert('__e', arrayFrom!, arrayTo!)} })`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${each('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : each(`(${code})`);
 		}
+		// An array of object shapes where an array of records is wanted (`items.map(x => ({ ... }))` -> `Record<string, unknown>[]`).
+		if (!this.library && arrayFrom && arrayTo && this.isObjectShape(arrayFrom.replace(/[?!]$/, '')) && /^JSRecord<.+>$/.test(arrayTo)) {
+			const rec = (x: string) => `JSArray<${arrayTo}>(${x}.storage.map { ${this.fromAny('$0', arrayTo)} })`;
+			return viewOptional ? this.marks.unwrappedIf(`(${code}).map { ${rec('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : rec(`(${code})`);
+		}
+		// Tuple-to-tuple conversion (`(String, Any?)?` -> `(Any?, Double)`).
+		const tupFrom = /^\((.+)\)([?!]?)$/.exec(from);
+		const tupTo = /^\((.+)\)([?!]?)$/.exec(to);
+		if (tupFrom && tupTo && !functionParts(from.replace(/[?!]$/, '')) && !functionParts(to.replace(/[?!]$/, ''))) {
+			const fp = splitTopLevel(tupFrom[1]);
+			const tp = splitTopLevel(tupTo[1]);
+			if (fp.length === tp.length && fp.length > 1) {
+				const optF = !!tupFrom[2];
+				const optT = !!tupTo[2];
+				const elems = fp.map((fPart, k) => this.convert(`__t.${k}`, fPart, tp[k]));
+				if (optF && optT) return `(${code}).map { (__t: (${tupFrom[1]})) -> (${tupTo[1]}) in (${elems.join(', ')}) }`;
+				if (optF) {
+					const fallback = tp.map((tPart) => (isOptional(tPart) || isUntyped(spelledType(tPart)) ? 'nil' : (this.zero(tPart) ?? 'nil')));
+					return `{ (__o: (${tupFrom[1]})?) -> (${tupTo[1]}) in guard let __t = __o else { return (${fallback.join(', ')}) }; return (${elems.join(', ')}) }(${code})`;
+				}
+				return `{ (__t: (${tupFrom[1]})) -> (${tupTo[1]}) in (${elems.join(', ')}) }(${code})`;
+			}
+		}
 		// An array or set of an app class's objects where one of what it implements or extends is wanted: a new collection of them as that.
 		const colFrom = /^JS(Array|Set)<(?:any )?(\w+)>[?!]?$/.exec(from),
-			colTo = /^JS(Array|Set)<((?:any )?\w+)>[?!]?$/.exec(to);
+			colTo = /^JS(Array|Set)<((?:any )?\w+)(\??)>[?!]?$/.exec(to);
 		const fe = colFrom?.[2],
 			teFull = colTo?.[2],
+			teOpt = colTo?.[3] ?? '',
 			te = teFull?.replace(/^any /, '');
 		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && this.classNamed(fe) && (this.protocols.has(te) || this.classNamed(te)) && this.sourceExtends(fe, te)) {
 			observers.keep?.('swift', 'upcast', from, to, this.currentFile, !!this.library);
 			const kind = `JS${colFrom[1]}`;
-			const mapped = colFrom[1] === 'Set' ? `${kind}<${teFull}>(${code}.map { $0 as ${teFull} })` : `${kind}<${teFull}>(${code}.storage.map { $0 as ${teFull} })`;
-			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${teFull}>($0.map { $0 as ${teFull} }) }` : `(${code}).map { ${kind}<${teFull}>($0.storage.map { $0 as ${teFull} }) }`;
+			const targetEl = `${teFull}${teOpt}`;
+			const mapped = colFrom[1] === 'Set' ? `${kind}<${targetEl}>(${code}.map { $0 as ${targetEl} })` : `${kind}<${targetEl}>(${code}.storage.map { $0 as ${targetEl} })`;
+			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${targetEl}>($0.map { $0 as ${targetEl} }) }` : `(${code}).map { ${kind}<${targetEl}>($0.storage.map { $0 as ${targetEl} }) }`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
 		}
 		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && (this.protocols.has(te) || this.isObjectShape(te))) {
 			const kind = `JS${colFrom[1]}`;
+			const targetEl = `${teFull}${teOpt}`;
 			const view = this.protocols.has(te) ? `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)` : this.viewOf(te, '$0');
-			const mapped = colFrom[1] === 'Set' ? `${kind}<${teFull}>(${code}.map { ${view} })` : `${kind}<${teFull}>(${code}.storage.map { ${view} })`;
-			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${teFull}>($0.map { ${view} }) }` : `(${code}).map { ${kind}<${teFull}>($0.storage.map { ${view} }) }`;
+			const mapped = colFrom[1] === 'Set' ? `${kind}<${targetEl}>(${code}.map { ${view} })` : `${kind}<${targetEl}>(${code}.storage.map { ${view} })`;
+			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${targetEl}>($0.map { ${view} }) }` : `(${code}).map { ${kind}<${targetEl}>($0.storage.map { ${view} }) }`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
 		}
 		// A typed set where an untyped one is wanted (`JSSet<FiberImpl>` -> `JSSet<Any?>`).

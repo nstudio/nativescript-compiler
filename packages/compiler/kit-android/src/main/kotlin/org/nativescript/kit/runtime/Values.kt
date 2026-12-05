@@ -1225,6 +1225,7 @@ fun js(value: Double): String = jsNumberToString(value)
 fun js(value: Int): String = value.toString()
 fun js(value: Boolean): String = if (value) "true" else "false"
 fun js(value: String): String = value
+fun js(value: Any?): String = jsToString(value)
 
 /** `Object.is` for a signal's writes: objects by identity. */
 fun jsSame(a: Any?, b: Any?): Boolean = jsSameValue(a, b)

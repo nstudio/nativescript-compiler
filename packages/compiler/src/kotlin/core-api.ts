@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { heldLoss } from '../semantics/losses.ts';
 import { join } from 'node:path';
-import { addedDeclarations, augmentedProperty, inheritedCoreOwner, isCoreDeclaration, ownPropertyOnly } from '../program/core-facts.ts';
+import { addedDeclarations, augmentedProperty, inheritedCoreOwner, isCoreDeclaration, isShimDeclaration, ownPropertyOnly } from '../program/core-facts.ts';
 import { KitTypes, kitExtends, kitMember, platformClass, type KitMember, type KitType } from '../kit/kit-index.ts';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { functionTypeParts, kotlinString, numberLiteral, safeCast, splitTopLevel, RT } from './syntax.ts';
@@ -240,7 +240,17 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 				.find((b) => b && b.flags & ts.SymbolFlags.Class && isCoreDeclaration(b.declarations?.[0]));
 			if (base) return { name: KIT_NAMES_ANDROID[base.name] ?? base.name, isStatic: false };
 		}
-		if (!sym || !isCoreDeclaration(sym.declarations?.[0])) return null;
+		if (!sym) return null;
+		// Generic framework shim classes in the kit index (e.g. `ElementRef<T>`, `ComponentRef<C>`) whose Kotlin kit
+		// counterpart is non-generic and erases typed properties (`nativeElement`, `instance`) to `Any?`.
+		if (!isCoreDeclaration(sym.declarations?.[0])) {
+			const shimDecl = sym.declarations?.[0];
+			const kitClass = shimDecl && isShimDeclaration(shimDecl) && sym.flags & ts.SymbolFlags.Class && ts.isClassDeclaration(shimDecl) && !!shimDecl.typeParameters?.length ? this.index.get(sym.name) : undefined;
+			if (kitClass && [...kitClass.members.values()].some((ms) => ms.some((m) => m.kind === 'var' && m.type === 'Any?'))) {
+				return { name: sym.name, isStatic: false };
+			}
+			return null;
+		}
 		const resolvedT = this.t.type(type, e);
 		if (resolvedT === 'EventData' || isUntyped(spelledType(resolvedT))) return null;
 		// A module's default export class (`AbortSignal`): its declared name.
@@ -348,6 +358,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			// The kit is core: a member it has no field for is one core keeps by name (`onAccessibilityPerformEscape`).
 			return t.fromAnyCode(`${recv}.get(${JSON.stringify(name)})`, t.typeOf(e), true);
 		}
+		// The other platform's application object (`Application.ios`) is always null on Android; iOS-only members are unreachable.
+		if (!owner.isStatic && owner.name === 'iOSApplication' && !kitMember(this.index, owner.name, name)) return t.fromAnyCode('null', t.typeOf(e), true);
 		// A member the kit's class has not, read in an optional chain (`container?.stabilizeLayout?.()`, an iOS API): undefined, as script finds none.
 		if (!kitMember(this.index, owner.name, name) && (e.questionDotToken || (ts.isCallExpression(e.parent) && e.parent.expression === e && !!e.parent.questionDotToken))) {
 			return `${RT.jsGetIfPresent}(${t.coerce(e.expression, 'Any?')}, ${kotlinString(e.name.text)})`;
@@ -443,6 +455,12 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// A kit member typed `Any?` holds what core reads as a plain script object (`TouchManager.animations`).
 		if (isUntyped(spelledType(m.type.trim()))) return `${recv}.${name} = ${this.scriptValue(value)}`;
 		const kitType = m.type.trim();
+		// Core views' `backgroundColor` / `color` / `borderColor` properties accept `Color | string` in JS, while Kotlin holds `Color?`.
+		if (kitType === 'Color?' && !owner.isStatic) {
+			const vt = t.typeOf(value).replace(/\?$/, '');
+			if (vt === 'String') return `${recv}.${name} = Color(${RT.jsArrayOf}<Any?>(${t.str(value)}))`;
+			if (isUntyped(spelledType(vt))) return `${recv}.${name} = ${t.expr(value)}.let { __v -> when (__v) { is Color -> __v; is String -> Color(${RT.jsArrayOf}<Any?>(__v)); else -> null } }`;
+		}
 		const target = /__\w+$/.test(kitType.replace(/\?$/, '')) ? kitType : t.typeOf(left);
 		return `${recv}.${name} = ${this.toKit(t.coerce(value, target), m.type)}`;
 	}
@@ -464,6 +482,10 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (!owner.isStatic && !kitMember(this.index, owner.name, name) && addedDeclarations(declarations)) {
 			const call = `${RT.jsCallMethod}(${t.expr(e.expression.expression)}, ${kotlinString(e.expression.name.text)}${e.arguments.map((a) => `, ${t.coerce(a, 'Any?')}`).join('')})`;
 			return ts.isExpressionStatement(e.parent) ? call : t.fromAnyCode(call, t.typeOf(e), true);
+		}
+		// The other platform's application object (`Application.ios`) is always null on Android; iOS-only calls are unreachable.
+		if (!owner.isStatic && owner.name === 'iOSApplication' && !kitMember(this.index, owner.name, name)) {
+			return ts.isExpressionStatement(e.parent) ? 'Unit' : t.fromAnyCode('null', t.typeOf(e), true);
 		}
 		// An optional call of a method the kit's class has not (`container?.stabilizeLayout?.()`, an iOS API): undefined, as script finds none.
 		if (!kitMember(this.index, owner.name, name) && e.questionDotToken) {

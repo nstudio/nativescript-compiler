@@ -28,6 +28,7 @@ import {
   KitHttpClient,
   KitNativeDialogRef,
   KitNativeDialogService,
+  kitGenerateNativeScriptView,
   KitRouter,
   NavigationCancel,
   NavigationEnd,
@@ -341,6 +342,10 @@ export class Router {
   canGoBackToPreviousPage(): boolean {
     return KitRouter.shared.canGoBackToPreviousPage();
   }
+
+  getCurrentNavigation(): any {
+    return KitRouter.shared.getCurrentNavigation();
+  }
 }
 
 export type RedirectFunction = (redirectData: { params: Params; queryParams: Params; [key: string]: any }) => string | UrlTree;
@@ -409,6 +414,9 @@ export const NATIVE_DIALOG_DATA = new InjectionToken<any>('NativeDialogData');
 export class NativeDialogRef<T = any, R = any> {
   readonly _kit: KitNativeDialogRef;
   readonly componentInstance: T = undefined as any;
+  get _nativeModalRef(): any {
+    return (this._kit as any)._nativeModalRef;
+  }
   constructor(kit: KitNativeDialogRef = KitNativeDialogRef.current) {
     this._kit = kit;
   }
@@ -434,6 +442,9 @@ export class NativeDialogService {
 export { NativeDialogService as NativeDialog };
 
 export const NativeDialogModule: any = undefined;
+export function generateNativeScriptView<T = any>(component: any, options?: { injector?: any }): { firstNativeLikeView: any; ref: any } {
+  return kitGenerateNativeScriptView(component, options);
+}
 export function registerElement(_name: string, _resolver: () => any, _meta?: any): void {}
 export function getViewClass(_elementName: string): any { return undefined; }
 export function getViewMeta(_nodeName: string): any { return undefined; }

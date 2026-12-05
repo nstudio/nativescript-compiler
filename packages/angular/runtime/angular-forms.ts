@@ -1886,6 +1886,10 @@ export class NsValueAccessor {
   constructor(private readonly view: any, readonly kind: string, private readonly unset: any) {}
 
   registerOnChange(fn: (value: any) => void): void {
+    if (this.kind === 'custom') {
+      this.view.registerOnChange(fn);
+      return;
+    }
     this.onChange = (arg: any) => {
       if (this.pendingChangeNotification) clearTimeout(this.pendingChangeNotification);
       this.pendingChangeNotification = setTimeout(() => {
@@ -1896,14 +1900,26 @@ export class NsValueAccessor {
   }
 
   registerOnTouched(fn: () => void): void {
+    if (this.kind === 'custom') {
+      this.view.registerOnTouched(fn);
+      return;
+    }
     this.onTouched = fn;
   }
 
   setDisabledState(isDisabled: boolean): void {
+    if (this.kind === 'custom') {
+      if (typeof this.view.setDisabledState === 'function') this.view.setDisabledState(isDisabled);
+      return;
+    }
     this.view.isEnabled = !isDisabled;
   }
 
   writeValue(value: any): void {
+    if (this.kind === 'custom') {
+      this.view.writeValue(value);
+      return;
+    }
     if (this.kind === 'text') {
       this.view.text = this.normalizeValue(value ? `${value}` : value);
     } else if (this.kind === 'selectedIndex') {

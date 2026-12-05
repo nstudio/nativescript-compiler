@@ -659,19 +659,19 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
         return JSArray(out)
     }
 
-    fun <U> flatMap(f: (T) -> JSArray<U>): JSArray<U> {
+    fun <U> flatMap(f: (T) -> JSArray<U>?): JSArray<U> {
         val out = ArrayList<U>()
         val n = size
         var i = 0
-        while (i < n && i < storage.size) { out.addAll(f(read(i)).storage); i++ }
+        while (i < n && i < storage.size) { f(read(i))?.let { out.addAll(it.storage) }; i++ }
         return JSArray(out)
     }
 
-    fun <U> flatMap(f: (T, Double) -> JSArray<U>): JSArray<U> {
+    fun <U> flatMap(f: (T, Double) -> JSArray<U>?): JSArray<U> {
         val out = ArrayList<U>()
         val n = size
         var i = 0
-        while (i < n && i < storage.size) { out.addAll(f(read(i), i.toDouble()).storage); i++ }
+        while (i < n && i < storage.size) { f(read(i), i.toDouble())?.let { out.addAll(it.storage) }; i++ }
         return JSArray(out)
     }
 
@@ -1121,6 +1121,13 @@ fun <T> jsArrayOf(vararg items: T): JSArray<T> = JSArray(items.toList())
 fun <U> JSArray<JSArray<U>>.flat(): JSArray<U> {
     val out = ArrayList<U>()
     for (inner in elements) out.addAll(inner.elements)
+    return JSArray(out)
+}
+
+@JvmName("flatNullable")
+fun <U> JSArray<JSArray<U>?>.flat(): JSArray<U> {
+    val out = ArrayList<U>()
+    for (inner in elements) if (inner != null) out.addAll(inner.elements)
     return JSArray(out)
 }
 

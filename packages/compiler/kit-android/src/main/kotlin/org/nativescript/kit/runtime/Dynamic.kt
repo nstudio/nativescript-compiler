@@ -572,11 +572,15 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
         return if (result != null && result !== JSNull && (jsTypeof(result) == "object" || jsIsFunction(result))) result else obj
     }
     val c = cls as? Class<*> ?: throw JSException(JSTypeError("${jsTypeof(cls)} is not a constructor"))
-    val chosen = c.constructors.filter { it.parameterCount == args.size }.mapNotNull { k ->
-        var total = 0
-        for ((i, type) in k.parameterTypes.withIndex()) total += javaScore(args[i], type) ?: return@mapNotNull null
-        k to total
-    }.minByOrNull { it.second }?.first ?: throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
+    val pick = { ctors: Array<java.lang.reflect.Constructor<*>> ->
+        ctors.filter { it.parameterCount == args.size }.mapNotNull { k ->
+            var total = 0
+            for ((i, type) in k.parameterTypes.withIndex()) total += javaScore(args[i], type) ?: return@mapNotNull null
+            k to total
+        }.minByOrNull { it.second }?.first
+    }
+    val chosen = pick(c.constructors) ?: pick(c.declaredConstructors)?.also { it.isAccessible = true }
+        ?: throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
     return try {
         chosen.newInstance(*chosen.parameterTypes.mapIndexed { i, type -> toJavaValue(args[i], type) }.toTypedArray())
     } catch (e: java.lang.reflect.InvocationTargetException) {

@@ -12,7 +12,7 @@ import { inScopeTypeParamCast, isWriteTarget } from '../semantics/ast.ts';
 import { assertsNullable, convertedRead } from '../semantics/states/predicates.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { optionalContext } from '../semantics/spelled.ts';
-import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
 
 export const expressionsMethods = {
@@ -66,8 +66,12 @@ export const expressionsMethods = {
 				return negation(this.cond(c.e));
 			case 'missing':
 				return `${RT.jsTruthy}(${c.code} as Any?)`;
-			case 'bool':
-				return this.expr(c.e);
+			case 'bool': {
+				const decl = ts.isPropertyAccessExpression(c.e) ? this.checker.getSymbolAtLocation(c.e.name)?.valueDeclaration : undefined;
+				const optProp = !!decl && ts.isPropertyDeclaration(decl) && ((ts.getDecorators(decl)?.length ?? 0) > 0 || (ts.isClassLike(decl.parent) && !!decl.parent.name && !!this.mixinOf(this.checker.getSymbolAtLocation(decl.parent.name))));
+				const code = this.expr(c.e);
+				return ts.isOptionalChain(c.e) || this.declaredTypeOf(c.e) === 'Bool?' || optProp ? `(${code} == true)` : code;
+			}
 		}
 		const e = c.e;
 		// A member of an untyped value is tested as read, before any conversion to its declared type (`!!descriptor.set`).
@@ -239,6 +243,10 @@ export const expressionsMethods = {
 			if (entry) return this.checkedConvert(this.expr(e.expression), entry, e)!;
 			const iterable = this.assertedIterable(e);
 			if (iterable) return iterable;
+			// `<EventData>{ ... }` or `{ ... } as EventData`: core's EventData over the dynamic object literal.
+			if (!ts.isSatisfiesExpression(e) && isNamed(spelledType(to.replace(/[?!]$/, '')), 'EventData') && ts.isObjectLiteralExpression(ts.skipParentheses(e.expression))) {
+				return `EventData(jsObject: ${this.dynamicObject(ts.skipParentheses(e.expression) as ts.ObjectLiteralExpression)})`;
+			}
 			// A value Swift holds optional though its type says present (`xs[i]` past the end, a variable holding one), asserted to a
 			// type admitting undefined or null: the optional it is.
 			if (!ts.isSatisfiesExpression(e) && isOptional(to) && assertsNullable(this.checker, e)) {
@@ -272,12 +280,21 @@ export const expressionsMethods = {
 				const copy = this.arrayOf(this.expr(e.expression), toArray[1]);
 				return this.marks.leading(`(${copy} as JSArray<${toArray[1]}>)`, copy);
 			}
+			// `(TUPLE as readonly T[])`: convert a Swift tuple asserted to an array type into a JSArray.
+			if (from.startsWith('(') && !functionParts(from) && /^JSArray<.+>[?!]?$/.test(to)) {
+				return this.convert(this.expr(e.expression), from, to);
+			}
+			// `(TUPLE as [A, B])`: convert a Swift tuple asserted to another tuple type.
+			if (/^\(.*\)[?!]?$/.test(from) && /^\(.*\)[?!]?$/.test(to) && !functionParts(from.replace(/[?!]$/, '')) && !functionParts(to.replace(/[?!]$/, '')) && from.replace(/[?!]$/, '') !== to.replace(/[?!]$/, '')) {
+				const maybeTuple = this.maybeUndefined(e.expression);
+				return this.convert(maybeTuple ?? this.expr(e.expression), maybeTuple ? optionalType(from.replace(/[?!]$/, '')) : from, to);
+			}
 			const fromIter = /^JS(?:Iterator|Generator)<(.+)>$/.exec(from),
 				toIter = /^JSIterator<(.+)>[?!]?$/.exec(to);
 			if (fromIter && toIter && fromIter[1] !== toIter[1]) {
 				return `JSIteratorAdapter<${toIter[1]}>(${this.expr(e.expression)})`;
 			}
-			if (from !== to && from.replace(/[?!]$/, '') !== to.replace(/[?!]$/, '') && this.isObjectRef(e) && this.isObjectRef(e.expression)) {
+			if (from !== to && from.replace(/[?!]$/, '') !== to.replace(/[?!]$/, '') && this.isObjectRef(e) && (this.isObjectRef(e.expression) || /^\(?any [A-Z]/.test(from))) {
 				// An object of another shape asserted to an interface (`cur as ICalEvent`): the interface's class read from it.
 				const target = this.checker.getTypeAtLocation(e).getSymbol();
 				const shaped = !!target && !!(target.flags & ts.SymbolFlags.Interface) && !(target.flags & ts.SymbolFlags.Class) && !to.endsWith('?') && /^[A-Z]\w*$/.test(to) && !target.declarations?.some((d) => d.getSourceFile().isDeclarationFile);
@@ -302,9 +319,16 @@ export const expressionsMethods = {
 				return this.castThrows(e) ? this.marks.ownTried(`${RT.jsChecked}(${this.expr(e.expression)}, ${metatype(to)})`) : this.marks.castCode(this.expr(e.expression), to, 'as!');
 			}
 			// A non-strict app's assertion of a value that may be missing (`<UITableViewCell>table.cellForRow(…)`): unwrapped where used.
-			if (this.lenientApp && from === optionalType(to) && !isUntyped(spelledType(to)) && !isFunctionType(to)) return this.marks.unwrappedCode(this.expr(e.expression));
+			if (this.lenientApp && !isOptional(to) && from === optionalType(to) && !isUntyped(spelledType(to)) && !isFunctionType(to)) return this.marks.unwrappedCode(this.expr(e.expression));
 			const fnOf = (t: string) => t.replace(/^\((.*)\)[?!]$/, '$1');
-			if (from !== to && isFunctionType(fnOf(from)) && isFunctionType(fnOf(to))) return this.convert(this.expr(e.expression), from, to);
+			if (from !== to && isFunctionType(fnOf(from)) && isFunctionType(fnOf(to))) {
+				// An erased `as` assertion must not force-unwrap an optional function that may be undefined at runtime.
+				const keepOptional = (isOptional(from) || from.endsWith('!')) && (this.lenient || this.lenientApp || (!ts.isSatisfiesExpression(e) && assertsNullable(this.checker, e)));
+				if (keepOptional && fnOf(from) === fnOf(to)) return this.expr(e.expression);
+				const innerFn = ts.skipOuterExpressions(e.expression, ts.OuterExpressionKinds.Parentheses);
+				const actualFrom = ts.isArrowFunction(innerFn) || ts.isFunctionExpression(innerFn) ? this.closureType(innerFn) : from;
+				return this.convert(this.expr(e.expression), actualFrom, keepOptional ? optionalType(fnOf(to)) : to);
+			}
 			if (from !== to && /^JSArray</.test(from) && /^\(/.test(to) && !functionParts(to.replace(/[?!]$/, ''))) {
 				const fromHeld = this.loose(e.expression) && this.looseTolerated(e.expression) ? optionalType(from) : from;
 				return this.convert(this.expr(e.expression), fromHeld, to);
