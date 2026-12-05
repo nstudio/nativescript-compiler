@@ -44,7 +44,13 @@ export const staticCallsMethods = {
 				return `${fn}(${e.arguments.map((x) => this.restArgument(e, x, 'Any?')).join(', ')})`;
 			}
 			case 'JSON':
-				if (method === 'parse') return `${RT.jsJSONParse}(${this.str(arg(0))}${arg(1) ? `, ${this.restArgument(e, arg(1), 'Any?')}` : ''})`;
+				if (method === 'parse') {
+					const a = arg(0);
+					const nullDefault = a && ts.isCallExpression(a) && a.arguments.some((x) => ts.skipOuterExpressions(x).kind === ts.SyntaxKind.NullKeyword);
+					const raw = this.str(a);
+					const text = nullDefault && /^\((.+) \?: ""\)$/.test(raw) ? `(${raw.slice(1, -' ?: "")'.length)} ?: "null")` : raw;
+					return `${RT.jsJSONParse}(${text}${arg(1) ? `, ${this.restArgument(e, arg(1), 'Any?')}` : ''})`;
+				}
 				// Undefined, a function or a symbol stringifies to undefined.
 				if (method === 'stringify') {
 					const replacer = arg(1) && arg(1).kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(arg(1)) && arg(1).getText() === 'undefined') ? `, replacer = ${this.restArgument(e, arg(1), 'Any?')}` : '';

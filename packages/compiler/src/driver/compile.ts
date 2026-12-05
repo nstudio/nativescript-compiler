@@ -272,11 +272,21 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	const sheets = allSheets.filter((sh) => !pageSheets.includes(sh));
 
 	// 3. Type-check everything as one program, then translate.
-	// `const { X } = await import('./x')` reads an app module the build links statically: the module evaluates at startup.
-	for (const c of components) c.source = staticImports(c.source, appSpecifier);
+	// `const { X } = await import('./x')` and platform-available `const { X } = require('pkg')` link statically.
+	const requireExportAvailable = (spec: string, names: string[]): boolean => {
+		if (!spec || spec.startsWith('.') || /^[a-z][\w+.-]*:/i.test(spec)) return false;
+		const dir = installedPackageDir(app, spec);
+		if (!dir) return false;
+		const candidates = [join(dir, `index.${platform}.d.ts`), join(dir, `index.${platform}.js`), join(dir, 'index.d.ts'), join(dir, 'index.js')];
+		const entryFile = candidates.find((p) => existsSync(p));
+		if (!entryFile) return false;
+		const content = readFileSync(entryFile, 'utf8');
+		return names.every((name) => new RegExp(`\\bexport\\b[^;\\n]*\\b${name}\\b`).test(content));
+	};
+	for (const c of components) c.source = staticImports(c.source, appSpecifier, requireExportAvailable);
 	for (const f of modules) {
 		const text = overrides.get(f) ?? (existsSync(f) ? readFileSync(f, 'utf8') : undefined);
-		const rewritten = text === undefined ? undefined : staticImports(text, appSpecifier);
+		const rewritten = text === undefined ? undefined : staticImports(text, appSpecifier, requireExportAvailable);
 		if (rewritten !== undefined && rewritten !== text) overrides.set(f, rewritten);
 	}
 	const virtual = new Map([...components.map((c) => [c.file, c.source] as [string, string]), ...overrides]);
@@ -649,8 +659,8 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 	});
 }
 
-/** `const { A, B } = await import('./x')` or `await import('pkg/sub')` as a destructuring of names imported statically (appended: imports hoist), positions kept where the text fits. */
-function staticImports(text: string, _appSpecifier: (spec: string) => boolean): string {
+/** `const { A, B } = await import('./x')`, `await import('pkg/sub')`, or platform-available `const { A, B } = require('pkg')` as a destructuring of names imported statically (appended: imports hoist), positions kept where the text fits. */
+function staticImports(text: string, _appSpecifier: (spec: string) => boolean, requireAvailable?: (spec: string, names: string[]) => boolean): string {
 	let n = 0;
 	const added: string[] = [];
 	const out = text.replace(/\{([\w\s,]+)\}(\s*=\s*)await\s+import\((\s*['"]([^'"]+)['"]\s*)\)/g, (whole, names: string, eq: string, _arg: string, spec: string) => {
@@ -672,5 +682,19 @@ function staticImports(text: string, _appSpecifier: (spec: string) => boolean): 
 		added.push(`import { ${list.map((x) => `${x} as ${prefix}${x}`).join(', ')} } from '${spec}';`);
 		return `${kw}${sp}${name}${eq}await Promise.resolve({ ${list.map((x) => `${x}: ${prefix}${x}`).join(', ')} })`.padEnd(match.length, ' ');
 	});
-	return added.length ? whole + '\n' + added.join('\n') + '\n' : text;
+	// Platform-guarded `const { A, B } = require('pkg')`: link statically when `pkg` exports those names on this platform.
+	const withReq = requireAvailable
+		? whole.replace(/\{([\w\s,]+)\}(\s*=\s*)require\((\s*['"]([^'"]+)['"]\s*)\)/g, (match, names: string, eq: string, _arg: string, spec: string) => {
+				const list = names
+					.split(',')
+					.map((x) => x.trim())
+					.filter(Boolean);
+				if (!list.length || !requireAvailable(spec, list)) return match;
+				const prefix = `__import${n++}_`;
+				added.push(`import { ${list.map((x) => `${x} as ${prefix}${x}`).join(', ')} } from '${spec}';`);
+				const value = `({ ${list.map((x) => `${x}: ${prefix}${x}`).join(', ')} })`;
+				return `{${names}}${eq}${value}`.padEnd(match.length, ' ');
+			})
+		: whole;
+	return added.length ? withReq + '\n' + added.join('\n') + '\n' : text;
 }

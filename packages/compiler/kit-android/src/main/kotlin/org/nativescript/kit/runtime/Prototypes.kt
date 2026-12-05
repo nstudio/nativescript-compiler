@@ -68,6 +68,8 @@ object JSPrototypes {
     fun of(cls: Class<*>): JSObject = table[cls] ?: synchronized(writeLock) {
         table[cls] ?: JSObject().also { p ->
             owners[p] = cls
+            p["constructor"] = cls
+            p.defineProperty("constructor", JSPropertyDescriptor(enumerable = false))
             val sup = cls.superclass
             p.jsPrototype = if (sup != null && sup != Any::class.java) of(sup) else objectPrototype
             declared[cls]?.forEach { (key, d) -> try { p.defineProperty(key, d) } catch (_: JSException) {} }

@@ -507,7 +507,7 @@ export const literalsMethods = {
 	/** An interface's or object shape's Kotlin class. */
 	isShapeType(this: Translator, name: string): boolean {
 		if (name === 'Any') return false;
-		if (!this.library && this.core?.has(name) && (!this.core?.viewable?.(name) || this.core?.isKitView(name))) return false;
+		if (!this.library && this.core?.has(name) && !this.core.nested?.(name) && (!this.core?.viewable?.(name) || this.core?.isKitView(name))) return false;
 		return this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), name) || !!this.shapes.named(name) || (!this.library && !!this.core?.viewable?.(name) && !this.core?.isKitView(name));
 	},
 

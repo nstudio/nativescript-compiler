@@ -16,6 +16,16 @@ import java.util.concurrent.CountDownLatch
  */
 class JSRealm internal constructor() {
     val global: JSObject = JSObject().also {
+        it["global"] = it
+        it["globalThis"] = it
+        it["android"] = JSJavaPackage("android")
+        it["androidx"] = JSJavaPackage("androidx")
+        it["java"] = JSJavaPackage("java")
+        it["javax"] = JSJavaPackage("javax")
+        it["com"] = JSJavaPackage("com")
+        it["org"] = JSJavaPackage("org")
+        it["io"] = JSJavaPackage("io")
+        it["kotlin"] = JSJavaPackage("kotlin")
         it["DOMException"] = JSDOMException::class.java
         it["performance"] = jsDateBuiltin
         it["Array"] = jsArrayBuiltin
@@ -24,6 +34,7 @@ class JSRealm internal constructor() {
         it["Number"] = jsNumberConstructor
         it["Boolean"] = jsBooleanConstructor
         it["Date"] = jsDateBuiltin
+        it["zonedCallback"] = jsFunction(1) { a -> a.getOrNull(0) }
     }
     val loop = JSEventLoopState()
     val microtasks = JSMicrotasks()

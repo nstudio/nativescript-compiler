@@ -32,11 +32,26 @@ class ActivatedRoute(
     val title = RxBehaviorSubject<String?>(null)
     var routeConfig: JSObject? = null
 
-    val root: ActivatedRoute get() = this
-    val parent: ActivatedRoute? get() = null
-    val firstChild: ActivatedRoute? get() = null
-    val children: JSArray<ActivatedRoute> get() = JSArray()
-    val pathFromRoot: JSArray<ActivatedRoute> get() = JSArray(mutableListOf(this))
+    internal var parentRoute: ActivatedRoute? = null
+    internal var childRoute: ActivatedRoute? = null
+
+    val root: ActivatedRoute
+        get() {
+            var r = this
+            while (r.parentRoute != null) r = r.parentRoute!!
+            return r
+        }
+    val parent: ActivatedRoute? get() = parentRoute
+    val firstChild: ActivatedRoute? get() = childRoute
+    val children: JSArray<ActivatedRoute> get() = childRoute?.let { JSArray(mutableListOf(it)) } ?: JSArray()
+    val pathFromRoot: JSArray<ActivatedRoute>
+        get() {
+            val chain = ArrayList<ActivatedRoute>()
+            var r: ActivatedRoute? = this
+            while (r != null) { chain.add(r); r = r.parentRoute }
+            chain.reverse()
+            return JSArray(chain)
+        }
 
     companion object {
         var current = ActivatedRoute(emptyMap())
@@ -52,8 +67,8 @@ class Route(path: String, internal val make: () -> View) {
  * A route of the app's configuration (Angular's `Route`), lazy children and components resolved at compile time; [data]
  * is the route's with what it inherits from its parents.
  */
-class RouteConfig(path: String, internal val outlet: String = Router.PRIMARY, internal val redirectTo: String? = null, internal val full: Boolean = false, internal val guards: Int? = null, internal val data: List<Pair<String, Any?>> = emptyList(), internal val children: List<RouteConfig> = emptyList(), internal val make: (() -> View)? = null) {
-    internal val segments = path.split("/").filter { it.isNotEmpty() }
+class RouteConfig(val rawPath: String, internal val outlet: String = Router.PRIMARY, internal val redirectTo: String? = null, internal val full: Boolean = false, internal val guards: Int? = null, internal val data: List<Pair<String, Any?>> = emptyList(), internal val children: List<RouteConfig> = emptyList(), internal val make: (() -> View)? = null) {
+    internal val segments = rawPath.split("/").filter { it.isNotEmpty() }
 }
 
 /** Angular's `RouterStateSnapshot`, as guards receive it: a URL and the route it shows. */
@@ -95,8 +110,8 @@ class Router {
         return JSObject("extras" to extras)
     }
 
-    /** [match]: the routes the page's URL resolved through; [component]: the routed component, kept for canDeactivate guards. */
-    private class Entry(val owner: Owner, val route: ActivatedRoute, val match: Match?) {
+    /** [match]: the routes the page's URL resolved through; [component]: the routed component, kept for canDeactivate guards; [step]: the component RouteConfig activated at this outlet level. */
+    private class Entry(val owner: Owner, val route: ActivatedRoute, val match: Match?, val step: RouteConfig? = null) {
         var component: Any? = null
     }
 
@@ -119,12 +134,29 @@ class Router {
     private val rendering = ArrayList<Any?>()
 
     /** [injector]: the injector of the view holding the outlet, which its routed components inject from. */
-    private class Outlet(frame: Frame, val routes: List<RouteConfig>, val injector: Injector?) {
+    private class Outlet(frame: Frame, val routes: List<RouteConfig>, val injector: Injector?, val parent: Outlet? = null) {
         private val frameRef = java.lang.ref.WeakReference(frame)
         val frame: Frame? get() = frameRef.get()
         /** The pages navigated to in this outlet and not navigated back from, the shown one last. */
         val entries = ArrayList<Entry>()
+        /** A nested primary `<page-router-outlet>` rendered inside this outlet's current component. */
+        var child: Outlet? = null
     }
+
+    /** Remaining nested primary component steps waiting for a shell component to mount its inner `<page-router-outlet>`. */
+    private class PendingChild(
+        val parentOutlet: Outlet,
+        val parentRoute: ActivatedRoute,
+        val steps: List<RouteConfig>,
+        val stepIndex: Int,
+        val params: Map<String, String>,
+        val url: List<String>,
+        val extras: Any?,
+        val match: Match,
+    )
+
+    private val buildingOutlets = ArrayList<Outlet>()
+    private var pendingChild: PendingChild? = null
 
     private val outlets = HashMap<String, Outlet>()
     /** Navigations to outlets not created yet, applied when they are. */
@@ -159,6 +191,30 @@ class Router {
         if (config.isEmpty()) {
             flatInjector = Injector.current
             resolveFlatRoute(initial)?.let { (route, params) -> jsReport { push(route.make, ActivatedRoute(params), frame, null, injector = flatInjector) } }
+            return frame
+        }
+        // A nested unnamed `<page-router-outlet>` inside an active routed component binds as its parent outlet's child
+        // rather than overwriting the root primary outlet.
+        if (name == PRIMARY && buildingOutlets.isNotEmpty()) {
+            val parent = buildingOutlets.last()
+            val child = Outlet(frame, emptyList(), Injector.current, parent = parent)
+            parent.child = child
+            Owner.current?.onCleanup { if (parent.child === child) parent.child = null }
+            val next = pendingChild
+            if (next != null && next.parentOutlet === parent) {
+                pendingChild = null
+                val nextStep = next.steps[next.stepIndex]
+                val nextRoute = ActivatedRoute(next.params, PRIMARY, urlUpTo(next.match, nextStep), data = nextStep.data.toMap()).also {
+                    it.routeConfig = JSObject("path" to nextStep.rawPath)
+                }
+                nextRoute.parentRoute = next.parentRoute
+                next.parentRoute.childRoute = nextRoute
+                if (next.stepIndex + 1 < next.steps.size) {
+                    pendingChild = PendingChild(child, nextRoute, next.steps, next.stepIndex + 1, next.params, next.url, next.extras, next.match)
+                }
+                val innerExtras = JSObject("animated" to false, "clearHistory" to true)
+                jsReport { push(nextStep.make!!, nextRoute, frame, innerExtras, child, child.injector, next.match, nextStep) }
+            }
             return frame
         }
         outlets[name] = Outlet(frame, if (name == PRIMARY) config else routesIn(config, name), Injector.current)
@@ -271,21 +327,35 @@ class Router {
         return navigate(listOf(if (str.startsWith("/")) str else "/$str"), extras)
     }
 
-    /** `back()`: the outlet of the given route, else the one navigated last that can go back, else the topmost frame. */
+    /** `back()`: the outlet of the given route, else the deepest nested outlet or one navigated last that can go back, else the topmost frame. */
     fun back(options: Any? = null) {
         jsReport {
             val route = routeOf(field(options, "relativeTo"))
-            val own = route?.let { outlets[it.outlet]?.frame }
-            if (own != null && own.canGoBack()) {
-                own.goBack()
-                return@jsReport
-            }
+            val own = route?.let { outlets[it.outlet] }
+            if (own != null && goBackDeepest(own)) return@jsReport
             for (name in history.reversed()) {
-                val frame = outlets[name]?.frame ?: continue
-                if (frame.canGoBack()) { frame.goBack(); return@jsReport }
+                val o = outlets[name] ?: continue
+                if (goBackDeepest(o)) return@jsReport
             }
             FrameBase.goBack()
         }
+    }
+
+    private fun goBackDeepest(outlet: Outlet): Boolean {
+        val child = outlet.child
+        if (child != null && goBackDeepest(child)) return true
+        val frame = outlet.frame
+        if (frame != null && frame.canGoBack()) {
+            frame.goBack()
+            return true
+        }
+        return false
+    }
+
+    private fun canGoBackDeepest(outlet: Outlet): Boolean {
+        val child = outlet.child
+        if (child != null && canGoBackDeepest(child)) return true
+        return outlet.frame?.canGoBack() == true
     }
 
     fun backToPreviousPage() = back()
@@ -320,14 +390,28 @@ class Router {
         return if (isExact) url == target else url.startsWith(target)
     }
 
-    fun canGoBack(@Suppress("UNUSED_PARAMETER") options: Any? = null): Boolean = history.any { outlets[it]?.frame?.canGoBack() == true }
+    fun canGoBack(@Suppress("UNUSED_PARAMETER") options: Any? = null): Boolean = history.any { outlets[it]?.let(::canGoBackDeepest) == true }
 
     fun canGoBackToPreviousPage(): Boolean = canGoBack()
 
     private fun routesIn(routes: List<RouteConfig>, outlet: String): List<RouteConfig> =
         routes.filter { it.outlet == outlet } + routes.flatMap { routesIn(it.children, outlet) }
 
-    private fun current(name: String): List<String>? = outlets[name]?.entries?.lastOrNull()?.route?.url
+    private fun urlUpTo(match: Match, step: RouteConfig): List<String> {
+        val idx = match.chain.indexOfFirst { it === step }
+        if (idx < 0 || idx == match.chain.size - 1) return match.url
+        val prefix = ArrayList<String>()
+        for (i in 0..idx) prefix.addAll(match.consumed[i])
+        return prefix
+    }
+
+    private fun deepestEntry(outlet: Outlet?): Entry? {
+        var o = outlet
+        while (o?.child?.entries?.isNotEmpty() == true) o = o.child
+        return o?.entries?.lastOrNull()
+    }
+
+    private fun current(name: String): List<String>? = deepestEntry(outlets[name])?.route?.url
 
     private fun ended(url: String) {
         navigationId += 1
@@ -344,14 +428,16 @@ class Router {
     private fun show(name: String, url: List<String>, extras: Any?, token: Int, done: (Outcome) -> Unit, fail: (Any?) -> Unit, leaving: Entry? = null) {
         val outlet = outlets[name] ?: return done(Outcome.Done(Shown.UNMATCHED))
         val candidates = matches(outlet.routes, url, if (name == PRIMARY) PRIMARY else null).filter { it.chain.lastOrNull()?.make != null }
-        val current = leaving ?: outlet.entries.lastOrNull()
+        val current = leaving ?: deepestEntry(outlet)
         val currentUrl = "/" + (current?.route?.url ?: emptyList()).joinToString("/")
         val matched = java.util.IdentityHashMap<RouteConfig, Boolean>()
 
         fun activate(found: Match) {
             if (token != navigations) return done(Outcome.Done(Shown.CANCELLED))
             if (current?.route?.url == found.url) return done(Outcome.Done(Shown.ALREADY))
-            val route = ActivatedRoute(found.params, name, found.url, data = found.chain.last().data.toMap())
+            val route = ActivatedRoute(found.params, name, found.url, data = found.chain.last().data.toMap()).also {
+                it.routeConfig = JSObject("path" to found.chain.last().rawPath)
+            }
             val nextUrl = "/" + found.url.joinToString("/")
             // Routes the outlet shows already, with the same segments, are reused: their guards don't run again.
             var reused = 0
@@ -385,14 +471,48 @@ class Router {
                     leaving.owner.dispose()
                     return@check done(Outcome.Done(Shown.NAVIGATED))
                 }
-                val frame = outlet.frame
-                val make = found.chain.lastOrNull()?.make
+                val steps = found.chain.filter { it.make != null }
+                if (steps.isEmpty()) return@check done(Outcome.Done(Shown.UNMATCHED))
+                var curOutlet: Outlet = outlet
+                var stepIdx = 0
+                var parentRoute: ActivatedRoute? = null
+                while (stepIdx < steps.size - 1) {
+                    val existing = curOutlet.entries.lastOrNull()
+                    val childOutlet = curOutlet.child
+                    if (existing != null && existing.step === steps[stepIdx] && childOutlet?.frame != null) {
+                        parentRoute = existing.route
+                        curOutlet = childOutlet
+                        stepIdx++
+                    } else {
+                        break
+                    }
+                }
+                val frame = curOutlet.frame
+                val step = steps[stepIdx]
+                val make = step.make
                 if (frame == null || make == null) return@check done(Outcome.Done(Shown.UNMATCHED))
+                val stepIdxInChain = found.chain.indexOfFirst { it === step }
+                val effectiveParent = parentRoute ?: if (stepIdxInChain > 0) {
+                    ActivatedRoute(found.params, name, urlUpTo(found, found.chain[stepIdxInChain - 1]), data = found.chain[stepIdxInChain - 1].data.toMap()).also {
+                        it.routeConfig = JSObject("path" to found.chain[stepIdxInChain - 1].rawPath)
+                    }
+                } else null
+                val stepRoute = if (stepIdx == steps.size - 1 && effectiveParent == null) route else ActivatedRoute(found.params, name, urlUpTo(found, step), data = step.data.toMap()).also {
+                    it.routeConfig = JSObject("path" to step.rawPath)
+                    if (effectiveParent != null) {
+                        it.parentRoute = effectiveParent
+                        effectiveParent.childRoute = it
+                    }
+                }
                 history.remove(name)
                 history.add(name)
+                if (stepIdx + 1 < steps.size) {
+                    pendingChild = PendingChild(curOutlet, stepRoute, steps, stepIdx + 1, found.params, found.url, extras, found)
+                }
                 try {
-                    push(make, route, frame, extras, outlet, outlet.injector, found)
+                    push(make, stepRoute, frame, extras, curOutlet, curOutlet.injector, found, step)
                 } catch (e: Throwable) {
+                    pendingChild = null
                     return@check fail(jsCaught(e))
                 }
                 done(Outcome.Done(Shown.NAVIGATED))
@@ -479,17 +599,18 @@ class Router {
      * PageRouterOutlet's `activateOnGoForward`: a new page, the component rendered into it in a scope of its own, and the frame navigated to it.
      * A component that throws leaves the outlet as it was.
      */
-    private fun push(make: () -> View, route: ActivatedRoute, frame: Frame, extras: Any?, outlet: Outlet? = null, injector: Injector?, match: Match? = null) {
+    private fun push(make: () -> View, route: ActivatedRoute, frame: Frame, extras: Any?, outlet: Outlet? = null, injector: Injector?, match: Match? = null, step: RouteConfig? = null) {
         val page = Page()
         page.route = route
         val owner = Owner(null)
         // Shown before the component renders, as Angular's URL is current by activation: a navigation the
         // component makes while rendering (a tab view filling its outlets) finds this route already there.
-        val entry = Entry(owner, route, match)
+        val entry = Entry(owner, route, match, step)
         outlet?.entries?.add(entry)
         val previousRoute = ActivatedRoute.current
         ActivatedRoute.current = route
         pagesBuilding.add(page)
+        if (outlet != null) buildingOutlets.add(outlet)
         rendering.add(null)
         val pending = Reactivity.pending()
         val view = try {
@@ -501,6 +622,7 @@ class Router {
             throw e
         } finally {
             pagesBuilding.removeAt(pagesBuilding.size - 1)
+            if (outlet != null) buildingOutlets.removeAt(buildingOutlets.size - 1)
             entry.component = rendering.removeAt(rendering.size - 1)
         }
         if (view !== page) page.content = view
@@ -549,6 +671,7 @@ class Router {
             entry.owner.dispose()
             if (at >= 0) {
                 outlet.entries.removeAt(at)
+                outlet.parent?.entries?.lastOrNull()?.route?.childRoute = outlet.entries.lastOrNull()?.route
                 ended(url)
             }
             return
@@ -583,10 +706,12 @@ class Router {
             if (!matched) continue
             val own = url.take(route.segments.size)
             val rest = url.drop(route.segments.size)
-            if (route.make != null && rest.isEmpty()) found.add(Match(listOf(route), listOf(own), params, if (route.segments.isEmpty()) emptyList() else url))
             val children = route.children.filter { it.outlet == PRIMARY }
-            if (children.isNotEmpty()) {
-                for (inner in matches(children, rest, PRIMARY)) found.add(Match(listOf(route) + inner.chain, listOf(own) + inner.consumed, params + inner.params, own + inner.url))
+            val childMatches = if (children.isNotEmpty()) matches(children, rest, PRIMARY) else emptyList()
+            if (childMatches.isNotEmpty()) {
+                for (inner in childMatches) found.add(Match(listOf(route) + inner.chain, listOf(own) + inner.consumed, params + inner.params, own + inner.url))
+            } else if (route.make != null && rest.isEmpty()) {
+                found.add(Match(listOf(route), listOf(own), params, if (route.segments.isEmpty()) emptyList() else url))
             }
         }
         return found

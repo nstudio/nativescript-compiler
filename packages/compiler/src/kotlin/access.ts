@@ -645,7 +645,11 @@ export const accessMethods = {
 		const checked = entry && this.type(entry.type, e) === t ? this.checkedConvert(code, entry, e, true) : null;
 		if (checked) return checked;
 		if (['String', 'Double', 'Boolean'].includes(t)) return `${assertedReader(t, true)}(${code})`;
-		return this.fromAny(code, optionalType(this.widenedAssertion(e) ?? t));
+		const target = this.widenedAssertion(e) ?? t;
+		if (!this.library && (this.lenientApp || this.inPluginFile(e)) && this.native?.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e)))) {
+			return `(${code} as? ${target.replace(/\?$/, '')})`;
+		}
+		return this.fromAny(code, optionalType(target));
 	},
 
 	/**

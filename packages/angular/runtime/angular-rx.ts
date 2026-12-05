@@ -261,23 +261,32 @@ export class ActivatedRoute {
   }
 
   get root(): ActivatedRoute {
-    return this;
+    return this._kit.root === this._kit ? this : new ActivatedRoute(this._kit.root);
   }
 
   get parent(): ActivatedRoute | null {
-    return null;
+    const p = this._kit.parent;
+    return p ? new ActivatedRoute(p) : null;
   }
 
   get firstChild(): ActivatedRoute | null {
-    return null;
+    const c = this._kit.firstChild;
+    return c ? new ActivatedRoute(c) : null;
   }
 
   get children(): ActivatedRoute[] {
-    return [];
+    const c = this._kit.firstChild;
+    return c ? [new ActivatedRoute(c)] : [];
   }
 
   get pathFromRoot(): ActivatedRoute[] {
-    return [this];
+    const chain: ActivatedRoute[] = [];
+    let cur: ActivatedRoute | null = this;
+    while (cur) {
+      chain.unshift(cur);
+      cur = cur.parent;
+    }
+    return chain;
   }
 
   static get shared(): ActivatedRoute {

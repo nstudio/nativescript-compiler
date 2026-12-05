@@ -421,7 +421,7 @@ class JSRecord<V>(val obj: JSObject) : JSDynamic, JSReactiveConvertible {
  */
 @Suppress("UNCHECKED_CAST")
 fun <V> jsRecordOrNull(value: Any?): JSRecord<V>? = when (value) {
-    null, JSNull -> null
+    null, Unit, JSNull -> null
     is JSRecord<*> -> value as JSRecord<V>
     is JSObject -> JSRecord(value)
     is JSDynamic -> JSRecord<V>().also { r -> r.backing = value; for (k in value.jsKeys) r.obj[k] = value.jsGet(k) }

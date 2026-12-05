@@ -222,7 +222,10 @@ export const callsMethods = {
 				return `${this.expr(target)}.value = ${this.coerce(a, signalValue())}`;
 			}
 			const hooked = this.framework.hooks.methodCall?.(this, owner, method, e);
-			if (hooked !== undefined) return hooked;
+			if (hooked !== undefined) {
+				this.hookedCalls.add(e);
+				return hooked;
+			}
 			if ((kind === 'writable' || kind === 'computed') && method === 'asReadonly') return this.expr(target);
 			// `String.fromCharCode.apply(_, codes)`, `Math.max.apply(_, xs)`: the library function of the list's elements.
 			if (method === 'apply' && e.arguments.length === 2 && this.pure(e.arguments[0]) && ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && isLibGlobal(this, target.expression)) {

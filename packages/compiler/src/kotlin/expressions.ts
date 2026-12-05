@@ -250,6 +250,12 @@ export const expressionsMethods = {
 				if (!this.library && to.endsWith('?') && !isFunctionType(to.slice(0, -1)) && !['String?', 'Double?', 'Boolean?'].includes(to) && this.isObjectType(to) && !this.isShapeType(to.slice(0, -1)) && (ts.isPropertyAccessExpression(outer) || ts.isElementAccessExpression(outer)) && ts.skipParentheses(outer.expression) === e && !!outer.questionDotToken) {
 					return safeCast(this.expr(innerAsNever), to.slice(0, -1));
 				}
+				// A script assertion to a native Android/Java class (`view.nativeView as android.view.ViewGroup`):
+				// TypeScript assertions do not throw at run time, so use `as?` instead of throwing `jsCast`.
+				if (!this.library && (this.lenientApp || this.inPluginFile(e)) && this.native?.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e)))) {
+					const safe = safeCast(this.expr(innerAsNever), to.replace(/\?$/, ''));
+					return isNullable(to) || this.nullOk.has(e) ? safe : this.unchecked(to, safe);
+				}
 				return this.fromAny(this.expr(innerAsNever), to);
 			}
 			if (innerAsNever !== e.expression && from !== to && !isUntyped(spelledType(to))) return this.fromAny(this.coerce(innerAsNever, 'Any?'), to);
@@ -268,6 +274,10 @@ export const expressionsMethods = {
 			if (/^JSArray<.+>\??$/.test(from) && /^(Pair|Triple)<.+>\??$/.test(to)) {
 				return this.convert(this.expr(innerAsNever), from, to);
 			}
+			// A fixed-length tuple (`as const` 2- or 3-element array) asserted to an array (`TUPLE as readonly T[]`): convert to `JSArray` instead of `jsAs<JSArray<...>>`.
+			if (/^(Pair|Triple)<.+>\??$/.test(from) && /^JSArray<.+>\??$/.test(to)) {
+				return this.convert(this.expr(innerAsNever), from, to);
+			}
 			if (from !== to && from.replace(/\?$/, '') !== to.replace(/\?$/, '') && this.isObjectRef(e) && this.isObjectRef(e.expression)) {
 				// A nullable type assertion (`x as View | undefined`, `x as View | null`): safe cast (`as?`), returning null for null or another class.
 				if (isNullable(to)) return safeCast(this.expr(e.expression), to.replace(/\?$/, ''));
@@ -275,9 +285,9 @@ export const expressionsMethods = {
 				// Library mode: a script assertion never fails, so a value of another class (a TabViewItem walked up to as a parent)
 				// or a null Java result (`dlg.findViewById(id) as TextView`) reads as null instead of throwing ClassCastException/NPE.
 				if (this.library && this.isClassDowncast(e) && this.functionLiteralArgument(e)) return safeCast(this.expr(e.expression), to.replace(/\?$/, ''));
-				if (this.library && this.native?.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e))) && this.native?.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression)))) {
+				if ((this.library || this.lenientApp || this.inPluginFile(e)) && this.native?.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e))) && this.native?.type(this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression)))) {
 					const safe = safeCast(this.expr(e.expression), to.replace(/\?$/, ''));
-					return this.nullOk.has(e) ? safe : this.unchecked(to, safe);
+					return isNullable(to) || this.nullOk.has(e) ? safe : this.unchecked(to, safe);
 				}
 				return this.classCast(this.expr(e.expression), from, to);
 			}

@@ -110,6 +110,8 @@ export class Translator implements AsyncTranslator {
 	extendedDecls = new Set<ts.Node>();
 	/** Mixin extension properties already emitted in this package (`Target.prop`), avoiding duplicate Kotlin declarations across `.common`/`.android` files. */
 	emittedMixinProps = new Set<string>();
+	/** Calls handled directly by a framework hook (`globalCall` / `methodCall`), which already return their target Kotlin type. */
+	hookedCalls = new Set<ts.CallExpression>();
 	classExprs = new ClassExprRegistry();
 	/**
 	 * Parameters and fields Kotlin declares nullable where TypeScript's type is

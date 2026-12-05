@@ -526,8 +526,8 @@ fun jsGet(target: Any?, key: String): Any? = if (key == "constructor" && target 
     null -> throw JSException(JSTypeError("Cannot read properties of undefined (reading '$key')"))
     JSNull -> throw JSException(JSTypeError("Cannot read properties of null (reading '$key')"))
     // What every object inherits (`{}.toString`), where the object has nothing of that name.
-    is JSObject -> target.jsGet(key) ?: if (!target.has(key) && !target.jsNullPrototype && JSPrototypes.objectPrototype.has(key)) JSPrototypes.objectPrototype[key] else null
-    is JSDynamic -> target.jsGet(key)
+    is JSObject -> target.jsGet(key) ?: if (!target.has(key) && !target.jsNullPrototype) (if (JSPrototypes.objectPrototype.has(key)) JSPrototypes.objectPrototype[key] else if (key == "constructor") jsObjectBuiltin else null) else null
+    is JSDynamic -> target.jsGet(key) ?: if (target !is JSExpando && !target.jsHasMember(key) && key !in target.jsKeys) JSPrototypes.value(target.javaClass, key, target) else null
     is JSArray<*> -> when {
         key == "length" -> target.size.toDouble()
         // A named property set on the array (`arr.label = …`, Object.defineProperty) before the method of that name.
@@ -568,6 +568,10 @@ fun jsSet(target: Any?, key: String, value: Any?) {
             if (level > 0) {
                 if (key !in target.jsKeys) throw JSException(JSTypeError("Cannot add property $key, object is not extensible"))
                 if (level == 3) throw JSException(JSTypeError("Cannot assign to read only property '$key' of object '#<Object>'"))
+            }
+            if (target !is JSExpando && !target.jsHasMember(key) && key !in target.jsKeys) {
+                val protoSet = JSPrototypes.setter(target.javaClass, key)
+                if (protoSet != null) { protoSet(target, value); return }
             }
             target.jsSet(key, value)
         }
@@ -765,6 +769,7 @@ fun jsTruthy(value: Any?): Boolean {
     contract { returns(true) implies (value != null) }
     return when (value) {
         null, Unit, JSNull -> false
+        is JSNonCallable -> jsTruthy(value.original)
         is Boolean -> value
         is Double -> value != 0.0 && !value.isNaN()
         is String -> value.isNotEmpty()
@@ -1362,6 +1367,7 @@ val jsArrayBuiltin: JSFunction = jsFunction(1) { a -> jsArrayConstruct(a) }.also
 /** `Object` held as a value (`const { keys } = Object`): its functions over objects, called as script calls them. */
 val jsObjectBuiltin: JSFunction = jsFunction(1) { a -> jsArg(a, 0).let { v -> if (jsIsNullish(v)) JSObject() else v } }.also {
     jsFunctionProperties(it, true)!!.apply {
+        put("name", "Object")
         put("keys", jsFunction(1) { a -> jsObjectKeys(jsArg(a, 0)) })
         put("values", jsFunction(1) { a -> jsObjectValues(jsArg(a, 0)) })
         put("entries", jsFunction(1) { a -> JSArray.from<Any?>(jsObjectEntries(jsArg(a, 0)).map { (k, v) -> JSArray.of<Any?>(k, v) }) })

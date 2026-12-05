@@ -70,7 +70,10 @@ export const globalCallsMethods = {
 		const name = timer && ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'].includes(timer) ? timer : callee.text;
 		const lib = !decl || decl.getSourceFile().isDeclarationFile;
 		const hooked = this.framework.hooks.globalCall?.(this, name, e, decl, lib);
-		if (hooked !== undefined) return hooked;
+		if (hooked !== undefined) {
+			this.hookedCalls.add(e);
+			return hooked;
+		}
 		const made = this.framework.signalConstructor(name);
 		if (made && !made.linked && (!made.typed || this.typeOf(e).startsWith('Signal<')) && lib) {
 			const t = this.typeOf(e).replace(/^Signal<(.*)>$/, '$1');
@@ -212,6 +215,7 @@ export const globalCallsMethods = {
 
 	/** A generic function compiled with its type parameters erased (`loadCache<T>`): its result as this call instantiates it; kept, a number result bound by its value alone as a number (`bindsByResult`). */
 	erasedResult(this: Translator, e: ts.CallExpression, code: string): string {
+		if (this.hookedCalls.delete(e)) return code;
 		if (this.library) return code;
 		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 		// `deref()` or `get()` of an erased generic class's weak reference (`JSWeakRef<Any>` for `WeakRef<T>`): the held element, as this call types it.

@@ -221,6 +221,9 @@ const SHIMS: Record<string, string> = {
       readonly title: RxBehaviorSubject<string | undefined>;
       readonly outlet: string;
       readonly routeConfig: any;
+      readonly root: KitActivatedRoute;
+      readonly parent: KitActivatedRoute | null;
+      readonly firstChild: KitActivatedRoute | null;
     }
     export declare class KitRouter {
       static readonly shared: KitRouter;

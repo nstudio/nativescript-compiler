@@ -216,7 +216,7 @@ export const fieldsMethods = {
 	 */
 	placedField(this: ValueStates, e: ts.Expression): { decl: ts.Declaration; name: string } | null {
 		const b = this.backend;
-		if (b.library || b.lenient || !e.parent || !this.appCode(e)) return null;
+		if (b.library || b.lenient || b.lenientApp || !e.parent || !this.appCode(e)) return null;
 		let x: ts.Node = e;
 		while (ts.isParenthesizedExpression(x.parent)) x = x.parent;
 		// A literal's own property where nothing types the literal (`map`'s callback result, an untyped variable's): the

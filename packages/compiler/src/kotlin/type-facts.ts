@@ -126,9 +126,11 @@ export const typeFactsMethods = {
 		const K = ts.SyntaxKind;
 		// A discarded expression (`context.registerReceiver(...)`, `void expr`) never dereferences its result.
 		if (ts.isExpressionStatement(p) || ts.isVoidExpression(p)) return true;
-		// A branch of a conditional, or `a ?? b`'s `b`, where the whole goes where missing is taken; or a result a function gives as nullable.
+		// An optional chain's base (`context?.getApplicationContext?.()`) or `a ?? b`'s left operand tolerates null/undefined.
+		if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === n && !!p.questionDotToken) return true;
+		// A branch of a conditional, or `a ?? b`, where the whole goes where missing is taken; or a result a function gives as nullable.
 		if (ts.isConditionalExpression(p) && (p.whenTrue === n || p.whenFalse === n)) return this.nullTolerant(p);
-		if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.QuestionQuestionToken && p.right === n) return this.nullTolerant(p);
+		if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.QuestionQuestionToken) return p.left === n || this.nullTolerant(p);
 		if (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === n)) {
 			const fn = ts.isArrowFunction(p) ? p : ts.findAncestor(p, ts.isFunctionLike);
 			if (fn && (ts.isMethodDeclaration(fn) || ts.isFunctionDeclaration(fn) || ts.isGetAccessorDeclaration(fn))) {

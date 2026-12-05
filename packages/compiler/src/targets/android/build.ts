@@ -544,7 +544,9 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}${appliedPlugins.length ? '\n' + appliedPlugins.map((p) => `apply(plugin = ${kotlinString(p)})\n`).join('') : ''}`,
 	);
 	// The app's members are reached by name through reflection, as the kit's are.
-	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}`);
+	const appProguard = [join(appResources, 'proguard-rules.pro'), join(appResources, 'src', 'main', 'proguard-rules.pro')].find((p) => existsSync(p));
+	const extraProguard = appProguard ? `\n${readFileSync(appProguard, 'utf8')}\n` : '';
+	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}${extraProguard}`);
 	mkdirSync(join(b.out, 'src', 'main', 'res', 'values'), { recursive: true });
 	// The runtime template's strings.xml, named after the folder (letters and digits only), unless App_Resources replaces the file.
 	const label = basename(resolve(b.app)).replace(/[^a-zA-Z0-9]/g, '');

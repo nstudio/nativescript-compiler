@@ -168,7 +168,8 @@ export const overridesMethods = {
 			g = isFunctionType(toFn) ? functionTypeParts(toFn) : null;
 		if (f && g && f.params.length <= g.params.length) {
 			const names = g.params.map((_, k) => this.marks.pureCode(`__c${k}`));
-			const call = `__f(${f.params.map((p, k) => this.convert(names[k], g.params[k], p)).join(', ')})`;
+			const callee = !this.library && isUntyped(spelledType(g.ret)) && !isUntyped(spelledType(f.ret)) && f.ret !== 'Unit' ? `${RT.jsUnchecked}<(${f.params.join(', ')}) -> Any?>(__f)` : '__f';
+			const call = `${callee}(${f.params.map((p, k) => this.convert(names[k], g.params[k], p)).join(', ')})`;
 			const result = g.ret !== 'Unit' ? this.convert(call, f.ret, g.ret) : f.ret === 'Unit' ? call : `${call}; Unit`;
 			const body = `{ ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${result} }`;
 			return /^\(.*\)\?$/.test(from) ? `${code}?.let { __f -> ${body} }` : `${code}.let { __f -> ${body} }`;
@@ -188,9 +189,12 @@ export const overridesMethods = {
 			return el ? el(code) : this.unchecked(to, code);
 		}
 		// A tuple where an array is declared: its elements.
-		const tuple = /^(Pair|Triple)<.*>$/.exec(from),
+		const tuple = /^(Pair|Triple)<.*>(\??)$/.exec(from),
 			array = /^JSArray<(.*)>\??$/.exec(to);
-		if (tuple && array) return `${code}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${(tuple[1] === 'Triple' ? ['first', 'second', 'third'] : ['first', 'second']).map((m) => `__t.${m}`).join(', ')}) }`;
+		if (tuple && array) {
+			const built = `${code}${tuple[2] ? '?' : ''}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${(tuple[1] === 'Triple' ? ['first', 'second', 'third'] : ['first', 'second']).map((m) => `__t.${m}`).join(', ')}) }`;
+			return tuple[2] && !isNullable(to) ? this.asserted(built) : built;
+		}
 		// An array asserted or narrowed to a fixed-length tuple (`args as [A, B]`): extract its elements.
 		const arrayMatch = /^JSArray<(.+)>\??$/.exec(from);
 		const tupleMatch = /^(Pair|Triple)<(.+)>(\??)$/.exec(to);

@@ -30,6 +30,7 @@ export const narrowingMethods = {
 			if (isUntyped(spelledType(was))) return untypedNarrowing(was, actual, (code, to) => this.fromAny(code, to));
 			// Library mode: narrowed to another type by a guard (`_isCssPendingSubstitution(value)` of a string): cast.
 			if (this.library && !isUntyped(spelledType(actual)) && this.undefinedVars.get(sym)!.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectType(actual)) return (code) => `(${code} as ${actual})`;
+			if (was === optionalType(actual) && (this.nullTolerant(e) || this.nullableArgument(e) || this.states.takesUndefined(e))) return null;
 			if (this.states.nullVars.has(sym) && ['Double', 'String', 'Boolean'].includes(actual)) return (code) => nullAs(code, actual);
 			return actual.endsWith('?') ? null : (code) => this.undefinedAs(code, actual);
 		}
