@@ -355,7 +355,14 @@ export const functionsMethods = {
 			return base.params[k].type.endsWith('?') && (!p || !!p.questionToken || !!p.initializer);
 		};
 		const params = base.params.map((p, k) => `_ __b${k}: ${p.decl.slice(p.decl.indexOf(':') + 1).trim()}${omittable(k) && !/=/.test(p.decl) ? ' = nil' : ''}`).join(', ');
-		const body = this.functionBody(fn, ret, pad);
+		const prevSkipped = this.skippedPreludeParams;
+		this.skippedPreludeParams = new Set(fn.parameters.filter((p) => !ts.isIdentifier(p.name) || !this.isRead(p.name) || !!p.initializer));
+		let body: string;
+		try {
+			body = this.functionBody(fn, ret, pad);
+		} finally {
+			this.skippedPreludeParams = prevSkipped;
+		}
 		const call = this.marks.tryIf(throws, `{ () ${throws ? 'throws ' : ''}-> ${ret} in${body.slice(1)}()`);
 		const result = base.ret === 'Void' ? `${pad}_ = ${call}` : `${pad}let __result: ${ret} = ${call}\n${pad}return ${this.convert('__result', plain(ret), plain(base.ret))}`;
 		this.lastSignature = { kind: 'func', mods: modifiers, params, throws, type: base.ret };

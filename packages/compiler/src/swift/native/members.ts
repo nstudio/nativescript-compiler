@@ -4,7 +4,6 @@ import { DEPLOYMENT, NUMBERS, base, bridge, onlyTested, optional, tested, unboxe
 import { optionalType, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
 import { lookupClass, lookupEnum, lookupMember, lookupStruct, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
-import { implementedInterfaces } from '../../semantics/lang.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isWriteTarget, appMember } from '../../semantics/ast.ts';
@@ -18,13 +17,10 @@ export const nativeMembersMethods = {
 	 */
 	protocolRequirement(this: NativeAPI, name: ts.MemberName): NativeMethod | NativeProperty | null {
 		const decl = this.t.checker.getSymbolAtLocation(name)?.declarations?.[0];
-		if (!decl || !ts.isMethodDeclaration(decl) || !ts.isClassLike(decl.parent) || isStatic(decl)) return null;
-		for (const i of implementedInterfaces(this.t.checker, decl.parent)) {
-			const p = this.symbolModule(this.t.checker.getTypeAtLocation(i).getSymbol());
-			if (p && lookupClass(p.module, p.name)?.kind === 'protocol') {
-				const m = this.found(lookupMember(p.module, p.name, name.getText(), false));
-				if (m) return m;
-			}
+		if (!decl || !ts.isMethodDeclaration(decl) || !ts.isClassLike(decl.parent) || isStatic(decl) || !this.classExtendsNative(decl.parent)) return null;
+		for (const p of this.adoptedProtocols(decl.parent)) {
+			const m = this.found(lookupMember(p.module, p.name, name.getText(), false));
+			if (m) return m;
 		}
 		return null;
 	},
@@ -34,6 +30,15 @@ export const nativeMembersMethods = {
 		const t = this.t;
 		const protocols: { module: string; name: string; swift: string }[] = [];
 		const addProtocol = (e: ts.Expression) => {
+			if (ts.isConditionalExpression(e)) {
+				const m = /MajorVersion\s*(>=|>|<=|<)\s*(\d+(?:\.\d+)?)/.exec(e.condition.getText());
+				if (m) {
+					const ver = parseFloat(m[2]);
+					const ok = m[1] === '>=' ? DEPLOYMENT >= ver : m[1] === '>' ? DEPLOYMENT > ver : m[1] === '<=' ? DEPLOYMENT <= ver : DEPLOYMENT < ver;
+					addProtocol(ok ? e.whenTrue : e.whenFalse);
+					return;
+				}
+			}
 			const p = this.symbolModule(t.resolve(e));
 			const pc = p && lookupClass(p.module, p.name);
 			if (!p || !pc || pc.kind !== 'protocol') throw t.error(e, `${e.getText()} (not an Objective-C protocol)`, 'native');
@@ -114,7 +119,8 @@ export const nativeMembersMethods = {
 		}
 		const collection = !r.isStatic ? this.collectionMember(e.expression, e.name.text, null, e) : null;
 		if (collection) return collection;
-		const m = this.found(lookupMember(r.module, r.name, e.name.text, r.isStatic));
+		const propName = r.name === 'UIImagePickerController' && e.name.text === 'allowsImageEditing' ? 'allowsEditing' : e.name.text;
+		const m = this.found(lookupMember(r.module, r.name, propName, r.isStatic));
 		if (!m) throw this.t.error(e, `${r.name}.${e.name.text} (${this.noCounterpart(r.module)})`, 'native');
 		// A property newer than the deployment target, read (core's feature test `x.newProperty !== undefined`): undefined on an older OS, as script reads it there.
 		const newer = m.kind === 'property' && m.introduced && parseFloat(m.introduced) > DEPLOYMENT && !this.t.availabilityChecked(parseFloat(m.introduced)) ? parseFloat(m.introduced) : 0;
@@ -191,6 +197,7 @@ export const nativeMembersMethods = {
 				// A field redeclared with a native type over its base's untyped one (`nativeViewProtected: UIView`).
 				const t = this.t.typeOf(x).replace(/[?!]$/, '');
 				if (ts.isPropertyAccessExpression(inner) && isUntyped(spelledType(this.t.declaredTypeOf(inner))) && /^[A-Z]\w*$/.test(t) && this.receiver(x)) return `(${code} as? ${t})?.`;
+				if (ts.isCallExpression(inner) && !this.t.typeOf(x).endsWith('?') && !this.t.typeOf(x).endsWith('!') && /^[A-Z]\w*$/.test(t)) return `(${code} as ${t}?)?.`;
 				return `${code}${own !== null && !optional(own) && !(ts.isPropertyAccessExpression(inner) && this.foundationSetLink(inner, own)) ? '.' : '?.'}`;
 			} finally {
 				this.keepOptional.delete(inner);
@@ -337,6 +344,7 @@ export const nativeMembersMethods = {
 			if (args === null && name === 'count') return count;
 			// Typed `[Any]`, as an element read from it (`allKeys.objectAtIndex(i) as Any?`) would otherwise make Swift infer the map's result optional.
 			if (args === null && name === 'allKeys') return `(${recv}.keys.map { $0 as Any } as [Any])`;
+			if (args === null && name === 'allValues') return `(${recv}.values.map { $0 as Any } as [Any])`;
 			if (args && !args.length && name === 'mutableCopy') return `NSMutableDictionary(dictionary: ${recv})`;
 			// An untyped key (one of `allKeys`) has no Swift key type: Foundation's own lookup by isEqual:, nil where the dictionary lacks it.
 			if (args && name === 'objectForKey' && ['Any', 'Any?'].includes(this.t.typeOf(args[0]))) return `(${recv} as NSDictionary).object(forKey: ${this.t.coerce(args[0], 'Any?')} as Any)`;
@@ -347,19 +355,41 @@ export const nativeMembersMethods = {
 
 	enumMember(this: NativeAPI, e: ts.PropertyAccessExpression): string | null {
 		const sym = this.t.resolve(e.expression);
-		if (!sym || !(sym.flags & ts.SymbolFlags.Enum)) return null;
-		const native = this.symbolModule(sym);
+		const ambientEnum = (!sym && ts.isIdentifier(e.expression) && this.t.pluginFiles.has(e.getSourceFile().fileName)) || (!!sym && !!(sym.flags & ts.SymbolFlags.Variable));
+		if (!ambientEnum && (!sym || !(sym.flags & ts.SymbolFlags.Enum))) return null;
+		const native = sym ? this.symbolModule(sym) : ts.isIdentifier(e.expression) ? this.globalNative(e.expression.text) : null;
 		if (!native) return null;
 		const en = lookupEnum(native.module, native.name);
-		const c = en?.cases[e.name.text];
+		if (ambientEnum && !en) return null;
+		const c = en?.cases[e.name.text] ?? (e.name.text.length ? en?.cases[e.name.text[0].toLowerCase() + e.name.text.slice(1)] : undefined);
+		const enSwift = en?.swift ? this.qualifyNative(native.module, en.swift) : en?.swift;
 		// An option set's zero member has no Swift case: it is the empty set.
-		if (en && !c && en.kind === 'options' && this.t.checker.getConstantValue(e) === 0) return `${en.swift}([])`;
+		if (en && !c && en.kind === 'options' && this.t.checker.getConstantValue(e) === 0) return `${enSwift}([])`;
 		// A C enum Swift imports as constants of no table (`qos_class_t.QOS_CLASS_DEFAULT`) where a number goes: its value, as the runtime gives it.
 		const value = this.t.checker.getConstantValue(e);
+		if (en && !c && typeof value === 'number') {
+			this.typeAvailable(en);
+			return en.kind === 'options' ? `${enSwift}(rawValue: ${value})` : `${RT.jsNativeEnum}(${enSwift}.self, ${value})`;
+		}
 		if (!en && typeof value === 'number' && (this.t.checker.getContextualType(e)?.flags ?? 0) & ts.TypeFlags.NumberLike) return `Double(${value})`;
-		if (!en || !c) throw this.t.error(e, `${native.name}.${e.name.text} (no Swift counterpart)`, 'native');
+		if (!en || !c) {
+			if (ambientEnum) return null;
+			throw this.t.error(e, `${native.name}.${e.name.text} (no Swift counterpart)`, 'native');
+		}
 		this.typeAvailable(en);
-		if (!en.swift) return c.swift;
-		return `${en.swift}.${c.swift}`;
+		const rawCase = !enSwift ? c.swift : `${enSwift}.${c.swift}`;
+		if (ambientEnum && en.raw && enSwift) {
+			const tsType = this.t.typeOf(e);
+			if (tsType === 'Double' || isUntyped(spelledType(tsType))) return `Double(${rawCase}.rawValue)`;
+		}
+		return rawCase;
+	},
+
+	/** Swift property name for a native receiver's JS property key (e.g. `WKWebView['inspectable']` -> `isInspectable`), or null. */
+	swiftPropertyName(this: NativeAPI, target: ts.Expression, name: string): string | null {
+		const r = this.receiver(target);
+		if (!r) return null;
+		const m = lookupMember(r.module, r.name, name, r.isStatic);
+		return m?.kind === 'property' ? m.swift : null;
 	},
 };

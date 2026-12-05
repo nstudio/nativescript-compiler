@@ -9,15 +9,29 @@ class ComponentFactory(override val jsTokenKey: Class<*>?, internal val make: ()
 }
 
 /** `NativeDialogRef`: the open dialog a component was created in. */
-class NativeDialogRef {
+class NativeDialogRef : JSDynamic {
     /** `NATIVE_DIALOG_DATA`: the `data` the dialog was opened with. */
     var data: Any? = null
+        internal set
+    /** Mirrors `@nativescript/angular`'s `_nativeModalRef` (`{ modalView }`) so callers can listen for `closedModally`. */
+    var _nativeModalRef: JSObject? = null
         internal set
     private val closed = RxReplaySubject<Any?>(1.0)
 
     fun close(result: Any? = null) = Modal.close(result)
     fun afterClosed(): RxObservable<Any?> = closed.asObservable()
     internal fun didClose(result: Any?) = closed.next(result)
+
+    override val jsKeys: List<String> get() = listOf("data", "_nativeModalRef")
+    override val jsClassName: String? get() = "NativeDialogRef"
+    override fun jsGet(key: String): Any? = when (key) {
+        "data" -> data
+        "_nativeModalRef" -> _nativeModalRef
+        "close" -> jsFunction(1) { a -> close(a.firstOrNull()); null }
+        "afterClosed" -> jsFunction(0) { _ -> afterClosed() }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
 
     companion object {
         /** The dialog whose component is being created; one no dialog opened before then. */
@@ -29,13 +43,14 @@ class NativeDialogRef {
 class NativeDialogService private constructor() {
     fun open(component: Any?, config: Any? = null): NativeDialogRef {
         val ref = NativeDialogRef()
-        ref.data = jsGet(config, "data")
+        ref.data = jsGetOptional(config, "data")
         val factory = jsBox(component) as? ComponentFactory ?: return ref
-        Modal.show(jsGet(config, "nativeOptions"), closeCallback = { result -> ref.didClose(result) }) {
+        Modal.show(jsGetOptional(config, "nativeOptions"), closeCallback = { result -> ref.didClose(result) }) {
             val previous = NativeDialogRef.current
             NativeDialogRef.current = ref
             val pending = Reactivity.pending()
             val view = try { EffectOrder.detached { factory.make() } } finally { NativeDialogRef.current = previous }
+            ref._nativeModalRef = JSObject("modalView" to view)
             Reactivity.detectChanges(after = pending)
             view
         }
@@ -175,3 +190,20 @@ class HttpClient private constructor() {
 typealias KitHttpClient = HttpClient
 typealias KitNativeDialogRef = NativeDialogRef
 typealias KitNativeDialogService = NativeDialogService
+
+/** `generateNativeScriptView(component, { injector })`: renders an Angular component into a NativeScript View + ComponentRef. */
+fun kitGenerateNativeScriptView(component: Any?, options: Any? = null): JSObject {
+    val injector = jsBox(jsGetOptional(options, "injector")) as? Injector
+    val owner = Owner(null)
+    val pending = Reactivity.pending()
+    val factory = jsBox(component) as? ComponentFactory
+    val view: View = if (factory != null) {
+        owner.run { EffectOrder.detached { Injector.runInContext(injector) { factory.make() } } }
+    } else {
+        ContentView()
+    }
+    Reactivity.detectChanges(after = pending)
+    val ref = ComponentRef(view, ElementRef(view), injector ?: Injector.shared)
+    ref.hostView.onDestroy { owner.dispose() }
+    return JSObject("firstNativeLikeView" to view, "ref" to ref)
+}

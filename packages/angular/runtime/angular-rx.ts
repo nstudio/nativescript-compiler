@@ -28,6 +28,7 @@ import {
   KitHttpClient,
   KitNativeDialogRef,
   KitNativeDialogService,
+  kitGenerateNativeScriptView,
   KitRouter,
   NavigationCancel,
   NavigationEnd,
@@ -260,23 +261,32 @@ export class ActivatedRoute {
   }
 
   get root(): ActivatedRoute {
-    return this;
+    return this._kit.root === this._kit ? this : new ActivatedRoute(this._kit.root);
   }
 
   get parent(): ActivatedRoute | null {
-    return null;
+    const p = this._kit.parent;
+    return p ? new ActivatedRoute(p) : null;
   }
 
   get firstChild(): ActivatedRoute | null {
-    return null;
+    const c = this._kit.firstChild;
+    return c ? new ActivatedRoute(c) : null;
   }
 
   get children(): ActivatedRoute[] {
-    return [];
+    const c = this._kit.firstChild;
+    return c ? [new ActivatedRoute(c)] : [];
   }
 
   get pathFromRoot(): ActivatedRoute[] {
-    return [this];
+    const chain: ActivatedRoute[] = [];
+    let cur: ActivatedRoute | null = this;
+    while (cur) {
+      chain.unshift(cur);
+      cur = cur.parent;
+    }
+    return chain;
   }
 
   static get shared(): ActivatedRoute {
@@ -340,6 +350,10 @@ export class Router {
 
   canGoBackToPreviousPage(): boolean {
     return KitRouter.shared.canGoBackToPreviousPage();
+  }
+
+  getCurrentNavigation(): any {
+    return KitRouter.shared.getCurrentNavigation();
   }
 }
 
@@ -409,6 +423,9 @@ export const NATIVE_DIALOG_DATA = new InjectionToken<any>('NativeDialogData');
 export class NativeDialogRef<T = any, R = any> {
   readonly _kit: KitNativeDialogRef;
   readonly componentInstance: T = undefined as any;
+  get _nativeModalRef(): any {
+    return (this._kit as any)._nativeModalRef;
+  }
   constructor(kit: KitNativeDialogRef = KitNativeDialogRef.current) {
     this._kit = kit;
   }
@@ -434,6 +451,9 @@ export class NativeDialogService {
 export { NativeDialogService as NativeDialog };
 
 export const NativeDialogModule: any = undefined;
+export function generateNativeScriptView<T = any>(component: any, options?: { injector?: any }): { firstNativeLikeView: any; ref: any } {
+  return kitGenerateNativeScriptView(component, options);
+}
 export function registerElement(_name: string, _resolver: () => any, _meta?: any): void {}
 export function getViewClass(_elementName: string): any { return undefined; }
 export function getViewMeta(_nodeName: string): any { return undefined; }

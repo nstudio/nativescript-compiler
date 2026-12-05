@@ -62,11 +62,19 @@ export function injectableRole(cls: ts.ClassDeclaration, pluginFiles: ReadonlySe
   return cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) ? 'based' : 'service';
 }
 
+/** A package's non-abstract `@Injectable()` class without `providedIn: 'root'` (e.g. NgRx `Store`, `ReducerManager`, `State`, `ActionsSubject`, `ComponentStore`): still constructed via DI when provided by a module or component. */
+export function isPluginInjectable(cls: ts.ClassDeclaration, pluginFiles: ReadonlySet<string>): boolean {
+  if (!pluginFiles.has(cls.getSourceFile().fileName)) return false;
+  if (ts.getModifiers(cls)?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword)) return false;
+  return (ts.getDecorators(cls) ?? []).some((d) => d.expression.getText().startsWith('Injectable'));
+}
+
 /**
  * The static a backend reads an `@Injectable` class's root instance from. A package's class, and its subclasses, keep
  * `shared` as a name of their own (a static `shared` of the package's is its member): theirs is the kit's `jsShared`.
  */
 export function injectableShared(cls: ts.ClassDeclaration, pluginFiles: ReadonlySet<string>, checker: ts.TypeChecker): 'shared' | 'jsShared' {
+  if (isPluginInjectable(cls, pluginFiles)) return 'jsShared';
   for (let c: ts.Declaration | undefined = cls; c && ts.isClassDeclaration(c) && !c.getSourceFile().isDeclarationFile; ) {
     if (injectableRole(c, pluginFiles) === 'root') return 'jsShared';
     const h = c.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
@@ -190,8 +198,8 @@ export const model: FrameworkModel = {
   componentDecorator: 'Component',
   componentValueType: 'ComponentFactory',
   prefixedModules: { rxjs: 'Rx' },
-  untypedInterfaces: ['@angular#forms'],
-  untypedPackageInterfaces: ['@angular/'],
+  untypedInterfaces: ['@angular#forms', '@angular/'],
+  untypedPackageInterfaces: ['@angular/', '@angular#'],
   throwsModel,
   unsetError(field) {
     const init = field.initializer;
@@ -201,7 +209,7 @@ export const model: FrameworkModel = {
   },
   signalOptions,
   classRole: injectableRole,
-  addedStatics: (cls, pluginFiles, checker) => (injectableRole(cls, pluginFiles) ? [injectableShared(cls, pluginFiles, checker), 'jsSharedInstance', 'jsConstruct'] : []),
+  addedStatics: (cls, pluginFiles, checker) => (injectableRole(cls, pluginFiles) || isPluginInjectable(cls, pluginFiles) ? [injectableShared(cls, pluginFiles, checker), 'jsSharedInstance', 'jsConstruct'] : []),
   frameworkCalled(cls, name, checker) {
     if (!ts.getDecorators(cls)!.every((d) => angularDecorator(d, CLASS_DECORATORS, checker))) return 'a method of a decorated class';
     if (LIFECYCLE_HOOKS.has(name)) return 'an Angular lifecycle hook';

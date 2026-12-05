@@ -155,8 +155,8 @@ fun <T : Any> jsWeakTarget(target: T?): T {
  * WeakRef only in a full collection: core holds objects this alone keeps (an Animation its AnimatorListener reaches
  * through one) and expects them while they work; ART clears a weak reference in any collection.
  */
-class JSWeakRef<T : Any>(target: T) : JSDynamic {
-    private var ref: SoftReference<T>? = SoftReference(target)
+class JSWeakRef<T : Any>(target: T?) : JSDynamic {
+    private var ref: SoftReference<T>? = target?.let { SoftReference(it) }
 
     fun get(): T? = ref?.get()
     fun deref(): T? = ref?.get()

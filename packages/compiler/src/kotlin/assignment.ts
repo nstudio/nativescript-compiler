@@ -175,7 +175,7 @@ export const assignmentMethods = {
 		// A static method is called straight on the companion, which keeps no value under its name.
 		const ownMethod = ts.isPropertyAccessExpression(left) ? this.replacedMethod(left) : undefined;
 		if (ownMethod && isStatic(ownMethod)) throw this.error(left.parent, `giving ${(ownMethod.parent as ts.ClassLikeDeclaration).name?.text ?? 'a class'}.${ownMethod.name.getText()} a value in place of the class's static method`);
-		if (ts.isPropertyAccessExpression(left) && !this.library && !staticOwn && ['Any?', 'Nothing'].includes(this.typeOf(left.expression)) && !this.isExpando(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
+		if (ts.isPropertyAccessExpression(left) && !this.library && !staticOwn && (['Any?', 'Nothing'].includes(this.typeOf(left.expression)) || this.declaredTypeOf(left.expression) === 'Any?') && !this.isExpando(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
 		// A method of a class replaced on an instance (`image.requestLayout = () => …`): set by name, which the class's own calls do not see.
 		if (ts.isPropertyAccessExpression(left) && !this.library && (this.checker.getSymbolAtLocation(left.name)?.flags ?? 0) & ts.SymbolFlags.Method && !this.isPrototypeRef(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
 		if (ts.isPropertyAccessExpression(left)) {
@@ -232,7 +232,8 @@ export const assignmentMethods = {
 		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
 		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left, false) === 'erased' ? 'Any?' : undefined;
 		const shapeFieldT = !this.library && ts.isPropertyAccessExpression(left) ? this.shapes.named(this.typeOf(left.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === left.name.text)?.type : undefined;
-		let targetType = element ?? erasedField ?? (shapeFieldT?.includes('Any?') ? shapeFieldT : undefined) ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		const recordValT = !this.library && ts.isElementAccessExpression(left) ? /^JSRecord<(.+)>\??$/.exec(this.declaredTypeOf(left.expression) ?? this.typeOf(left.expression))?.[1] : undefined;
+		let targetType = element ?? erasedField ?? (shapeFieldT?.includes('Any?') ? shapeFieldT : undefined) ?? (recordValT && !isUntyped(spelledType(recordValT)) && isUntyped(spelledType(this.typeOf(left))) ? recordValT : undefined) ?? this.declaredTypeOf(left) ?? this.typeOf(left);
 		if (!this.library && ts.isPropertyAccessExpression(left)) {
 			const ownerT = this.typeOf(left.expression).replace(/\?$/, '');
 			const ownerDecl = this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getSymbol()?.valueDeclaration;

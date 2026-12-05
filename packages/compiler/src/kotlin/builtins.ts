@@ -86,18 +86,28 @@ export const builtinMethods = {
 		const t = `${this.expr(target)}${q}`;
 		const rawTarget = this.typeOf(target).replace(/\?$/, '');
 		const targetBase = ts.skipOuterExpressions(target);
-		const shapeEl = !this.library && ts.isPropertyAccessExpression(targetBase) ? /^JSArray<(.+)>\??$/.exec(this.shapes.named(this.typeOf(targetBase.expression).replace(/\?$/, ''))?.fields.find((x) => x.name === targetBase.name.text)?.type ?? '')?.[1] : undefined;
-		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
+		const shapeEl = !this.library && ts.isPropertyAccessExpression(targetBase) ? /^JSArray<(.+)>\??$/.exec(this.shapeOrInterfaceFieldType(targetBase.expression, targetBase.name.text) ?? '')?.[1] : undefined;
+		const objValuesEl =
+			!this.library && ts.isCallExpression(targetBase) && ts.isPropertyAccessExpression(targetBase.expression) && targetBase.expression.name.text === 'values' && ts.isIdentifier(targetBase.expression.expression) && targetBase.expression.expression.text === 'Object' && targetBase.arguments[0]
+				? (() => {
+						const arg = ts.skipOuterExpressions(targetBase.arguments[0]);
+						const argDecl = ts.isIdentifier(arg) ? this.resolve(arg)?.valueDeclaration : undefined;
+						const propFieldT = ts.isPropertyAccessExpression(arg) ? this.shapeOrInterfaceFieldType(arg.expression, arg.name.text) : undefined;
+						const declArgT = this.declaredTypeOf(arg);
+						const heldDeclT = argDecl && ts.isVariableDeclaration(argDecl) ? this.heldElements(argDecl, this.typeOf(argDecl.name)) : null;
+						const initNullishT = argDecl && ts.isVariableDeclaration(argDecl) && argDecl.initializer ? this.nullishFieldInner(argDecl.initializer) : null;
+						const initArgT = argDecl && ts.isVariableDeclaration(argDecl) && argDecl.initializer ? this.declaredTypeOf(argDecl.initializer) : null;
+						const initRecT = initNullishT ? /JSRecord<([^>]+)>/.exec(initNullishT)?.[0] : initArgT ? /JSRecord<([^>]+)>/.exec(initArgT)?.[0] : null;
+						const argT = propFieldT ?? (declArgT && /^JSRecord<.*\?>\??$/.test(declArgT) ? declArgT : null) ?? (initRecT && /^JSRecord<.*\?>$/.test(initRecT) ? initRecT : null) ?? (heldDeclT && /^JSRecord<.*\?>\??$/.test(heldDeclT) ? heldDeclT : null) ?? declArgT ?? heldDeclT ?? this.typeOf(arg);
+						return /^JSRecord<(.+)>\??$/.exec(argT)?.[1];
+					})()
+				: undefined;
+		const declArrEl = !this.library ? /^JSArray<(.+)>\??$/.exec(this.declaredTypeOf(targetBase) ?? '')?.[1] : undefined;
+		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (declArrEl === 'Any?' ? declArrEl : undefined) ?? objValuesEl ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
 		const elOf = () => (this.subst.has(target) ? (/^JSArray<(.*)>\(/.exec(this.subst.get(target)!)?.[1] ?? el) : el);
 		const element = elOf();
 		// Elements held untyped (not a tuple's, which Kotlin holds as its Pair): a literal declaring their type is adapted.
-		const untypedElements = isUntyped(
-			spelledType(
-				this.typeOf(target)
-					.replace(/\?$/, '')
-					.replace(/^JSArray<(.*)>$/, '$1'),
-			),
-		);
+		const untypedElements = isUntyped(spelledType(element));
 		switch (arrayMember(name)?.op) {
 			case 'push':
 				if (e.arguments.some(ts.isSpreadElement)) return `${t}.pushAll(${this.packed(e.arguments, `JSArray<${element}>`, this.elementSlot(e, element))})`;
@@ -216,10 +226,14 @@ export const builtinMethods = {
 				}
 				if (literal && name === 'flatMap') {
 					const cbRet = this.returnTypeOf(f);
+					const flatOut = /^JSArray<(.*)>\??$/.exec(this.typeOf(e))?.[1];
 					if (!/^JSArray</.test(cbRet.replace(/\?$/, ''))) {
-						const flatOut = /^JSArray<(.*)>\??$/.exec(this.typeOf(e))?.[1] ?? cbRet;
+						const outEl = flatOut ?? cbRet;
 						const names = params.map((_, k) => `__e${k}`);
-						return this.ignoringThisArg(e, target, () => `${t}.${name}(kotlin.run<(${params.join(', ')}) -> JSArray<${flatOut}>> { val __f = ${this.closure(f)}; { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${RT.jsArrayOf}<${flatOut}>(${this.convert(`__f(${names.join(', ')})`, cbRet, flatOut)}) } })`);
+						return this.ignoringThisArg(e, target, () => `${t}.${name}(kotlin.run<(${params.join(', ')}) -> JSArray<${outEl}>> { val __f = ${this.closure(f)}; { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${RT.jsArrayOf}<${outEl}>(${this.convert(`__f(${names.join(', ')})`, cbRet, outEl)}) } })`);
+					}
+					if (!this.library && flatOut && !isUntyped(spelledType(flatOut)) && !slot) {
+						return this.ignoringThisArg(e, target, () => `${t}.${name}(${this.fn(f, `(${params.join(', ')}) -> JSArray<${flatOut}>?`)})`);
 					}
 				}
 				const code = this.ignoringThisArg(e, target, () => `${t}.${name}(${this.fn(f, slot)})`);
@@ -258,7 +272,11 @@ export const builtinMethods = {
 				const arity = literal ? f.parameters.length : this.library ? (functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1'))?.params.length ?? 2) : 2;
 				const types = (acc: string) => [acc, elType, 'Double', `JSArray<${elType}>`].slice(0, Math.max(2, Math.min(literal ? 3 : 4, arity)));
 				if (init) {
-					const acc = this.typeOf(e);
+					let acc = this.typeOf(e);
+					if (!this.library && literal && f.parameters[0]) {
+						const p0 = this.paramType(f.parameters[0]);
+						if (p0 === acc.replace(/>$/, '?>')) acc = p0;
+					}
 					const slot = [acc, elType, 'Double', `JSArray<${elType}>`];
 					const adapted = this.optionalElementChoice(f, target, elType, slot, [1], acc) || this.optionalElementCallback(f, target, elType, slot, [1]);
 					// An adapted literal (`closure`) is no lambda the generic overloads infer their accumulator from: named.
@@ -356,7 +374,8 @@ export const builtinMethods = {
 	},
 
 	stringMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression, receiver?: string): string {
-		const t = !this.library && this.declaredTypeOf(target) === 'Any?' ? this.fromAny(this.expr(target), 'String') : (receiver ?? this.expr(target));
+		const raw = !this.library && this.declaredTypeOf(target) === 'Any?' ? this.fromAny(this.expr(target), 'String') : (receiver ?? this.expr(target));
+		const t = !receiver && !this.isAsserted(raw) && (this.typeOf(target).endsWith('?') || this.declaredTypeOf(target)?.endsWith('?') || ts.isOptionalChain(target) || (this.lenientApp && !this.library && ts.isIdentifier(target) && raw === ident(target.text) && this.states.heldOptional(target))) ? this.present(raw, name, target) : raw;
 		const first = e.arguments[0];
 		if (boxedReplacement(name, e, this.checker)) return this.boxedReplace(name, t, e);
 		const asserted = !!first && name !== 'matchAll' && assertedPattern(first, this.checker);
@@ -572,6 +591,24 @@ export const builtinMethods = {
 		switch (promiseMember(name)?.op) {
 			case 'then': {
 				const adopt = (f && returnsPromise(this, f)) || (g && returnsPromise(this, g));
+				const hasMixedPromise = (fn: ts.Expression | undefined): boolean => {
+					if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || !ts.isBlock(fn.body)) return false;
+					let found = false;
+					const scan = (n: ts.Node) => {
+						if (found || (n !== fn && ts.isFunctionLike(n))) return;
+						if (ts.isReturnStatement(n) && n.expression && /^JSPromise</.test(this.typeOf(n.expression).replace(/\?$/, ''))) {
+							found = true;
+							return;
+						}
+						ts.forEachChild(n, scan);
+					};
+					scan(fn.body);
+					return found;
+				};
+				if (!adopt && !this.library && (hasMixedPromise(f) || hasMixedPromise(g))) {
+					const onF = f && this.fn(f, `(${value}) -> Any?`);
+					return `${t}.thenAdoptAny<${result}>(${[onF, g && this.rejectionHandler(g, 'Any?')].filter(Boolean).join(', ')})`;
+				}
 				const ret = adopt ? this.adoptedResult([f, g], result) : result;
 				const onF = f && this.fn(f, `(${value}) -> ${ret}`);
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${[onF, g && this.rejectionHandler(g, ret)].filter(Boolean).join(', ')})`;

@@ -16,7 +16,7 @@ public final class ComponentFactory: JSTokenKeyed {
 }
 
 /// `NativeDialogRef`: the open dialog a component was created in.
-public final class NativeDialogRef {
+public final class NativeDialogRef: JSDynamic {
     nonisolated deinit {}
     /// `inject(NativeDialogRef)`: the dialog being created; outside one, a ref to no dialog, whose `close` does nothing.
     public static var current: NativeDialogRef { open ?? NativeDialogRef(detached: true) }
@@ -25,11 +25,28 @@ public final class NativeDialogRef {
     init(detached: Bool = false) { self.detached = detached }
     /// `NATIVE_DIALOG_DATA`: the `data` the dialog was opened with.
     public internal(set) var data: Any? = nil
+    /// Mirrors `@nativescript/angular`'s `_nativeModalRef` (`{ modalView }`) so callers can listen for `closedModally`.
+    public internal(set) var _nativeModalRef: JSObject? = nil
     private let closed = RxReplaySubject<Any?>(1)
 
     public func close(_ result: Any? = nil) { if !detached { Modal.close(result) } }
     public func afterClosed() -> RxObservable<Any?> { closed.asObservable() }
     func didClose(_ result: Any?) { closed.next(result) }
+
+    public var jsKeys: [String] { ["data", "_nativeModalRef"] }
+    public var jsClassName: String? { "NativeDialogRef" }
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "data": return data
+            case "_nativeModalRef": return _nativeModalRef
+            case "close": return { [weak self] (args: [Any?]) -> Any? in self?.close(args.first ?? nil); return nil } as JSFunction
+            case "afterClosed": return { [weak self] (_: [Any?]) -> Any? in self?.afterClosed() } as JSFunction
+            default: return nil
+            }
+        }
+        set {}
+    }
 }
 
 /// `NativeDialog` (`NativeDialogService`): a component shown as a native modal, with `nativeOptions` as `showModal` takes them.
@@ -51,6 +68,7 @@ public final class NativeDialogService {
             // the root takes the safe area its content then lays out within.
             let pending = Reactivity.pending()
             let host = try ContentView()
+            ref._nativeModalRef = JSObject([("modalView", host)])
             host.content = try EffectOrder.detached { try factory.make() }
             Reactivity.detectChanges(after: pending)
             return host
@@ -195,6 +213,27 @@ public final class HttpClient {
 public typealias KitHttpClient = HttpClient
 public typealias KitNativeDialogRef = NativeDialogRef
 public typealias KitNativeDialogService = NativeDialogService
+
+/// `generateNativeScriptView(component, { injector })`: renders an Angular component into a NativeScript View + ComponentRef.
+public func kitGenerateNativeScriptView(_ component: Any?, _ options: Any? = nil) -> JSObject {
+    var result: JSObject = JSObject()
+    jsReport {
+        let injector = jsFlat((try? jsGet(options, "injector")) ?? nil) as? Injector
+        let owner = Owner(parent: nil)
+        let pending = Reactivity.pending()
+        let view: View
+        if let factory = jsFlat(component) as? ComponentFactory {
+            view = try owner.run { try EffectOrder.detached { try Injector.runInContext(injector) { try factory.make() } } }
+        } else {
+            view = try ContentView()
+        }
+        Reactivity.detectChanges(after: pending)
+        let ref = ComponentRef(view, ElementRef(view), injector ?? Injector.shared)
+        ref.hostView.onDestroy { owner.dispose() }
+        result = JSObject([("firstNativeLikeView", view), ("ref", ref)])
+    }
+    return result
+}
 
 // MARK: @angular/core/rxjs-interop
 

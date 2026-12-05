@@ -4,7 +4,7 @@ import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
 import { ident, isFunctionType, isNullable, kotlinString, nullishType, optionalType, ownReturns, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { UNKEYED, definesDuringConstruction, implementedOptionalMembers, restrictsField, definedField } from '../semantics/shapes.ts';
-import { extendsHeritage, hasModifier, isLibDeclaration, nonSuperStatements } from '../semantics/ast.ts';
+import { extendsHeritage, hasModifier, isLibDeclaration, nonAccessorProps, nonSuperStatements } from '../semantics/ast.ts';
 import { implementedInterfaces, isEmittedInterface } from '../semantics/lang.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -43,7 +43,7 @@ export const componentMethods = {
 
 	componentMembersCode(this: Translator, cls: ts.ClassDeclaration, props: string[], plainFields?: boolean): { params: string[]; lines: string[]; statics: string[] } {
 		if (plainFields === undefined) plainFields = this.plainFields;
-		this.props = new Set(props);
+		this.props = nonAccessorProps(cls, props);
 		const lines: string[] = [];
 		const params: string[] = [];
 		// A component's or service's static members, in its companion object.
@@ -53,6 +53,8 @@ export const componentMethods = {
 		for (const m of cls.members) {
 			if (!isStatic(m)) continue;
 			if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) {
+				// Template alias for global `Math` (`readonly Math = Math`): would shadow `java.lang.Math` in Kotlin.
+				if (m.initializer && ts.isIdentifier(m.initializer) && m.initializer.text === 'Math' && this.resolve(m.initializer)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) continue;
 				const t = this.typeOf(m.name);
 				const constant = hasModifier(m, ts.SyntaxKind.ReadonlyKeyword);
 				statics.push(m.initializer ? `        ${constant ? 'val' : 'var'} ${ident(m.name.text)}: ${t} = ${this.stored(m.initializer, m, t)}` : `        ${this.deferredDeclaration(ident(m.name.text), t)}`);
@@ -92,7 +94,7 @@ export const componentMethods = {
 				if (this.states.nullishHeld(m) && !this.states.nullishProp(m, plainFields, this.props)) {
 					const held = nullishType(this.typeOf(m.name));
 					this.indent = '        ';
-					lines.push(`    var ${ident(name)}: ${held} = ${m.initializer ? this.stored(m.initializer, m, held) : 'JSNullish.Undefined'}`);
+					lines.push(`    ${this.accessorJvmNames(cls, name, true, '')}var ${ident(name)}: ${held} = ${m.initializer ? this.stored(m.initializer, m, held) : 'JSNullish.Undefined'}`);
 					this.indent = '    ';
 					continue;
 				}
@@ -129,6 +131,8 @@ export const componentMethods = {
 					lines.push(...this.memoField(m, name));
 					continue;
 				}
+				// Template alias for global `Math` (`readonly Math = Math`): would shadow `java.lang.Math` in Kotlin.
+				if (m.initializer && ts.isIdentifier(m.initializer) && m.initializer.text === 'Math' && this.resolve(m.initializer)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) continue;
 				const t = this.typeOf(m.name);
 				if (name === '$passed') {
 					// The props the parent gave, for a spread that passes on only those.
@@ -138,27 +142,28 @@ export const componentMethods = {
 				}
 				// A field without an initializer is a field like any other where the framework declares props otherwise.
 				if (!m.initializer && plainFields && !this.props.has(name)) {
+					const jvm = this.accessorJvmNames(cls, name, true, '');
 					// One the class tests for (a view kept from its `loaded` event): missing until then, unwrapped where it is read.
 					if (this.isObjectType(t) && !isNullable(t) && !isFunctionType(t) && this.memberTruthTested(cls, name)) {
 						const sym = this.checker.getSymbolAtLocation(m.name);
 						if (sym) this.nullableDecls.add(sym);
-						lines.push(`    var ${ident(name)}: ${optionalType(t)} = null`);
+						lines.push(`    ${jvm}var ${ident(name)}: ${optionalType(t)} = null`);
 						continue;
 					}
-					lines.push(`    ${this.deferredDeclaration(ident(name), t)}`);
+					lines.push(`    ${jvm}${this.deferredDeclaration(ident(name), t)}`);
 					continue;
 				}
 				if (!m.initializer) {
 					const pt = this.states.nullishHeld(m) ? nullishType(t) : t;
 					// A prop the parent may leave out is undefined.
 					params.push(`${ident(name)}: ${pt}${m.questionToken ? (pt.startsWith('JSNullish<') ? ' = JSNullish.Undefined' : isNullable(pt) ? ' = null' : '') : ''}`);
-					lines.push(`    val ${ident(name)}: Signal<${pt}> = ${this.newSignal(pt, ident(name), 'identity')}`);
+					lines.push(`    ${this.accessorJvmNames(cls, name, false, '')}val ${ident(name)}: Signal<${pt}> = ${this.newSignal(pt, ident(name), 'identity')}`);
 					continue;
 				}
 				this.indent = '        ';
 				// A field the class assigns after construction (a script's `let`) is a Kotlin `var`.
 				const reassigned = !hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) && this.isAssigned(cls, name);
-				lines.push(`    ${reassigned ? 'var' : 'val'} ${ident(name)}: ${t} = ${this.stored(m.initializer, m, t)}`);
+				lines.push(`    ${this.accessorJvmNames(cls, name, reassigned, '')}${reassigned ? 'var' : 'val'} ${ident(name)}: ${t} = ${this.stored(m.initializer, m, t)}`);
 				this.indent = '    ';
 				continue;
 			}
@@ -170,13 +175,13 @@ export const componentMethods = {
 				const set = cls.members.find((x): x is ts.SetAccessorDeclaration => ts.isSetAccessorDeclaration(x) && x.name.getText() === aName && !isStatic(x));
 				if (get && !set) {
 					const t = this.returnTypeOf(get);
-					lines.push(`    val ${ident(aName)}: ${t}`, `        get() ${this.functionBody(get, t, '        ')}`);
+					lines.push(`    ${this.accessorJvmNames(cls, aName, false, '')}val ${ident(aName)}: ${t}`, `        get() ${this.functionBody(get, t, '        ')}`);
 				} else if (set) {
 					const t = get ? this.returnTypeOf(get) : this.typeOf(set.parameters[0].name);
 					const p = set.parameters[0].name as ts.Identifier;
 					const getLine = get ? `        get() ${this.functionBody(get, t, '        ')}` : `        get() = ${isNullable(t) || isUntyped(spelledType(t)) ? 'null' : (this.zero(t) ?? 'null')}`;
 					const setLine = `        set(${ident(p.text)}) ${this.functionBody(set, 'Unit', '        ')}`;
-					lines.push(`    var ${ident(aName)}: ${t}`, getLine, setLine);
+					lines.push(`    ${this.accessorJvmNames(cls, aName, true, '')}var ${ident(aName)}: ${t}`, getLine, setLine);
 				}
 				continue;
 			}
@@ -193,7 +198,7 @@ export const componentMethods = {
 				continue;
 			}
 		}
-		for (const m of implementedOptionalMembers(cls, this.checker)) lines.push(`    var ${ident(m.name.text)}: ${optionalType(this.typeOf(m))} = null`);
+		for (const m of implementedOptionalMembers(cls, this.checker)) lines.push(`    ${this.accessorJvmNames(cls, m.name.text, true, '')}var ${ident(m.name.text)}: ${optionalType(this.typeOf(m))} = null`);
 		// The constructor's body runs once every field has its value, as TypeScript's class fields come first.
 		const ctorStmts = nonSuperStatements(ctor);
 		if (ctorStmts.length && ctor?.body && ownReturns(ctor.body)) {
@@ -252,8 +257,8 @@ export const componentMethods = {
 			if (implemented && h.parent.parent === cls && !implemented.includes(this.implementedName(h))) return;
 			const t = c.getTypeAtLocation(h);
 			if (isLibDeclaration(t.getSymbol()?.declarations?.[0]) || this.untranslatedInterface(h) || this.declaredOnlyInterface(h)) return;
-			// A class implemented as an interface (core's `implements ListViewDefinition`, a subclass of its own) is no supertype.
-			if (this.library && t.getSymbol()?.declarations?.some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return;
+			// A class implemented as an interface (core's `implements ListViewDefinition`, a plugin's `implements TabsDefinition`) is no supertype.
+			if (t.getSymbol()?.declarations?.some((d) => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return;
 			// Library mode: an interface only a declaration file has is no Kotlin interface (`implementedInterfaces` leaves it out).
 			if (this.library && (t.getSymbol()?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return;
 			for (const p of t.getProperties()) if (/^[A-Za-z_$][\w$]*$/.test(p.name) && !p.declarations?.every((d) => ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d))) out.add(p.name);
@@ -308,12 +313,26 @@ export const componentMethods = {
 		return implemented;
 	},
 
-	/** A child component's input held as `JSNullish<T>`: a binding's value (its method's result, or a static attribute's text) converted to it. */
+	/** A child component's input conversion: `JSNullish<T>` inputs, or binding values whose Kotlin type differs from the child input's `Signal<T>`. */
 	propValue(this: Translator, cls: ts.ClassDeclaration, child: ts.ClassDeclaration | undefined, prop: string, method: string | null): ((value: string) => string) | null {
 		const conv = this.nullishPropConversion(cls, child, prop, method, nullishType);
-		if (!conv) return null;
-		if (isUntyped(spelledType(conv.from))) return (v) => this.nullishOfAny(v, conv.inner);
-		return (v) => `JSNullish.of(${v})`;
+		if (conv) {
+			if (isUntyped(spelledType(conv.from))) return (v) => this.nullishOfAny(v, conv.inner);
+			return (v) => `JSNullish.of(${v})`;
+		}
+		const plan = this.propBindingConversion(cls, child, prop, method);
+		if (!plan) return null;
+		const converted = this.convert('it', plan.from, plan.to);
+		if (converted !== 'it') return (v) => this.convert(v, plan.from, plan.to);
+		if (plan.shapeArray) {
+			const [aFrom, aTo] = plan.shapeArray;
+			return (v) => `JSArray<${aTo}>((${v}${plan.from.endsWith('?') ? ` ?: JSArray<${aFrom}>()` : ''}).storage.map { (${RT.jsBox}(it) as? ${aTo}) ?: ${aTo}.jsView(it) }.toMutableList())`;
+		}
+		if (plan.optArray) {
+			const z = this.zero(plan.optArray);
+			return (v) => (z ? `${plan.to}((${v})?.storage?.map { it ?: ${z} }?.toMutableList() ?: mutableListOf())` : `${plan.to}((${v})?.storage?.filterNotNull()?.toMutableList() ?: mutableListOf())`);
+		}
+		return null;
 	},
 
 	/**

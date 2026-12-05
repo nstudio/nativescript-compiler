@@ -2,7 +2,7 @@
 import type { KotlinTranslatorView as Translator, TranslatorHooks } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 import { ngModuleDef, standaloneImports } from './ng-modules.ts';
-import { KIT_TOKENS, angularCall, forwardRefTarget, injectableRole, injectableShared, injected, isInjectableClass, isLinkedSignalPreviousSource, isStatic, model, parameterDecorators } from './semantics.ts';
+import { KIT_TOKENS, angularCall, forwardRefTarget, injectableRole, injectableShared, injected, isInjectableClass, isLinkedSignalPreviousSource, isPluginInjectable, isStatic, model, parameterDecorators } from './semantics.ts';
 
 /** An injection token's name: a framework class by the name it is declared with (`NativeDialog` is `NativeDialogService`). */
 function tokenName(t: Translator, e: ts.Expression | ts.EntityName): string {
@@ -40,7 +40,8 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     if (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles)) return injectedToken(t, token, p, tokenDecl);
     refuseTypingsOnlyToken(t, tokenDecl, token, p);
     const raw = `Injector.inject(${t.coerce(injectArg, 'Any?')}${optional ? ', JSObject("optional" to true)' : ''})`;
-    return pt === 'Any?' ? raw : t.fromAny(raw, pt);
+    const targetType = optional && pt !== 'Any?' && !core.kotlin.isNullable(pt) ? `${pt}?` : pt;
+    return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
   }
   const ref = p.type && ts.isTypeReferenceNode(p.type)
     ? p.type
@@ -54,7 +55,8 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     if (tokenDecl && ts.isClassDeclaration(tokenDecl)) {
       refuseTypingsOnlyToken(t, tokenDecl, token, p);
       const raw = `Injector.inject(${token}::class.java${optional ? ', JSObject("optional" to true)' : ''})`;
-      return pt === 'Any?' ? raw : t.fromAny(raw, pt);
+      const targetType = optional && pt !== 'Any?' && !core.kotlin.isNullable(pt) ? `${pt}?` : pt;
+      return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
     }
   }
   return undefined;
@@ -164,11 +166,16 @@ function globalCall(t: Translator, name: string, e: ts.CallExpression, decl: ts.
     const token = tokenName(t, target);
     if (token === 'NATIVE_DIALOG_DATA') return t.fromAny('NativeDialogRef.current.data', t.typeOf(e));
     const tokenDecl = t.resolve(target)?.declarations?.[0];
-    if (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles)) return injectedToken(t, token, e, tokenDecl);
-    refuseTypingsOnlyToken(t, tokenDecl, token, e);
-    const raw = `Injector.inject(${t.coerce(rawArg0, 'Any?')}${arg(1) ? `, ${t.restArgument(e, arg(1), 'Any?')}` : ''})`;
+    const optArg = e.arguments.length > 1 ? arg(1) : undefined;
+    const optFlag = (k: string) => !!optArg && ts.isObjectLiteralExpression(optArg) && optArg.properties.some((p) => ts.isPropertyAssignment(p) && p.name.getText() === k && p.initializer.kind === ts.SyntaxKind.TrueKeyword);
+    const skipShortcut = !!optArg && (!ts.isObjectLiteralExpression(optArg) || optFlag('skipSelf') || optFlag('self') || optFlag('host'));
+    if (!skipShortcut && (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles))) return injectedToken(t, token, e, tokenDecl);
+    if (!KIT_TOKENS.includes(token)) refuseTypingsOnlyToken(t, tokenDecl, token, e);
+    const raw = `Injector.inject(${t.coerce(rawArg0, 'Any?')}${optArg ? `, ${t.restArgument(e, optArg, 'Any?')}` : ''})`;
     const type = t.typeOf(e);
-    return type === 'Any?' ? raw : t.fromAny(raw, type);
+    const isOptionalOpt = optFlag('optional');
+    const targetType = isOptionalOpt && type !== 'Any?' && !core.kotlin.isNullable(type) ? `${type}?` : type;
+    return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
   }
   if (name === 'firstValueFrom' && lib) return `rxFirstValueFrom(${t.expr(arg(0))})`;
   if (name === 'registerElement' && (lib || core.adapterRuntimeFile(decl?.getSourceFile().fileName) === 'runtime/angular-rx.ts')) {
@@ -249,7 +256,15 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
     const ngImports = standaloneImports(cls, t.checker, t.compiles);
     return ngImports ? [`        val jsNgImports: Any? by lazy { jsArrayOf<Any?>(${ngImports.map((e) => t.coerce(e, 'Any?')).join(', ')}) }`] : [];
   },
-  componentAsValue: (t, cls, type) => `ComponentFactory(${type}::class.java) { ${t.rootView(cls, type, `AngularView.construct { ${type}() }.${t.components.get(cls.name!.text)?.members?.render ?? 'render'}()`)} }`,
+  componentAsValue: (t, cls, type) => {
+    const info = t.components.get(cls.name!.text);
+    const renderName = info?.members?.render ?? 'render';
+    const ctor = `AngularView.construct { ${type}() }`;
+    const body = info?.fragment
+      ? `val __h = ProxyViewContainer(); val __r = __h.kitAddRegion(); ${ctor}.${renderName}(__r); __h`
+      : `${ctor}.${renderName}()`;
+    return `ComponentFactory(${type}::class.java) { ${t.rootView(cls, type, body)} }`;
+  },
   /** A component created as a root view (bootstrap, route, dialog): made and rendered in its standalone injector. */
   wrapRootView: (t, cls, type, make) => (standaloneImports(cls, t.checker, t.compiles) ? `Injector.standalone(${type}::class.java, ${type}.jsNgImports) { ${make} }` : make),
   dynamicImport: (specifier) =>
@@ -262,7 +277,7 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
     const ident = core.kotlin.ident;
     const members: string[] = [];
     const role = injectableRole(cls, t.pluginFiles);
-    if (role === 'based' || role === 'root') {
+    if (role === 'based' || role === 'root' || isPluginInjectable(cls, t.pluginFiles)) {
       const ctor = cls.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
       const made = `${ident(name)}(${(ctor?.parameters ?? []).map((p) => t.constructorParameter(p)).join(', ')})`;
       members.push(`        val ${injectableShared(cls, t.pluginFiles, t.checker)}: ${ident(name)} get() = AppInjector.service(${ident(name)}::class.java) { ${made} }`);

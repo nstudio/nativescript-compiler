@@ -88,7 +88,7 @@ export const nativeConversionsMethods = {
 			if (raw.desc === 'Ljava/lang/String;' && desc === 'Ljava/lang/CharSequence;') return raw.code;
 			if (raw.desc.startsWith('L') && desc.startsWith('L') && this.classpath.distance(raw.desc.slice(1, -1), desc.slice(1, -1)) !== null) {
 				// A generic collection script fills untyped (`new java.util.HashSet<any>()`) where Java's parameter names its element type.
-				if (this.t.library && signature?.includes('<') && !/\bT[A-Z]?;|<[A-Z];|[+\-*]/.test(signature)) return cast(raw.code, `${this.kotlinType(signature, 'Any?')}${nonNullParam ? '' : '?'}`);
+				if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature)) return cast(raw.code, `${this.kotlinType(signature, 'Any?')}${nonNullParam ? '' : '?'}`);
 				return raw.code;
 			}
 		}
@@ -119,8 +119,12 @@ export const nativeConversionsMethods = {
 		// Library mode: a read the translator holds untyped (checks narrowed it to nothing) where Java takes a class.
 		if (t.library && k.kind !== 'any' && isUntyped(spelledType(t.typeOf(inner))) && desc.startsWith('L') && desc !== 'Ljava/lang/Object;') return cast(t.expr(inner), `${this.kotlinType(desc, 'Any?')}${nonNullParam ? '' : '?'}`);
 		const typeVarName = signature && typeVar ? /^T(\w+);$/.exec(signature)?.[1] : undefined;
-		if (k.kind === 'any' && typeVarName && !isUntyped(spelledType(typeVar!(typeVarName)))) return cast(t.expr(inner), `${typeVar!(typeVarName).replace(/\?$/, '')}${nonNullParam ? '' : '?'}`);
-		if (k.kind === 'any') return cast(t.expr(inner), `${this.kotlinType(signature && !/\bT[A-Z]?;|<[A-Z];/.test(signature) ? signature : desc, 'Any?')}${nonNullParam ? '' : '?'}`);
+		if (k.kind === 'any' && typeVarName && !isUntyped(spelledType(typeVar!(typeVarName)))) {
+			const tv = typeVar!(typeVarName);
+			return cast(t.expr(inner), tv.endsWith('?') ? tv : `${tv.replace(/\?$/, '')}`);
+		}
+		const readonlyCols = desc.startsWith('L') && !!this.classpath.get(desc.slice(1, -1))?.kotlin;
+		if (k.kind === 'any') return cast(t.expr(inner), `${this.kotlinType(signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];/.test(signature) ? signature : desc, 'Any?', readonlyCols)}${nonNullParam ? '' : '?'}`);
 		// Library mode: a number where Java takes one of its enums (core's typings declare them numbers): the constant of that ordinal.
 		const enumClass = t.library && k.kind === 'number' && desc.startsWith('L') ? this.classpath.get(desc.slice(1, -1)) : undefined;
 		if (enumClass && enumClass.access & ACC_ENUM) return `${this.kotlinName(enumClass.name)}.values()[${atom(t.toNumber(inner))}.toInt()]`;
@@ -129,9 +133,13 @@ export const nativeConversionsMethods = {
 			return t.coerce(inner, 'String?');
 		}
 		if (k.kind === 'number' || k.kind === 'string' || k.kind === 'boolean') return t.coerce(inner, k.kind === 'number' ? 'Double' : k.kind === 'string' ? 'String' : 'Boolean');
-		// Library mode: a generic collection script fills untyped (`new java.util.HashSet<any>()`) where Java's parameter names its element type.
-		if (t.library && signature?.includes('<') && !/\bT[A-Z]?;|<[A-Z];|[+\-*]/.test(signature) && this.classesOf(t.checker.getTypeAtLocation(inner))?.some((c) => this.classpath.distance(c, desc.slice(1, -1)) !== null)) {
-			return cast(t.expr(inner), `${this.kotlinType(signature, 'Any?')}${nonNullParam ? '' : '?'}`);
+		// A generic collection script fills untyped (`new java.util.HashMap()`) where Java's parameter names its element type.
+		if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature) && this.classesOf(t.checker.getTypeAtLocation(inner))?.some((c) => this.classpath.distance(c, desc.slice(1, -1)) !== null)) {
+			const ktSig = this.kotlinType(signature, 'Any?', readonlyCols);
+			const innerT = t.typeOf(inner).replace(/\?$/, '');
+			const sigArgs = /<(.+)>$/.exec(ktSig)?.[1];
+			const innerArgs = /<(.+)>$/.exec(innerT)?.[1];
+			if (this.t.library || (ktSig !== innerT && (!sigArgs || innerArgs !== sigArgs))) return cast(t.expr(inner), `${ktSig}${nonNullParam ? '' : '?'}`);
 		}
 		if (takesNull && (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner))) {
 			t.nullOk.add(inner);
@@ -161,7 +169,12 @@ export const nativeConversionsMethods = {
 			}
 		}
 		const exprOut = t.expr(inner);
-		if (nonNullParam && desc.startsWith('L') && t.typeOf(inner).endsWith('?')) return `(${exprOut} ?: ${RT.jsUncheckedNull}<${this.kotlinType(desc, 'Any?')}>())`;
+		const callRetNullable = ts.isCallExpression(inner) && (() => { const d = t.checker.getResolvedSignature(inner)?.getDeclaration(); return !!d && !ts.isJSDocSignature(d) && !d.getSourceFile().isDeclarationFile && t.returnTypeOf(d).endsWith('?'); })();
+		const paramNullable = ts.isIdentifier(inner) && (() => { const d = t.resolve(inner)?.valueDeclaration; return !!d && ts.isParameter(d) && t.paramType(d).endsWith('?'); })();
+		if (nonNullParam && desc.startsWith('L') && (t.typeOf(inner).endsWith('?') || t.declaredTypeOf(inner)?.endsWith('?') || /\?\)$/.test(exprOut) || callRetNullable || paramNullable)) {
+			const nonNullTarget = signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];/.test(signature) ? this.kotlinType(signature, 'Any?') : this.kotlinType(desc, 'Any?');
+			return `(${exprOut} ?: ${RT.jsUncheckedNull}<${nonNullTarget}>())`;
+		}
 		return exprOut;
 	},
 
@@ -175,7 +188,7 @@ export const nativeConversionsMethods = {
 		}
 		const k = this.kind(e);
 		// An untyped array where Java takes an array: converted element by element at run time, as the runtime marshals it.
-		if (k.kind === 'any') return `(${RT.toJavaValue}(${t.expr(e)}, ${this.kotlinType(desc, 'Any?')}::class.java) as ${this.kotlinType(desc, 'Any?')}?)`;
+		if (k.kind === 'any') return `(${RT.toJavaValue}(${t.expr(e)}, ${this.kotlinType(desc, 'Any?')}::class.java) as ${this.kotlinType(desc, 'Any?')}${nonNull ? '' : '?'})`;
 		// Library mode: a missing array is null to Java, as the runtime marshals undefined.
 		const q = t.library ? '?' : '';
 		if (q && (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e))) t.nullOk.add(e);
@@ -210,7 +223,7 @@ export const nativeConversionsMethods = {
 	},
 
 	/** A Java type in Kotlin: a descriptor or a generic signature's type, type variables as `typeVar`. */
-	kotlinType(this: AndroidNativeAPI, sig: string, typeVar: string | ((name: string) => string)): string {
+	kotlinType(this: AndroidNativeAPI, sig: string, typeVar: string | ((name: string) => string), readonlyCollections = false): string {
 		let i = 0;
 		const one = (): string => {
 			const ch = sig[i];
@@ -272,7 +285,8 @@ export const nativeConversionsMethods = {
 				return `((${plain.slice(0, -1).join(', ')}) -> ${plain[plain.length - 1]})`;
 			}
 			if (!args.length) args = Array(this.typeParamCount(this.classpath.get(internal))).fill('*');
-			return args.length ? `${this.kotlinTypeName(internal)}<${args.join(', ')}>` : this.kotlinTypeName(internal);
+			const ktName = this.kotlinTypeName(internal, readonlyCollections);
+			return args.length ? `${ktName}<${args.join(', ')}>` : ktName;
 		};
 		return one();
 	},

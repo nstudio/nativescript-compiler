@@ -25,10 +25,10 @@ export function declaredBy(d: ts.Declaration, module: string): boolean {
 	).test(file);
 }
 
-/** A shim of one of `modules` (`scope/`: any module of the scope) declares `d`. */
+/** A shim (or installed package) of one of `modules` (`scope/`: any module of the scope) declares `d`. */
 function shimOf(d: ts.Declaration, modules: readonly string[]): boolean {
 	const file = d.getSourceFile().fileName;
-	return modules.some((m) => (m.endsWith('/') ? file.startsWith(`/__shims__/${m.replace(/[@/]/g, '_')}`) : file === `/__shims__/${m.replace(/[@/]/g, '_')}.d.ts`));
+	return modules.some((m) => (m.endsWith('/') ? file.startsWith(`/__shims__/${m.replace(/[@/]/g, '_')}`) || file.includes(`/${m}`) : file === `/__shims__/${m.replace(/[@/]/g, '_')}.d.ts`));
 }
 
 export class Framework<V extends TranslatorView = TranslatorView> {

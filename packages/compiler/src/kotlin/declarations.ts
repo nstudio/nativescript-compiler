@@ -111,6 +111,10 @@ export const declarationsMethods = {
 			const asNeverInit = d.initializer && ts.isAsExpression(d.initializer) && d.initializer.type.kind === ts.SyntaxKind.NeverKeyword ? d.initializer.expression : null;
 			const rawType = this.typeOf(d.name);
 			let t = rawType === 'Unit' ? 'Any?' : rawType === 'Nothing' && asNeverInit ? this.typeOf(asNeverInit) : rawType;
+			if (!this.library && isUntyped(spelledType(t))) {
+				const sym = this.checker.getSymbolAtLocation(d.name);
+				if (sym) this.untypedDecls.add(sym);
+			}
 			const initExpr = rawType === 'Nothing' && asNeverInit ? asNeverInit : d.initializer;
 			// Non-strict `a ?? b` where `a` (`Page`, `masonkit.View`) is a subclass/impl of `b` (`View`, `masonkit.Element`): widen to `b`.
 			if (initExpr && ts.isBinaryExpression(initExpr) && initExpr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
@@ -212,8 +216,9 @@ export const declarationsMethods = {
 				const value = `${RT.jsExpandoGet}(${this.expr(read.expression)}, ${kotlinString(read.name.text)})`;
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${t === 'String' ? `${RT.jsStringOrNull}(${value})` : `(${value} as? ${t})`}`;
 			}
-			// A plugin's copy of a value declared nullable (`const side = this.mShowingSide`): nullable as well.
-			if (d.initializer && !lowered && this.pluginFiles.has(d.getSourceFile().fileName) && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && isNullable(this.declaredTypeOf(d.initializer) ?? '')) {
+			// A plugin's copy of a value declared nullable (`const side = this.mShowingSide`), or a core/native value kept nullable for this binding (`const styleScope = currentPage._styleScope` or `currentPage['_styleScope']`): nullable as well.
+			const coreNullableProp = !this.library && !!d.initializer && (ts.isPropertyAccessExpression(d.initializer) || ts.isElementAccessExpression(d.initializer)) && !!this.core?.isNullableProperty?.(d.initializer);
+			if (d.initializer && !lowered && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && ((this.pluginFiles.has(d.getSourceFile().fileName) && (isNullable(this.declaredTypeOf(d.initializer) ?? '') || coreNullableProp)) || (!this.library && this.states.nilKept(d.initializer)))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer, d, optionalType(t))}`;
@@ -279,6 +284,10 @@ export const declarationsMethods = {
 				const arrSym = this.resolve(d.name);
 				if (arrSym) this.createdArrays.set(arrSym, { kt: javaArr.kt, desc: javaArr.desc });
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${javaArr.kt} = ${javaArr.code}`;
+			}
+			if (!this.library && t === 'JSArray<Any?>') {
+				const sym = this.resolve(d.name);
+				if (sym) this.undefinedVars.set(sym, 'JSArray<Any?>');
 			}
 			return `${i}${constant && (!lowered || ts.isForStatement(d.parent.parent)) ? 'val' : 'var'} ${name}: ${t} = ${this.stored(d.initializer, d, t)}`;
 		}
@@ -398,8 +407,11 @@ export const declarationsMethods = {
 				if (field && !el.initializer && !isNullable(t) && !isUntyped(spelledType(t)) && (lenientOptional || heldOptional)) read = this.undefinedAs(read, t);
 				// A field emitted untyped (erased generic on a plugin interface/class) destructured as a typed binding: convert from Any?.
 				if (field && fd && !el.initializer && !isUntyped(spelledType(t)) && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && isUntyped(spelledType(this.typeOf(fd.name)))) read = this.fromAny(read, t);
-				const shapeFieldErased = !el.initializer && !isUntyped(spelledType(t)) && this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type === 'Any?';
-				if (shapeFieldErased) read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
+				const shapeFieldType = !el.initializer && !isUntyped(spelledType(t)) ? (this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type ?? (!this.library ? this.shapeOrInterfaceFieldType(name, key) : undefined)) : undefined;
+				if (shapeFieldType === 'Any?') read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
+				else if (!this.library && shapeFieldType && /^JS(?:Array|Record|Map|Set|Promise)</.test(shapeFieldType.replace(/\?$/, '')) && /^JS(?:Array|Record|Map|Set|Promise)</.test(t.replace(/\?$/, '')) && shapeFieldType.replace(/\?$/, '') !== t.replace(/\?$/, '')) {
+					read = this.convert(read, shapeFieldType, t);
+				}
 				// Library mode: a literal the pattern gives untyped fields (`{ m: r, m: g } = { m: … }`) builds them as `Any?`.
 				const literal = ts.isVariableDeclaration(name.parent) && name.parent.initializer && ts.isObjectLiteralExpression(name.parent.initializer) ? name.parent.initializer : undefined;
 				const built = literal && this.checker.getContextualType(literal)?.getProperty(key);

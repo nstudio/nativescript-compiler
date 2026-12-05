@@ -2,7 +2,7 @@
 import type { SwiftTranslatorView as Translator, TranslatorHooks } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 import { ngModuleDef, standaloneImports } from './ng-modules.ts';
-import { KIT_TOKENS, angularCall, forwardRefTarget, injectableRole, injectableShared, injected, isInjectableClass, isLinkedSignalPreviousSource, model, parameterDecorators } from './semantics.ts';
+import { KIT_TOKENS, angularCall, forwardRefTarget, injectableRole, injectableShared, injected, isInjectableClass, isLinkedSignalPreviousSource, isPluginInjectable, model, parameterDecorators } from './semantics.ts';
 
 /** An injection token's name: a framework class by the name it is declared with (`NativeDialog` is `NativeDialogService`), or a compiled class by its emitted name. */
 function tokenName(t: Translator, e: ts.Expression | ts.EntityName): string {
@@ -40,7 +40,8 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     }
     refuseTypingsOnlyToken(t, tokenDecl, token, p);
     const raw = `Injector.inject(${t.coerce(injectArg, 'Any?')}${optional ? ', JSObject([("optional", true)])' : ''})`;
-    return pt === 'Any?' ? raw : t.fromAny(raw, pt);
+    const targetType = optional && pt !== 'Any?' && !swift.isOptional(pt) ? (swift.isFunctionType(pt) ? `(${pt})?` : `${pt.replace(/!$/, '')}?`) : pt;
+    return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
   }
   const ref = p.type && ts.isTypeReferenceNode(p.type)
     ? p.type
@@ -57,7 +58,8 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     if (tokenDecl && ts.isClassDeclaration(tokenDecl)) {
       refuseTypingsOnlyToken(t, tokenDecl, token, p);
       const raw = `Injector.inject(${token}.self${optional ? ', JSObject([("optional", true)])' : ''})`;
-      return pt === 'Any?' ? raw : t.fromAny(raw, pt);
+      const targetType = optional && pt !== 'Any?' && !swift.isOptional(pt) ? (swift.isFunctionType(pt) ? `(${pt})?` : `${pt.replace(/!$/, '')}?`) : pt;
+      return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
     }
   }
   return undefined;
@@ -65,16 +67,22 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
 
 /** `inject(token)` and `injector.get(token)`: a kit token's instance or the app's service, else what the injector gives. */
 function injection(t: Translator, call: ts.CallExpression, given: ts.Expression, made: (raw: string) => string): string {
+  const { swift } = core;
   const rawArg0 = forwardRefTarget(given);
   const target = ts.isExpressionWithTypeArguments(rawArg0) ? rawArg0.expression : rawArg0;
   const token = tokenName(t, target);
   if (token === 'NATIVE_DIALOG_DATA') return t.fromAny('NativeDialogRef.current.data', t.typeOf(call));
   const tokenDecl = t.resolve(target)?.declarations?.[0];
-  if (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles)) return injectedToken(t, token, call, tokenDecl);
-  refuseTypingsOnlyToken(t, tokenDecl, token, call);
+  const optArg = call.arguments.length > 1 ? call.arguments[1] : undefined;
+  const optFlag = (k: string) => !!optArg && ts.isObjectLiteralExpression(optArg) && optArg.properties.some((p) => ts.isPropertyAssignment(p) && p.name.getText() === k && p.initializer.kind === ts.SyntaxKind.TrueKeyword);
+  const skipShortcut = !!optArg && (!ts.isObjectLiteralExpression(optArg) || optFlag('skipSelf') || optFlag('self') || optFlag('host'));
+  if (!skipShortcut && (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles))) return injectedToken(t, token, call, tokenDecl);
+  if (!KIT_TOKENS.includes(token)) refuseTypingsOnlyToken(t, tokenDecl, token, call);
   const raw = made(t.coerce(rawArg0, 'Any?'));
   const type = t.typeOf(call);
-  return type === 'Any?' ? raw : t.fromAny(raw, type);
+  const isOptionalOpt = optFlag('optional');
+  const targetType = isOptionalOpt && type !== 'Any?' && !swift.isOptional(type) ? (swift.isFunctionType(type) ? `(${type})?` : `${type.replace(/!$/, '')}?`) : type;
+  return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
 }
 
 /** `linkedSignal({ source, computation })`: `computation`'s `previous` is the runtime's pair made the parameter's object. */
@@ -228,7 +236,7 @@ function methodCall(t: Translator, owner: string, method: string, e: ts.CallExpr
 
 /** A source base class the injector also makes, whose `shared` this class's overrides: each class has its own root instance. */
 function injectableBase(t: Translator, cls: ts.ClassLikeDeclaration): boolean {
-  for (let b = t.sourceBase(cls); b; b = t.sourceBase(b)) if (ts.isClassDeclaration(b) && ['based', 'root'].includes(injectableRole(b, t.pluginFiles) ?? '')) return true;
+  for (let b = t.sourceBase(cls); b; b = t.sourceBase(b)) if (ts.isClassDeclaration(b) && (['based', 'root'].includes(injectableRole(b, t.pluginFiles) ?? '') || isPluginInjectable(b, t.pluginFiles))) return true;
   return false;
 }
 
@@ -244,8 +252,11 @@ function injectableStatics(t: Translator, cls: ts.ClassDeclaration, code: string
   const make = core.swift.tryIf(throwsInit, `${name}(${args.join(', ')})`);
   const mods = form === 'extension' ? 'static' : form === 'class' ? 'class' : 'override class';
   const shared = injectableShared(cls, t.pluginFiles, t.checker);
+  const base = form === 'override' ? t.sourceBase(cls) : undefined;
+  const baseHasSameShared = !!base && ts.isClassDeclaration(base) && injectableShared(base, t.pluginFiles, t.checker) === shared;
+  const sharedMods = form === 'override' && !baseHasSameShared ? 'static' : mods;
   const members = [
-    throwsInit ? `    ${mods} var ${shared}: ${name} { get throws { try Injector.root(${name}.self) { ${make} } } }` : `    ${mods} var ${shared}: ${name} { Injector.root(${name}.self, making: { ${make} }) }`,
+    throwsInit ? `    ${sharedMods} var ${shared}: ${name} { get throws { try Injector.root(${name}.self) { ${make} } } }` : `    ${sharedMods} var ${shared}: ${name} { Injector.root(${name}.self, making: { ${make} }) }`,
     `    ${mods} var jsSharedInstance: Any? { get throws { ${throwsInit ? 'try ' : ''}${shared} } }`,
     `    ${mods} func jsConstruct() throws -> Any? { ${make} }`,
   ];
@@ -300,7 +311,15 @@ export const swiftHooks: TranslatorHooks<Translator> = {
     const ngImports = standaloneImports(cls, t.checker, t.compiles);
     return ngImports ? [`    static let jsNgImports: Any? = JSArray<Any?>([${ngImports.map((e) => t.coerce(e, 'Any?')).join(', ')}])`] : [];
   },
-  componentAsValue: (t, cls, type) => `ComponentFactory(${type}.self) { ${t.rootView(cls, type, `try AngularView.construct { ${t.throwsInfo.initThrows(cls) ? 'try ' : ''}${type}() }.${t.components.get(cls.name!.text)?.members?.render ?? 'render'}()`)} }`,
+  componentAsValue: (t, cls, type) => {
+    const info = t.components.get(cls.name!.text);
+    const renderName = info?.members?.render ?? 'render';
+    const ctor = `try AngularView.construct { ${t.throwsInfo.initThrows(cls) ? 'try ' : ''}${type}() }`;
+    const body = info?.fragment
+      ? `let __h = try ProxyViewContainer(); let __r = __h.kitAddRegion(); try ${ctor.replace(/^try /, '')}.${renderName}(into: __r); return __h`
+      : `try ${ctor.replace(/^try /, '')}.${renderName}()`;
+    return `ComponentFactory(${type}.self) { ${t.rootView(cls, type, body)} }`;
+  },
   /** A component created as a root view (bootstrap, route, dialog): made and rendered in its standalone injector. */
   wrapRootView: (t, cls, type, make) => (standaloneImports(cls, t.checker, t.compiles) ? `try Injector.standalone(${type}.self, ${type}.jsNgImports) { ${make} }` : make),
   serviceClass(t, cls, name) {
@@ -328,8 +347,9 @@ export const swiftHooks: TranslatorHooks<Translator> = {
     const supertypes: string[] = [];
     const members: string[] = [];
     const role = injectableRole(cls, t.pluginFiles);
+    const pluginInj = isPluginInjectable(cls, t.pluginFiles);
     // A service reaches here when it is translated as a class (see serviceClass), and is made by the injector as one.
-    if (role === 'root' || role === 'service' || (role === 'based' && injectableBase(t, cls))) {
+    if (role === 'root' || role === 'service' || pluginInj || (role === 'based' && injectableBase(t, cls))) {
       const overrides = injectableBase(t, cls);
       if (!overrides) supertypes.push('JSInjectableType');
       members.push(...injectableStatics(t, cls, code, overrides ? 'override' : 'class'));

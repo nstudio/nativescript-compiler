@@ -739,6 +739,40 @@ export const frontMethods = traceMethods('front', {
 		return from === to ? null : { inner, to, from };
 	},
 
+	/** A child component's non-nullish prop whose binding method returns a different target type (`from` vs `to`), plus array conversion shapes when applicable. */
+	propBindingConversion(
+		this: {
+			readonly checker: ts.TypeChecker;
+			readonly sourceFiles: readonly ts.SourceFile[];
+			readonly pluginFiles: ReadonlySet<string>;
+			readonly facts: { hasInterface(owner: object, interfaces: ReadonlyMap<string, unknown>, topName: (decl: ts.Node, name: string) => string, name: string): boolean };
+			readonly interfaces: ReadonlyMap<string, unknown>;
+			readonly shapes: { named(name: string): unknown };
+			topName(decl: ts.Node, name: string): string;
+			typeOf(n: ts.Node): string;
+			returnTypeOf(d: ts.SignatureDeclaration): string;
+		},
+		cls: ts.ClassDeclaration,
+		child: ts.ClassDeclaration | undefined,
+		prop: string,
+		method: string | null,
+	): { from: string; to: string; shapeArray?: [string, string]; optArray?: string } | null {
+		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
+		if (!field || method === null) return null;
+		const ft = this.typeOf(field.name);
+		const to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
+		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
+		if (!m) return null;
+		const from = this.returnTypeOf(m);
+		if (from === to) return null;
+		const aFrom = /^JSArray<([^?>]+)>[?!]?$/.exec(from)?.[1];
+		const aTo = /^JSArray<([^?>]+)>$/.exec(to)?.[1];
+		const shapeArray = aFrom && aTo && aFrom !== aTo && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), aTo) || !!this.shapes.named(aTo)) ? ([aFrom, aTo] as [string, string]) : undefined;
+		const optArrFrom = /^JSArray<(.+)\?>\?$/.exec(from)?.[1];
+		const optArray = optArrFrom && to === `JSArray<${optArrFrom}>` ? optArrFrom : undefined;
+		return { from, to, shapeArray, optArray };
+	},
+
 	/** The classes for a module's interfaces that translated code used; call after translating everything. */
 	interfacesOf(this: { readonly interfaces: ReadonlyMap<string, { file: string; code: () => string }>; readonly used: ReadonlySet<string> }, file: string, emitted?: Set<string>): string {
 		return emitInterfacesOf(this.interfaces, this.used, file, emitted);

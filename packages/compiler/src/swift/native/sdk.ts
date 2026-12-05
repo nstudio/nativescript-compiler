@@ -6,7 +6,7 @@ import { buildCache } from '../../program/build-caches.ts';
 import type { NativeTable, NativeClass, NativeMethod, NativeProperty, NativeEnum, NativeFunction, NativeConstant, NativeStruct, SwiftType } from './sdk-types.ts';
 import { tableCache, tables, nativeTable, categoryModules, upperFirst, tableKeys, sdk, TARGET } from './sdk-tables.ts';
 export type { SwiftType, NativeMethod, NativeProperty, NativeClass, NativeEnum, NativeFunction, NativeConstant, NativeStruct, NativeTable } from './sdk-types.ts';
-export { isSubframework, nativeTable, swiftTypeNames, categoryModule, iosTarget, moduleCache, setEmptyTable, registerDeclarationModule, moduleOfDeclaration, jsSelectorName } from './sdk-tables.ts';
+export { isSubframework, nativeTable, swiftTypeNames, categoryModule, iosTarget, moduleCache, setEmptyTable, registerDeclarationModule, registerDeclarationSymbolModule, moduleOfDeclaration, jsSelectorName } from './sdk-tables.ts';
 export type { ScopedKind, TableOptions } from './sdk-tables.ts';
 
 // ---------------------------------------------------------------- lookup

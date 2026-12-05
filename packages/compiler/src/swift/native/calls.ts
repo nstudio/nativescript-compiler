@@ -12,7 +12,12 @@ import { isUntyped, spelledType } from '../../semantics/types.ts';
 export const nativeCallsMethods = {
 	/** `x.prop = value` on a native type. */
 	assign(this: NativeAPI, left: ts.PropertyAccessExpression, value: ts.Expression): string | null {
-		if (appMember(left.name, this.t.checker)) return null;
+		if (appMember(left.name, this.t.checker)) {
+			// A plugin interface augmenting an SDK class with a property Swift renames (`WKWebView.inspectable` -> `isInspectable`): still route through the SDK property.
+			const r0 = this.receiver(left.expression);
+			const sdkProp = r0 ? lookupMember(r0.module, r0.name, left.name.text, r0.isStatic) : null;
+			if (!sdkProp || sdkProp.kind !== 'property' || sdkProp.swift === left.name.text) return null;
+		}
 		if (ts.isIdentifier(left.expression) && this.t.untypedLetReceiver(left.expression)) return null;
 		let r = this.receiver(left.expression);
 		if (!r) return null;
@@ -37,7 +42,8 @@ export const nativeCallsMethods = {
 			const recv = this.t.expr(left.expression);
 			return this.t.marks.assignedCode(this.t.marks.leading(`${recv}.${left.name.text}`, recv), this.toSwift(value, field), this.t.receiverThrows(left.expression));
 		}
-		const m = this.found(lookupMember(r.module, r.name, left.name.text, r.isStatic));
+		const propName = r.name === 'UIImagePickerController' && left.name.text === 'allowsImageEditing' ? 'allowsEditing' : left.name.text;
+		const m = this.found(lookupMember(r.module, r.name, propName, r.isStatic));
 		if (!m || m.kind !== 'property') throw this.t.error(left, `${r.name}.${left.name.text} (no settable Swift property)`, 'native');
 		if (m.readonly) throw this.t.error(left, `${r.name}.${left.name.text} (read-only)`, 'native');
 		this.checkAvailable(m, left, `${r.name}.${left.name.text}`);
@@ -50,14 +56,20 @@ export const nativeCallsMethods = {
 		if (m.optional && !r.isStatic && !cast && lookupClass(r.module, r.name)?.kind === 'protocol') {
 			return `${RT.jsSetOptionalNativeProperty}(${target}, ${JSON.stringify(left.name.text)}, ${this.toSwift(value, m.type)})`;
 		}
-		return this.t.marks.assignedCode(this.t.marks.leading(`${target}.${m.swift}`, target), this.toSwift(value, m.type), !r.isStatic && this.t.receiverThrows(left.expression));
+		const swiftProp = r.name === 'WKWebView' && m.swift === 'inspectable' ? 'isInspectable' : m.swift;
+		const nullishVal = value.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(value) && value.text === 'undefined');
+		if (nullishVal && !r.isStatic && !optional(m.type) && /^[A-Z][\w.]*$/.test(m.type) && !this.isStructType(m.type) && !this.isEnumType(m.type) && !['String', 'Double', 'Bool'].includes(m.type)) {
+			return this.t.marks.leading(`${target}.setValue(nil, forKey: ${JSON.stringify(swiftProp)})`, target);
+		}
+		return this.t.marks.assignedCode(this.t.marks.leading(`${target}.${swiftProp}`, target), this.toSwift(value, m.type), !r.isStatic && this.t.receiverThrows(left.expression));
 	},
 
 	/** A call of a native method, class method, `alloc().initWith…()`, `new()`, or global function. */
 	call(this: NativeAPI, e: ts.CallExpression): string | null {
 		const callee = e.expression;
 		if (ts.isIdentifier(callee)) {
-			const native = this.symbolModule(this.t.resolve(callee));
+			const sym = this.t.resolve(callee);
+			const native = this.symbolModule(sym) ?? (!sym && this.t.pluginFiles.has(callee.getSourceFile().fileName) ? this.globalNative(callee.text) : null);
 			if (!native) return null;
 			// Swift manages Core Foundation memory: retain and release calls go away.
 			if (/^CF(Retain|Release|Autorelease)$|^CG\w+(Retain|Release)$/.test(native.name)) return e.arguments[0] ? this.t.expr(e.arguments[0]) : '()';
@@ -65,7 +77,10 @@ export const nativeCallsMethods = {
 			if (native.name === 'UIApplicationMain' && e.arguments.length === 4) return `UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, ${this.toSwift(e.arguments[2], 'String?')}, ${this.toSwift(e.arguments[3], 'String?')})`;
 			if (native.name === 'dispatch_get_current_queue' && !e.arguments.length) return this.fromSwift(`${RT.jsDispatchCurrentQueue}()`, 'dispatch_queue_t', e);
 			const f = lookupFunction(native.module, native.name);
-			if (!f) throw this.t.error(e, `${native.name}() (${this.noCounterpart(native.module, native.name)})`, 'native');
+			if (!f) {
+				if (!sym || (sym.flags & ts.SymbolFlags.Variable)) return null;
+				throw this.t.error(e, `${native.name}() (${this.noCounterpart(native.module, native.name)})`, 'native');
+			}
 			this.checkAvailable(f, e, `${native.name}()`);
 			const args = [...e.arguments];
 			if (f.kind === 'equal') return this.fromSwift(`(${this.toSwift(args[0], f.params[0])} == ${this.toSwift(args[1], f.params[1])})`, f.returns, e);
@@ -85,9 +100,21 @@ export const nativeCallsMethods = {
 		})();
 		if (appMember(callee.name, this.t.checker) && callee.name.text !== 'new' && !this.nativeOverride(callee.name) && !requirement && !augmentedNative) return null;
 		const name = callee.name.text;
-		// `X.alloc().initWithFrame(r)`, `X.alloc().init()`
-		if (ts.isCallExpression(callee.expression) && ts.isPropertyAccessExpression(callee.expression.expression) && callee.expression.expression.name.text === 'alloc') {
-			const allocated = callee.expression.expression.expression;
+		// `X.alloc().initWithFrame(r)`, `X.alloc().init()`, or `X.alloc().init().initWithDefaults(d)`
+		const allocCall =
+			ts.isCallExpression(callee.expression) && ts.isPropertyAccessExpression(callee.expression.expression) && callee.expression.expression.name.text === 'alloc'
+				? callee.expression
+				: ts.isCallExpression(callee.expression) &&
+					  ts.isPropertyAccessExpression(callee.expression.expression) &&
+					  callee.expression.expression.name.text === 'init' &&
+					  !callee.expression.arguments.length &&
+					  ts.isCallExpression(callee.expression.expression.expression) &&
+					  ts.isPropertyAccessExpression(callee.expression.expression.expression.expression) &&
+					  callee.expression.expression.expression.expression.name.text === 'alloc'
+					? callee.expression.expression.expression
+					: null;
+		if (allocCall && ts.isPropertyAccessExpression(allocCall.expression)) {
+			const allocated = allocCall.expression.expression;
 			// An app class extending a native one inherits its initializers.
 			const own = this.t.resolve(allocated)?.valueDeclaration;
 			const ownBase = own && ts.isClassDeclaration(own) && own.name && !own.getSourceFile().isDeclarationFile ? this.nativeBase(this.t.checker.getDeclaredTypeOfSymbol(this.t.resolve(allocated)!)) : null;
@@ -130,7 +157,12 @@ export const nativeCallsMethods = {
 		const collection = !r.isStatic ? this.collectionMember(callee.expression, name, e.arguments, e) : null;
 		if (collection) return collection;
 		const cls = lookupClass(r.module, r.name);
-		if (r.isStatic && name === 'new' && cls) return this.fromSwift(`${this.className(cls)}()`, this.className(cls), e);
+		if (r.isStatic && name === 'new' && cls) {
+			const hasInit = Object.hasOwn(cls.inits, 'init') || Object.keys(cls.inits).length === 0;
+			const made = hasInit ? `${this.className(cls)}()` : `${RT.jsObjCNew}(${this.className(cls)}.self)`;
+			return this.fromSwift(made, this.className(cls), e);
+		}
+		if (r.isStatic && r.name === 'NSString' && name === 'stringWithCString' && e.arguments.length >= 1) return this.fromSwift(`NSString(string: ${this.t.coerce(e.arguments[0], 'String')})`, 'NSString', e);
 		if (r.isStatic && name === 'alloc') throw this.t.error(e, `${r.name}.alloc() without an init`, 'native');
 		if (!r.isStatic && name === 'objectForKeyedSubscript') return this.fromSwift(`${this.t.expr(callee.expression)}[${this.t.expr(e.arguments[0])}]`, 'Any?', e);
 		if (!r.isStatic && name === 'setObjectForKeyedSubscript') return `${this.t.expr(callee.expression)}[${this.t.expr(e.arguments[1])}] = ${this.t.expr(e.arguments[0])}`;
@@ -139,14 +171,17 @@ export const nativeCallsMethods = {
 		if (en) return `String(${this.unwrapped(callee.expression)}${en.swift ? '.rawValue' : ''})`;
 		// The runtime's wrapper of a native object converts to its `description`.
 		if (!r.isStatic && name === 'toString' && !e.arguments.length && cls?.kind === 'class') return this.fromSwift(`${this.unwrapped(callee.expression)}.description`, 'String', e);
+		const ambientVar = r.isStatic && !!((this.t.resolve(callee.expression)?.flags ?? 0) & ts.SymbolFlags.Variable);
 		const m = this.found(lookupMember(r.module, r.name, name, r.isStatic)) ?? requirement ?? this.optionsSibling(r, name, e.arguments.length) ?? (r.isStatic ? this.factoryInit(r, name) : null);
 		if (!m) {
 			// `o.setX(v)` for a property `x` the d.ts also lists as a method.
 			const setter = /^set([A-Z]\w*)$/.exec(name);
 			const prop = setter && e.arguments.length === 1 ? this.found(lookupMember(r.module, r.name, setter[1][0].toLowerCase() + setter[1].slice(1), r.isStatic)) : null;
 			if (prop && prop.kind === 'property') return `${r.isStatic ? this.className(lookupClass(r.module, r.name)!) : this.t.expr(callee.expression)}.${prop.swift} = ${this.toSwift(e.arguments[0], prop.type)}`;
+			if (ambientVar) return null;
 			throw this.t.error(e, `${r.name}.${name}() (${this.noCounterpart(r.module)})`, 'native');
 		}
+		if (ambientVar && m.kind !== 'property' && e.arguments.length > m.params.length + (m.errorParam !== undefined ? 1 : 0)) return null;
 		this.checkAvailable(m, e, `${r.name}.${name}()`);
 		// An Objective-C method Swift imports as a property.
 		const chained = ts.isPropertyAccessExpression(callee) && !!callee.questionDotToken;
@@ -319,7 +354,16 @@ export const nativeCallsMethods = {
 		const at = m.errorParam!;
 		if (e.arguments.length > at) {
 			const arg = e.arguments[at];
-			if (arg.kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(arg) && arg.text === 'undefined')) throw this.t.error(arg, 'an NSError out-parameter', 'native');
+			if (arg.kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(arg) && arg.text === 'undefined')) {
+				const refType = this.t.typeOf(arg).replace(/[?!]$/, '');
+				if (refType === 'InteropReference') {
+					const ref = this.t.expr(arg);
+					if (m.returns === 'Void') return `({ () -> Bool in do { try ${code}; return true } catch { ${ref}.value = error as NSError; return false } }())`;
+					const optRet = optional(m.returns) ? m.returns : `${m.returns}?`;
+					return this.fromSwift(`({ () -> ${optRet} in do { return try ${code} } catch { ${ref}.value = error as NSError; return nil } }())`, optRet, e);
+				}
+				throw this.t.error(arg, 'an NSError out-parameter', 'native');
+			}
 			return m.returns === 'Void' ? `((try? ${code}) != nil)` : this.fromSwift(`(try? ${code})`, optional(m.returns) ? m.returns : `${m.returns}?`, e);
 		}
 		return m.returns === 'Void' ? `({ () throws -> Bool in try ${code}; return true }())` : this.fromSwift(code, m.returns, e);
@@ -468,32 +512,68 @@ export const nativeCallsMethods = {
 		const args = e.arguments ?? ts.factory.createNodeArray();
 		if (!args.length) return `${this.className(cls)}()`;
 		const o = args[0];
-		if (args.length !== 1 || !ts.isObjectLiteralExpression(o)) throw this.t.error(e, `new ${r.name} with arguments other than one object literal`, 'native');
+		if (args.length !== 1 || !ts.isObjectLiteralExpression(o)) {
+			// Positional `new NativeClass(arg)` (e.g. `new AVPlayerItem(<any>videoURL)`): match a single-arg Swift init by the unwrapped argument type.
+			const inits = Object.values(cls.inits).filter((x) => x.params.length === args.length);
+			let matched = inits.length === 1 ? inits[0] : undefined;
+			if (!matched && args.length === 1) {
+				let inner: ts.Expression = o;
+				while (ts.isAsExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isParenthesizedExpression(inner)) inner = inner.expression;
+				const innerT = this.t.typeOf(inner).replace(/[?!]$/, '');
+				const bridged: Record<string, string> = { NSURL: 'URL', NSString: 'String', NSData: 'Data', NSDate: 'Date' };
+				const want = bridged[innerT] ?? innerT;
+				matched = inits.find((x) => x.params[0].replace(/[?!]$/, '') === want || x.params[0].replace(/[?!]$/, '') === innerT);
+			}
+			if (matched) {
+				const passed = args.map((a) => {
+					let inner: ts.Expression = a;
+					while (ts.isAsExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isParenthesizedExpression(inner)) inner = inner.expression;
+					return inner;
+				});
+				return this.fromSwift(`${this.className(cls)}(${this.argList(e, passed, matched.labels, matched.params)})`, matched.returns, e);
+			}
+			throw this.t.error(e, `new ${r.name} with arguments other than one object literal`, 'native');
+		}
 		const keys = o.properties.map((p) => p.name!.getText());
 		const init = this.found(lookupConstructor(r.module, r.name, keys));
 		if (!init) throw this.t.error(e, `new ${r.name}({ ${keys.join(', ')} }) (no Swift initializer)`, 'native');
-		const values = keys.map((k) => {
-			const p = o.properties.find((x) => x.name!.getText() === k)!;
-			return ts.isPropertyAssignment(p) ? p.initializer : (p as ts.ShorthandPropertyAssignment).name;
-		});
+		const propByKey = new Map<string, ts.Expression>();
+		for (const p of o.properties) {
+			propByKey.set(p.name!.getText(), ts.isPropertyAssignment(p) ? p.initializer : (p as ts.ShorthandPropertyAssignment).name);
+		}
+		const matchedLabels = new Set(init.labels.filter((l): l is string => !!l && propByKey.has(l)));
+		const remaining = keys.filter((k) => !matchedLabels.has(k));
+		let remIdx = 0;
+		const values = init.labels.map((l) => (l && propByKey.get(l)) || propByKey.get(remaining[remIdx++])!);
 		return this.fromSwift(`${this.className(cls)}(${this.argList(e, values, init.labels, init.params)})`, init.returns, e);
 	},
 
 	/** A native constant or enum-like global (`UIFontWeightBold`), or null. */
 	identifier(this: NativeAPI, e: ts.Identifier): string | null {
 		const sym = this.t.resolve(e);
-		const native = this.symbolModule(sym);
-		if (native && sym!.flags & ts.SymbolFlags.Function) return this.functionValue(e, native);
-		if (native && (sym!.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) {
-			const cls = lookupClass(native.module, native.name);
+		const native = this.symbolModule(sym) ?? (!sym && this.t.pluginFiles.has(e.getSourceFile().fileName) ? this.globalNative(e.text) : null);
+		if (!native) return null;
+		if (sym && sym.flags & ts.SymbolFlags.Function) return this.functionValue(e, native);
+		const cls = lookupClass(native.module, native.name);
+		if (cls && (!sym || sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.Variable))) {
 			const p = e.parent;
-			if (cls && cls.swift !== native.name && !(ts.isPropertyAccessExpression(p) && p.expression === e) && !(ts.isNewExpression(p) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isHeritageClause(p.parent ?? p)) {
+			const asValue = !(ts.isPropertyAccessExpression(p) && p.expression === e) && !(ts.isNewExpression(p) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isHeritageClause(p.parent ?? p);
+			if (cls.kind === 'protocol' && asValue) return `(${this.className(cls)}.self as Protocol)`;
+			if ((cls.swift !== native.name || !sym || (sym.flags & ts.SymbolFlags.Variable)) && asValue) {
 				return `${this.className(cls)}.self`;
 			}
+			if (!sym || (sym.flags & ts.SymbolFlags.Variable)) return `(${this.className(cls)}.self as AnyObject)`;
 		}
-		if (!native || !(sym!.flags & ts.SymbolFlags.Variable)) return null;
+		if (sym && !(sym.flags & ts.SymbolFlags.Variable)) return null;
 		const k = lookupConstant(native.module, native.name);
-		if (!k) throw this.t.error(e, `${native.name} (${this.noCounterpart(native.module, native.name)})`, 'native');
+		if (!k) {
+			const st = lookupStruct(native.module, native.name);
+			if (st) return `${st.swift}.self`;
+			const en = lookupEnum(native.module, native.name);
+			if (en?.swift) return `${this.qualifyNative(native.module, en.swift)}.self`;
+			if (!sym) return null;
+			throw this.t.error(e, `${native.name} (${this.noCounterpart(native.module, native.name)})`, 'native');
+		}
 		this.usesEnumOf(k, native.module, native.name, e);
 		return this.fromSwift(k.swift, k.type, e);
 	},

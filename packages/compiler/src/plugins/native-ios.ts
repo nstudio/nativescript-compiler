@@ -2,9 +2,10 @@ import ts from 'typescript';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { iosTarget, moduleOfDeclaration, nativeTable, registerDeclarationModule, type ScopedKind } from '../swift/native/sdk.ts';
+import { iosTarget, moduleOfDeclaration, nativeTable, registerDeclarationModule, registerDeclarationSymbolModule, type ScopedKind } from '../swift/native/sdk.ts';
 import { exportedByModule } from '../swift/native/bridging.ts';
 import { boundToEngine, definedObjCClasses, packageIdentity, packageRequirement, productLines, type Dependencies, type SwiftPackage } from '../targets/ios/dependencies.ts';
 import type { PluginSource } from './source.ts';
@@ -57,6 +58,8 @@ export interface PluginNative {
 	classes: Record<string, string[]>;
 	/** The Swift bindings of plugins' engine-bound code (absolute), compiled into the app target, each with the type whose `install()` the app calls first. */
 	bindings: { dir: string; installer: string; conditions: string[] }[];
+	/** Extra HEADER_SEARCH_PATHS entries for binary xcframeworks whose umbrella headers angle-include sibling headers. */
+	binaryHeaders?: string[];
 }
 
 interface Target {
@@ -71,6 +74,8 @@ interface Target {
 	publicHeaders?: string;
 	/** A binary target's simulator binary. */
 	binary?: string;
+	/** Binary framework name when its umbrella header angle-includes sibling headers and needs Headers on HEADER_SEARCH_PATHS. */
+	selfHeaderFramework?: string;
 	/** Compiled into the app target: Swift, its internal declarations in its table; or Objective-C that imports a pod. */
 	inApp?: boolean;
 	/** Swift: the modules its files import or test with `canImport`. */
@@ -136,6 +141,41 @@ export function pluginNative(sources: PluginSource[], outDir: string, o: { deps:
 function assemble(sources: PluginSource[], root: string, stage: string, o: Parameters<typeof pluginNative>[2]): PluginNative {
 	const errors: string[] = [];
 	const sets: NativeSources[] = [...sources].sort((a, b) => compareText(a.name, b.name)).map((s) => ({ name: s.name, version: s.version, dir: s.dir, ios: join(s.dir, 'platforms', 'ios'), typings: [...new Set([...s.typings, ...ownTypings(s, o.declarations)])] }));
+	// Include native-only NativeScript plugin dependencies (e.g. `nativescript-ui-core` depended on by `nativescript-ui-listview` for `TNSCore.xcframework`).
+	const includedNames = new Set(sets.map((s) => s.name));
+	for (let i = 0; i < sets.length; i++) {
+		const pkgFile = join(sets[i].dir, 'package.json');
+		if (!existsSync(pkgFile)) continue;
+		let deps: Record<string, string> | undefined;
+		try {
+			deps = JSON.parse(readFileSync(pkgFile, 'utf8')).dependencies;
+		} catch {
+			continue;
+		}
+		if (!deps) continue;
+		const req = createRequire(pkgFile);
+		for (const dep of Object.keys(deps).sort(compareText)) {
+			if (dep === '@nativescript/core' || includedNames.has(dep)) continue;
+			let depPkgPath: string;
+			try {
+				depPkgPath = req.resolve(`${dep}/package.json`);
+			} catch {
+				continue;
+			}
+			const depDir = dirname(depPkgPath);
+			const depIos = join(depDir, 'platforms', 'ios');
+			if (!existsSync(depIos)) continue;
+			let depPkg: { name?: string; version?: string; nativescript?: unknown };
+			try {
+				depPkg = JSON.parse(readFileSync(depPkgPath, 'utf8'));
+			} catch {
+				continue;
+			}
+			if (!depPkg.nativescript) continue;
+			includedNames.add(dep);
+			sets.push({ name: depPkg.name ?? dep, version: depPkg.version ?? '0.0.0', dir: depDir, ios: depIos, typings: [] });
+		}
+	}
 	if (o.app) sets.push({ name: 'App_Resources', version: 'app', dir: dirname(dirname(o.app.src)), ios: o.app.src, typings: o.app.declarations, appModule: o.app.module });
 	const perPackage = sets.map((source) => ({ source, targets: targetsOf(source, errors, o.deps) }));
 	if (errors.length) throw new Error(`plugins' iOS code that cannot be built yet:\n  ${errors.join('\n  ')}`);
@@ -190,6 +230,7 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 	if (packaged.length) writeFileSync(join(stage, 'Package.swift'), manifest(packaged, join(root, PREFIX_FILE), root));
 	const left = new Set<Target>();
 	let joinedTable: { module: string; table: ReturnType<typeof nativeTable>; from: Set<string> } | null = null;
+	const depModules = new Set(o.deps.modules);
 	// The app's set first: the typings of a plugin whose Swift joined it are registered to its table.
 	for (const { source, targets } of [...perPackage].sort((a, b) => +!a.source.appModule - +!b.source.appModule)) {
 		const tables = targets.map((t) => {
@@ -200,8 +241,9 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 					mkdirSync(dir, { recursive: true });
 					return d.extract(dir, []);
 				});
+			const needsDeps = t.kind !== 'binary' || (t.imports ?? []).some((m) => depModules.has(m));
 			try {
-				return nativeTable(t.module, { key: hash(t, importedTargets(t)), internal: t.inApp && t.kind === 'swift', extraArgs: () => [...t.extract(scratch, imported()), ...o.deps.searchArgs()] });
+				return nativeTable(t.module, { key: hash(t, importedTargets(t)), internal: t.inApp && t.kind === 'swift', extraArgs: () => [...t.extract(scratch, imported()), ...(needsDeps ? o.deps.searchArgs() : [])] });
 			} catch (e) {
 				// Swift the app's NativeScript build compiles against the JavaScript runtime's code; what TypeScript calls in it stops the translation.
 				if (t.inApp && t.kind === 'swift') {
@@ -223,7 +265,14 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 			const names = declaredNames(dts);
 			const score = (i: number) => names.filter((n) => candidates[i].table.classes[n] && !candidates[i].table.classes[n].extension).length;
 			const best = candidates.map((_, i) => i).sort((a, b) => score(b) - score(a))[0];
-			if (best !== undefined && score(best) > 0) registerDeclarationModule(dts, candidates[best].module);
+			if (best !== undefined && score(best) > 0) {
+				registerDeclarationModule(dts, candidates[best].module);
+				for (const n of names) {
+					if (candidates[best].table.classes[n]) continue;
+					const other = candidates.find((c) => c.table.classes[n] && !c.table.classes[n].extension);
+					if (other) registerDeclarationSymbolModule(dts, n, other.module);
+				}
+			}
 		}
 	}
 	const bindings = sets.flatMap((x) => {
@@ -234,7 +283,7 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 		return [{ dir, installer: b.installer, conditions: bindingConditions(b.conditions, x.ios) }];
 	});
 	// A package's or pod's module is imported where the program declares something of it.
-	const declared = new Set(o.declarations.map(moduleOfDeclaration));
+	const declared = new Set(o.declarations.map((f) => moduleOfDeclaration(f)));
 	const app = all.find((t) => t.inApp && t.kind === 'swift' && !left.has(t));
 	return {
 		modules: [...all.filter((t) => !(t.inApp && t.kind === 'swift')).map((t) => t.module), ...o.deps.modules.filter((m) => declared.has(m))],
@@ -259,6 +308,7 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 		appClang: all.filter((t) => t.kind === 'clang' && t.inApp).map((t) => join(root, t.path)),
 		prefixHeader: clangTargets ? join(root, PREFIX_FILE) : null,
 		bindings,
+		binaryHeaders: all.filter((t) => t.selfHeaderFramework).map((t) => `$(BUILT_PRODUCTS_DIR)/${t.selfHeaderFramework}/Headers`),
 		classes: { ...o.deps.classes, ...Object.fromEntries(all.filter((t) => t.binary).map((t) => [t.module, definedObjCClasses([t.binary!])])) },
 	};
 }
@@ -289,6 +339,7 @@ export function xcodegenLines(native: PluginNative, projectDir: string): { packa
 		settings: {
 			// The app's Swift imports their modules by the module maps beside them.
 			...(native.appClang.length ? searchPaths(native.appClang, projectDir) : {}),
+			...(native.binaryHeaders?.length ? { HEADER_SEARCH_PATHS: JSON.stringify(['$(inherited)', ...native.appClang.map((d) => `$(SRCROOT)/${relative(projectDir, d)}`), ...native.binaryHeaders].join(' ')) } : {}),
 			...(native.appClang.length && native.prefixHeader ? { GCC_PREFIX_HEADER: JSON.stringify(`$(SRCROOT)/${relative(projectDir, native.prefixHeader)}`) } : {}),
 			...(conditions.length ? { SWIFT_ACTIVE_COMPILATION_CONDITIONS: JSON.stringify(['$(inherited)', ...conditions].join(' ')) } : {}),
 		},
@@ -447,7 +498,34 @@ function targetsOf(source: NativeSources, errors: string[], deps: Dependencies):
 		const mapFile = join(xc, slice, framework, 'Modules', 'module.modulemap');
 		const module = (existsSync(mapFile) && /framework\s+module\s+(\w+)/.exec(readFileSync(mapFile, 'utf8'))?.[1]) || basename(framework, '.framework');
 		const binary = join(xc, slice, framework, basename(framework, '.framework'));
-		targets.push({ kind: 'binary', name, module, from: xc, path: `Binaries/${name}.xcframework`, files: filesUnder(xc), binary: existsSync(binary) ? binary : undefined, extract: () => ['-F', join(xc, slice)] });
+		const headersDir = join(xc, slice, framework, 'Headers');
+		let needsSelfHeaderSearch = false;
+		const headerImports = new Set<string>();
+		if (existsSync(headersDir)) {
+			const headers = new Set(readdirSync(headersDir).filter((f) => f.endsWith('.h')));
+			for (const h of headers) {
+				const text = readFileSync(join(headersDir, h), 'utf8');
+				for (const m of text.matchAll(/^\s*#\s*(?:import|include)\s*<([^/>\s]+\.h)>/gm)) {
+					if (headers.has(m[1])) needsSelfHeaderSearch = true;
+				}
+				for (const m of text.matchAll(/^\s*(?:#\s*(?:import|include)\s*[<"](\w+)\/|@import\s+(\w+))/gm)) {
+					const mod = m[1] ?? m[2];
+					if (mod && mod !== module) headerImports.add(mod);
+				}
+			}
+		}
+		targets.push({
+			kind: 'binary',
+			name,
+			module,
+			from: xc,
+			path: `Binaries/${name}.xcframework`,
+			files: filesUnder(xc),
+			binary: existsSync(binary) ? binary : undefined,
+			selfHeaderFramework: needsSelfHeaderSearch ? framework : undefined,
+			imports: [...headerImports].sort(),
+			extract: (_scratch, imported) => [...imported, '-F', join(xc, slice), ...(needsSelfHeaderSearch ? ['-Xcc', `-I${headersDir}`] : [])],
+		});
 	}
 	return targets;
 }
@@ -554,8 +632,16 @@ function joinNamed(perPackage: { source: NativeSources; targets: Target[] }[], c
 			}
 		}
 	}
+	// A plugin's Swift target whose `@objc` / `@objcMembers` declarations are `internal` (not `public`/`open`) is only
+	// visible from the app module when compiled into the app target (as the NativeScript CLI compiles every plugin's Swift).
+	const hasInternalObjC = (text: string): boolean => {
+		if (/(?:^|\n)[ \t]*@objc(?:Members|\([^)]*\))?(?:[ \t\n]+@[\w.]+(?:\([^)]*\))?)*[ \t\n]+(?:final[ \t]+)?(?:internal[ \t]+)?(?:class|enum)[ \t]+\w+/.test(text)) return true;
+		if (/@objcMembers\b/.test(text) && /(?:^|\n)[ \t]+(?:static[ \t]+|class[ \t]+|override[ \t]+|lazy[ \t]+)*(?:var|let|func)[ \t]+\w+/.test(text)) return true;
+		return false;
+	};
+	const internalObjC = texts.map((text, i) => !sets[i].app && !sets[i].companion && sets[i].t !== core && hasInternalObjC(text));
 	const size = (i: number) => sets.filter((_, j) => !sets[j].companion && find(j) === find(i)).length;
-	const joined = sets.map((_, i) => i).filter((i) => (sets[i].companion ? app >= 0 && find(i) === find(app) : size(i) > 1 || (app >= 0 && find(i) === find(app))));
+	const joined = sets.map((_, i) => i).filter((i) => (sets[i].companion ? app >= 0 && find(i) === find(app) : internalObjC[i] || size(i) > 1 || (app >= 0 && find(i) === find(app))));
 	if (!joined.length || (joined.length === 1 && joined[0] === app)) return;
 	const members = joined.map((i) => sets[i]);
 	const dest = new Map<string, string>();

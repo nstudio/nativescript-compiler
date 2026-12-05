@@ -1,5 +1,5 @@
 import { ts } from './core-api.ts';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 /**
@@ -40,7 +40,7 @@ export function resolveClassImport(fromFile: string, spec: string, aliased?: Ali
       }
     }
   }
-  return candidates.find((c) => existsSync(c));
+  return candidates.find((c) => existsSync(c) && statSync(c).isFile());
 }
 
 type Read = (file: string) => string;

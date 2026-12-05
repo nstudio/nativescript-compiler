@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { ACC_INTERFACE, type JavaClass } from './classfiles.ts';
 import type { AndroidNativeAPI } from './api.ts';
-import { KOTLIN_BOXES, KOTLIN_COLLECTIONS, hasStatic, matchingAngle, splitArgs, topLevelTypes } from './bridging.ts';
+import { KOTLIN_BOXES, KOTLIN_COLLECTIONS, KOTLIN_READONLY_COLLECTIONS, hasStatic, matchingAngle, splitArgs, topLevelTypes } from './bridging.ts';
 import { hasModifier } from '../../semantics/ast.ts';
 import { isCoreDeclaration } from '../../program/core-facts.ts';
 import { isUntyped, spelledType } from '../../semantics/types.ts';
@@ -44,6 +44,7 @@ export const nativeTypesMethods = {
 	 * qualifier resolves to a value named `android` before the package: rooted where one is in Kotlin's scope at `where`.
 	 */
 	kotlinValueName(this: AndroidNativeAPI, internal: string, where: ts.Node): string {
+		if (internal === 'java/lang/Throwable') return 'Throwable';
 		return this.expressionName(this.kotlinName(internal), where);
 	},
 
@@ -106,8 +107,8 @@ export const nativeTypesMethods = {
 	},
 
 	/** A class as Kotlin names its type (static members keep the Java name: `java.util.List.of`). */
-	kotlinTypeName(this: AndroidNativeAPI, internal: string): string {
-		return KOTLIN_COLLECTIONS[internal] ?? KOTLIN_BOXES[internal] ?? this.kotlinName(internal);
+	kotlinTypeName(this: AndroidNativeAPI, internal: string, readonlyCollections = false): string {
+		return (readonlyCollections ? KOTLIN_READONLY_COLLECTIONS[internal] : undefined) ?? KOTLIN_COLLECTIONS[internal] ?? KOTLIN_BOXES[internal] ?? this.kotlinName(internal);
 	},
 
 	typeParamCount(this: AndroidNativeAPI, c: JavaClass | null): number {
@@ -134,6 +135,10 @@ export const nativeTypesMethods = {
 		// An untyped argument (a plugin's own type parameter) is the parameter's bound, which any argument satisfies; as a
 		// value's type, any subtype of it (`Chart<any>` holds a `BarChart`, a `Chart<BarData>`), which Kotlin's are invariant in.
 		const given = (args ?? []).slice(0, n).map((a, k) => {
+			if (this.isJavaArray(a)) {
+				const el = this.t.type(this.t.checker.getTypeArguments(a as ts.TypeReference)[0], where);
+				return `Array<${el}>`;
+			}
 			const t = this.t.type(a, where);
 			// `java.lang.Class<any>`: what `forName`, `getClass` give, of no class Kotlin knows.
 			if (asType && isUntyped(spelledType(t)) && c.name === 'java/lang/Class') return '*';
@@ -236,7 +241,9 @@ export const nativeTypesMethods = {
 		if (t.isUnion()) {
 			const parts = t.types.filter((u) => !(u.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)));
 			const common = this.commonClass(parts);
-			return common ? this.kotlinTypeName(common) : null;
+			if (!common) return null;
+			const cls = this.classpath.get(common);
+			return cls ? this.classRef(cls, undefined, '*', undefined, true) : this.kotlinTypeName(common);
 		}
 		const sym = t.aliasSymbol ?? t.getSymbol();
 		if (!sym || !this.isNativeSymbol(sym)) return null;
@@ -257,7 +264,7 @@ export const nativeTypesMethods = {
 		const names = parts.map((p) => this.classesOf(p)?.[0]);
 		if (!names.length || names.some((n) => !n)) return null;
 		const shared = this.classpath.supertypes(names[0]!).find((c) => !(c.access & ACC_INTERFACE) && names.every((n) => this.classpath.distance(n!, c.name) !== null));
-		return shared ? this.kotlinTypeName(shared.name) : null;
+		return shared ? this.classRef(shared, undefined, '*', undefined, true) : null;
 	},
 
 	/**

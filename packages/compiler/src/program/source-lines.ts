@@ -47,6 +47,8 @@ export class SourceLines {
 
 	/** How a `#sourceLocation` names a file: a debugger, a crash report and a warning show this name. */
 	name: (file: string) => string = (file) => file;
+	/** Swift-specific `#sourceLocation(file:)` name, disambiguating colliding basenames to avoid Swift `#fileID` conflict warnings. */
+	swiftName?: (file: string) => string;
 
 	/** Lines of a virtual file whose source is known exactly (a template binding's), which no matching then guesses. */
 	private pinned = new Map<string, Map<number, SourceLocation>>();
@@ -128,7 +130,8 @@ export class SourceLines {
 				const at = this.locations[+m[1]];
 				const counted = this.counted.has(+m[1]);
 				if (!counted || this.relaidOut || next?.file !== at.file || next.line !== at.line) {
-					out.push(`${pad}#sourceLocation(file: ${JSON.stringify(this.name(at.file))}, line: ${at.line})`);
+					const shown = (this.swiftName ?? this.name)(at.file);
+					out.push(`${pad}#sourceLocation(file: ${JSON.stringify(shown)}, line: ${at.line})`);
 					open = counted && open !== null ? Math.min(open, indent) : indent;
 				}
 				next = { ...at };

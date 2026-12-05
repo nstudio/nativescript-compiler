@@ -37,7 +37,7 @@ export const exprStatementsMethods = {
 		const replaced = this.patterns.prototypeMethod(e);
 		if (replaced) {
 			// A Page's native view made by a plugin (gesturehandler's PageLayout): the kit's factory hook, `this` the page.
-			if (replaced.target === 'Page' && replaced.method === 'createNativeView') {
+			if (!this.generatedKit && replaced.target === 'Page' && replaced.method === 'createNativeView') {
 				const ret = this.returnTypeOf(replaced.fn);
 				return `Page.nativeViewFactory = fun Page.(): ${ret} ${this.functionBody(replaced.fn, ret, this.indent)}`;
 			}
@@ -63,7 +63,7 @@ export const exprStatementsMethods = {
 		}
 		if (ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) {
 			// An untyped variable (`let i = recursiveIndex`) holds the number the operation gives.
-			if (this.isAny(e.operand) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(e.operator)) return `${this.lvalue(e.operand)} = ${this.toNumber(e.operand)} ${e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : '-'} 1.0`;
+			if ((this.isAny(e.operand) || (!this.library && this.declaredTypeOf(e.operand) === 'Any?')) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(e.operator)) return `${this.lvalue(e.operand)} = ${this.toNumber(e.operand)} ${e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : '-'} 1.0`;
 			if (e.operator === ts.SyntaxKind.PlusPlusToken) return `${this.lvalue(e.operand)} += ${this.one(e.operand)}`;
 			if (e.operator === ts.SyntaxKind.MinusMinusToken) return `${this.lvalue(e.operand)} -= ${this.one(e.operand)}`;
 		}

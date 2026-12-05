@@ -485,25 +485,36 @@ export const conversionMethods = {
 		if (fn && fn.params.length <= 7) {
 			// Where the signatures do not settle it, a wrapper is read back as its own function (`, false`).
 			const kind = /^JSArray</.test(fn.params.at(-1) ?? '') && fn.params.length <= 3 ? (this.restFunctionTypes.get(type.replace(/^\((.*)\)\?$/, '$1')) ?? 'both') : 'array';
-			const promiseRet = !this.library ? /^JSPromise<(.+)>$/.exec(fn.ret) : null;
-			const retBase = fn.ret.replace(/\?$/, '');
-			const convertsRet =
-				!this.library &&
-				!isUntyped(spelledType(fn.ret)) &&
-				fn.ret !== 'Unit' &&
-				((!!promiseRet && !isUntyped(spelledType(promiseRet[1]))) ||
-					isFunctionType(retBase.replace(/^\((.*)\)$/, '$1')) ||
-					isKit(spelledType(retBase), 'JSRecord') ||
-					isKit(spelledType(retBase), 'JSArray') ||
-					isKit(spelledType(retBase), 'JSNullish') ||
-					this.isShapeType(retBase) ||
-					this.appInterfaceList().some((i) => i.name === retBase) ||
-					this.protocols.has(retBase));
-			if (convertsRet) {
-				const rawTyped = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, 'Any?'].join(', ')}>`;
+			const needsConversion = (ret: string): boolean => {
+				const promiseRet = !this.library ? /^JSPromise<(.+)>$/.exec(ret) : null;
+				const retBase = ret.replace(/\?$/, '');
+				return (
+					!this.library &&
+					!isUntyped(spelledType(ret)) &&
+					ret !== 'Unit' &&
+					((!!promiseRet && !isUntyped(spelledType(promiseRet[1]))) ||
+						isFunctionType(retBase.replace(/^\((.*)\)$/, '$1')) ||
+						isKit(spelledType(retBase), 'JSRecord') ||
+						isKit(spelledType(retBase), 'JSArray') ||
+						isKit(spelledType(retBase), 'JSNullish') ||
+						this.isShapeType(retBase) ||
+						this.appInterfaceList().some((i) => i.name === retBase) ||
+						this.protocols.has(retBase))
+				);
+			};
+			const convertsParam = (p: string): boolean => {
+				const inner = p.replace(/^\((.*)\)\?$/, '$1');
+				const pf = !this.library && isFunctionType(inner) ? functionTypeParts(inner) : null;
+				return !!pf && pf.params.length <= 7 && (needsConversion(pf.ret) || pf.params.some(convertsParam));
+			};
+			const convertsRet = needsConversion(fn.ret);
+			if (convertsRet || fn.params.some(convertsParam)) {
+				const rawTyped = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, convertsRet ? 'Any?' : fn.ret].join(', ')}>`;
 				const names = fn.params.map((_, k) => this.marks.pureCode(`__p${k}`));
-				const invoke = `${rawTyped}(__f${kind === 'both' ? ', false' : ''})(${names.join(', ')})`;
-				const wrap = (x: string) => `(${x}.let { __f -> { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${this.fromAny(invoke, fn.ret)} } })`;
+				const passed = names.map((n, k) => (convertsParam(fn.params[k]) ? this.fromAny(n, fn.params[k]) : n));
+				const invoke = `${rawTyped}(__f${kind === 'both' ? ', false' : ''})(${passed.join(', ')})`;
+				const body = convertsRet ? this.fromAny(invoke, fn.ret) : invoke;
+				const wrap = (x: string) => `kotlin.run<(${fn.params.join(', ')}) -> ${fn.ret}> { val __f = ${x}; { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${body} } }`;
 				return /\)\?$/.test(type) ? `${RT.jsUnlessNullish}(${code}) { ${wrap('it')} }` : wrap(code);
 			}
 			const typed = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, fn.ret].join(', ')}>`;

@@ -117,21 +117,22 @@ export function recordTopDecl(
 }
 
 /** A declaration's name with its module's: the shortest end of the module's path no name in `taken` has (`label__index`, else `label__two_index`). */
-export function moduleSuffixedName(name: string, fileName: string, taken: Set<string>): string {
+export function moduleSuffixedName(name: string, fileName: string, taken: Set<string>, caseInsensitive = false): string {
+	const keyOf = (s: string) => (caseInsensitive ? s.toLowerCase() : s);
 	const segs = fileName
 		.replace(/\.[^./\\]+$/, '')
 		.split(/[\\/]/)
 		.filter(Boolean);
 	for (let k = 1; k <= segs.length; k++) {
 		const candidate = `${name}__${segs.slice(-k).join('_').replace(/\W/g, '_')}`;
-		if (!taken.has(candidate)) {
-			taken.add(candidate);
+		if (!taken.has(keyOf(candidate))) {
+			taken.add(keyOf(candidate));
 			return candidate;
 		}
 	}
 	let n = 2;
-	while (taken.has(`${name}__${n}`)) n++;
-	taken.add(`${name}__${n}`);
+	while (taken.has(keyOf(`${name}__${n}`))) n++;
+	taken.add(keyOf(`${name}__${n}`));
 	return `${name}__${n}`;
 }
 

@@ -11,6 +11,8 @@ export interface RenderOptions {
 	propValue?: (component: string, prop: string, method: string | null) => ((value: string) => string) | null;
 	/** The Kotlin name of a class the template names by its TypeScript name (a component, a registered element). */
 	kotlinClass?: (name: string) => string;
+	/** The Kotlin return type of a component's binding method (used to adapt non-JSArray list sources). */
+	methodReturnType?: (method: string) => string | undefined;
 }
 
 /**
@@ -116,7 +118,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				steps(s.steps, depth + 1);
 				return say(depth, '}');
 			case 'directive':
-				return say(depth, `val ${s.name} = ${kit('directiveHost')}(${s.view}) { ${call(s.make)} }`);
+				return say(depth, `val ${s.name} = ${kit('directiveHost')}(${s.view}${s.component ? `, ${s.component}` : ''}) { ${call(s.make)} }`);
 			case 'checkRun':
 				return say(depth, check(s.read, run(s.run)));
 			case 'flushChanges':
@@ -284,7 +286,9 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				// Core's ListView binds its own; another host (a plugin's Pager) through the bridge's. A sectioned list's items are
 				// its sections, a row's item one of a section's `items`.
 				const bind = s.sections ? 'kitBindSections' : s.tag === 'ListView' ? 'bind' : 'kitBindItems';
-				const source = s.sections ? `sections = { ${call(s.items)} }, rows = { it.items.elements }` : `items = { ${call(s.items)} }`;
+				const itemsRet = !s.sections ? options.methodReturnType?.(s.items.method) : undefined;
+				const itemsExpr = itemsRet && !/^JSArray<.*>\??$/.test(itemsRet) ? `${RT.jsListItems}(${call(s.items)})` : call(s.items);
+				const source = s.sections ? `sections = { ${call(s.items)} }, rows = { it.items.elements }` : `items = { ${itemsExpr} }`;
 				if (!s.templates.length) return say(depth, `${s.view}.${bind}(${source}${sel})`);
 				if (s.header) throw new Error(`${c.name}: Kotlin's lists hand core a sectioned list's header as XML (Ledger.listHeaderRendered)`);
 				say(depth, `${s.view}.${bind}(${source}, templates = listOf(${s.keys.map((k) => kotlinString(k)).join(', ')})${sel}) { key, ${s.row} ->`);

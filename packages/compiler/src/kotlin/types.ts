@@ -34,6 +34,8 @@ export const typesMethods = {
 		// A component class of a plugin's framework entry: only the framework's runtime makes its instances, and the build declares no such class.
 		const component = t.getSymbol()?.flags! & ts.SymbolFlags.Class ? t.getSymbol()!.declarations?.[0] : undefined;
 		if (component && ts.isClassDeclaration(component) && this.pluginFiles.has(component.getSourceFile().fileName) && this.framework.componentClass(component)) return 'Any?';
+		// A Java package namespace as a value (`typeof androidx.appcompat`): untyped.
+		if (this.isJavaPackage(t.getSymbol())) return 'Any?';
 		// A namespace as a value (`{ Kinds: Trace.Kinds }`) or an ES module namespace (`typeof import('...')`).
 		const ns = valueModuleKind(t);
 		if (ns) return ns === 'module' ? 'Any?' : this.namespacePath(ns)!;
@@ -248,6 +250,8 @@ export const typesMethods = {
 			}
 			return mapped;
 		}
+		// A constructor interface held as a value (`PropertyBag: { new (): Bag }`, `Context.ServiceClass`) is constructed untyped.
+		if (!this.library && t.getConstructSignatures().length && !t.getCallSignatures().length && !((sym?.flags ?? 0) & ts.SymbolFlags.Class)) return 'Any?';
 		// An interface extending a class; one merged into a class (`interface ListViewBase { on(…) }`) is the class.
 		// An interface typing a variable of its name a lazily defined class is assigned to (`interface PagerAdapter` with
 		// `let PagerAdapter: PagerAdapter`): that class.
@@ -256,8 +260,6 @@ export const typesMethods = {
 		if (lazyClass) return this.className(lazyClass);
 		const extended = sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) ? extendedClass(t, this.checker) : null;
 		if (extended) return this.type(extended, where);
-		// A constructor interface held as a value (`PropertyBag: { new (): Bag }`, `Context.ServiceClass`) is constructed untyped.
-		if (!this.library && t.getConstructSignatures().length && !t.getCallSignatures().length && !((sym?.flags ?? 0) & ts.SymbolFlags.Class)) return 'Any?';
 		if (isAmbientClass(sym)) {
 			const base = ambientBase(sym!, this.checker);
 			return base ? this.type(base, where) : 'Any?';
@@ -367,7 +369,7 @@ export const typesMethods = {
 			if (wider) return wider;
 		}
 		if (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) return 'Any?';
-		if (this.library && this.isThisValue(n)) return 'Any?';
+		if ((this.library || this.pluginFiles.size > 0) && this.isThisValue(n)) return 'Any?';
 		if (this.library && ts.isIdentifier(n) && this.passedParams.size) {
 			const d = ts.isShorthandPropertyAssignment(n.parent) ? this.checker.getShorthandAssignmentValueSymbol(n.parent)?.valueDeclaration : this.checker.getSymbolAtLocation(n)?.valueDeclaration;
 			if (d && ts.isParameter(d) && this.passedParams.has(d)) return 'Any?';
@@ -439,6 +441,8 @@ export const typesMethods = {
 		}
 		const own = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) ? n : (n.parent as ts.NamedDeclaration | undefined)?.name === n ? n.parent : undefined;
 		const t = this.isLenientDecl(own) ? this.lenientRef(declared) : this.states.looseDeclaration(own) ? optionalType(declared) : declared;
+		const explicitAsNever = ts.isExpression(n) && ts.isAsExpression(ts.skipOuterExpressions(n, ts.OuterExpressionKinds.Parentheses));
+		if (t === 'Nothing' && ((!explicitAsNever && (this.lenient || this.lenientApp)) || (ts.isIdentifier(n) && !!parameterDeclOf(n, this.checker)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)))) return 'Any?';
 		if (this.holdingNull(t, n)) return t.replace(/>$/, '?>');
 		if (['String', 'Double', 'Boolean'].includes(t) && isGivenNullSignalValue(n, (id) => this.resolve(id), (read) => ts.isCallExpression(read) && !read.arguments.length && /^Signal<.*\?>$/.test(this.typeOf(read.expression)))) return `${t}?`;
 		if (/^JSArray<String>\??$/.test(t) && this.unsetGroups(n)) return t.replace('JSArray<String>', 'JSArray<String?>');

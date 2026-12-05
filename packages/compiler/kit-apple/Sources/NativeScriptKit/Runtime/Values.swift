@@ -139,14 +139,16 @@ public func jsNotedNullish(_ value: Any?, _ nulls: Set<String>?, _ unset: Set<St
 
 /// The keys of `object` among `keys` that hold null, for a typed object read from it.
 public func jsNullKeys(_ object: Any?, _ keys: [String]) -> Set<String>? {
-    guard let dynamic = jsFlat(object) as? JSDynamic else { return nil }
+    let flat = jsFlat(object)
+    guard !(flat is Any.Type), let dynamic = flat as? JSDynamic else { return nil }
     let nulls = keys.filter { dynamic[jsKey: $0] is JSNull }
     return nulls.isEmpty ? nil : Set(nulls)
 }
 
 /// The keys of `object` among `keys` that it holds as undefined, for a typed object read from it.
 public func jsUnsetKeys(_ object: Any?, _ keys: [String]) -> Set<String>? {
-    guard let dynamic = jsFlat(object) as? JSDynamic else { return nil }
+    let flat = jsFlat(object)
+    guard !(flat is Any.Type), let dynamic = flat as? JSDynamic else { return nil }
     let own = dynamic.jsKeys
     let unset = keys.filter { own.contains($0) && dynamic[jsKey: $0] == nil }
     return unset.isEmpty ? nil : Set(unset)
@@ -700,6 +702,8 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
     public var jsPrototype: Any?
     /// A class's prototype (`JSPrototypes.of`), whose keys decide what `JSPrototypes.holder` finds.
     var isClassPrototype = false
+    /// The realm's global object (`globalThis`), whose misses resolve native Objective-C classes by name.
+    var isGlobal = false
 
     public init() {}
 
@@ -728,8 +732,11 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
             }
             guard let tracker = jsTracker else {
                 if let value = storage[JSPropertyKey(key)] { return value }
-                guard let proto = jsPrototype, !(proto is JSNull) else { return nil }
-                do { return try (proto as? JSObject).map { try $0.get(key, receiver: self) } ?? jsGet(proto, key) } catch { jsReportUncaught(jsCaught(error)); return nil }
+                if let proto = jsPrototype, !(proto is JSNull) {
+                    do { return try (proto as? JSObject).map { try $0.get(key, receiver: self) } ?? jsGet(proto, key) } catch { jsReportUncaught(jsCaught(error)); return nil }
+                }
+                if isGlobal, let cls = NSClassFromString(key) { return cls }
+                return nil
             }
             tracker.track()
             return jsReactiveAny(storage[JSPropertyKey(key)] ?? nil)
@@ -1052,12 +1059,22 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
     let shape = object.flatMap { jsClassShape(of: $0) }
     if let value = object, let shape, shape.script {
         let instance = jsClassInstance(value)
-        if shape.plainObject { return try unsafeDowncast(instance, to: JSObject.self).get(key) }
+        if shape.plainObject {
+            let plain = unsafeDowncast(instance, to: JSObject.self)
+            if let v = try plain.get(key) { return v }
+            if plain.isGlobal, let cls = NSClassFromString(key) { return cls }
+            if key == "constructor", !plain.has(key), !(plain.jsPrototype is JSNull) { return jsObjectBuiltin }
+            return nil
+        }
         if shape.symbolFieldsPlain, jsIsSymbolKey(key) {
             let expando = jsExpando(instance, as: shape.expandoType!)
             return shape.symbolPlain ? jsExpandoSymbolGet(expando, key) : jsExpandoGet(expando, key)
         }
-        return jsDynamic(instance, as: shape.dynamicType!)[jsKey: key]
+        let dyn = jsDynamic(instance, as: shape.dynamicType!)
+        if let v = dyn[jsKey: key] { return v }
+        if let holder = JSPrototypes.holder(type(of: instance) as AnyClass, key) { return try holder.get(key, receiver: instance) }
+        if key == "constructor" { return dyn is JSFunctionObject ? jsFunctionConstructor : (dyn.jsClassName == nil ? jsObjectBuiltin : (type(of: instance) as Any)) }
+        return nil
     }
     if let value = object, shape == nil, jsTypeKind(value) == .struct {
         if let string = value as? String {
@@ -1090,11 +1107,18 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
     case is JSNull:
         throw JSException(JSTypeError("Cannot read properties of null (reading '\(key)')"))
     case let plain as JSObject:
-        return try plain.get(key)
+        if let v = try plain.get(key) { return v }
+        if plain.isGlobal, let cls = NSClassFromString(key) { return cls }
+        if key == "constructor", !plain.has(key), !(plain.jsPrototype is JSNull) { return jsObjectBuiltin }
+        return nil
     case let dynamic as JSDynamic:
-        return dynamic[jsKey: key]
+        if let v = dynamic[jsKey: key] { return v }
+        if let holder = JSPrototypes.holder(type(of: dynamic) as AnyClass, key) { return try holder.get(key, receiver: dynamic) }
+        if key == "constructor" { return dynamic is JSFunctionObject ? jsFunctionConstructor : (dynamic.jsClassName == nil ? jsObjectBuiltin : (type(of: dynamic) as Any)) }
+        return nil
     case let array as JSArrayProtocol:
         if key == "length" { return Double(array.jsLength) }
+        if key == "constructor" { return jsArrayBuiltin }
         if let index = jsArrayIndex(key) { return Int(index) < array.jsLength ? array.jsElement(at: Int(index)) : nil }
         if let side = jsSideProperties(array, create: false), side.has(key) { return try side.get(key, receiver: array) }
         return jsArrayMethod(array, key) ?? jsArrayGenericMethod(key)
@@ -1133,7 +1157,7 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
     case let number as Double:
         return key == "constructor" ? jsNumberConstructor : jsNumberMethod(number, key)
     case is JSFunction, is JSMethod:
-        return jsFunctionMethod(key)
+        return key == "constructor" ? jsFunctionConstructor : jsFunctionMethod(key)
     // A Swift struct casts to NSObject too (boxed): a geometry struct is read by its fields first. An NSValue,
     // which Swift bridges to the struct it holds, is the native object (`toValue.CGRectValue`).
     case let value? where !(type(of: value) is AnyClass) && jsIsStruct(value):
@@ -1141,6 +1165,15 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
     case let native as NSObject:
         return jsNativeGet(native, key)
     default:
+        guard let value = object, !(value is Any.Type) else { return nil }
+        if key == "constructor" { return type(of: value) as Any }
+        if !(value is NSObject), type(of: value) is AnyClass {
+            var m: Mirror? = Mirror(reflecting: value)
+            while let cur = m {
+                for child in cur.children where child.label == key { return jsFlat(child.value) }
+                m = cur.superclassMirror
+            }
+        }
         return nil
     }
 }
@@ -1458,6 +1491,9 @@ public func jsIsTruthy(_ value: Any?) -> Bool {
         if t == Bool.self { return v as! Bool }
         if t == Double.self { let d = v as! Double; return d != 0 && !d.isNaN }
         if t == String.self { return !(v as! String).isEmpty }
+        if !(v is Any.Type), let viewing = v as? JSViewing, let primitive = viewing.jsViewRoot as? JSPrimitiveRoot {
+            return jsIsTruthy(primitive.value)
+        }
         let kind = jsTypeKind(v)
         if let shape = kind == .swiftClass ? jsClassShape(of: v) : kind == .objCClass ? jsClassShape(v as AnyObject) : nil, shape.opaque {
             return !shape.null
@@ -2029,7 +2065,7 @@ private func jsArrayFromDynamic(_ args: [Any?]) throws -> JSArray<Any?> {
     let items = jsFlat(jsArg(args, 0))
     guard let items, !(items is JSNull) else { throw JSException(JSTypeError("Cannot convert undefined or null to object")) }
     let mapFn = jsFlat(jsArg(args, 1))
-    if mapFn != nil && !jsIsFunction(mapFn) { throw JSException(JSTypeError("Array.from mapFn is not a function")) }
+    if let mapFn, !jsIsFunction(mapFn) { throw JSException(JSTypeError("Array.from mapFn is not a function")) }
     let thisArg = jsArg(args, 2)
     let raw: [Any?]
     if items is String {
@@ -2064,6 +2100,7 @@ private func jsBuiltinFunction(_ name: String, _ length: Int, _ body: @escaping 
 public var jsGlobalThis: JSObject { JSRealm.current().global }
 
 /// `Object` held as a value (`(<any>Object).entries(o)`): its functions over objects, called as script calls them.
+public let jsFunctionConstructor = jsBuiltinFunction("Function", 1, { _ in jsFunction("", 0) { _ in nil } }, [])
 public let jsObjectBuiltin = jsBuiltinFunction("Object", 1, { a in jsIsNullish(jsArg(a, 0)) ? JSObject() : jsArg(a, 0) }, [
     ("keys", jsFunction("keys", 1) { a in jsObjectKeys(jsArg(a, 0)) }),
     ("values", jsFunction("values", 1) { a in jsObjectValues(jsArg(a, 0)) }),
@@ -2100,6 +2137,8 @@ public func jsInstanceOfNamed(_ value: Any?, _ name: String) -> Bool {
 /// `value.constructor.name`: the name of the class that made the value.
 public func jsConstructorName(_ value: Any?) -> String {
     let v = jsFlat(value)
+    // A class object (metatype): avoid Swift's dynamic cast of a metatype as an instance of a protocol its class conforms to.
+    if v is Any.Type { return "Function" }
     // An error's class, not its `name` (which a subclass leaves as its base's unless it sets it).
     if let error = v as? JSError { return jsClassValueName(type(of: error)) }
     if let dynamic = v as? JSDynamic, let name = dynamic.jsClassName { return name }

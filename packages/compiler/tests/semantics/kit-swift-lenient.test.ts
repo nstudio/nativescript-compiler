@@ -18,8 +18,8 @@ function nativeClass(name: string, instance: Record<string, NativeMethod | Nativ
  * `code` translated as core is for the kit (or, with `library: false`, as a lenient plugin is), with `dts` a native module
  * of `classes`; then the object classes it uses.
  */
-function kitSwift(code: string, dts = '', classes: NativeClass[] = [], { library: asLibrary = true, functions = {} as Record<string, NativeMethod> } = {}): string {
-	if (classes.length || Object.keys(functions).length) tables.set(MOD, { module: MOD, sdk: 'test', classes: Object.fromEntries(classes.map((c) => [c.swift, c])), enums: {}, functions, constants: {}, structs: {} });
+function kitSwift(code: string, dts = '', classes: NativeClass[] = [], { library: asLibrary = true, functions = {} as Record<string, NativeMethod>, structs = {} as Record<string, { swift: string; fields: Record<string, string> }> } = {}): string {
+	if (classes.length || Object.keys(functions).length || Object.keys(structs).length) tables.set(MOD, { module: MOD, sdk: 'test', classes: Object.fromEntries(classes.map((c) => [c.swift, c])), enums: {}, functions, constants: {}, structs });
 	try {
 		const dtsFile = `/objc!${MOD}.d.ts`;
 		const fileName = '/kit-case.ts';
@@ -245,4 +245,31 @@ test('Swift: a CFDictionary? native return bridges cleanly to an optional Swift 
 	);
 	assert.match(swift, /let current: \[AnyHashable: Any\]\? = .*as\? \[AnyHashable: Any\]/, `expected CFDictionary? cast to [AnyHashable: Any]?:\n${swift}`);
 	assert.doesNotMatch(swift, /let current: \[AnyHashable: Any\]\? = CTFontCopyVariation\(/, `raw CFDictionary? must not be assigned to [AnyHashable: Any]?:\n${swift}`);
+});
+
+test('instanceof on a native struct constructor variable emits a Swift is check rather than jsInstanceOf on a bare type name', () => {
+	const swift = kitSwift(
+		`
+		export function isInsets(insets: any): boolean {
+			return insets instanceof UIEdgeInsets;
+		}
+		export function structRef(): any {
+			return UIEdgeInsets;
+		}
+		`,
+		`
+		declare namespace interop { interface StructType<T> { new (): T; } }
+		interface UIEdgeInsets { top: number; left: number; bottom: number; right: number; }
+		declare var UIEdgeInsets: interop.StructType<UIEdgeInsets>;
+		`,
+		[],
+		{
+			structs: {
+				UIEdgeInsets: { swift: 'UIEdgeInsets', fields: { top: 'CGFloat', left: 'CGFloat', bottom: 'CGFloat', right: 'CGFloat' } },
+			},
+		},
+	);
+	assert.match(swift, /insets is UIEdgeInsets/, `expected Swift 'is UIEdgeInsets' check:\n${swift}`);
+	assert.doesNotMatch(swift, /jsInstanceOf\(.*UIEdgeInsets\)/, `must not emit bare UIEdgeInsets inside jsInstanceOf:\n${swift}`);
+	assert.match(swift, /UIEdgeInsets\.self/, `struct value reference must emit .self metatype:\n${swift}`);
 });

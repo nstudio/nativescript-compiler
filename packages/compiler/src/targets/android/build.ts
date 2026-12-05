@@ -268,7 +268,11 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 			const members = lines.map((l) => (conformance.overrides.has(declared(l) ?? '') ? l.replace(/^ {4}((?:@\S+ )*)/, '    $1override ') : l));
 			const ctorFields = params.map((x) => (conformance.overrides.has(/^(?:@\S+ )*(?:val|var) `?(\w+)/.exec(x)?.[1] ?? '') ? `override ${x}` : x));
 			const supertypes = conformance.supertypes.length ? ` : ${conformance.supertypes.join(', ')}` : '';
-			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name) }), '}'];
+			const methodReturnType = (method: string) => {
+				const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
+				return m ? translator.returnTypeOf(m) : undefined;
+			};
+			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name), methodReturnType }), '}'];
 			const source = b.componentSource?.(c) ?? c.file.replace(/\.ts$/, '');
 			write(join(sources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + body.join('\n') + '\n');
 		} catch (e) {
@@ -436,11 +440,14 @@ project(":kit").projectDir = file(${kotlinString(kitProjectDir(b.out))})
 	// The adapter's Kotlin for this build's kit, compiled into the kit's project.
 	const { android: adapterKotlin, androidGenerated } = b.context.adapter.kit;
 	const adapterSources = [adapterKotlin, androidGenerated].filter((d): d is string => !!d && existsSync(d));
+	const googleServicesSrc = [join(appResources, 'src', 'google-services.json'), join(appResources, 'google-services.json')].find((p) => existsSync(p));
+	if (googleServicesSrc) writeFileSync(join(b.out, 'google-services.json'), readFileSync(googleServicesSrc));
+	const needsJetifier = native.dependencies.some((d) => d.coords.startsWith('com.android.support:'));
 	writeFileSync(
 		join(b.out, 'gradle.properties'),
 		`org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 android.useAndroidX=true
-nativescriptWidgetsAar=${slash(widgets)}
+${needsJetifier ? 'android.enableJetifier=true\n' : ''}nativescriptWidgetsAar=${slash(widgets)}
 ${overlay ? `kitOverlay=${slash(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY))}\nkitOverlayReplaces=${overlay.replaces.join(',')}\n` : ''}${adapterSources.length ? `kitAdapterSources=${adapterSources.map(slash).join(',')}\n` : ''}`,
 	);
 	const appGradlePath = join(appResources, 'app.gradle');
@@ -451,9 +458,28 @@ ${overlay ? `kitOverlay=${slash(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY))
 	const minSdkClamp = existsSync(appGradlePath)
 		? `\nif ((android.defaultConfig.minSdk ?: 0) < ${native.minSdk}) {\n    android.defaultConfig.minSdk = ${native.minSdk}\n}\n`
 		: '';
+	const buildscriptBlock = native.buildscriptClasspath.length
+		? `buildscript {
+    repositories {
+        google()
+        mavenCentral()
+${native.buildscriptRepositories.map((r) => `        maven { url = uri(${kotlinString(r)}) }\n`).join('')}    }
+    dependencies {
+${native.buildscriptClasspath.map((c) => `        classpath(${kotlinString(c)})\n`).join('')}    }
+}
+
+`
+		: '';
+	const depLine = (d: (typeof native.dependencies)[number]) => {
+		const spec = d.platform ? `platform(${kotlinString(d.coords)})` : kotlinString(d.coords);
+		if (!d.excludes?.length) return `    ${d.configuration}(${spec})\n`;
+		const ex = d.excludes.map((e) => `        exclude(${[e.group !== undefined ? `group = ${kotlinString(e.group)}` : '', e.module !== undefined ? `module = ${kotlinString(e.module)}` : ''].filter(Boolean).join(', ')})\n`).join('');
+		return `    ${d.configuration}(${spec}) {\n${ex}    }\n`;
+	};
+	const appliedPlugins = native.plugins.filter((p) => p !== 'com.google.gms.google-services' || !!googleServicesSrc);
 	writeFileSync(
 		join(b.out, 'build.gradle.kts'),
-		`plugins {
+		`${buildscriptBlock}plugins {
     id("com.android.application") version "8.12.1"
     id("com.android.library") version "8.12.1" apply false
     id("org.jetbrains.kotlin.android") version "2.2.20"
@@ -504,7 +530,7 @@ kotlin {
 
 dependencies {
     implementation(project(":kit"))
-${native.archives.map((a) => `    implementation(files(${kotlinString(a)}))\n`).join('')}${native.dependencies.map((d) => `    ${d.configuration}(${kotlinString(d.coords)})\n`).join('')}${native.constraints.length ? `    constraints {\n${native.constraints.map((d) => `        ${d.configuration}(${kotlinString(d.coords)})\n`).join('')}    }\n` : ''}}
+${native.archives.map((a) => `    implementation(files(${kotlinString(a)}))\n`).join('')}${native.dependencies.map(depLine).join('')}${native.constraints.length ? `    constraints {\n${native.constraints.map((d) => `        ${d.configuration}(${kotlinString(d.coords)})\n`).join('')}    }\n` : ''}}
 ${native.excludes.length ? `\nconfigurations.all {\n${native.excludes.map((e) => `    exclude(${[e.group !== undefined ? `group = ${kotlinString(e.group)}` : '', e.module !== undefined ? `module = ${kotlinString(e.module)}` : ''].filter(Boolean).join(', ')})\n`).join('')}}\n` : ''}${
 			overlays.length
 				? `
@@ -515,10 +541,12 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 }
 `
 				: ''
-		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}`,
+		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}${appliedPlugins.length ? '\n' + appliedPlugins.map((p) => `apply(plugin = ${kotlinString(p)})\n`).join('') : ''}`,
 	);
 	// The app's members are reached by name through reflection, as the kit's are.
-	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}`);
+	const appProguard = [join(appResources, 'proguard-rules.pro'), join(appResources, 'src', 'main', 'proguard-rules.pro')].find((p) => existsSync(p));
+	const extraProguard = appProguard ? `\n${readFileSync(appProguard, 'utf8')}\n` : '';
+	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}${extraProguard}`);
 	mkdirSync(join(b.out, 'src', 'main', 'res', 'values'), { recursive: true });
 	// The runtime template's strings.xml, named after the folder (letters and digits only), unless App_Resources replaces the file.
 	const label = basename(resolve(b.app)).replace(/[^a-zA-Z0-9]/g, '');

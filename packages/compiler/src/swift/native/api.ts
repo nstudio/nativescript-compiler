@@ -1,8 +1,9 @@
 import ts from 'typescript';
 import { DEPLOYMENT, RENAMED, exportedByModule, inStaticMember, optional, tableDeclares } from './bridging.ts';
-import { categoryModule, conformsToSwift, isSubframework, lookupClass, lookupEnum, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
+import { categoryModule, conformsToSwift, constantModule, isSubframework, lookupClass, lookupConstant, lookupEnum, lookupFunction, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import type { Translator } from '../translator.ts';
 import { isStatic } from '../../semantics/throws.ts';
+import { isUntyped, spelledType } from '../../semantics/types.ts';
 import { nativeCallsMethods } from './calls.ts';
 import { nativeConversionsMethods } from './conversions.ts';
 import { nativeSubclassesMethods } from './subclasses.ts';
@@ -25,10 +26,14 @@ export class NativeAPI {
 		this.counterpartModules = t.config.kitNative?.counterpartModules ?? new Set();
 	}
 
+	private readonly globalNativeCache = new Map<string, { module: string; name: string; isClass?: boolean } | null>();
+	private readonly ambientModuleCache = new Map<string, string | null>();
+
 	/** The module a native declaration comes from ('UIKit'), or null for anything else. */
 	module(decl: ts.Declaration | undefined): string | null {
 		if (!decl) return null;
-		const known = moduleOfDeclaration(decl.getSourceFile().fileName);
+		const declName = 'name' in decl && decl.name && ts.isIdentifier(decl.name as ts.Node) ? (decl.name as ts.Identifier).text : undefined;
+		const known = moduleOfDeclaration(decl.getSourceFile().fileName, declName);
 		if (known && /[\\/]objc![^\\/]*\.d\.ts$/.test(decl.getSourceFile().fileName)) return known;
 		if (exportedByModule(decl)) return null;
 		if (known) return tableDeclares(known, decl) ? known : null;
@@ -39,14 +44,59 @@ export class NativeAPI {
 		const ambientStmt = ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) ? decl.parent.parent : decl;
 		const isAmbient = file.isDeclarationFile || (ts.canHaveModifiers(ambientStmt) && !!ts.getModifiers(ambientStmt)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword));
 		if (!isAmbient) return null;
-		const named = (ts.isClassDeclaration(decl) || ts.isInterfaceDeclaration(decl) || ts.isEnumDeclaration(decl)) && decl.name ? decl.name.text : ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : null;
-		if (!named) return null;
+		const named = (ts.isClassDeclaration(decl) || ts.isInterfaceDeclaration(decl) || ts.isEnumDeclaration(decl) || ts.isFunctionDeclaration(decl)) && decl.name ? decl.name.text : ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : null;
+		if (!named || !/^[A-Z]|^(?:dispatch_|objc_|class_|sel_|protocol_|method_|imp_|object_)/.test(named)) return null;
 		const inNodeModulesDts = file.isDeclarationFile && /[\\/]node_modules[\\/]/.test(file.fileName);
-		const candidates = inNodeModulesDts ? this.t.pluginModules : ['UIKit', 'Foundation', ...this.modules, ...this.t.pluginModules];
+		const cacheKey = `${inNodeModulesDts ? 'nm:' : 'app:'}${named}`;
+		if (this.ambientModuleCache.has(cacheKey)) return this.ambientModuleCache.get(cacheKey)!;
+		const candidates = inNodeModulesDts ? [...this.t.pluginModules, 'UIKit', 'Foundation', 'CoreGraphics', 'QuartzCore'] : ['UIKit', 'Foundation', 'CoreGraphics', 'QuartzCore', ...this.modules, ...this.t.pluginModules];
+		let found: string | null = null;
 		for (const m of new Set(candidates)) {
-			if (lookupClass(m, named) || lookupEnum(m, named)) return m;
+			const cls = lookupClass(m, named);
+			if (cls) {
+				found = cls.module || m;
+				break;
+			}
+			if (lookupEnum(m, named) || lookupFunction(m, named)) {
+				found = m;
+				break;
+			}
+			if (lookupConstant(m, named)) {
+				found = constantModule(m, named) ?? m;
+				break;
+			}
 		}
-		return null;
+		this.ambientModuleCache.set(cacheKey, found);
+		return found;
+	}
+
+	/** An undeclared global name in a plugin JS file (e.g. `NSURLComponents`, `SocketIOStatus`) that exists in the Apple SDK or pod tables. */
+	globalNative(name: string): { module: string; name: string; isClass?: boolean } | null {
+		if (process.platform !== 'darwin' || !/^[A-Z]|^(?:dispatch_|objc_|class_|sel_|protocol_|method_|imp_|object_)/.test(name) || /^(?:Blob|FormData|XMLHttpRequest|WebSocket|HTMLElement|Element|Node|Event|CustomEvent|Buffer|URL|URLSearchParams|Headers|Request|Response|AbortController|AbortSignal|Error|TypeError|RangeError|SyntaxError|ReferenceError|Promise|Proxy|Reflect|Symbol|Map|Set|WeakMap|WeakSet|Array|Object|String|Number|Boolean|Date|RegExp|Math|JSON|Intl|Function|BigInt|ArrayBuffer|SharedArrayBuffer|DataView|Uint8Array|Int8Array|Uint16Array|Int16Array|Uint32Array|Int32Array|Float32Array|Float64Array|DOMException)$/.test(name)) return null;
+		const cached = this.globalNativeCache.get(name);
+		if (cached !== undefined) {
+			if (cached) this.uses(cached.module);
+			return cached;
+		}
+		let found: { module: string; name: string; isClass?: boolean } | null = null;
+		for (const m of new Set(['UIKit', 'Foundation', 'CoreGraphics', 'QuartzCore', ...this.modules, ...this.t.pluginModules])) {
+			const cls = lookupClass(m, name);
+			if (cls) {
+				found = { module: cls.module || m, name: RENAMED[name] ?? name, isClass: true };
+				break;
+			}
+			if (lookupEnum(m, name) || lookupFunction(m, name)) {
+				found = { module: m, name: RENAMED[name] ?? name };
+				break;
+			}
+			if (lookupConstant(m, name)) {
+				found = { module: constantModule(m, name) ?? m, name: RENAMED[name] ?? name };
+				break;
+			}
+		}
+		this.globalNativeCache.set(name, found);
+		if (found) this.uses(found.module);
+		return found;
 	}
 
 	symbolModule(sym: ts.Symbol | undefined): { module: string; name: string } | null {
@@ -119,7 +169,7 @@ export class NativeAPI {
 		const en = enumOfLiteral ? lookupEnum(enumOfLiteral.module, enumOfLiteral.name) : t.flags & ts.TypeFlags.EnumLike || sym!.flags & ts.SymbolFlags.Enum ? lookupEnum(native.module, native.name) : undefined;
 		if (en !== undefined) {
 			this.typeAvailable(en);
-			return en?.swift ?? null;
+			return en?.swift ? this.qualifyNative(native.module, en.swift) : null;
 		}
 		// Mutable ones stay classes: script mutates them in place.
 		if (native.name === 'NSArray') return '[Any]';
@@ -140,9 +190,25 @@ export class NativeAPI {
 	 * A native class's Swift name, qualified by its module where the kit declares a type of that name (`Foundation.Progress`).
 	 * A program type of a native module's name takes another (`nativeClash`), so the native one is spelled bare.
 	 */
+	qualifyNative(mod: string | undefined, swift: string): string {
+		if (!mod || this.counterpartModules.has(mod) || swift.startsWith(`${mod}.`)) return swift;
+		if (this.t.isKitType(swift) || this.internalTypes.has(swift)) return `${mod}.${swift}`;
+		if (lookupClass(mod, mod)) return swift;
+		// Qualify only when another imported module in this program directly declares a different type of the same Swift name.
+		for (const other of new Set([...this.modules, ...this.t.pluginModules])) {
+			if (other === mod) continue;
+			const table = nativeTable(other);
+			if (Object.values(table.classes).some((c) => c.swift === swift && (c.module ?? other) !== mod)) return `${mod}.${swift}`;
+			if (Object.values(table.enums).some((en) => en.swift === swift)) return `${mod}.${swift}`;
+			if (Object.values(table.structs).some((st) => st.swift === swift)) return `${mod}.${swift}`;
+			if (table.typealiases && Object.hasOwn(table.typealiases, swift)) return `${mod}.${swift}`;
+		}
+		return swift;
+	}
+
 	className(cls: { swift: string; module?: string; introduced?: string; generics?: string[] }): string {
 		this.typeAvailable(cls);
-		const name = cls.module && !this.counterpartModules.has(cls.module) && (this.t.isKitType(cls.swift) || this.internalTypes.has(cls.swift)) ? `${cls.module}.${cls.swift}` : cls.swift;
+		const name = this.qualifyNative(cls.module, cls.swift);
 		return cls.generics?.length ? `${name}<${cls.generics.map(() => 'AnyObject').join(', ')}>` : name;
 	}
 
@@ -174,6 +240,15 @@ export class NativeAPI {
 		// Typings declaring a native class's class methods as a namespace's functions (`declare namespace UIDrawingText { function measureText…(…) }`).
 		if (sym && sym.flags & ts.SymbolFlags.ValueModule && !(sym.flags & ts.SymbolFlags.Class)) {
 			const native = this.symbolModule(sym);
+			if (native && lookupClass(native.module, native.name)) return { ...native, isStatic: true };
+		}
+		// Ambient `declare var UIBezierPath;` or undeclared plugin JS `NSURLComponents`: static receiver for the SDK/pod class.
+		if (sym && sym.flags & ts.SymbolFlags.Variable) {
+			const native = this.symbolModule(sym);
+			if (native && lookupClass(native.module, native.name)) return { ...native, isStatic: true };
+		}
+		if (!sym && ts.isIdentifier(e) && this.t.pluginFiles.has(e.getSourceFile().fileName)) {
+			const native = this.globalNative(e.text);
 			if (native && lookupClass(native.module, native.name)) return { ...native, isStatic: true };
 		}
 		// `this` in an app class extending a native one is the class.
@@ -235,6 +310,7 @@ export class NativeAPI {
 	/** A program value where Swift takes a protocol: as it is where its class declares the conformance, else cast as Objective-C asks the object. */
 	asProtocol(e: ts.Expression, source: string, target: SwiftType, b: string, otherwise: string): string {
 		const t = this.t;
+		if (isUntyped(spelledType(source))) return otherwise;
 		const type = t.checker.getNonNullableType(t.checker.getTypeAtLocation(e));
 		if (!this.declaredConformance(type, b)) return otherwise;
 		return optional(target) || !source.endsWith('?') ? t.expr(e) : this.t.marks.unwrappedCode(t.expr(e));

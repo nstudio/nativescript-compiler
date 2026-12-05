@@ -14,7 +14,7 @@ export const lenientMethods = {
 		while (ts.isParenthesizedExpression(x.parent)) x = x.parent;
 		const p = x.parent;
 		if (ts.isCallExpression(p) && p.expression === x) return `${RT.jsCallable}(${code}, ${swiftString(e.getText().replace(/\s+/g, ' '))})`;
-		if (ts.isForOfStatement(p) || ts.isSpreadElement(p)) return `${RT.jsIterated}(${code}, ${swiftString(notIterable(e))})`;
+		if (ts.isForOfStatement(p) || ts.isSpreadElement(p)) return /^\[[^:]+\]$/.test(this.typeOf(e)) ? code : `${RT.jsIterated}(${code}, ${swiftString(notIterable(e))})`;
 		if ((ts.isVariableDeclaration(p) || ts.isParameter(p)) && p.initializer === x && !ts.isIdentifier(p.name)) {
 			const first = ts.isObjectBindingPattern(p.name) ? p.name.elements[0] : undefined;
 			const key = first && !first.dotDotDotToken ? (first.propertyName ?? first.name) : undefined;

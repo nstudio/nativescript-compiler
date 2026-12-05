@@ -8,11 +8,19 @@ import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
+import { programBase } from '../semantics/classes.ts';
 
 export const typeFactsMethods = {
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
 		// `super`'s symbol is the base class's, which a library class declares as its constructor variable (`var Map: MapConstructor`).
 		if (e.kind === ts.SyntaxKind.SuperKeyword) return null;
+		if (!this.library && ts.isPropertyAccessExpression(e) && this.typeOf(e.expression).replace(/\?$/, '') === 'ComponentRef' && e.name.text === 'instance') return 'Any?';
+		if (!this.library && ts.isCallExpression(e) && !e.arguments.length && this.isKotlinComputedProperty(e.expression)) {
+			const calleeDecl = this.resolve(e.expression)?.valueDeclaration;
+			if (calleeDecl && (ts.isPropertyDeclaration(calleeDecl) || ts.isVariableDeclaration(calleeDecl)) && calleeDecl.initializer && ts.isCallExpression(calleeDecl.initializer) && this.framework.memoized(calleeDecl, this.checker)) {
+				return this.computedType(calleeDecl.initializer);
+			}
+		}
 		if (this.holdsFunctionObject(e) || this.states.heldNullish(e)) return 'Any?';
 		// A shorthand property (`{ positions }`) names the variable it reads.
 		let sym = ts.isIdentifier(e) && ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
@@ -25,6 +33,7 @@ export const typeFactsMethods = {
 		// A member's type is its getter's, for a write as well.
 		const decl = accessedDeclaration(sym);
 		if (!sym || !decl) return null;
+		if (!this.library && this.untypedDecls.has(sym)) return 'Any?';
 		// A write into an erased generic member (`points: P[]`) gives it what it holds; reads convert at `property`.
 		const erased = isWriteTarget(e) ? this.erasedMemberType(decl) : null;
 		if (erased) return erased;
@@ -37,6 +46,7 @@ export const typeFactsMethods = {
 		if (this.library && this.untypedJavaFields().has(decl)) return 'Any?';
 		const evolved = ts.isVariableDeclaration(decl) ? evolvingArrayType(decl, this.checker) : null;
 		let t = this.type(evolved ?? this.checker.getTypeOfSymbolAtLocation(sym, decl), decl);
+		if (!this.library && ts.isGetAccessorDeclaration(decl)) t = this.heldElements(decl, t);
 		if (this.isLenientDecl(decl) || ts.isGetAccessorDeclaration(decl)) t = this.lenientRef(t);
 		// Library mode: a getter declared `string | undefined` is read as it returns, missing or not.
 		if (this.library && ts.isGetAccessorDeclaration(decl) && this.nullablePrimitiveReturn(decl)) t = optionalType(t);
@@ -49,15 +59,39 @@ export const typeFactsMethods = {
 		if (ts.isParameter(decl) && (decl.questionToken || this.states.nullishHeld(decl) || (ts.isParameterPropertyDeclaration(decl, decl.parent) && this.states.mayBeNull(decl)))) t = optionalType(t);
 		// Not in library mode: the kit generator registers every core file as a plugin file, and core's fields are declared non-null.
 		const pluginUninitField = !this.library && ts.isPropertyDeclaration(decl) && !isStatic(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && (!decl.initializer || decl.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(decl.initializer) && decl.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
+		let overriddenPluginUninitField = false;
+		if (!this.library && ts.isGetAccessorDeclaration(decl) && !isStatic(decl) && ts.isClassLike(decl.parent) && this.pluginFiles.has(decl.getSourceFile().fileName) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit') {
+			const accName = decl.name.getText();
+			for (let b = programBase(decl.parent, this.checker); b; b = programBase(b, this.checker)) {
+				const baseProp = b.members.find((bm): bm is ts.PropertyDeclaration => ts.isPropertyDeclaration(bm) && !isStatic(bm) && bm.name.getText() === accName);
+				if (baseProp) {
+					overriddenPluginUninitField = this.pluginFiles.has(b.getSourceFile().fileName) && (!baseProp.initializer || baseProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(baseProp.initializer) && baseProp.initializer.text === 'undefined'));
+					break;
+				}
+			}
+		}
 		const ifaceSym = !this.library && ts.isPropertySignature(decl) && ts.isInterfaceDeclaration(decl.parent) && this.pluginFiles.has(decl.getSourceFile().fileName) ? this.checker.getSymbolAtLocation(decl.parent.name) : undefined;
 		const classExprDecl = ifaceSym?.valueDeclaration && (ts.isClassDeclaration(ifaceSym.valueDeclaration) ? ifaceSym.valueDeclaration : ts.isVariableDeclaration(ifaceSym.valueDeclaration) && ifaceSym.valueDeclaration.initializer && ts.isClassExpression(ifaceSym.valueDeclaration.initializer) ? ifaceSym.valueDeclaration.initializer : undefined);
 		const classProp = classExprDecl?.members.find((cm): cm is ts.PropertyDeclaration => ts.isPropertyDeclaration(cm) && !isStatic(cm) && cm.name.getText() === decl.name.getText());
 		const pluginUninitClassExprField = !!classProp && (!classProp.initializer || classProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(classProp.initializer) && classProp.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
 		const deferredField = ts.isPropertyDeclaration(decl) && this.deferredNullableField(decl, t);
-		if ((this.nullableDecls.has(sym) || deferredField || pluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
+		const inheritedRootField = !this.library && ts.isPropertyDeclaration(decl) && !isStatic(decl) ? this.redeclaredField(decl) : null;
+		const inheritedNonNull =
+			!!inheritedRootField &&
+			ts.isPropertyDeclaration(inheritedRootField) &&
+			!!inheritedRootField.initializer &&
+			inheritedRootField.initializer.kind !== ts.SyntaxKind.NullKeyword &&
+			!(ts.isIdentifier(inheritedRootField.initializer) && inheritedRootField.initializer.text === 'undefined') &&
+			!this.nullableDecls.has(this.checker.getSymbolAtLocation(inheritedRootField.name)!) &&
+			!this.states.looseDeclaration(inheritedRootField) &&
+			!this.states.lenientNullField(inheritedRootField) &&
+			!this.deferredNullableField(inheritedRootField, t);
+		if (!inheritedNonNull && (this.nullableDecls.has(sym) || deferredField || pluginUninitField || overriddenPluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
 		if (this.holdingNull(t, e)) t = t.replace(/>$/, '?>');
 		if (this.overUntypedField(decl)) return 'Any?';
-		return this.heldSignal(e) ?? t;
+		const sig = this.heldSignal(e);
+		const heldSig = sig && ts.isPropertyDeclaration(decl) ? this.heldElements(decl, sig) : sig;
+		return heldSig ? (isNullable(t) ? optionalType(heldSig) : heldSig) : t;
 	},
 
 	/** Library mode: an argument to a parameter the program's method declares nullable in Kotlin (lenient, `bundle: Bundle?`), which takes it unwrapped or not. */
@@ -92,9 +126,11 @@ export const typeFactsMethods = {
 		const K = ts.SyntaxKind;
 		// A discarded expression (`context.registerReceiver(...)`, `void expr`) never dereferences its result.
 		if (ts.isExpressionStatement(p) || ts.isVoidExpression(p)) return true;
-		// A branch of a conditional, or `a ?? b`'s `b`, where the whole goes where missing is taken; or a result a function gives as nullable.
+		// An optional chain's base (`context?.getApplicationContext?.()`) or `a ?? b`'s left operand tolerates null/undefined.
+		if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === n && !!p.questionDotToken) return true;
+		// A branch of a conditional, or `a ?? b`, where the whole goes where missing is taken; or a result a function gives as nullable.
 		if (ts.isConditionalExpression(p) && (p.whenTrue === n || p.whenFalse === n)) return this.nullTolerant(p);
-		if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.QuestionQuestionToken && p.right === n) return this.nullTolerant(p);
+		if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.QuestionQuestionToken) return p.left === n || this.nullTolerant(p);
 		if (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === n)) {
 			const fn = ts.isArrowFunction(p) ? p : ts.findAncestor(p, ts.isFunctionLike);
 			if (fn && (ts.isMethodDeclaration(fn) || ts.isFunctionDeclaration(fn) || ts.isGetAccessorDeclaration(fn))) {

@@ -130,8 +130,11 @@ export const constructionMethods = {
 			const el = t.replace(/^JSArray<(.*)>$/, '$1');
 			if (args.length !== 1) return args.length ? `${RT.jsArrayOf}<${el}>(${args.map((a) => this.coerce(a, el)).join(', ')})` : `${t}()`;
 			if (this.typeOf(args[0]) !== 'Double') {
-				// Lenient code: a length or the one element, as the value is when this runs.
-				if (this.isAny(args[0]) && this.lenient && (isUntyped(spelledType(el)) || el.endsWith('?'))) return `kotlin.run { val __n: Any? = ${this.expr(args[0])}; if (__n is Double) ${RT.jsArrayFilled}<${el}>(__n, null) else ${RT.jsArrayOf}<${el}>(__n as ${el}) }`;
+				// Lenient or plugin code: a length or the one element, as the value is when this runs.
+				if (this.isAny(args[0]) && (this.lenient || this.lenientApp || this.inPluginFile(e))) {
+					if (isUntyped(spelledType(el)) || el.endsWith('?')) return `kotlin.run { val __n: Any? = ${this.expr(args[0])}; if (__n is Double) ${RT.jsArrayFilled}<${el}>(__n, null) else ${RT.jsArrayOf}<${el}>(__n as ${el}) }`;
+					if (['Double', 'String', 'Boolean'].includes(el) || this.isObjectType(el)) return `kotlin.run { val __n: Any? = ${this.expr(args[0])}; if (__n is Double) ${RT.jsArrayOfHoles}<${el}>(__n) else ${RT.jsArrayOf}<${el}>(${this.fromAny('__n', el)}) }`;
+				}
 				// A value TypeScript types as no number (a core interface Kotlin holds untyped): the one element.
 				const declared = this.checker.getTypeAtLocation(args[0]);
 				const element = !(declared.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NumberLike | ts.TypeFlags.TypeParameter)) && !(declared.isUnion() && declared.types.some((u) => u.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.Any)));
@@ -173,7 +176,7 @@ export const constructionMethods = {
 				return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t);
 			}
 			if (isUntyped(spelledType(t)) && this.library) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
-			if (isUntyped(spelledType(t)) && this.core?.has(name)) return `${name}(${this.args(e).join(', ')})`;
+			if (isUntyped(spelledType(t)) && (this.core?.has(name) || name === 'FormData')) return `${name}(${this.args(e).join(', ')})`;
 			if (isUntyped(spelledType(t))) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 			return `${t}(${this.args(e).join(', ')})`;
 		}

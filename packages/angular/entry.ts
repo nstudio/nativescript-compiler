@@ -15,9 +15,9 @@ export function swiftRouteConfig(routes: RouteNode[], indent: string, ctx: Entry
       r.data ? `data: [${r.data.map(([k, v]) => `(${ctx.string(k)}, ${v === null ? 'jsNull' : typeof v === 'string' ? ctx.string(v) : typeof v === 'number' ? `Double(${Object.is(v, -0) ? '-0.0' : v})` : v})`).join(', ')}]` : '',
       r.children?.length ? `children: ${swiftRouteConfig(r.children, indent + '    ', ctx)}` : '',
     ].filter(Boolean);
-    // canDeactivate guards take the component: the router keeps the instance it renders.
+    // Keep every routed component instance for canDeactivate guards and (activate)/(deactivate) outlet events.
     const made = r.component ? `AngularView.construct { ${ctx.components.get(r.component)?.initThrows ? 'try ' : ''}${ctx.className(r.component)}() }` : '';
-    const make = r.deactivate ? `Router.shared.activating(${made})` : made;
+    const make = r.component ? `Router.shared.activating(${made})` : made;
     return `RouteConfig(${[JSON.stringify(r.path), ...named].join(', ')})${r.component ? ` { ${ctx.rootView(r.component, `try ${make}.${ctx.components.get(r.component)!.members.render}()`)} }` : ''}`;
   };
   return `[\n${routes.map((r) => `${indent}    ${one(r)}`).join(',\n')}\n${indent}]`;
@@ -36,9 +36,9 @@ export function kotlinRouteConfig(routes: RouteNode[], indent: string, ctx: Entr
       r.data ? `data = listOf(${r.data.map(([k, v]) => `${ctx.string(k)} to ${v === null ? 'jsNull' : typeof v === 'string' ? ctx.string(v) : typeof v === 'number' ? kotlinDouble(v) : v}`).join(', ')})` : '',
       r.children?.length ? `children = ${kotlinRouteConfig(r.children, indent + '    ', ctx)}` : '',
     ].filter(Boolean);
-    // canDeactivate guards take the component: the router keeps the instance it renders.
+    // Keep every routed component instance for canDeactivate guards and (activate)/(deactivate) outlet events.
     const made = r.component ? `AngularView.construct { ${r.component}() }` : '';
-    const make = r.deactivate ? `Router.shared.activating(${made})` : made;
+    const make = r.component ? `Router.shared.activating(${made})` : made;
     return `RouteConfig(${[ctx.string(r.path), ...named].join(', ')})${r.component ? ` { ${ctx.rootView(r.component, `${make}.${ctx.components.get(r.component)!.members.render}()`)} }` : ''}`;
   };
   return `listOf(\n${routes.map((r) => `${indent}    ${one(r)}`).join(',\n')}\n${indent})`;

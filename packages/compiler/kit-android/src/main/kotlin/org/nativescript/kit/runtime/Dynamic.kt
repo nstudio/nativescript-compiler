@@ -253,14 +253,32 @@ fun <A, B, C, D, R> jsAdapt4(original: Any, body: (A, B, C, D) -> R): (A, B, C, 
 /** The function an untyped wrapper stands for (`jsFunction(n, ::f)`), so that it reads back typed as that function. */
 private fun jsWrapped(f: Any?): Any? = (f as? JSFunction)?.takeUnless { it.packs }?.original ?: f
 
+/** A non-function value wrapped in a typed Kotlin function slot (e.g. `false` from `cond && fn`), keeping its JS truthiness. */
+internal interface JSNonCallable { val original: Any? }
+private class JSNonCallable0(override val original: Any?) : Function0<Any?>, JSNonCallable { override fun invoke(): Any? = jsCall(original) }
+private class JSNonCallable1(override val original: Any?) : Function1<Any?, Any?>, JSNonCallable { override fun invoke(a: Any?): Any? = jsCall(original, a) }
+private class JSNonCallable2(override val original: Any?) : Function2<Any?, Any?, Any?>, JSNonCallable { override fun invoke(a: Any?, b: Any?): Any? = jsCall(original, a, b) }
+
 // A function value held untyped, as the Kotlin function type its TypeScript declaration gives. A Kotlin function's
 // parameter and result types are erased: the declaration is the contract, as it is in script.
 @Suppress("UNCHECKED_CAST")
-fun <R> jsFunction0(f: Any?): () -> R = (if (f is JSMethod) JSMethodAs0(f) else jsWrapped(f) as? Function0<Any?> ?: { jsCall(f) }) as () -> R
+fun <R> jsFunction0(f: Any?): () -> R = (when {
+    f is JSMethod -> JSMethodAs0(f)
+    !jsIsFunction(f) && f !is Class<*> -> JSNonCallable0(f)
+    else -> jsWrapped(f) as? Function0<Any?> ?: { jsCall(f) }
+}) as () -> R
 @Suppress("UNCHECKED_CAST")
-fun <A, R> jsFunction1(f: Any?): (A) -> R = (if (f is JSMethod) JSMethodAs1(f) else jsWrapped(f) as? Function1<Any?, Any?> ?: { a: Any? -> jsCall(f, a) }) as (A) -> R
+fun <A, R> jsFunction1(f: Any?): (A) -> R = (when {
+    f is JSMethod -> JSMethodAs1(f)
+    !jsIsFunction(f) && f !is Class<*> -> JSNonCallable1(f)
+    else -> jsWrapped(f) as? Function1<Any?, Any?> ?: { a: Any? -> jsCall(f, a) }
+}) as (A) -> R
 @Suppress("UNCHECKED_CAST")
-fun <A, B, R> jsFunction2(f: Any?): (A, B) -> R = (if (f is JSMethod) JSMethodAs2(f) else jsWrapped(f) as? Function2<Any?, Any?, Any?> ?: { a: Any?, b: Any? -> jsCall(f, a, b) }) as (A, B) -> R
+fun <A, B, R> jsFunction2(f: Any?): (A, B) -> R = (when {
+    f is JSMethod -> JSMethodAs2(f)
+    !jsIsFunction(f) && f !is Class<*> -> JSNonCallable2(f)
+    else -> jsWrapped(f) as? Function2<Any?, Any?, Any?> ?: { a: Any?, b: Any? -> jsCall(f, a, b) }
+}) as (A, B) -> R
 @Suppress("UNCHECKED_CAST")
 fun <A, B, C, R> jsFunction3(f: Any?): (A, B, C) -> R =
     (jsWrapped(f) as? Function3<Any?, Any?, Any?, Any?> ?: { a: Any?, b: Any?, c: Any? -> jsCall(f, a, b, c) }) as (A, B, C) -> R
@@ -572,11 +590,15 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
         return if (result != null && result !== JSNull && (jsTypeof(result) == "object" || jsIsFunction(result))) result else obj
     }
     val c = cls as? Class<*> ?: throw JSException(JSTypeError("${jsTypeof(cls)} is not a constructor"))
-    val chosen = c.constructors.filter { it.parameterCount == args.size }.mapNotNull { k ->
-        var total = 0
-        for ((i, type) in k.parameterTypes.withIndex()) total += javaScore(args[i], type) ?: return@mapNotNull null
-        k to total
-    }.minByOrNull { it.second }?.first ?: throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
+    val pick = { ctors: Array<java.lang.reflect.Constructor<*>> ->
+        ctors.filter { it.parameterCount == args.size }.mapNotNull { k ->
+            var total = 0
+            for ((i, type) in k.parameterTypes.withIndex()) total += javaScore(args[i], type) ?: return@mapNotNull null
+            k to total
+        }.minByOrNull { it.second }?.first
+    }
+    val chosen = pick(c.constructors) ?: pick(c.declaredConstructors)?.also { it.isAccessible = true }
+        ?: throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
     return try {
         chosen.newInstance(*chosen.parameterTypes.mapIndexed { i, type -> toJavaValue(args[i], type) }.toTypedArray())
     } catch (e: java.lang.reflect.InvocationTargetException) {

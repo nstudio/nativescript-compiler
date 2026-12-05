@@ -295,7 +295,13 @@ export function moduleBlockVars(sf: ts.SourceFile, checker: ts.TypeChecker): ts.
 /** A member name the program's own source declares (not a declaration file, the platform's typings among them). */
 export function appMember(name: ts.Node, checker: ts.TypeChecker): boolean {
 	const decl = checker.getSymbolAtLocation(name)?.declarations?.[0];
-	return !!decl && !decl.getSourceFile().isDeclarationFile;
+	return !!decl && !decl.getSourceFile().isDeclarationFile && !(decl.flags & ts.NodeFlags.Ambient);
+}
+
+/** Component props excluding names implemented as `get`/`set` accessors on `cls`. */
+export function nonAccessorProps(cls: ts.ClassDeclaration, props: readonly string[]): Set<string> {
+	const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
+	return new Set(props.filter((p) => !accessors.has(p)));
 }
 
 /** A function declaration with a `this` parameter (not `this: void`). */

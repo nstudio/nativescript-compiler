@@ -508,6 +508,12 @@ export const modulesMethods = {
 		const decl = first && ts.isFunctionDeclaration(first) && !first.body ? (implementationOf(first) ?? first) : first;
 		if (!decl || !ts.isFunctionDeclaration(decl) || !decl.body || decl.getSourceFile().isDeclarationFile || this.implicitThis(decl)) return null;
 		const ref = this.unshadowed(e, decl, ident(this.topNames().get(decl) ?? target!.name));
+		if (this.appModule && ref.startsWith(`${this.appModule}.`)) {
+			const kinds = decl.parameters.map((p) => this.paramType(p));
+			const names = kinds.map((_, k) => this.marks.pureCode(`__p${k}`));
+			const params = names.map((n, k) => `${n}: ${kinds[k]}`).join(', ');
+			return `{ ${params}${names.length ? ' -> ' : ''}${ref}(${names.join(', ')}) }`;
+		}
 		const dot = ref.lastIndexOf('.');
 		return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
 	},
@@ -606,6 +612,8 @@ export const modulesMethods = {
 			},
 		});
 	},
+
+	// shapeOrInterfaceFieldType is installed from semantics/lowering-methods.ts
 
 	/** An object type's fields: its properties, and its methods as fields holding functions, the first of each name. */
 	interfaceFields(this: Translator, all: readonly ts.TypeElement[]): ShapeField[] {

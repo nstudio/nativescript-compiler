@@ -8,7 +8,7 @@ import { notedField } from '../semantics/shapes.ts';
 import { deadZoneBinding, leadingNeverRead } from '../semantics/lang.ts';
 import { shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
-import { readEarly, sourceParamDecorators } from '../semantics/classes.ts';
+import { prototypeDecorated, readEarly, sourceParamDecorators } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const statementsMethods = {
@@ -284,7 +284,7 @@ export const statementsMethods = {
 			// Swift leaves a function declared inside a closure nonisolated, whatever the closure's isolation; an async
 			// function's or a generator's body is closures too.
 			const outer = ts.findAncestor(s.parent, ts.isFunctionLike);
-			const inClosure = outer && (ts.isArrowFunction(outer) || ts.isFunctionExpression(outer) || isAsync(outer) || ('asteriskToken' in outer && !!outer.asteriskToken));
+			const inClosure = outer && (ts.isArrowFunction(outer) || ts.isFunctionExpression(outer) || isAsync(outer) || ('asteriskToken' in outer && !!outer.asteriskToken) || (ts.isMethodDeclaration(outer) && this.inNativeClass(outer)));
 			const isolation = inClosure ? '@MainActor ' : '';
 			return i + isolation + this.func(s, ident(s.name.text));
 		}
@@ -304,8 +304,11 @@ export const statementsMethods = {
 			const seq = (this.tryPrefix(s.expression) || (this.isAny(s.expression) ? 'try ' : '')) + (/^\{/.test(iterable) ? `(${iterable})` : iterable);
 			return this.loopBody(() => {
 				const label = this.takeLabel();
-				// A collection holding functions as function objects (`heldType`) gives each as any value, converted to the binding's type.
-				const held = ts.isIdentifier(decl.name) && isUntyped(spelledType(this.elementTypeOf(s.expression))) && !this.isAny(decl.name) && isUntyped(spelledType(heldType(this.typeOf(decl.name))));
+				// A collection holding functions as function objects (`heldType`), or an evolving empty array (`const xs = []; xs.push(v); for (const x of xs)`),
+				// gives each element as `Any?`, converted to the binding's narrowed type.
+				const declaredElem = /^JS(?:Array|Set)<(.+)>[?!]?$/.exec(this.declaredTypeOf(s.expression) ?? '')?.[1];
+				const evolvedUntyped = !!declaredElem && isUntyped(spelledType(declaredElem));
+				const held = ts.isIdentifier(decl.name) && !this.isAny(decl.name) && ((isUntyped(spelledType(this.elementTypeOf(s.expression))) && isUntyped(spelledType(heldType(this.typeOf(decl.name))))) || evolvedUntyped);
 				// Lenient code: a binding the body assigns holds what a declaration of its type holds (`lenientRef`).
 				const widened = ts.isIdentifier(decl.name) && this.lenient && mutable && this.lenientRef(this.typeOf(decl.name)) !== this.typeOf(decl.name) && assignsTo(s.statement, this.checker.getSymbolAtLocation(decl.name), this.checker);
 				if (ts.isIdentifier(decl.name) && !held && !widened) return `${i}${label}for ${mutable ? 'var ' : ''}${ident(decl.name.text)} in ${seq} ${this.block(s.statement)}`;
@@ -402,6 +405,10 @@ export const statementsMethods = {
 						} else if (!this.library && !this.appMembersByName && this.states.byNameStatics(s)) {
 							const stat = this.staticsDeclaration(s);
 							if (stat) parts.push(stat);
+						}
+						if (s.members.some((m) => prototypeDecorated(this, m))) {
+							const dec = this.fieldDecorators(s);
+							if (dec) parts.push(dec.replace(/^ {4}/gm, this.indent));
 						}
 						return parts.join('\n');
 					}

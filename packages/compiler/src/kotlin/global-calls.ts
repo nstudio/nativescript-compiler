@@ -8,6 +8,7 @@ import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
 import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
+import { isShimDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -69,7 +70,10 @@ export const globalCallsMethods = {
 		const name = timer && ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'].includes(timer) ? timer : callee.text;
 		const lib = !decl || decl.getSourceFile().isDeclarationFile;
 		const hooked = this.framework.hooks.globalCall?.(this, name, e, decl, lib);
-		if (hooked !== undefined) return hooked;
+		if (hooked !== undefined) {
+			this.hookedCalls.add(e);
+			return hooked;
+		}
 		const made = this.framework.signalConstructor(name);
 		if (made && !made.linked && (!made.typed || this.typeOf(e).startsWith('Signal<')) && lib) {
 			const t = this.typeOf(e).replace(/^Signal<(.*)>$/, '$1');
@@ -211,6 +215,7 @@ export const globalCallsMethods = {
 
 	/** A generic function compiled with its type parameters erased (`loadCache<T>`): its result as this call instantiates it; kept, a number result bound by its value alone as a number (`bindsByResult`). */
 	erasedResult(this: Translator, e: ts.CallExpression, code: string): string {
+		if (this.hookedCalls.delete(e)) return code;
 		if (this.library) return code;
 		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 		// `deref()` or `get()` of an erased generic class's weak reference (`JSWeakRef<Any>` for `WeakRef<T>`): the held element, as this call types it.
@@ -222,8 +227,10 @@ export const globalCallsMethods = {
 			return actual === 'Unit' || isUntyped(spelledType(actual)) ? code : isNullable(actual) ? this.fromAny(code, actual) : this.fromAnyCode(code, actual, true);
 		}
 		const packageGeneric = !!decl && this.pluginFiles.has(decl.getSourceFile().fileName) && !!decl.typeParameters?.length;
-		if (!decl || ts.isJSDocSignature(decl) || decl.getSourceFile().isDeclarationFile) return code;
-		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || holdsGenericResult(decl, this.checker) || (!!decl.typeParameters?.length && isUntyped(spelledType(this.returnTypeOf(decl as ts.SignatureDeclaration)))))) {
+		const declRet = decl && !ts.isJSDocSignature(decl) ? this.returnTypeOf(decl as ts.SignatureDeclaration) : '';
+		const shimGeneric = !!decl && !ts.isJSDocSignature(decl) && (isShimDeclaration(decl) || decl.getSourceFile().fileName.includes('/@angular/')) && !!decl.typeParameters?.length && (isUntyped(spelledType(declRet)) || decl.typeParameters.some((tp) => tp.name.text === declRet.replace(/\?$/, '')));
+		if (!decl || ts.isJSDocSignature(decl) || (decl.getSourceFile().isDeclarationFile && !shimGeneric)) return code;
+		if (!(decl.typeParameters?.some((tp) => this.erasesTypeParameter(tp)) || packageGeneric || shimGeneric || holdsGenericResult(decl, this.checker) || (!!decl.typeParameters?.length && isUntyped(spelledType(declRet))))) {
 			const fn = implementationOf(decl) ?? decl;
 			const t = this.typeOf(e);
 			return t.replace(/\?$/, '') === 'Double' && bindsByResult(fn, (p) => !this.erasesTypeParameter(p), (p) => this.paramType(p), this.checker) ? `(${code} as ${t})` : code;
@@ -280,6 +287,7 @@ export const globalCallsMethods = {
 		// `a?.length` is undefined, NaN as a number, where `a` is (the type says number where null checks are off).
 		if (t === 'Double' && e.flags & ts.NodeFlags.OptionalChain && (ts.isPropertyAccessExpression(e) || ts.isCallExpression(e) || ts.isElementAccessExpression(e))) return this.undefinedAs(this.expr(e), 'Double');
 		if (t === 'Double') {
+			if (!this.library && (this.declaredTypeOf(e) === 'Any?' || (ts.isElementAccessExpression(e) && this.declaredTypeOf(e.expression)?.replace(/\?$/, '') === 'JSArray<Any?>'))) return `${RT.jsToNumber}(${this.expr(e)})`;
 			const code = this.expr(e);
 			return !this.library && this.heldOptionalNumber(e) && this.marks.markOf(code)?.op !== 'undefinedAs' ? this.undefinedAs(code, 'Double') : code;
 		}

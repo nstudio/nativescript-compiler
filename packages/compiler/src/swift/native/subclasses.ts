@@ -213,21 +213,22 @@ export const nativeSubclassesMethods = {
 				continue;
 			}
 			const type = a.get ? t.returnTypeOf(a.get) : optionalType(t.typeOf(a.set!.parameters[0].name));
-			const parts = [a.get ? `        get${t.throwsInfo.fn(a.get) ? ' throws' : ''} ${t.functionBody(a.get, t.lenientRef(type), '        ')}` : '        get { nil }'];
+			const heldProp = t.lenientRef(type);
+			const parts = [a.get ? `        get${t.throwsInfo.fn(a.get) ? ' throws' : ''} ${t.functionBody(a.get, heldProp, '        ')}` : '        get { nil }'];
 			if (a.set) {
 				const p = a.set.parameters[0].name as ts.Identifier;
 				const body = t.functionBody(a.set, 'Void', '        ');
-				parts.push(t.throwsInfo.fn(a.set) ? `        set {\n            let ${p.text}: ${type} = newValue\n            ${RT.jsReport} ${body.trimStart()}\n        }` : `        set {\n            let ${p.text}: ${type} = newValue${body.slice(1)}`);
+				parts.push(t.throwsInfo.fn(a.set) ? `        set {\n            let ${p.text}: ${heldProp} = newValue\n            ${RT.jsReport} ${body.trimStart()}\n        }` : `        set {\n            let ${p.text}: ${heldProp} = newValue${body.slice(1)}`);
 			}
-			lines.push(`    var ${n}: ${t.lenientRef(type)} {`, ...parts, '    }');
-			t.declare(n, { kind: 'var', type: t.lenientRef(type), throws: !!a.get && t.throwsInfo.fn(a.get) });
+			lines.push(`    var ${n}: ${heldProp} {`, ...parts, '    }');
+			t.declare(n, { kind: 'var', type: heldProp, throws: !!a.get && t.throwsInfo.fn(a.get) });
 		}
 		for (const m of cls.members) {
 			if (!ts.isMethodDeclaration(m) || !m.body) continue;
 			const jsName = m.name.getText();
 			if (ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword)) {
-				if (jsName === 'new' || jsName === 'alloc') continue;
-				lines.push('    ' + t.memberFunc(m, jsName, 'static '));
+				if (jsName === 'new' || jsName === 'alloc' || jsName === 'class') continue;
+				lines.push('    ' + t.memberFunc(m, ident(jsName), 'static '));
 				continue;
 			}
 			// Swift has no `dealloc` to override: the object's deinit, which runs the base's teardown after it.
@@ -247,9 +248,10 @@ export const nativeSubclassesMethods = {
 			}
 			const fromProtocol = protocols.map((p) => lookupMember(p.module, p.name, jsName, false)).find(Boolean);
 			const fromBase = lookupMember(base.module, base.name, jsName, false);
-			const target = fromProtocol ?? fromBase;
+			const isOverride = !!fromBase && fromBase.kind === 'method' && (!fromProtocol || fromBase.swift === fromProtocol.swift);
+			const target = isOverride ? fromBase : (fromProtocol ?? fromBase);
 			if (target && target.kind === 'method') {
-				lines.push(this.nativeMethod(m, target, !!fromBase && fromBase.kind === 'method' && (!fromProtocol || fromBase.swift === fromProtocol.swift)));
+				lines.push(this.nativeMethod(m, target, isOverride));
 				continue;
 			}
 			const key = keyText(m.name);
@@ -374,7 +376,7 @@ export const nativeSubclassesMethods = {
 		// A value the TypeScript method returns where Objective-C returns nothing is dropped.
 		const result = ret === 'Void' ? (tsRet !== 'Void' ? `        ${throws ? `${RT.jsReport} { _ = try ` : '_ = '}${call}${throws ? ' }' : ''}` : throws ? `        ${RT.jsReport} { try ${call} }` : body.slice(2, -2).replace(/^ {8}/, '        ')) : `        let __result: ${tsRet} = ${throws ? `${RT.jsReportedOrZero} { () throws -> ${tsRet} in${body.slice(1)}` : call}\n        return ${this.toSwiftValue('__result', tsRet, ret)}`;
 		const available = introduced ? `@available(iOS ${target.introduced}, *) ` : '';
-		const guard = enteredGuard(target.swift, target.labels, target.params, ret, '        ', target.escaping, names);
+		const guard = enteredGuard(target.swift, target.labels, target.params, ret, '        ', target.escaping, names, !!target.throws);
 		const isolated = onMainThread(
 			[...binds, result].join('\n'),
 			ret,
@@ -382,8 +384,8 @@ export const nativeSubclassesMethods = {
 			names,
 			target.params.map((p, k) => (target.escaping?.includes(k) ? `@escaping ${p}` : p)),
 		);
-		t.declare(target.swift, { kind: 'func', mods: `${available}${override ? 'override ' : ''}`, params: swiftParams.join(', '), type: ret });
-		return [`    ${available}nonisolated ${override ? 'override ' : ''}func ${target.swift}(${swiftParams.join(', ')})${ret === 'Void' ? '' : ` -> ${ret}`} {`, guard, isolated, '    }'].join('\n');
+		t.declare(target.swift, { kind: 'func', mods: `${available}${override ? 'override ' : ''}`, params: swiftParams.join(', '), type: ret, ...(target.throws ? { throws: true } : {}) });
+		return [`    ${available}nonisolated ${override ? 'override ' : ''}func ${target.swift}(${swiftParams.join(', ')})${target.throws ? ' throws' : ''}${ret === 'Void' ? '' : ` -> ${ret}`} {`, guard, isolated, '    }'].join('\n');
 	},
 
 	/**
@@ -549,7 +551,7 @@ export const nativeSubclassesMethods = {
 	/** The raw type of a typed-constants struct (`UIFont.Weight` holds a CGFloat), or null. */
 	constantsRaw(this: NativeAPI, swift: string): string | null {
 		if (!this.modules.size || !/^(__)?[A-Z][\w.]*$/.test(swift)) return null;
-		for (const m of this.searchModules()) for (const x of Object.values(nativeTable(m).enums)) if (x.swift === swift && x.kind === 'typedConstants' && x.raw) return x.raw;
+		for (const m of this.searchModules()) for (const x of Object.values(nativeTable(m).enums)) if ((x.swift === swift || `${m}.${x.swift}` === swift) && x.kind === 'typedConstants' && x.raw) return x.raw;
 		return null;
 	},
 
@@ -575,7 +577,7 @@ export const nativeSubclassesMethods = {
 		if (!this.enumTypes.has(swift)) {
 			let found: { raw: string; options: boolean } | null = null;
 			for (const m of this.searchModules()) {
-				const e = Object.values(nativeTable(m).enums).find((x) => x.swift === swift && x.kind !== 'typedConstants');
+				const e = Object.values(nativeTable(m).enums).find((x) => (x.swift === swift || `${m}.${x.swift}` === swift) && x.kind !== 'typedConstants');
 				if (e) {
 					found = { raw: e.raw, options: e.kind === 'options' };
 					break;

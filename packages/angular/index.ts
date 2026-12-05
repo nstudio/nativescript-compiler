@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { CoreApi, FrameworkAdapter, TemplateBehaviour } from '@nstudio/nativescript-compiler/adapter-api';
 import { angularComponents, angularDirectives, angularPipes, angularRoutes, angularRouteTree, componentsOf, declarableSource, declarablesIn, hostedComponents, routedComponents, selectorElements, type HostedComponent, type Packages, type ViewQuery } from './angular.ts';
 import { angularLibraries, libraryDirectives, registeredElements } from './angular-libraries.ts';
@@ -72,19 +72,59 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const libraries = angularLibraries(sources, packages, app.plugins, app.replacedPackages);
       sources.push(...libraries);
       const selectors = new Map<string, string>();
+      const selectorCandidates = new Map<string, { name: string; file: string }[]>();
+      const usedComponentNames = new Set<string>();
+      const componentUniqueNames = new Map<string, string>();
       const hosts: HostedComponent[] = [];
       const componentSlots = new Map<string, string[]>();
       const componentContentQueries = new Map<string, { file: string; queries: ViewQuery[] }>();
+      const componentInputs = new Map<string, Set<string>>();
+      const componentValueAccessors = new Set<string>();
       for (const f of sources) {
         const text = read(f);
         const found = componentsOf(f, text);
         for (const c of found) {
-          for (const tag of c.selector ? selectorElements(c.selector) : []) selectors.set(tag, c.name);
-          if (c.slots?.length) componentSlots.set(c.name, c.slots);
-          if (c.contentQueries?.length) componentContentQueries.set(c.name, { file: f, queries: c.contentQueries });
+          let unique = c.name;
+          if (usedComponentNames.has(unique)) {
+            let n = 2;
+            while (usedComponentNames.has(`${c.name}_${n}`)) n++;
+            unique = `${c.name}_${n}`;
+          }
+          usedComponentNames.add(unique);
+          componentUniqueNames.set(`${f}\0${c.name}`, unique);
+          for (const tag of c.selector ? selectorElements(c.selector) : []) {
+            selectors.set(tag, unique);
+            const list = selectorCandidates.get(tag) ?? [];
+            list.push({ name: unique, file: resolve(f) });
+            selectorCandidates.set(tag, list);
+          }
+          if (c.slots?.length) componentSlots.set(unique, c.slots);
+          if (c.contentQueries?.length) componentContentQueries.set(unique, { file: f, queries: c.contentQueries });
+          if (c.inputs?.size) componentInputs.set(unique, c.inputs);
+          if (c.providesValueAccessor) componentValueAccessors.add(unique);
         }
         if (found.length) hosts.push(...hostedComponents(f, text));
       }
+      const hasAmbiguousSelector = [...selectorCandidates.values()].some((list) => list.length > 1);
+      const fileOfImport = (from: string, spec: string): string | undefined => {
+        const base = spec.startsWith('.') ? join(dirname(from), spec) : app.aliased?.(spec);
+        return base === undefined ? undefined : [base + '.ts', join(base, 'index.ts'), base].find((p) => existsSync(p));
+      };
+      const selectorsFor = (file: string, text: string): Map<string, string> => {
+        if (!hasAmbiguousSelector) return selectors;
+        const importedFiles = new Set<string>([resolve(file)]);
+        for (const m of text.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+          const target = fileOfImport(file, m[1]);
+          if (target) importedFiles.add(resolve(target));
+        }
+        const scoped = new Map(selectors);
+        for (const [tag, list] of selectorCandidates) {
+          if (list.length < 2) continue;
+          const match = list.find((c) => importedFiles.has(c.file));
+          if (match) scoped.set(tag, match.name);
+        }
+        return scoped;
+      };
       // The configuration the entry provides, lazy routes followed into their files; else one routes file read flat.
       const tree = angularRouteTree(entry, read, app.aliased);
       const routesFile = tree ? undefined : sources.find((f) => /Routes\b/.test(read(f)) && /component:/.test(read(f)));
@@ -119,15 +159,27 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         uniqueElements.set(key, { name: e.name, alias, from: e.from });
         return alias;
       };
-      for (const [, e] of elements) aliasOf(e);
-      const components = sources.flatMap((f) => angularComponents(f, read(f), selectors, { platform, pipes, runtimeModule, directives, ngModules: ngModuleNames, hosts, componentSlots, componentContentQueries, aliased: app.aliased, elements: new Map([...elements].map(([tag, e]) => [tag, aliasOf(e)])), elementMeta: new Map([...elements].flatMap(([tag, e]) => (e.meta === undefined || (e.meta === null && e.fromApp) ? [] : [[tag, e.meta] as const]))) }));
+      for (const [, e] of elements) if (e.from !== '@nativescript/core') aliasOf(e);
+      const components = sources.flatMap((f) => {
+        const text = read(f);
+        const compiled = angularComponents(f, text, selectorsFor(f, text), { platform, pipes, runtimeModule, directives, ngModules: ngModuleNames, hosts, componentSlots, componentContentQueries, componentInputs, componentValueAccessors, aliased: app.aliased, elements: new Map([...elements].map(([tag, e]) => [tag, e.from === '@nativescript/core' ? e.name : aliasOf(e)])), elementMeta: new Map([...elements].flatMap(([tag, e]) => (e.meta === undefined || (e.meta === null && e.fromApp) ? [] : [[tag, e.meta] as const]))) });
+        for (const c of compiled) {
+          const unique = componentUniqueNames.get(`${f}\0${c.name}`);
+          if (unique && unique !== c.name) {
+            c.source = c.source.replace(new RegExp(`\\bclass\\s+${c.name}\\b`), `class ${unique}`) + `\nexport { ${unique} as ${c.name} };\n`;
+            c.name = unique;
+          }
+        }
+        return compiled;
+      });
       const routed = new Set(tree ? routedComponents(tree.routes) : routes.map((r) => r.component));
       for (const c of components) c.page = routed.has(c.name);
       const overrides = new Map<string, string>();
       // The classes of registered tags, imported where the build can reach them: route files, which only configure, are not compiled.
-      if (elements.size) {
+      const nonCoreElements = [...elements.entries()].filter(([, e]) => e.from !== '@nativescript/core');
+      if (nonCoreElements.length) {
         const file = join(appDir, '__elements.release.ts');
-        const entries = [...elements.entries()];
+        const entries = nonCoreElements;
         const withMeta = entries.filter(([, e]) => !!e.metaCode);
         const imports = [
           ...(withMeta.length ? ["import { registerElement } from '@nativescript/angular';"] : []),
@@ -136,7 +188,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         const registrations = withMeta.map(([tag, e]) => `registerElement(${JSON.stringify(tag)}, () => ${aliasOf(e)}, ${e.metaCode});`).join('\n');
         overrides.set(file, `${imports}\n${registrations ? registrations + '\n' : ''}export function $elements(): any[] { return [${[...uniqueElements.values()].map((u) => `new ${u.alias}()`).join(', ')}]; }\n`);
       }
-      const modules = [...sources.filter((f) => !routeFiles.has(f) && !components.some((c) => c.file === f.replace(/\.ts$/, '.release.ts'))), ...(elements.size ? [join(appDir, '__elements.release.ts')] : [])];
+      const modules = [...sources.filter((f) => !routeFiles.has(f) && !components.some((c) => c.file === f.replace(/\.ts$/, '.release.ts'))), ...(nonCoreElements.length ? [join(appDir, '__elements.release.ts')] : [])];
       // Route files only configure and are not compiled; their guards are, each file's in a module of its own.
       (tree?.guards ?? []).forEach((g, i) => {
         const file = join(appDir, `__routes${i}.release.ts`);

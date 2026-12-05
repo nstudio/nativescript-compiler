@@ -125,14 +125,25 @@ export function setEmptyTable(module: string, key: string) {
 }
 
 const declarationModules = buildCache(new Map<string, string>());
+const declarationSymbolModules = buildCache(new Map<string, string>());
 
 /** Declarations in `dtsFile` (a plugin's typings) are `module`'s. */
 export function registerDeclarationModule(dtsFile: string, module: string) {
 	declarationModules.set(resolve(dtsFile), module);
 }
 
-export function moduleOfDeclaration(fileName: string): string | null {
-	return declarationModules.get(resolve(fileName)) ?? /^objc!(.+)\.d\.ts$/.exec(basename(fileName))?.[1] ?? null;
+/** A specific declaration `name` in `dtsFile` is `module`'s (when one `.d.ts` declares symbols from multiple modules, e.g. ObjC + Swift). */
+export function registerDeclarationSymbolModule(dtsFile: string, name: string, module: string) {
+	declarationSymbolModules.set(`${resolve(dtsFile)}\0${name}`, module);
+}
+
+export function moduleOfDeclaration(fileName: string, symbolName?: string): string | null {
+	const resolved = resolve(fileName);
+	if (symbolName) {
+		const exact = declarationSymbolModules.get(`${resolved}\0${symbolName}`);
+		if (exact) return exact;
+	}
+	return declarationModules.get(resolved) ?? /^objc!(.+)\.d\.ts$/.exec(basename(fileName))?.[1] ?? null;
 }
 
 // ---------------------------------------------------------------- generation

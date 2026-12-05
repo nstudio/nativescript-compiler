@@ -9,6 +9,7 @@ public final class JSDate: JSDynamic, JSStringConvertible {
     public init() { time = (Date().timeIntervalSince1970 * 1000).rounded(.down) }
     public init(_ ms: Double) { time = JSDate.timeClip(ms) }
     public init(_ text: String) { time = JSDate.parse(text) }
+    public init(_ text: String?) { time = text.map { JSDate.parse($0) } ?? .nan }
 
     /// `new Date(year, month, day?, hours?, minutes?, seconds?, ms?)` in local time; years 0–99 mean 1900–1999.
     public init(_ year: Double, _ month: Double, _ day: Double = 1, _ hours: Double = 0, _ minutes: Double = 0, _ seconds: Double = 0, _ ms: Double = 0) {
@@ -256,6 +257,9 @@ public func jsNewDate(_ value: Any?) -> JSDate {
 
 /// `jsDateOf` where the declared type is optional: undefined and null stay nil.
 public func jsDateOrNil(_ value: Any?) -> JSDate? { jsIsNullish(value) ? nil : jsDateOf(value) }
+
+/// `@nativescript/core/profiling` `time()`: monotonic time in milliseconds.
+public func time() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
 
 /// A value read untyped into a `Date`-typed field (an object from `JSON.parse`, where the date is still its
 /// string): the date it holds, or the date `new Date(value)` makes of it.

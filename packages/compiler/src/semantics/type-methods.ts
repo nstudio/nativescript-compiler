@@ -4,7 +4,7 @@
 // type. Not traced: they read the backend's own spellings (the decision trace records `StateBackend.typeOf`).
 import ts from 'typescript';
 import { declaresThis } from './ast.ts';
-import { iteratedType } from './lang.ts';
+import { intersectionAliasMembers, iteratedType } from './lang.ts';
 import { literalTypeClassOf, type LiteralClassBackend } from './classes.ts';
 import { contextualLiteralType, literalOfType } from './shapes.ts';
 import { erasesTypeParameter } from './conversion.ts';
@@ -166,9 +166,17 @@ export const typeMethods = {
 			const c = this.checker;
 			list = this.sourceFiles
 				.filter((f) => !this.pluginFiles.has(f.fileName))
-				.flatMap((f) => f.statements.filter(ts.isInterfaceDeclaration))
-				.filter((d) => !d.typeParameters?.length)
-				.map((d) => ({ name: this.topName(d, d.name.text), type: c.getDeclaredTypeOfSymbol(c.getSymbolAtLocation(d.name)!) }));
+				.flatMap((f) =>
+					f.statements.flatMap((d) => {
+						if (ts.isInterfaceDeclaration(d) && !d.typeParameters?.length) {
+							return [{ name: this.topName(d, d.name.text), type: c.getDeclaredTypeOfSymbol(c.getSymbolAtLocation(d.name)!) }];
+						}
+						if (ts.isTypeAliasDeclaration(d) && !d.typeParameters?.length && intersectionAliasMembers(d, c)) {
+							return [{ name: this.topName(d, d.name.text), type: c.getDeclaredTypeOfSymbol(c.getSymbolAtLocation(d.name)!) }];
+						}
+						return [];
+					}),
+				);
 			interfaceLists.set(this, list);
 		}
 		return list;

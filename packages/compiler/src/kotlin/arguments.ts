@@ -61,8 +61,8 @@ export const argumentsMethods = {
 				}
 			}
 		}
-		// Library mode: an override's parameter is the topmost declaration's, which Kotlin's signature has (`appOverride`).
-		const root = this.library && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) ? this.rootMethod(decl.parent) : null;
+		// An override's parameter is the topmost declaration's, which Kotlin's signature has (`appOverride`).
+		const root = !pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) ? this.rootMethod(decl.parent) : null;
 		if (root && root !== decl!.parent && root.parameters[k] && !root.parameters[k].dotDotDotToken) pt = this.paramType(root.parameters[k]);
 		// A plugin's object parameter is nullable in Kotlin: what is passed needs no unwrap.
 		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && appDeclared && ((!!(decl.parent as ts.FunctionLikeDeclaration).body && this.states.mayBeNull(decl)) || this.states.widened(decl))) pt = optionalType(pt);
@@ -179,7 +179,10 @@ export const argumentsMethods = {
 			}
 			out.push(place(this.placement, a, slot(k, a)));
 		}
-		if (restAt >= 0 && appDeclared && covered <= restAt) out.push(`${restArray ?? this.restType(params[restAt])}()`);
+		if (restAt >= 0 && appDeclared && covered <= restAt) {
+			for (let k = covered; k < restAt; k++) out.push('null');
+			out.push(`${restArray ?? this.restType(params[restAt])}()`);
+		}
 		// A function declaring `this`, called plainly: its `this` is undefined; called as a namespace's member, the namespace.
 		const own = sig?.getDeclaration();
 		if (own && ts.isFunctionDeclaration(own) && own.parameters[0] && isThisParameter(own.parameters[0]) && !this.voidThis(own.parameters[0]) && ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {

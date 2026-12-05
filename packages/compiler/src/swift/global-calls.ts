@@ -1,7 +1,7 @@
 // Calls of JavaScript's globals as Swift: signals, globalCall, toNumber and navigate.
 import ts from 'typescript';
 import { ERRORS } from '../semantics/globals.ts';
-import { functionParts, ident, isFunctionType, isOptional, swiftString, RT } from './syntax.ts';
+import { functionParts, ident, isFunctionType, isNullish, isOptional, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { Store } from '../semantics/placement.ts';
 import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember } from '../semantics/ast.ts';
@@ -37,6 +37,7 @@ export const globalCallsMethods = {
 		const decl = this.resolve(callee)?.declarations?.[0];
 		// Worker globals (`postMessage`, `close`): checked before `native.call` so Darwin's C `close(_:)` does not shadow `close()`.
 		if (isWorkerGlobalCall(callee, decl)) return callee.text === 'close' ? `${RT.jsClose}()` : `${RT.jsPostMessage}(${e.arguments[0] ? this.coerce(e.arguments[0], 'Any?') : 'nil'}${e.arguments[1] ? `, ${this.coerce(e.arguments[1], 'Any?')}` : ''})`;
+		if (decl && isCoreDeclaration(decl) && !this.library && callee.text === 'time') return 'NativeScriptKit.time()';
 		const native = this.native.call(e);
 		if (native) return native;
 		// A core function imported under another name (`timer.setTimeout`, read as `__timer_setTimeout`): by its own.
@@ -126,8 +127,12 @@ export const globalCallsMethods = {
 			if (name === 'getComputedStyle') return `({ (_: Any?) -> Any? in JSObject([("getPropertyValue", { (_: [Any?]) -> Any? in "" } as JSFunction)]) }(${arg(0) ? this.coerce(arg(0), 'Any?') : 'nil'}))`;
 			if (decl && /[\\/]lib\.[\w.]*\.d\.ts$/.test(decl.getSourceFile().fileName)) throw this.error(e, `${name}()`, name === 'Object' ? 'object-call' : 'library-member');
 		}
-		// A function the program only declares (`declare function __startCPUProfiler(name)`, which the runtime may provide): the global object's.
-		if (!this.library && decl && ts.isFunctionDeclaration(decl) && !decl.body && hasModifier(decl, ts.SyntaxKind.DeclareKeyword) && (!decl.getSourceFile().isDeclarationFile || isAppDeclarationFile(decl))) {
+		// A function the program only declares (`declare function __startCPUProfiler(name)`, or bare ambient `require(...)`): the global object's.
+		if (
+			!this.library &&
+			((decl && ts.isFunctionDeclaration(decl) && !decl.body && hasModifier(decl, ts.SyntaxKind.DeclareKeyword) && (!decl.getSourceFile().isDeclarationFile || isAppDeclarationFile(decl))) ||
+				(name === 'require' && !(this.resolve(callee)?.declarations ?? []).some((d) => !d.getSourceFile().isDeclarationFile && !(ts.isFunctionDeclaration(d) && !d.body) && !hasModifier(d, ts.SyntaxKind.DeclareKeyword))))
+		) {
 			const call = this.marks.tryCode(`${RT.jsCall}(jsGlobalThis[jsKey: ${swiftString(name)}]${this.untypedArgs(e)})`);
 			const t = this.typeOf(e);
 			return t === 'Void' || isUntyped(spelledType(t)) ? call : this.fromAnyCode(call, t, true);
@@ -136,6 +141,9 @@ export const globalCallsMethods = {
 		if (resolvers) {
 			if (!arg(0)) return `${resolvers.name}.resolve()`;
 			if (isKit(spelledType(this.typeOf(arg(0))), 'JSPromise')) return `${resolvers.name}.resolve(promise: ${this.expr(arg(0))})`;
+			if (this.lenient && isNullish(arg(0)) && !isOptional(resolvers.type) && !isUntyped(spelledType(resolvers.type)) && resolvers.type !== 'Void' && this.zero(resolvers.type) === null) {
+				return `${resolvers.name}.resolve(try ${RT.jsObjectRequired}(nil as ${resolvers.type}?))`;
+			}
 			return `${resolvers.name}.resolve(${this.restArgument(e, arg(0), resolvers.type)})`;
 		}
 		const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
@@ -184,7 +192,12 @@ export const globalCallsMethods = {
 
 	toNumber(this: Translator, e: ts.Expression): string {
 		const t = this.typeOf(e);
-		if (t === 'Double') return this.expr(e);
+		if (t === 'Double') {
+			const decl = ts.isPropertyAccessExpression(e) ? this.checker.getSymbolAtLocation(e.name)?.valueDeclaration : undefined;
+			const optProp = !!decl && ts.isPropertyDeclaration(decl) && (ts.getDecorators(decl)?.length ?? 0) > 0;
+			if (ts.isOptionalChain(e) || this.declaredTypeOf(e) === 'Double?' || optProp) return `${RT.jsToNumber}(${this.expr(e)} as Any?)`;
+			return this.expr(e);
+		}
 		if (t === 'JSBigInt') return `${this.expr(e)}.toDouble()`;
 		// Lenient code's date may be missing (`(x: Date, y: Date) => x <= y` given undefined): NaN, as JavaScript converts undefined.
 		if (t === 'JSDate') return this.lenient && !ts.isNewExpression(e) ? `((${this.expr(e)} as JSDate?)?.valueOf() ?? .nan)` : `${this.expr(e)}.valueOf()`;

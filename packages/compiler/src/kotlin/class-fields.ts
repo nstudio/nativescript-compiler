@@ -170,7 +170,7 @@ export const classFieldsMethods = {
 		}
 		if (prototypeDecorated(this, m)) {
 			// The decorators run where the module defines the class.
-			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent)) throw this.error(m, 'a field decorator in a class declared inside a function');
+			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && this.capturesNothing(cls))) throw this.error(m, 'a field decorator in a class declared inside a function');
 			const kt = isUntyped(spelledType(t)) || isNullable(t) ? t : optionalType(t);
 			const dsym = c.getSymbolAtLocation(m.name);
 			if (dsym && kt !== t) this.nullableDecls.add(dsym);

@@ -300,11 +300,25 @@ private val listTemplateKey = jsSymbol("NativeScriptKit:listTemplate")
  * on `itemLoading`, where a reused cell's view is kept when its template is the row's. Items that throw are
  * reported and the list keeps its items; a selector that throws is reported and the row takes the default template.
  */
-fun <Item> ListView.bind(items: () -> JSArray<Item>, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null) =
-    kitBindItems(items, templates, selector, render)
+fun <Item> ListView.bind(items: () -> JSArray<Item>?, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null): Unit =
+    kitBindItems<Item>(items, templates, selector, render)
+
+fun jsListItems(value: Any?): JSArray<Any?> {
+    if (value == null || value === JSNull) return JSArray()
+    if (value is JSArray<*>) return JSArray(value.storage.toMutableList())
+    val arr = jsGet(value, "_array")
+    if (arr is JSArray<*>) return JSArray(arr.storage.toMutableList())
+    val len = jsToNumber(jsGet(value, "length"))
+    if (!len.isNaN() && len > 0.0) {
+        val out = ArrayList<Any?>(len.toInt())
+        for (i in 0 until len.toInt()) out.add(jsCallMethod(value, "getItem", i.toDouble()))
+        return JSArray(out)
+    }
+    return JSArray()
+}
 
 /** Any view taking core's item templates as ListView does (`itemTemplates`, `itemLoading`, `items`): a plugin's Pager. */
-fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null) {
+fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>?, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null) {
     var current: List<Item> = emptyList()
     bindRows(
         templates, selector, render,
@@ -312,7 +326,7 @@ fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>, templates: List<Str
         loading = { data -> jsToNumber(jsGet(data, "index")).let { index -> if (index < 0 || index.toInt() >= current.size) null else current[index.toInt()] to index } },
     )
     val list = java.lang.ref.WeakReference(this)
-    listItems(items) { elements ->
+    listItems({ items() ?: JSArray() }) { elements ->
         current = elements
         list.get()?.kitSet("items", JSArray<Any?>(elements.map { it as Any? }))
     }

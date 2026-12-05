@@ -47,6 +47,13 @@ export const mixinsMethods = {
 				const t = optionalType(this.typeOf(m.name));
 				const sym = this.checker.getSymbolAtLocation(m.name);
 				if (sym && t !== this.typeOf(m.name)) this.nullableDecls.add(sym);
+				const key = `${target}.${n}`;
+				if (this.emittedMixinProps.has(key)) continue;
+				// If a more specific platform mixin (e.g. `bottomsheet.android.ts`) declares the same property with a narrower type than `Any?`, defer to it.
+				if (t === 'Any?' && this.sourceFiles.some((sf) => sf !== cls.getSourceFile() && !sf.isDeclarationFile && sf.statements.some((st) => ts.isClassDeclaration(st) && this.patterns.mixinTarget(st) === target && st.members.some((om) => ts.isPropertyDeclaration(om) && om.name.getText() === n && optionalType(this.typeOf(om.name)) !== 'Any?')))) {
+					continue;
+				}
+				this.emittedMixinProps.add(key);
 				lines.push(`var ${target}.${ident(n)}: ${t}`, `    get() = ${this.fromAnyCode(`this.jsGet(${kotlinString(n)})`, t)}`, `    set(value) { this.jsSet(${kotlinString(n)}, value) }`);
 				continue;
 			}
@@ -60,7 +67,7 @@ export const mixinsMethods = {
 			}
 			if (!ts.isMethodDeclaration(m) || !m.body) continue;
 			if (ts.isComputedPropertyName(m.name)) {
-				const property = this.setNativeOf(m.name.expression);
+				const property = this.nativeSetterProperty(m.name.expression);
 				if (!property) throw this.error(m.name, 'a computed method name');
 				const param = m.parameters[0] ? this.typeOf(m.parameters[0].name) : 'Unit';
 				lines.push(this.func(m, `${target}.__setNative_${property}`));

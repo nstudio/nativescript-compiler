@@ -229,3 +229,27 @@ test("an override narrowing the base's untyped parameter to a Java class it only
 	assert.match(kotlin, /val insets: android\.graphics\.Rect\? = jsCastReadingFields\(insets, android\.graphics\.Rect::class\.java\)/);
 	assert.match(kotlin, /val rect: android\.graphics\.Rect\? = jsCast\(rect, android\.graphics\.Rect::class\.java\)/);
 });
+
+test('library mode keeps Java package and class value reads instead of emitting jsGet on bare package names', () => {
+	const typings = '/types-android/androidx.d.ts';
+	const kotlin = kitKotlin(
+		{
+			[typings]: `
+				declare namespace androidx.core.graphics { class BlendModeCompat {} }
+				declare namespace androidx.appcompat.widget { class AppCompatTextView {} }
+			`,
+			[MAIN]: `
+				const androidxGraphics = androidx.core.graphics;
+				let AppCompatTextView: any;
+				export function init() {
+					AppCompatTextView = androidx.appcompat.widget.AppCompatTextView;
+					return [androidxGraphics, AppCompatTextView];
+				}
+			`,
+		},
+		rectBinding(typings),
+	);
+	assert.match(kotlin, /JSJavaPackage\("androidx\.core\.graphics"\)/);
+	assert.match(kotlin, /androidx\.appcompat\.widget\.AppCompatTextView::class\.java/);
+	assert.doesNotMatch(kotlin, /jsGet\(androidx,/);
+});

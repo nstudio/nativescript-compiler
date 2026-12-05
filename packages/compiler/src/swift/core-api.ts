@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { heldLoss } from '../semantics/losses.ts';
 import { KIT_APPLE_SOURCES } from '../driver/paths.ts';
 import { KIT_GLOBALS, KitTypes, kitExtends, kitIndex, kitMember, platformClass, type KitMember } from '../kit/kit-index.ts';
-import { NATIVE_MEMBERS, SCRIPT_OBJECTS, addedDeclarations, augmentedProperty, coreBarrels, coreSymbolName, inheritedCoreOwner, isCoreDeclaration, ownPropertyOnly, packageOf, unappliedProperty } from '../program/core-facts.ts';
+import { NATIVE_MEMBERS, SCRIPT_OBJECTS, addedDeclarations, augmentedProperty, coreBarrels, coreSymbolName, inheritedCoreOwner, isCoreDeclaration, isShimDeclaration, ownPropertyOnly, packageOf, unappliedProperty } from '../program/core-facts.ts';
 import { optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
@@ -107,6 +107,8 @@ export class CoreAPI extends KitTypes {
 	/** The kit type a core-typed expression is, and whether it is the type itself (`Device.model`, `Color.isValid`). */
 	owner(e: ts.Expression): { name: string; isStatic: boolean } | null {
 		const c = this.t.checker;
+		// `Observable.prototype` is a dynamic JSObject (`JSPrototypes.of(...)`), not a typed Observable instance.
+		if (ts.isPropertyAccessExpression(e) && e.name.text === 'prototype') return null;
 		// A namespace inside a core namespace (`Utils.layout`): the kit's nested type of that path.
 		if (ts.isPropertyAccessExpression(e)) {
 			const sym = this.t.resolve(e);
@@ -157,7 +159,17 @@ export class CoreAPI extends KitTypes {
 				.find((b) => b && b.flags & ts.SymbolFlags.Class && isCoreDeclaration(b.declarations?.[0]));
 			if (base) return { name: this.platformClass(base.name), isStatic: false };
 		}
-		if (!sym || !isCoreDeclaration(sym.declarations?.[0]) || this.t.compiledCounterpart(sym)) return null;
+		if (!sym || this.t.compiledCounterpart(sym)) return null;
+		// Generic framework shim classes in the kit index (e.g. `ElementRef<T>`, `ComponentRef<C>`) whose Swift kit
+		// counterpart is non-generic and erases typed properties (`nativeElement`, `instance`) to `Any?`.
+		if (!isCoreDeclaration(sym.declarations?.[0])) {
+			const shimDecl = sym.declarations?.[0];
+			const kitClass = shimDecl && isShimDeclaration(shimDecl) && sym.flags & ts.SymbolFlags.Class && ts.isClassDeclaration(shimDecl) && !!shimDecl.typeParameters?.length ? this.index.get(sym.name) : undefined;
+			if (kitClass && [...kitClass.members.values()].some((ms) => ms.some((m) => m.kind === 'var' && m.type === 'Any?'))) {
+				return { name: sym.name, isStatic: false };
+			}
+			return null;
+		}
 		// Core's event data types are the kit's one EventData, whose members the translator reads directly.
 		if (this.t.type(type, e) === 'EventData') return null;
 		const name = sym.flags & ts.SymbolFlags.Class ? this.platformClass(coreSymbolName(sym)) : coreSymbolName(sym);
@@ -176,7 +188,7 @@ export class CoreAPI extends KitTypes {
 		}
 		// A shape core's typings declare (`{ unit: 'dip'; value: number }`) that the kit has no type for, or a local variable typed as `typeof coreNamespace`: read as any object is.
 		if (sym.flags & ts.SymbolFlags.ValueModule) return null;
-		if (!this.index.has(name) && (sym.flags & ts.SymbolFlags.TypeLiteral || sym.flags & ts.SymbolFlags.Interface)) return null;
+		if (!this.index.has(name)) return null;
 		return { name, isStatic: false };
 	}
 
@@ -288,7 +300,8 @@ export class CoreAPI extends KitTypes {
 		}
 		const weak = ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ['get', 'deref'].includes(e.expression.name.text) && isKit(spelledType(this.t.typeOf(e.expression.expression).replace(/[?!]$/, '')), 'JSWeakRef');
 		const optVar = ts.isIdentifier(e) && !!this.t.undefinedVars.get(this.t.resolve(e)!)?.endsWith('?');
-		return !this.t.marks.isUnwrap(code) && ((weak && !this.t.typeOf(e).endsWith('?')) || optVar || this.t.givesUndefined(e)) ? this.t.marks.unwrappedCode(code) : code;
+		const optLocal = this.t.typeOf(e).endsWith('?') && !this.heldObject(e) && !code.startsWith('JSPrototypes.of(') && !(ts.isPropertyAccessExpression(e) && e.name.text === 'prototype');
+		return !this.t.marks.isUnwrap(code) && ((weak && !this.t.typeOf(e).endsWith('?')) || optVar || optLocal || this.t.givesUndefined(e)) ? this.t.marks.unwrappedCode(code) : code;
 	}
 
 	/** The kit's method a call of `count` unlabeled arguments reaches, among overloads of its name (core's `bind(options)` beside the kit's own `bind(items:)`). */
@@ -319,7 +332,7 @@ export class CoreAPI extends KitTypes {
 	/** `object.name` of an `augmentedProperty` on a core-typed object, outside a chain: the read of its own property (`Any?`), or null. */
 	augmentedRead(e: ts.PropertyAccessExpression): string | null {
 		if (ts.isOptionalChain(e) || this.constant(e) !== null || this.mixinOwn(e.name)) return null;
-		const owner = this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c));
+		const owner = this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c), (s) => this.t.compiledCounterpart(s));
 		if (!owner || owner.isStatic || (this.isView(owner.name) && this.isViewProperty(owner.name, e.name.text))) return null;
 		if (!augmentedProperty(this.index, owner.name, e.name, this.t.resolve(e.name))) return null;
 		return `${this.receiver(e.expression, e.name.text)}[jsKey: ${JSON.stringify(e.name.text)}]`;
@@ -330,7 +343,7 @@ export class CoreAPI extends KitTypes {
 		const constant = this.constant(e);
 		if (constant !== null) return constant;
 		if (this.heldFunction(e.expression, e.name.text)) return null;
-		const owner = this.mixinOwn(e.name) ? null : (this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c)));
+		const owner = this.mixinOwn(e.name) ? null : (this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c), (s) => this.t.compiledCounterpart(s)));
 		if (!owner) return null;
 		const t = this.t;
 		const name = owner.isStatic ? this.kitStaticName(owner.name, e.name.text) : e.name.text;
@@ -374,10 +387,16 @@ export class CoreAPI extends KitTypes {
 			return t.fromAnyCode(`${recv}[jsKey: ${JSON.stringify(name)}]`, t.typeOf(e), true);
 		}
 		const m = own ?? this.member(owner.name, name, e);
-		if (inChain && continued) return this.t.marks.memberOf(recv, '.', name);
+		if (inChain && continued) {
+			const raw = this.t.marks.memberOf(recv, '.', name);
+			if (m.kind === 'var' && isUntyped(spelledType(m.type.trim())) && !isUntyped(spelledType(t.typeOf(e)))) {
+				return this.fromKit(raw, 'Any?', optionalType(t.typeOf(e)));
+			}
+			return raw;
+		}
 		// A method as a value (`Builder.load` given to `isFunction`): the function Swift has of it, adapted to the declared type.
 		const called = ts.isCallExpression(e.parent) && e.parent.expression === e;
-		if (m.kind === 'func' && !called && !inChain) {
+		if (m.kind === 'func' && !called) {
 			const plain = (x: string) =>
 				x
 					.trim()
@@ -392,6 +411,7 @@ export class CoreAPI extends KitTypes {
 							.join(', ')
 					: ''
 			}) ${m.throws ? 'throws ' : ''}-> ${plain(m.type) || 'Void'}`;
+			if (inChain) return `(${recv.endsWith('?') ? recv.slice(0, -1) : recv}.map { $0.${name} as ${kitFn} })`;
 			return this.fromKit(`(${recv}.${name} as ${kitFn})`, kitFn, t.typeOf(e));
 		}
 		// A property the kit holds untyped, read as any value (`<any>style.borderColor` after `style.borderColor = hex`, which
@@ -417,7 +437,7 @@ export class CoreAPI extends KitTypes {
 	/** `target.name = value` where target is core-typed. */
 	assign(left: ts.PropertyAccessExpression, value: ts.Expression): string | null {
 		if (this.heldFunction(left.expression, left.name.text)) return null;
-		const owner = this.mixinOwn(left.name) ? null : (this.owner(left.expression) ?? inheritedCoreOwner(left.expression, left.name, this.t.checker, (c) => this.t.kitRootOf(c)));
+		const owner = this.mixinOwn(left.name) ? null : (this.owner(left.expression) ?? inheritedCoreOwner(left.expression, left.name, this.t.checker, (c) => this.t.kitRootOf(c), (s) => this.t.compiledCounterpart(s)));
 		if (!owner) return null;
 		const t = this.t;
 		const name = owner.isStatic ? this.kitStaticName(owner.name, left.name.text) : left.name.text;
@@ -433,6 +453,7 @@ export class CoreAPI extends KitTypes {
 		}
 		if (!owner.isStatic && (this.ownPropertyOnly(owner.name, left.name) || augmentedProperty(this.index, owner.name, left.name, t.resolve(left.name)))) return `${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`;
 		const m = this.member(owner.name, name, left);
+		if (!owner.isStatic && m.kind === 'func') return `${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`;
 		const assigned = (code: string) => this.t.marks.assignedCode(`${recv}.${name}`, code, !owner.isStatic && (t.receiverThrows(left.expression) || this.optionalKitValue(left.expression)));
 		// A kit member typed `Any?` holds what core reads as a plain script object (`TouchManager.animations`).
 		if (isUntyped(spelledType(m.type.trim()))) return assigned(this.scriptValue(value));
@@ -442,12 +463,26 @@ export class CoreAPI extends KitTypes {
 		if (zero && nullish) return assigned(zero);
 		// Null where the kit holds an object maybe missing (`view.backgroundColor = null`): none.
 		if (nullish && /[?!]$/.test(m.type.trim())) return assigned('nil');
+		// Core color properties accept `Color | string` (or dynamic `Any?`) in TypeScript while Swift holds `Color?`.
+		if (m.type.replace(/[?!]$/, '') === 'Color' && (t.typeOf(value).replace(/[?!]$/, '') === 'String' || isUntyped(spelledType(t.typeOf(value))))) {
+			if (t.typeOf(value).replace(/[?!]$/, '') === 'String') return `${RT.jsReport} { try ${assigned(`Color(JSArray<Any?>([${t.str(value)}]))`)} }`;
+			return `${RT.jsReport} { try ${assigned(`{ (__v: Any?) throws -> Color? in if let __c = __v as? Color { return __c }; if let __s = __v as? String { return try Color(JSArray<Any?>([__s])) }; return nil }(${t.expr(value)})`)} }`;
+		}
 		return assigned(this.toKit(t.coerce(value, t.typeOf(left)), m.type));
 	}
 
 	/** A member a mixin class declares: the extension it becomes has it by name. */
 	private mixinOwn(name: ts.MemberName): boolean {
 		return isMixinOwnMember(name, this.t.checker, (s) => this.t.mixinOf(s));
+	}
+
+	/** Whether `e` reads a kit property whose Swift type is `Any?` (e.g. `ComponentRef.instance`), though TypeScript types it via a generic. */
+	isUntypedMember(e: ts.Expression): boolean {
+		if (!ts.isPropertyAccessExpression(e)) return false;
+		const owner = this.owner(e.expression);
+		if (!owner) return false;
+		const m = kitMember(this.index, owner.name, e.name.text);
+		return m?.kind === 'var' && isUntyped(spelledType(m.type.trim()));
 	}
 
 	/**
@@ -496,7 +531,7 @@ export class CoreAPI extends KitTypes {
 	/** `signal.aborted`: a property of core's whose getter the kit compiled as throwing. */
 	throwingAccess(e: ts.PropertyAccessExpression): boolean {
 		if (this.mixinOwn(e.name)) return false;
-		const owner = (this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c)))?.name;
+		const owner = (this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c), (s) => this.t.compiledCounterpart(s)))?.name;
 		const m = owner ? kitMember(this.index, owner, e.name.text) : null;
 		if (m && !e.questionDotToken && this.optionalKitValue(e.expression)) return true;
 		// A function held optional, called: checked (see `call`).
@@ -524,7 +559,7 @@ export class CoreAPI extends KitTypes {
 			}
 			const access = ts.isCallExpression(x) ? x.expression : x;
 			if (ts.isOptionalChain(x) || !ts.isPropertyAccessExpression(access) || this.mixinOwn(access.name)) return false;
-			const owner = this.owner(access.expression) ?? inheritedCoreOwner(access.expression, access.name, this.t.checker, (c) => this.t.kitRootOf(c));
+			const owner = this.owner(access.expression) ?? inheritedCoreOwner(access.expression, access.name, this.t.checker, (c) => this.t.kitRootOf(c), (s) => this.t.compiledCounterpart(s));
 			const m = !owner ? null : ts.isCallExpression(x) ? this.callMember(owner.name, access.name.text, x.arguments.length) : kitMember(this.index, owner.name, access.name.text);
 			if (!m || m.kind !== (ts.isCallExpression(x) ? 'func' : 'var')) return false;
 			const k = m.type.trim();
@@ -553,7 +588,7 @@ export class CoreAPI extends KitTypes {
 		// A kit method's optional result (`SplitView.getInstance()`, `SplitViewBase | null`), which a non-strict app's typings give present.
 		if (ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && !x.expression.questionDotToken && !ts.isOptionalChain(x)) {
 			const c = x.expression;
-			const owner = this.mixinOwn(c.name) ? null : (this.owner(c.expression) ?? inheritedCoreOwner(c.expression, c.name, this.t.checker, (k) => this.t.kitRootOf(k)));
+			const owner = this.mixinOwn(c.name) ? null : (this.owner(c.expression) ?? inheritedCoreOwner(c.expression, c.name, this.t.checker, (k) => this.t.kitRootOf(k), (s) => this.t.compiledCounterpart(s)));
 			const m = owner ? this.callMember(owner.name, c.name.text, x.arguments.length) : null;
 			if (
 				m?.kind !== 'func' ||
@@ -570,7 +605,7 @@ export class CoreAPI extends KitTypes {
 			return isUntyped(spelledType(read)) || read.endsWith('?');
 		}
 		if (!ts.isPropertyAccessExpression(x) || x.questionDotToken || ts.isOptionalChain(x)) return false;
-		const owner = this.mixinOwn(x.name) ? null : (this.owner(x.expression) ?? inheritedCoreOwner(x.expression, x.name, this.t.checker, (k) => this.t.kitRootOf(k)));
+		const owner = this.mixinOwn(x.name) ? null : (this.owner(x.expression) ?? inheritedCoreOwner(x.expression, x.name, this.t.checker, (k) => this.t.kitRootOf(k), (s) => this.t.compiledCounterpart(s)));
 		const m = owner ? kitMember(this.index, owner.name, x.name.text) : null;
 		if (
 			m?.kind !== 'var' ||
@@ -602,7 +637,7 @@ export class CoreAPI extends KitTypes {
 	moduleCall(decl: ts.Declaration, code: string, tsType: string, e?: ts.CallExpression): string {
 		const result = this.moduleResult(decl);
 		if (!result) return code;
-		const kept = !!e && /[?!]$/.test(result.trim()) && !isUntyped(spelledType(tsType)) && !tsType.endsWith('?') && !this.t.lenient && this.t.states.nilKept(e);
+		const kept = !!e && /[?!]$/.test(result.trim()) && !isUntyped(spelledType(tsType)) && !tsType.endsWith('?') && (this.t.rawOptional.has(e) || (!this.t.lenient && this.t.states.nilKept(e)));
 		return this.fromKit(code, result, kept ? optionalType(tsType) : tsType);
 	}
 
@@ -643,7 +678,7 @@ export class CoreAPI extends KitTypes {
 		if (e.expression.getText() === 'CoreTypes.AnimationCurve.cubicBezier' && isCoreDeclaration(this.t.resolve(e.expression.name)?.declarations?.[0])) {
 			return `CubicBezierAnimationCurve(${e.arguments.map((a) => this.t.coerce(a, 'Double')).join(', ')})`;
 		}
-		const owner = this.mixinOwn(e.expression.name) ? null : (this.owner(e.expression.expression) ?? inheritedCoreOwner(e.expression.expression, e.expression.name, this.t.checker, (k) => this.t.kitRootOf(k)));
+		const owner = this.mixinOwn(e.expression.name) ? null : (this.owner(e.expression.expression) ?? inheritedCoreOwner(e.expression.expression, e.expression.name, this.t.checker, (k) => this.t.kitRootOf(k), (s) => this.t.compiledCounterpart(s)));
 		if (!owner) return null;
 		const t = this.t;
 		const name = e.expression.name.text;
@@ -657,7 +692,8 @@ export class CoreAPI extends KitTypes {
 		this.member(owner.name, name, e.expression);
 		const m = this.callMember(owner.name, name, e.arguments.length)!;
 		// `this.hud?.animate(…)` and `this.el?.nativeView.refresh()`: nothing runs where the object is missing.
-		const chained = !owner.isStatic && (!!e.expression.questionDotToken || (ts.isOptionalChain(e.expression) && t.typeOf(e.expression.expression).endsWith('?'))) && (t.typeOf(e.expression.expression).endsWith('?') || t.loose(e.expression.expression));
+		const untypedChainRecv = ts.isOptionalChain(e.expression) && this.isUntypedMember(e.expression.expression);
+		const chained = !owner.isStatic && (!!e.expression.questionDotToken || (ts.isOptionalChain(e.expression) && (t.typeOf(e.expression.expression).endsWith('?') || untypedChainRecv))) && (t.typeOf(e.expression.expression).endsWith('?') || t.loose(e.expression.expression) || untypedChainRecv);
 		// A namespace of core's by its module (`path.join`), which a local of the name (`path: string`) would shadow.
 		const recv = owner.isStatic ? (/^[a-z]/.test(owner.name) ? `NativeScriptKit.${owner.name}` : owner.name) : chained ? `${t.expr(e.expression.expression)}?` : this.receiver(e.expression.expression, name);
 		if (name === 'navigate' && kitExtends(this.index, owner.name, 'Frame')) return this.navigate(recv, e);
@@ -680,25 +716,39 @@ export class CoreAPI extends KitTypes {
 		const restAt = (t.checker.getResolvedSignature(e)?.getDeclaration() as ts.SignatureDeclaration | undefined)?.parameters?.findIndex((p) => !!p.dotDotDotToken) ?? -1;
 		const restType = restAt >= 0 ? /:\s*(JSArray<.*>)\s*$/.exec(kitParams[restAt] ?? '')?.[1] : undefined;
 		if (restType && !listener && !packed && !e.arguments.some(ts.isSpreadElement) && args.length >= restAt) args.splice(restAt, args.length - restAt, `${restType}([${args.slice(restAt).join(', ')}])`);
-		// One array spread into the rest (`path.join(...parts)`): the array the kit's rest parameter is.
-		const spread = e.arguments[restAt];
-		if (restType && !listener && !packed && e.arguments.length === restAt + 1 && spread && ts.isSpreadElement(spread)) args.splice(restAt, args.length - restAt, t.coerce(spread.expression, restType));
+		// Spread arguments into the rest (`path.join(...parts)` or `path.join(base, ...parts)`): packed into the array the kit's rest parameter is.
+		if (restType && !listener && !packed && e.arguments.slice(restAt).some(ts.isSpreadElement) && args.length >= restAt) {
+			const spread = e.arguments[restAt];
+			const packedRest = e.arguments.length === restAt + 1 && spread && ts.isSpreadElement(spread) ? t.coerce(spread.expression, restType) : t.packed(e.arguments.slice(restAt), restType);
+			args.splice(restAt, args.length - restAt, packedRest);
+		}
 		// Fewer arguments than core declares (lenient code's `Builder.parseMultipleTemplates(value)`): undefined for each optional one left out.
-		if (!held && !listener && !packed && !e.arguments.some(ts.isSpreadElement)) while (args.length < kitParams.length && !kitParams[args.length].includes('=') && /[?!]\s*$/.test(kitParams[args.length])) args.push('nil');
+		if (!held && !listener && !packed && !e.arguments.some(ts.isSpreadElement)) {
+			while (args.length < kitParams.length && !kitParams[args.length].includes('=') && /[?!]\s*$/.test(kitParams[args.length])) args.push('nil');
+			// More arguments than core's Swift method declares (e.g. `animation.play(resetOnFinish)` where kit declares `play()`).
+			if (args.length > kitParams.length && !kitParams.some((p) => /JSRest|JSArray/.test(p))) args.length = kitParams.length;
+		}
 		if (held) {
 			// A rest parameter of the function core implements behind the overloads its typings declare (`prompt(...args)` for `prompt(options)`).
 			if (held.rest >= 0 && !listener && !packed) {
 				while (args.length < held.rest) args.push('nil');
 				args.splice(held.rest, args.length - held.rest, t.packed(e.arguments.slice(held.rest), held.params[held.rest]));
 			}
-			while (args.length < held.params.length && /[?!]$/.test(held.params[args.length])) args.push('nil');
+			while (args.length < held.params.length) {
+				const hp = held.params[args.length];
+				if (/[?!]$/.test(hp)) args.push('nil');
+				else if (hp === 'Double') args.push('Double.nan');
+				else if (hp === 'String') args.push('""');
+				else if (hp === 'Bool') args.push('false');
+				else break;
+			}
 			// Held optional (core assigns it later): V8's "is not a function" where it is missing.
 			const fn = /[?!]$/.test(m.type.trim()) ? `${RT.jsCallable}(${recv}.${name}, ${JSON.stringify(e.expression.getText().replace(/\s+/g, ' '))})` : `${recv}.${name}`;
 			return this.fromKit(this.t.marks.leading(`${fn}(${args.join(', ')})`, recv), held.result, t.typeOf(e));
 		}
 		const read = t.typeOf(e),
 			returnedOptional = ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && t.returnType === optionalType(read),
-			kept = /[?!]$/.test(m.type.trim()) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (returnedOptional || (!t.lenient && t.states.nilKept(e)));
+			kept = /[?!]$/.test(m.type.trim()) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (returnedOptional || t.rawOptional.has(e) || (!t.lenient && t.states.nilKept(e)));
 		return this.fromKit(this.t.marks.leading(`${recv}.${name}(${args.join(', ')})`, recv), chained && m.type !== 'Void' ? m.type.replace(/\??$/, '?') : m.type, kept ? optionalType(read) : read);
 	}
 
@@ -888,7 +938,7 @@ export class CoreAPI extends KitTypes {
 		t.closureSlots.set(a, want.params);
 		try {
 			const code = t.coerce(a, type);
-			const own = t.typeOf(a);
+			const own = t.closureType(a);
 			const have = t.functionTypeParts(own.replace(/^\((.*)\)[?!]$/, '$1'));
 			return have && have.params.length === want.params.length && own.replace(/^\((.*)\)[?!]$/, '$1') !== type.replace(/^\((.*)\)[?!]$/, '$1') ? t.convert(code, own, type) : code;
 		} finally {

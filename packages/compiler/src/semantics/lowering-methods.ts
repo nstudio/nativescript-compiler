@@ -5,8 +5,13 @@ import type { AsyncCtx, AsyncLowering, AsyncSyntax } from './async.ts';
 import { isWriteTarget, thisNodes } from './ast.ts';
 import { planEquality } from './lower.ts';
 import type { RuntimeColumn, SharedOp } from './runtime.ts';
-import { isConstant } from './lang.ts';
-import { argumentSlot, observerSlot, place, resultSlot, storeSlot, type AwaitSlot, type ElementStore, type ParamSlot, type PlacementBackend, type ResultSlot, type Store, type StoreSlot } from './placement.ts';
+import { intersectionAliasMembers, isConstant } from './lang.ts';
+import { argumentSlot, nullishField, observerSlot, place, resultSlot, storeSlot, type AwaitSlot, type ElementStore, type ParamSlot, type PlacementBackend, type ResultSlot, type Store, type StoreSlot } from './placement.ts';
+import type { ShapeMap } from './shapes.ts';
+import type { ValueStates } from './states/value-states.ts';
+import type { Ledger } from './ledger.ts';
+
+type FieldEntry = { readonly name: string; readonly type: string };
 import { located, type Refusal, type RefusalId } from './refusals.ts';
 
 interface LoweringState {
@@ -31,16 +36,25 @@ interface SharedTranslatorHost extends PlacementHost {
 	readonly nullishCalls: Set<ts.Node>;
 	readonly subst: Map<ts.Node, string>;
 	readonly untypedThis: Set<ts.Node>;
+	readonly shapes: ShapeMap<{ readonly name: string; readonly fields: readonly FieldEntry[] }>;
+	readonly interfaceFieldsCache: Map<string, FieldEntry[]>;
+	readonly ledger: Ledger;
 	readonly patterns: { mixinTarget(d: ts.ClassDeclaration): string | null };
 	readonly properties?: { name(sym: ts.Symbol | undefined): string | null } | null;
 	readonly framework: { readonly hooks: { wrapRootView?: (t: never, cls: ts.ClassDeclaration, type: string, make: string) => string } };
 	readonly optionalDefaults?: Set<ts.ParameterDeclaration>;
-	readonly states: { defaultTakesUndefined(p: ts.ParameterDeclaration): boolean };
+	readonly states: ValueStates;
+	readonly plainFields: boolean;
+	readonly props: ReadonlySet<string>;
 	readonly syntax: { readonly runtime: RuntimeColumn<SharedOp> };
 	indent: string;
 	statements(stmts: readonly ts.Statement[]): string[];
 	expr(e: ts.Expression): string;
+	type(t: ts.Type, at?: ts.Node): string;
 	typeOf(n: ts.Node): string;
+	interfaceMembers?(d: ts.InterfaceDeclaration): readonly ts.TypeElement[];
+	withInherited?(d: ts.InterfaceDeclaration, members: readonly ts.TypeElement[]): readonly ts.TypeElement[];
+	interfaceFields(members: readonly ts.TypeElement[]): FieldEntry[];
 	isAny(n: ts.Node): boolean;
 	familyDefaultsDiffer(p: ts.ParameterDeclaration): boolean;
 	refName(e: ts.Identifier): string;
@@ -309,6 +323,41 @@ export const loweringMethods = {
 	/** Refuses a self-referencing named generator expression (`function* f() { yield f; }`). */
 	refuseNamedGenerator(this: RefusalHost, fn: ts.FunctionLikeDeclaration): void {
 		if (fn.asteriskToken) throw this.error(fn, 'a named function expression', 'named-function-expression');
+	},
+
+	/** The inner type `T` of a `JSNullish<T>` property read (`this.foo`), or null if `e` is not one. */
+	nullishFieldInner(this: SharedTranslatorHost, e: ts.Expression): string | null {
+		const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
+		if (!ts.isPropertyAccessExpression(bare) || !nullishField(this, bare)) return null;
+		const sym = this.checker.getSymbolAtLocation(bare.name);
+		const decl = sym?.valueDeclaration;
+		if (!sym || !decl || !ts.isPropertyDeclaration(decl)) return null;
+		return this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl).replace(/[?!]$/, '');
+	},
+
+	/** The emitted field type for property `prop` on a shape or interface object class. */
+	shapeOrInterfaceFieldType(this: SharedTranslatorHost, ownerExpr: ts.Node, prop: string): string | undefined {
+		const owner = this.typeOf(ownerExpr).replace(/[?!]$/, '');
+		const shaped = this.shapes.named(owner)?.fields.find((f) => f.name === prop)?.type;
+		if (shaped) return shaped;
+		let fields = this.interfaceFieldsCache.get(owner);
+		if (!fields) {
+			const ot = this.checker.getNonNullableType(this.checker.getTypeAtLocation(ownerExpr));
+			const decl = ot.getSymbol()?.declarations?.[0];
+			const alias = ot.aliasSymbol?.declarations?.[0];
+			const members =
+				decl && ts.isInterfaceDeclaration(decl)
+					? (this.interfaceMembers ? this.interfaceMembers(decl) : this.withInherited!(decl, decl.members))
+					: decl && ts.isTypeLiteralNode(decl)
+						? decl.members
+						: alias && ts.isTypeAliasDeclaration(alias)
+							? (ts.isTypeLiteralNode(alias.type) ? alias.type.members : intersectionAliasMembers(alias, this.checker))
+							: null;
+			if (!members) return undefined;
+			fields = this.interfaceFields(members);
+			this.interfaceFieldsCache.set(owner, fields);
+		}
+		return fields.find((f) => f.name === prop)?.type;
 	},
 };
 

@@ -33,7 +33,7 @@ class DestroyRef internal constructor(owner: Owner?) {
 }
 
 /** `ElementRef`: a view of a template, as a view query (`@ViewChild('ref', { read: ElementRef })`) gives it. */
-class ElementRef(nativeElement: Any? = null) {
+class ElementRef(nativeElement: Any? = null, val component: Any? = null) {
     var nativeElement: Any? = nativeElement
         private set
 
@@ -41,18 +41,27 @@ class ElementRef(nativeElement: Any? = null) {
     fun attach(host: Any?) { nativeElement = host }
 
     companion object {
-        private val hosts = mutableListOf<Any?>()
+        private val hosts = mutableListOf<Pair<Any?, Any?>>()
 
         /** Makes a directive of an element: its `inject(ElementRef)` is the element. */
-        fun <T> hosting(host: Any?, make: () -> T): T {
-            hosts.add(host)
+        fun <T> hosting(host: Any?, make: () -> T): T = hosting(host, null, make)
+
+        /** Makes a directive of an element with its component instance. */
+        fun <T> hosting(host: Any?, component: Any?, make: () -> T): T {
+            hosts.add(Pair(host, component))
             try { return make() } finally { hosts.removeAt(hosts.size - 1) }
         }
 
         /** `inject(ElementRef)`: the element whose directive is being made; elsewhere, a ref to no view. */
-        fun current(): ElementRef = ElementRef(hosts.lastOrNull())
+        fun current(): ElementRef {
+            val last = hosts.lastOrNull()
+            return if (last != null) ElementRef(last.first, last.second) else ElementRef(null, null)
+        }
     }
 }
+
+/** Angular's `CreateComputedOptions<T>`: options bag passed to `computed()` / `linkedSignal()`. */
+typealias CreateComputedOptions<T> = Any?
 
 /** `SimpleChange`: one input's change, as `ngOnChanges` receives it. */
 class SimpleChange(var previousValue: Any?, var currentValue: Any?, var firstChange: Boolean) {
@@ -638,6 +647,17 @@ class EmbeddedViewRef(var context: Any? = null, private var onDestroyFn: (() -> 
     var rootNodes: JSArray<Any?> = JSArray()
     var destroyed: Boolean = false
         private set
+    fun onDestroy(callback: () -> Unit) {
+        if (destroyed) {
+            callback()
+            return
+        }
+        val prev = onDestroyFn
+        onDestroyFn = {
+            prev?.invoke()
+            callback()
+        }
+    }
     fun destroy() {
         if (destroyed) return
         destroyed = true

@@ -173,6 +173,28 @@ public func jsUnwrap<T>(_ value: T?, _ key: String, null: Bool = false) throws -
     return value
 }
 
+@inline(__always)
+public func jsUnwrap<T>(_ value: T??, _ key: String, null: Bool = false) throws -> T {
+    guard let outer = value, let inner = outer else { throw jsCannotRead(key, null) }
+    return inner
+}
+
+@inline(__always)
+public func jsForEachItems<T>(_ xs: JSArray<T>) -> [T] { xs.storage }
+
+@inline(__always)
+public func jsForEachItems<T>(_ xs: JSArray<T>?) -> [T] { xs?.storage ?? [] }
+
+@inline(__always)
+public func jsForEachItems<S: Sequence>(_ xs: S) -> [S.Element] { Array(xs) }
+
+@inline(__always)
+public func jsForEachItems(_ xs: Any?) -> [Any?] {
+    if let arr = xs as? JSArray<Any?> { return arr.storage }
+    if let dyn = xs as? any JSArrayProtocol { return dyn.jsAnyElements }
+    return (try? jsItemsOf(xs)) ?? []
+}
+
 extension Optional {
     /// `jsUnwrap` of an optional chain's link (`a?.element(0).jsUnwrap("name").name`), which Swift's `?.` reaches only
     /// where the chain goes on.
@@ -188,6 +210,12 @@ extension Optional {
 public func jsUnwrap<T>(_ value: T?, setting key: String) throws -> T {
     guard let value else { throw jsCannotSet(key) }
     return value
+}
+
+@inline(__always)
+public func jsUnwrap<T>(_ value: T??, setting key: String) throws -> T {
+    guard let outer = value, let inner = outer else { throw jsCannotSet(key) }
+    return inner
 }
 
 @inline(never)
@@ -243,7 +271,7 @@ func jsValueDescription(_ value: Any?) -> String {
     let kind = jsTypeof(flat)
     if kind != "object" { return kind }
     if flat is JSArrayProtocol { return "an array" }
-    if let dynamic = flat as? JSDynamic { return dynamic.jsClassName.map { "an instance of \($0)" } ?? "an object" }
+    if !(flat is Any.Type), let dynamic = flat as? JSDynamic { return dynamic.jsClassName.map { "an instance of \($0)" } ?? "an object" }
     return "an instance of \(String(describing: type(of: flat!)).components(separatedBy: "__")[0])"
 }
 
@@ -253,6 +281,9 @@ func jsValueDescription(_ value: Any?) -> String {
 public func jsChecked<T>(_ value: Any?, _ type: T.Type) throws -> T {
     if let same = value as? T { return same }
     if let cast: T = jsConverted(value) { return cast }
+    if T.self == JSArray<Any?>.self, let array = jsFlat(value) as? JSArrayProtocol {
+        return JSArray<Any?>(array.jsAnyElements) as! T
+    }
     throw jsCastFailure(value, String(describing: T.self))
 }
 

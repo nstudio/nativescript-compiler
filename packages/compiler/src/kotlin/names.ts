@@ -154,7 +154,7 @@ export const namesMethods = {
 		if (!this.library && this.isJavaPackage(sym) && ((ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !!e.parent.questionDotToken) || ts.isAsExpression(e.parent) || ts.isTypeAssertionExpression(e.parent) || ts.isParenthesizedExpression(e.parent))) return `JSJavaPackage(${kotlinString(name)})`;
 		// An iOS API an Android build reaches: undefined at run time, as in NativeScript on Android.
 		const valDecls = sym?.declarations?.filter((d) => !ts.isInterfaceDeclaration(d) && !ts.isTypeAliasDeclaration(d)) ?? [];
-		if (valDecls.length && valDecls.every((d) => IOS_TYPINGS.test(d.getSourceFile().fileName))) return `${RT.jsUndefinedGlobal}(${kotlinString(name)})`;
+		if (valDecls.length && valDecls.some((d) => IOS_TYPINGS.test(d.getSourceFile().fileName)) && valDecls.every((d) => d.getSourceFile().isDeclarationFile)) return `${RT.jsUndefinedGlobal}(${kotlinString(name)})`;
 		const required = this.patterns.requiredCore(sym?.valueDeclaration);
 		if (required) return `${this.core?.kitClass(required) ?? KIT_NAMES_ANDROID[required] ?? required}::class.java`;
 		// A core enum, class, or namespace imported under another name (`AndroidDirectory as __fs_AndroidDirectory`, `layout as coreLayout`): the kit's of its own name.
@@ -191,6 +191,11 @@ export const namesMethods = {
 			if (this.library && kinds.length && kinds.every((k) => /^(String|Double|Boolean)\?$/.test(k) || isUntyped(spelledType(k))) && kinds.some((k) => !isUntyped(spelledType(k))) && !fnDecl.parameters.some((p) => p.dotDotDotToken)) {
 				const names = kinds.map((_, k) => this.marks.pureCode(`__v${k}`));
 				return `{ ${names.map((n) => `${n}: Any?`).join(', ')} -> ${ref}(${names.map((n, k) => (isUntyped(spelledType(kinds[k])) ? n : `(${n} as? ${kinds[k].slice(0, -1)})`)).join(', ')}) }`;
+			}
+			if (this.appModule && ref.startsWith(`${this.appModule}.`)) {
+				const names = kinds.map((_, k) => this.marks.pureCode(`__p${k}`));
+				const params = names.map((n, k) => `${n}: ${kinds[k]}`).join(', ');
+				return `{ ${params}${names.length ? ' -> ' : ''}${ref}(${names.join(', ')}) }`;
 			}
 			const dot = ref.lastIndexOf('.');
 			return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;

@@ -190,7 +190,8 @@ export const optionalChainsMethods = {
 			(['String', 'Double', 'Boolean'].includes(this.typeOf(e)) || ((this.isObjectType(this.typeOf(e)) || isFunctionType(this.typeOf(e))) && !isNullable(this.typeOf(e)))) &&
 			!(ts.isCallExpression(e.parent) && e.parent.expression === e) &&
 			!((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e) &&
-			!(ts.isIdentifier(e.expression) && (isLibGlobal(this, e.expression) || this.namesClass(e.expression)))
+			!(ts.isIdentifier(e.expression) && (isLibGlobal(this, e.expression) || this.namesClass(e.expression))) &&
+			!this.isJavaPackage(this.resolve(ts.isPropertyAccessExpression(e.expression) ? e.expression.name : e.expression))
 		) {
 			return this.fromAny(`${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(e.expression)}, ${kotlinString(e.name.text)})`, optionalType(this.typeOf(e)));
 		}

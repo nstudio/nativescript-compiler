@@ -1,6 +1,6 @@
 // A call's arguments as Swift: the slot each parameter takes, missing and spread arguments, rest and packed arguments.
 import ts from 'typescript';
-import { functionParts, heldType, isOptional, nullishType, numberLiteralBranch, optionalType, RT } from './syntax.ts';
+import { functionParts, heldType, isOptional, nullishType, numberLiteralBranch, optionalElementsType, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
 import { firstOverloadedInterfaceParam, isErasedGenericInterfaceProperty } from '../semantics/ast.ts';
@@ -79,8 +79,10 @@ export const argumentsMethods = {
 		const asIs = !emitted && !erased && decl && ts.isParameter(decl) && !decl.getSourceFile().isDeclarationFile && (this.states.mayBeNull(decl) || (!!decl.questionToken && !['String', 'Double', 'Bool'].includes(at))) ? { declared: at } : undefined;
 		// A parameter its group's form widens takes undefined and null as they are, as every member of the group spells it.
 		const widened = !emitted && !erased && !!decl && ts.isParameter(decl) && this.states.widened(decl) && !isOptional(at) && !isUntyped(spelledType(at));
-		const to = emitted ?? (omissible || widened || this.filledDefault(decl) ? optionalType(at) : erased ? this.inFile(decl!.getSourceFile().fileName, () => this.paramType(decl as ts.ParameterDeclaration)) : at === 'Never' ? this.type(this.checker.getTypeOfSymbol(p), e) : at);
-		return slot(to, { asIs });
+		const baseTo = emitted ?? (omissible || widened || this.filledDefault(decl) ? optionalType(at) : erased ? this.inFile(decl!.getSourceFile().fileName, () => this.paramType(decl as ts.ParameterDeclaration)) : at === 'Never' ? this.type(this.checker.getTypeOfSymbol(p), e) : at);
+		const optEls = !emitted && !!decl && ts.isParameter(decl) && !decl.dotDotDotToken && !decl.getSourceFile().isDeclarationFile && this.states.optionalElements(decl);
+		const to = optEls ? optionalElementsType(baseTo) : baseTo;
+		return slot(to, { asIs: optEls ? undefined : asIs });
 	},
 
 	/**
@@ -221,7 +223,10 @@ export const argumentsMethods = {
 			const slot = this.paramSlot(e, p, k, a, sig, impl);
 			out.push(this.inferredNumber(a, slot, place(this.placement, a, slot)));
 		}
-		if (restAt >= 0 && appDeclared && out.length <= restAt) out.push(`${boundRest ?? this.restType(params[restAt])}()`);
+		if (restAt >= 0 && appDeclared && out.length <= restAt) {
+			while (out.length < restAt) out.push('nil');
+			out.push(`${boundRest ?? this.restType(params[restAt])}()`);
+		}
 		// A function declaring `this`, called plainly: its `this` is undefined; called as a namespace's member, the namespace.
 		const own = sig?.getDeclaration();
 		if (own && ts.isFunctionDeclaration(own) && this.takesThis(own) && ts.isCallExpression(e)) {

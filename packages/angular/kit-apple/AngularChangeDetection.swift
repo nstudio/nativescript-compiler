@@ -42,6 +42,7 @@ public final class AngularView {
         nonisolated deinit {}
         var refs: [ChangeDetectorRef] = []
         var initialEffects: [Effect] = []
+        weak var view: AngularView?
     }
 
     static var frames: [ConstructionFrame] = []
@@ -96,6 +97,7 @@ extension EffectOrder {
             Zone.views.setObject(view, forKey: component)
             if let frame = AngularView.pending.object(forKey: component) {
                 AngularView.pending.removeObject(forKey: component)
+                frame.view = view
                 for ref in frame.refs { ref.view = view }
                 view.initialEffects = frame.initialEffects
             }
@@ -123,7 +125,12 @@ extension Effect {
         Effect.created = nil
         defer { Effect.created = created }
         if let frame = AngularView.frames.last {
-            let fx = Effect(key: EffectOrder.key(), deferred: true, schedule: false, body)
+            var ranOnce = false
+            let fx = Effect(key: EffectOrder.key(), deferred: true, schedule: false) {
+                body()
+                if ranOnce, Zone.enabled, let view = frame.view, !view.inPass { Zone.markDirty(view) }
+                ranOnce = true
+            }
             frame.initialEffects.append(fx)
             return fx
         }

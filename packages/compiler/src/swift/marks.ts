@@ -3,6 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import { CodeMarks } from '../semantics/marks.ts';
 import { parseNativeType } from '../semantics/types.ts';
 import { SWIFT_RUNTIME as RT } from '../semantics/runtime.ts';
+import { balanced } from './syntax.ts';
 
 /**
  * The Swift translation's marks: also which code leads with its own `try`, so a `try` before code that holds it is
@@ -121,6 +122,7 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `code!`. */
 	unwrappedCode(code: string): string {
+		if (this.isUnwrap(code) || code.endsWith('!') || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
 		heldLoss('unwrappedCode', '!');
 		return this.leading(this.marked(`${code}!`, { op: 'unwrap', of: this.valueOf(code) }), code);
 	}

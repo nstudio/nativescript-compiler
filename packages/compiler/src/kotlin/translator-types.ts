@@ -35,6 +35,9 @@ export interface KotlinNative {
 	jvmHoldsNil?(d: ts.Declaration): boolean;
 	identifier(e: ts.Identifier): string | null;
 	property(e: ts.PropertyAccessExpression): string | null;
+	isNullableProperty?(e: ts.PropertyAccessExpression | ts.ElementAccessExpression): boolean;
+	/** A Java class named through an untyped package root (`(<any>com).foo.Bar`). */
+	untypedClass?(e: ts.Expression): object | null;
 	/** A Java enum's constant read by name (`DrawOrder[name]`). */
 	enumConstantByName?(e: ts.ElementAccessExpression): string | null;
 	/** A method of a Java object read as a value through an optional chain (`layout?.getImeInsets`). */
@@ -61,6 +64,8 @@ export interface KotlinNative {
 	fromJava(code: string, desc: string, nullable?: boolean): string;
 	/** A variable initialized from `Array.create(…) as androidNative.Array<T>`, kept as the mutable Java array. */
 	createdArrayVar?(d: ts.VariableDeclaration): { code: string; desc: string; kt: string } | null;
+	/** A Java class read as a value (`android?.provider?.Settings?.Global`), as `Class::class.java`. */
+	classValue?(e: ts.PropertyAccessExpression): string | null;
 }
 
 /** What the kit generated from core leaves out of core's modules, or implements itself. */
@@ -100,6 +105,7 @@ export interface KotlinCore {
 	nativeClassOf(e: ts.Expression): string | null;
 	type(t: ts.Type): string | null;
 	property(e: ts.PropertyAccessExpression): string | null;
+	isNullableProperty?(e: ts.PropertyAccessExpression | ts.ElementAccessExpression): boolean;
 	lvalue(e: ts.PropertyAccessExpression): string | null;
 	call(e: ts.CallExpression): string | null;
 	construct(e: ts.NewExpression): string | null;

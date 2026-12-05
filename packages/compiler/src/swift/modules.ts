@@ -257,7 +257,7 @@ export const modulesMethods = {
 				const sym = this.resolve(d.name);
 				if (sym) this.undefinedVars.set(sym, optionalType(t));
 				if (sym && this.lenientApp && onlyNullOrPresent(d, this.checker, (v) => !ts.isAwaitExpression(v) && this.states.nullResult(v))) this.states.nullVars.add(sym);
-				const rhs = () => (this.isAny(d.initializer!) && !isUntyped(spelledType(t)) ? (this.checkedPlacement(d.initializer!, optionalType(t), maybe, this.storeSlot(d.initializer!, optionalType(t), d)) ?? this.fromAny(maybe, optionalType(t))) : this.optionalArrayAs(maybe, this.typeOf(d.initializer!), optionalType(t)));
+				const rhs = () => (this.isAny(d.initializer!) && !isUntyped(spelledType(t)) ? (this.checkedPlacement(d.initializer!, optionalType(t), maybe, this.storeSlot(d.initializer!, optionalType(t), d)) ?? this.fromAny(maybe, optionalType(t))) : this.optionalArrayAs(maybe, this.nullishFieldInner(d.initializer!) ?? this.typeOf(d.initializer!), optionalType(t)));
 				if (isTdz) {
 					emitTdz(optionalType(t), `${optionalType(t)} = nil`, (v) => `    ${this.tryPrefix(d.initializer!)}${v} = ${rhs()}`);
 					continue;
@@ -577,6 +577,8 @@ export const modulesMethods = {
 		this.interfaces.set(name, { file, code: () => this.objectClass(name, this.interfaceFields(members), null) });
 	},
 
+	// shapeOrInterfaceFieldType is installed from semantics/lowering-methods.ts
+
 	/** An object type's fields: its properties, and its methods as fields holding functions. */
 	interfaceFields(this: Translator, members: readonly ts.TypeElement[]): ShapeField[] {
 		const out: ShapeField[] = [];
@@ -736,8 +738,8 @@ ${members.join('\n')}
 		return null;
 	},
 
-	/** Classes for object types without a name, and with `cells` the function cells (`cellsCode`). */
-	shapesCode(this: Translator, cells = true): string {
+	/** Classes for object types without a name, and with `cells` the function cells (`cellsCode`), kept as separate top-level declarations so large apps can shard them across Swift files. */
+	shapesParts(this: Translator, cells = true): { objects: string[]; cells: string[] } {
 		const shapes = [...this.shapes.values()].map((s) => this.objectClass(s.name, s.fields, null));
 		for (const x of this.extendedRecords)
 			this.declaring(x.name, 'class', x.base, () => {
@@ -745,7 +747,14 @@ ${members.join('\n')}
 			});
 		for (const [alias, type] of this.globalAliasTypes) this.declarations?.global(alias, { kind: 'var', type });
 		for (const site of this.templateSites) this.declarations?.global(site, { kind: 'var', type: 'JSArray<String>' });
-		return [...shapes, ...this.globalAliases.values(), ...this.templateObjects, ...this.extendedClasses, ...(cells ? this.cellsCode().map((c) => c.code) : [])].join('\n\n');
+		const objects = [...shapes, ...this.globalAliases.values(), ...this.templateObjects, ...this.extendedClasses];
+		return { objects, cells: cells ? this.cellsCode().map((c) => c.code) : [] };
+	},
+
+	/** Classes for object types without a name, and with `cells` the function cells (`cellsCode`). */
+	shapesCode(this: Translator, cells = true): string {
+		const { objects, cells: cellCode } = this.shapesParts(cells);
+		return [...objects, ...cellCode].join('\n\n');
 	},
 
 	/** The struct of each function type's cell, with the number of parameters the type takes. After `shapesCode`, whose classes can add cells. */

@@ -88,6 +88,10 @@ export interface AngularComponentOptions {
   componentSlots?: Map<string, string[]>;
   /** Declared `contentChild` / `contentChildren` queries per component class name. */
   componentContentQueries?: Map<string, { file: string; queries: ViewQuery[] }>;
+  /** Declared input names per component class name (e.g. `formGroup = input<FormGroup>()`). */
+  componentInputs?: Map<string, Set<string>>;
+  /** Component class names providing `NG_VALUE_ACCESSOR` / implementing `ControlValueAccessor`. */
+  componentValueAccessors?: Set<string>;
 }
 
 /**
@@ -257,6 +261,7 @@ function compileOneComponent(path: string, written: string, text: string, target
    * view (`$pN`), and for a pure pipe the arguments it last transformed (`$cN`), so `transform` runs only when one changes.
    */
   const sites = new Map<ng.BindingPipe, { pipe: string; cache: string | null }>();
+  let pipeCount = 0;
   const imported = new Map<string, Map<string, string>>();
   let usesRuntime = false;
   let usesInject = false;
@@ -282,7 +287,7 @@ function compileOneComponent(path: string, written: string, text: string, target
     let inner = loops;
     for (const p of found) {
       const { alias, decl } = pipeClass(p.name);
-      const k = sites.size;
+      const k = pipeCount++;
       const pipe = `$p${k}`;
       let construct: string;
       if (decl.deps?.length) {
@@ -342,10 +347,11 @@ function compileOneComponent(path: string, written: string, text: string, target
         const xs = given.map((_, i) => `$x${i}`);
         return `${site.cache}.pure${given.length}(${given.map((g) => `(${g})`).join(', ')}, (${xs.join(', ')}) => ${site.pipe}.transform(${xs.join(', ')}))`;
       }
-      const spanOf = (n: ng.AST) => (rawSrc !== null ? n.span : n.sourceSpan);
+      const useRaw = rawSrc !== null && root.span.end <= rawSrc.length;
+      const spanOf = (n: ng.AST) => (useRaw ? n.span : n.sourceSpan);
       const sp = spanOf(node);
       const at = sp.start;
-      let out = (rawSrc ?? template).slice(at, sp.end);
+      let out = (useRaw ? rawSrc! : template).slice(at, sp.end);
       for (const p of specialsIn(node).sort((a, b) => spanOf(b).start - spanOf(a).start)) {
         const ps = spanOf(p);
         out = out.slice(0, ps.start - at) + textOf(p) + out.slice(ps.end - at);
@@ -758,7 +764,16 @@ function compileOneComponent(path: string, written: string, text: string, target
     // element's other directives, else refused as a binding nothing takes.
     const templateDriven = inScope.has('FormsModule') || inScope.has('NativeScriptFormsModule');
     const reactive = inScope.has('ReactiveFormsModule');
-    const found = formsMatched(n).filter((d) => (FORMS_TEMPLATE_DRIVEN.has(d) ? templateDriven : FORMS_VALIDATORS[d] || d === 'DefaultValueAccessor' ? templateDriven || reactive : reactive));
+    const compName = selectors.get(n.name);
+    const compInputs = compName ? options.componentInputs?.get(compName) : hostedBy(n)?.inputs;
+    const triggerOf = (d: FormsDirective) => d === 'NgModel' ? 'ngModel' : d === 'FormControlDirective' ? 'formControl' : d === 'FormControlName' ? 'formControlName' : d === 'NgForm' ? 'ngForm' : d === 'FormGroupDirective' ? 'formGroup'
+      : d === 'FormArrayDirective' ? 'formArray' : d === 'FormGroupName' ? 'formGroupName' : d === 'FormArrayName' ? 'formArrayName' : d === 'NgModelGroup' ? 'ngModelGroup' : FORMS_VALIDATORS[d] ?? '';
+    // If the target component itself declares an input with the same name as a forms directive (e.g. `formGroup = input<FormGroup>()`),
+    // treat that binding as the component's own input rather than attaching a forms directive.
+    const found = formsMatched(n).filter((d) => {
+      if (compInputs?.has(triggerOf(d))) return false;
+      return FORMS_TEMPLATE_DRIVEN.has(d) ? templateDriven : FORMS_VALIDATORS[d] || d === 'DefaultValueAccessor' ? templateDriven || reactive : reactive;
+    });
     if (!found.some((d) => FORMS_CONTROLS.has(d) || FORMS_CONTAINERS.has(d) || d === 'DefaultValueAccessor')) return null;
     const where = `on <${n.name}>`;
     const writes = (name: string) => n.inputs.find((i) => i.name === name && (i.type === ng.BindingType.Property || i.type === ng.BindingType.TwoWay)) ?? n.attributes.find((a) => a.name === name);
@@ -770,7 +785,8 @@ function compileOneComponent(path: string, written: string, text: string, target
       return !w ? d : w instanceof ng.TmplAstTextAttribute ? w.name : w.type === ng.BindingType.TwoWay ? `[(${w.name})]` : `[${w.name}]`;
     };
     if (found.includes('DefaultValueAccessor')) throw new Error(`${path}: ngDefaultControl (@angular/forms' DefaultValueAccessor, which writes an HTML input's value) ${where} is not supported in a release build yet`);
-    if (selectors.has(n.name) || hostedBy(n)) throw new Error(`${path}: ${describe(found.find((d) => !FORMS_VALIDATORS[d]) ?? found[0])} (@angular/forms) ${where}, a component, is not supported in a release build yet: it needs the component's own ControlValueAccessor (NG_VALUE_ACCESSOR)`);
+    const isCustomAccessor = !!(compName && options.componentValueAccessors?.has(compName));
+    if ((selectors.has(n.name) || hostedBy(n)) && !isCustomAccessor) throw new Error(`${path}: ${describe(found.find((d) => !FORMS_VALIDATORS[d]) ?? found[0])} (@angular/forms) ${where}, a component, is not supported in a release build yet: it needs the component's own ControlValueAccessor (NG_VALUE_ACCESSOR)`);
     const controls = found.filter((d) => FORMS_CONTROLS.has(d));
     const containers = found.filter((d) => FORMS_CONTAINERS.has(d));
     if (controls.length > 1 || containers.length > 1) throw new Error(`${path}: ${[...controls, ...containers].map(describe).join(' and ')} together ${where} are not supported in a release build yet`);
@@ -821,20 +837,24 @@ function compileOneComponent(path: string, written: string, text: string, target
     let accessorName: string | null = null;
     const validatorNames: string[] = [];
     if (control) {
-      const tag = core.canonical(n.name);
-      const accessor = FORMS_ACCESSORS[tag];
-      const name = control === 'NgModel' ? 'ngModel' : control === 'FormControlName' ? 'formControlName' : 'formControl';
-      const viaAccessor = accessor && (inScope.has('NativeScriptFormsModule') || inScope.has(accessor.accessor));
-      if (!viaAccessor) {
-        throw new Error(`${path}: ${describe(control)} ${where}: NG01203: No value accessor for form control ${control === 'FormControlName' ? `name: '${writes(name) instanceof ng.TmplAstTextAttribute ? (writes(name) as ng.TmplAstTextAttribute).value : ''}'` : 'unspecified name attribute'}. ${accessor ? `<${n.name}>'s accessor is @nativescript/angular's ${accessor.accessor}: import NativeScriptFormsModule` : `@nativescript/angular's value accessors take ${Object.keys(FORMS_ACCESSORS).join(', ')}; a component's own (NG_VALUE_ACCESSOR) is not supported in a release build yet`}`);
+      if (isCustomAccessor) {
+        accessorName = use('accessor', 'NsValueAccessor', () => `${fromRuntime('hostComponent')}(), 'custom', ${unset()}`);
+      } else {
+        const tag = core.canonical(n.name);
+        const accessor = FORMS_ACCESSORS[tag];
+        const name = control === 'NgModel' ? 'ngModel' : control === 'FormControlName' ? 'formControlName' : 'formControl';
+        const viaAccessor = accessor && (inScope.has('NativeScriptFormsModule') || inScope.has(accessor.accessor));
+        if (!viaAccessor) {
+          throw new Error(`${path}: ${describe(control)} ${where}: NG01203: No value accessor for form control ${control === 'FormControlName' ? `name: '${writes(name) instanceof ng.TmplAstTextAttribute ? (writes(name) as ng.TmplAstTextAttribute).value : ''}'` : 'unspecified name attribute'}. ${accessor ? `<${n.name}>'s accessor is @nativescript/angular's ${accessor.accessor}: import NativeScriptFormsModule` : `@nativescript/angular's value accessors take ${Object.keys(FORMS_ACCESSORS).join(', ')}; a component's own (NG_VALUE_ACCESSOR) is not supported in a release build yet`}`);
+        }
+        accessorName = use('accessor', 'NsValueAccessor', () => `${fromRuntime('hostView')}(), ${JSON.stringify(accessor.kind)}, ${unset()}`, (self, inner) => ({
+          listeners: [
+            { event: accessor.event, method: handlerOf(`${self}.onChange($event.value)`, [...inner, { item: '$event', param: '$event: any' }]) },
+            ...(accessor.kind === 'text' ? [{ event: 'blur', method: handlerOf(`${self}.onTouched()`, [...inner, { item: '$event', param: '$event: any' }]) }] : []),
+          ],
+          ...(accessor.kind === 'selectedIndex' ? { afterViewInit: handlerOf(`${self}.ngAfterViewInit()`, inner) } : {}),
+        }));
       }
-      accessorName = use('accessor', 'NsValueAccessor', () => `${fromRuntime('hostView')}(), ${JSON.stringify(accessor.kind)}, ${unset()}`, (self, inner) => ({
-        listeners: [
-          { event: accessor.event, method: handlerOf(`${self}.onChange($event.value)`, [...inner, { item: '$event', param: '$event: any' }]) },
-          ...(accessor.kind === 'text' ? [{ event: 'blur', method: handlerOf(`${self}.onTouched()`, [...inner, { item: '$event', param: '$event: any' }]) }] : []),
-        ],
-        ...(accessor.kind === 'selectedIndex' ? { afterViewInit: handlerOf(`${self}.ngAfterViewInit()`, inner) } : {}),
-      }));
       for (const d of found) {
         const input = FORMS_VALIDATORS[d];
         if (!input) continue;
@@ -916,8 +936,9 @@ function compileOneComponent(path: string, written: string, text: string, target
       }
     }
     // NgControlStatus and NgControlStatusGroup: the ng-* classes, checked with the view.
+    // <ng-container> has no host view, so status classes do not apply to it.
     const statusOf = controlName ?? containerName;
-    if (statusOf) {
+    if (statusOf && n.name !== 'ng-container') {
       use('status', 'NgControlStatus', () => `${fromRuntime('hostView')}(), ${fromRuntime('viewChecker')}(), ${statusOf}, ${!controlName}`, (self, inner) => ({
         inputs: [{ set: handlerOf(`${self}.check()`, [...inner, { item: '$v', param: '$v: any' }]), method: expr('[] as any[]', inner.slice(0, -1), true) }],
         destroy: handlerOf(`${self}.destroy()`, inner),
@@ -1053,7 +1074,8 @@ function compileOneComponent(path: string, written: string, text: string, target
           return directiveUse(d, n, loops, consumed, consumedDirOutputs, dirRefs, dirScopes);
         });
         const allScoped = dirScopes.length ? [...scoped, ...dirScopes] : scoped;
-        refuseUnbound(n, (name) => found.some((d) => d.inputs.has(name) || !!d.outputs?.has(name)) || !!hosted?.inputs.has(name) || !!hosted?.outputs.has(name) || (name === 'ngClass' && !!ngClass) || (name === 'ngStyle' && !!ngStyle)
+        const compOwnInputs = targetComponent ? options.componentInputs?.get(targetComponent) : undefined;
+        refuseUnbound(n, (name) => found.some((d) => d.inputs.has(name) || !!d.outputs?.has(name)) || !!hosted?.inputs.has(name) || !!hosted?.outputs.has(name) || !!compOwnInputs?.has(name) || (name === 'ngClass' && !!ngClass) || (name === 'ngStyle' && !!ngStyle)
           || !!forms?.consumedInputs.has(name) || [...(forms?.consumedOutputs ?? [])].some((o) => o.name === name));
         if (ngClassUse) directives.push(ngClassUse);
         if (ngStyle) directives.push(ngStyleUse(ngStyle, code(ngStyle.value, loops), attrs, loops));
@@ -1171,13 +1193,19 @@ function compileOneComponent(path: string, written: string, text: string, target
         if (n.name === 'page-router-outlet' || n.name === 'router-outlet') {
           // The outlet's Frame takes its name, and the static View/Frame attributes @nativescript/angular sets on that Frame.
           const FRAME_STATIC_ATTRS = new Set(['actionBarVisibility', 'class', 'id', 'style', 'row', 'col', 'rowSpan', 'colSpan', 'dock', 'visibility', 'automationText', 'testID', 'width', 'height', 'backgroundColor']);
+          const OUTLET_OUTPUTS = new Set(['activate', 'deactivate']);
           const passed = (a: ng.TmplAstTextAttribute) => FRAME_STATIC_ATTRS.has(a.name);
-          const other = [...n.inputs.map((i) => `[${i.name}]`), ...n.outputs.map((o) => `(${o.name})`), ...n.references.map((r) => `#${r.name}`), ...n.attributes.filter((a) => a.name !== 'name' && !passed(a)).map((a) => `${a.name}="${a.value}"`)];
+          const other = [...n.inputs.map((i) => `[${i.name}]`), ...n.outputs.filter((o) => !OUTLET_OUTPUTS.has(o.name)).map((o) => `(${o.name})`), ...n.references.map((r) => `#${r.name}`), ...n.attributes.filter((a) => a.name !== 'name' && !passed(a)).map((a) => `${a.name}="${a.value}"`)];
           if (other.length) throw new Error(`${path}: ${other[0]} on <${n.name}> is not supported in a release build yet`);
           // `actionBarVisibility="auto"` is the Frame's default; `<router-outlet>` is an embedded nested outlet without an ActionBar unless specified.
           const frameAttrs = n.attributes.filter((a) => passed(a) && !(a.name === 'actionBarVisibility' && a.value === 'auto')).map((a) => ({ name: a.name, value: a.value }));
           if (n.name === 'router-outlet' && !n.attributes.some((a) => a.name === 'actionBarVisibility')) frameAttrs.push({ name: 'actionBarVisibility', value: 'never' });
-          out.push({ kind: 'element', tag: 'Frame', attrs: [{ name: 'router', value: n.attributes.find((a) => a.name === 'name')?.value ?? 'primary' }, ...frameAttrs], events: [], children: [] });
+          const outletEvents: Event[] = n.outputs.map((o) => {
+            at(o.sourceSpan);
+            const stmt = code(o.handler, loops).replace(/\b\$event\b/g, '(($event as any)?.component ?? $event)');
+            return { name: o.name, method: handler(stmt, loops, true) };
+          });
+          out.push({ kind: 'element', tag: 'Frame', attrs: [{ name: 'router', value: n.attributes.find((a) => a.name === 'name')?.value ?? 'primary' }, ...frameAttrs], events: outletEvents, children: [] });
           continue;
         }
         // An unregistered custom element matched by an in-scope @Directive (e.g. `<hlm-input-group>`) renders as a container host.
@@ -1267,6 +1295,10 @@ function compileOneComponent(path: string, written: string, text: string, target
       }
       if (n instanceof ng.TmplAstTemplate && n.templateAttrs.some((a) => a.name === 'tabItem')) {
         out.push(tabItem(n, loops));
+        continue;
+      }
+      if (n instanceof ng.TmplAstTemplate && n.templateAttrs.some((a) => a.name === 'pagerItem')) {
+        out.push({ kind: 'element', tag: elementOf('PagerItem') ?? 'PagerItem', attrs: [], events: [], children: nodes(n.children, loops) });
         continue;
       }
       if (n instanceof ng.TmplAstTemplate) {
@@ -1419,29 +1451,62 @@ function compileOneComponent(path: string, written: string, text: string, target
    * container's own children, as a ViewContainerRef inserts at its anchor.
    */
   const container = (n: ng.TmplAstElement, loops: Loop[]): TNode[] => {
-    if (n.outputs.length) throw new Error(`${path}: (${n.outputs[0].name}) on <ng-container> is not supported in a release build yet`);
-    if (n.references.length) throw new Error(`${path}: #${n.references[0].name} on <ng-container> is not supported in a release build yet`);
-    refuseUnbound(n, (name) => ['ngTemplateOutlet', 'ngTemplateOutletContext', 'ngComponentOutlet', 'ngComponentOutletInjector', 'ngComponentOutletInputs'].includes(name));
+    const forms = formsUses(n, loops);
+    const formOutputs = forms?.consumedOutputs ?? new Set<ng.TmplAstBoundEvent>();
+    const badOutput = n.outputs.find((o) => !formOutputs.has(o));
+    if (badOutput) throw new Error(`${path}: (${badOutput.name}) on <ng-container> is not supported in a release build yet`);
+    const formRefs = forms?.refs ?? new Set<string>();
+    const badRef = n.references.find((r) => !formRefs.has(r.name));
+    if (badRef) throw new Error(`${path}: #${badRef.name} on <ng-container> is not supported in a release build yet`);
+    const formInputs = forms?.consumedInputs ?? new Set<string>();
+    refuseUnbound(n, (name) => ['ngTemplateOutlet', 'ngTemplateOutletContext', 'ngComponentOutlet', 'ngComponentOutletInjector', 'ngComponentOutletInputs'].includes(name) || formInputs.has(name));
     const selected = matched('ng-container', n.attributes.map((a) => [a.name, a.value]), n.inputs.map((i) => i.name));
     if (selected.length) throw new Error(`${path}: the directive ${selected[0].className} on <ng-container> is not supported in a release build yet`);
     const bound = new Map(n.inputs.map((i) => [i.name, i] as const));
     for (const name of bound.keys()) {
-      if (!['ngSwitch', 'ngTemplateOutlet', 'ngTemplateOutletContext', 'ngComponentOutlet', 'ngComponentOutletInjector', 'ngComponentOutletInputs'].includes(name)) throw new Error(`${path}: [${name}] on <ng-container> is not supported in a release build yet`);
+      if (!['ngSwitch', 'ngTemplateOutlet', 'ngTemplateOutletContext', 'ngComponentOutlet', 'ngComponentOutletInjector', 'ngComponentOutletInputs'].includes(name) && !formInputs.has(name)) {
+        throw new Error(`${path}: [${name}] on <ng-container> is not supported in a release build yet`);
+      }
     }
     if (bound.has('ngTemplateOutletContext') && !bound.has('ngTemplateOutlet')) throw new Error(`${path}: [ngTemplateOutletContext] without [ngTemplateOutlet]`);
     if ((bound.has('ngComponentOutletInjector') || bound.has('ngComponentOutletInputs')) && !bound.has('ngComponentOutlet')) throw new Error(`${path}: [ngComponentOutletInjector]/[ngComponentOutletInputs] without [ngComponentOutlet]`);
-    const children = () => nodes(n.children, loops);
-    const own = bound.has('ngSwitch') ? switching(n, bound.get('ngSwitch')!.value, loops, children) : children();
-    const outletted = bound.has('ngTemplateOutlet') ? outlet(bound.get('ngTemplateOutlet')!.value, bound.get('ngTemplateOutletContext')?.value, loops) : [];
+    const innerLoops = forms ? forms.scope : loops;
+    const children = () => {
+      if (forms?.container) formContainers.push(forms.container);
+      try { return nodes(n.children, innerLoops); } finally { if (forms?.container) formContainers.pop(); }
+    };
+    const own = bound.has('ngSwitch') ? switching(n, bound.get('ngSwitch')!.value, innerLoops, children) : children();
+    const outletted = bound.has('ngTemplateOutlet') ? outlet(bound.get('ngTemplateOutlet')!.value, bound.get('ngTemplateOutletContext')?.value, innerLoops) : [];
     const compOutletted: TNode[] = bound.has('ngComponentOutlet')
       ? [{
           kind: 'componentOutlet',
-          component: expr(code(bound.get('ngComponentOutlet')!.value, loops), loops, true),
-          ...(bound.has('ngComponentOutletInjector') ? { injector: expr(code(bound.get('ngComponentOutletInjector')!.value, loops), loops, true) } : {}),
-          ...(bound.has('ngComponentOutletInputs') ? { inputs: expr(code(bound.get('ngComponentOutletInputs')!.value, loops), loops, true) } : {}),
+          component: expr(code(bound.get('ngComponentOutlet')!.value, innerLoops), innerLoops, true),
+          ...(bound.has('ngComponentOutletInjector') ? { injector: expr(code(bound.get('ngComponentOutletInjector')!.value, innerLoops), innerLoops, true) } : {}),
+          ...(bound.has('ngComponentOutletInputs') ? { inputs: expr(code(bound.get('ngComponentOutletInputs')!.value, innerLoops), innerLoops, true) } : {}),
         }]
       : [];
-    return [...own, ...outletted, ...compOutletted];
+    let result: TNode[] = [...own, ...outletted, ...compOutletted];
+    if (forms) {
+      // Wrap children in local (directive construction + cleanup) and let (per-check input application),
+      // so form containers like `<ng-container [formGroup]="form">` provide ControlContainer without a host view.
+      for (let i = forms.uses.length - 1; i >= 0; i--) {
+        const u = forms.uses[i];
+        const useLoops = forms.scope.slice(0, loops.length + i + 1);
+        const callArgs = (ls: Loop[]) => ls.map((l) => l.item).join(', ');
+        const syncExprs: string[] = [];
+        for (const inp of u.inputs) {
+          const val = 'method' in inp ? `this.${inp.method}(${callArgs(loops)})` : JSON.stringify(inp.value);
+          syncExprs.push(`this.${inp.set}(${[...useLoops.map((l) => l.item), val].join(', ')})`);
+        }
+        if (syncExprs.length) {
+          const syncName = `$fs${directiveCount++}`;
+          const syncMethod = expr(`(${syncExprs.join(', ')}, 0)`, useLoops, true);
+          result = [{ kind: 'let', name: syncName, value: syncMethod, body: [] }, ...result];
+        }
+        result = [{ kind: 'local', name: u.name, make: u.make, ...(u.destroy ? { destroy: u.destroy } : {}), body: result }];
+      }
+    }
+    return result;
   };
 
   /** The open `[ngSwitch]`es, innermost last: the method reading each one's value, and its cases' values as written. */
@@ -1487,7 +1552,7 @@ function compileOneComponent(path: string, written: string, text: string, target
   const dynamicTemplates = new Map<string, { field: string; ctxParam: string; body: TNode[] }>();
   const dynamicRefNames = new Set<string>();
   const expandingTemplates = new Set<string>();
-  const ctxLoopFor = (t: ng.TmplAstTemplate, ctxVar = '$ctx'): Loop => {
+  const ctxLoopFor = (t: ng.TmplAstTemplate, ctxVar = '__ctx'): Loop => {
     const ctxNames: Record<string, string> = {};
     for (const v of t.variables) {
       const key = v.value || '$implicit';
@@ -1500,7 +1565,7 @@ function compileOneComponent(path: string, written: string, text: string, target
     if (!dynamicTemplates.has(refName) && !dynamicRefNames.has(refName)) {
       const t = references.get(refName)!;
       usesTemplateRef = true;
-      const entry = { field, ctxParam: '$ctx', body: [] as TNode[] };
+      const entry = { field, ctxParam: '__ctx', body: [] as TNode[] };
       dynamicTemplates.set(refName, entry);
       methods.push(`  readonly ${field} = new $TemplateRef();`);
       scope.names.set(refName, `this.${field}`);
@@ -1536,9 +1601,12 @@ function compileOneComponent(path: string, written: string, text: string, target
       if (t && t.tagName === 'ng-template' && !dynamicTemplates.has(name!) && !dynamicRefNames.has(name!) && !expandingTemplates.has(name!)) {
         expandingTemplates.add(name!);
         const saved = new Map(t.variables.map((v) => [v.name, aliases.get(v.name)] as const));
+        const savedSites = new Map(sites);
         for (const v of t.variables) aliases.set(v.name, read(v.value || '$implicit'));
         try { return nodes(t.children, loops); } finally {
           expandingTemplates.delete(name!);
+          sites.clear();
+          for (const [k, v] of savedSites) sites.set(k, v);
           for (const [k, v] of saved) if (v === undefined) aliases.delete(k); else aliases.set(k, v);
         }
       }
@@ -1672,7 +1740,7 @@ function compileOneComponent(path: string, written: string, text: string, target
         const m = dHook(h);
         return m ? [[field, m]] : [];
       }));
-      const ctxVar = `$ctx${loops.length}`;
+      const ctxVar = `__ctx${loops.length}`;
       const ctxNames: Record<string, string> = {};
       for (const v of t.variables) {
         const key = v.value || '$implicit';
@@ -1691,7 +1759,7 @@ function compileOneComponent(path: string, written: string, text: string, target
       // An `<ng-template #name>` renders only where an `else` names it, or binds its body in-place when dynamically referenced.
       if (t.tagName === 'ng-template' && t.references.length && !directive.length) {
         const boundNodes: TNode[] = [];
-        const ctxVar = `$ctx${loops.length}`;
+        const ctxVar = `__ctx${loops.length}`;
         for (const r of t.references) {
           if (!dynamicRefNames.has(r.name)) continue;
           const savedNarrowing = narrowing;
@@ -1834,7 +1902,17 @@ function compileOneComponent(path: string, written: string, text: string, target
   };
   ownElements(parsed.nodes);
   for (const q of queries) if (q.static && q.ref && staticRefs.has(q.ref)) staticQueries.add(q);
-  const tree = nodes(parsed.nodes, []);
+  const rawTree = nodes(parsed.nodes, []);
+  // `@Component` whose element selector is registered with `registerElement('tag', () => SomeView)`:
+  // `@nativescript/angular` instantiates that native view as the component's host element, placing template
+  // roots inside it and applying `host:` bindings / parent attributes to the host view rather than duplicating
+  // them onto every template root.
+  const registeredHostTag = selectorElements(selector)
+    .map((t) => registered.get(t) ?? registered.get(t.toLowerCase()))
+    .find((e): e is string => !!e);
+  const tree: TNode[] = registeredHostTag
+    ? [{ kind: 'element', tag: core.canonical(registeredHostTag) ?? registeredHostTag, attrs: [], events: [], children: rawTree }]
+    : rawTree;
   // `@Component({ host: { ... } })`: static attributes, property/attribute/class bindings and listeners applied to the component's root element(s).
   if (hostMeta) {
     if (!ts.isObjectLiteralExpression(hostMeta)) throw new Error(`${path}: @Component's host is read as an object literal in a release build`);
@@ -2690,6 +2768,11 @@ function classicClass(path: string, text: string, cls: ts.ClassDeclaration): Cla
         }
         if (options && !ts.isObjectLiteralExpression(options)) throw new Error(`${path}: @${d.getText()} ${name} is not supported in a release build yet`);
         if (query.read && /^(ViewContainerRef|ChangeDetectorRef|Injector)$/.test(query.read)) throw new Error(`${path}: @${which}'s read: ${query.read} (${name}) is not supported in a release build yet`);
+        // `@ViewChild('ref') prop: Pager` (typed directly as a View/component class rather than ElementRef): unwrap to that type.
+        if (!query.read && query.ref && !query.many && m.type && ts.isTypeReferenceNode(m.type) && ts.isIdentifier(m.type.typeName)) {
+          const tn = m.type.typeName.text;
+          if (!/^(ElementRef|TemplateRef|ViewContainerRef|QueryList)$/.test(tn)) query.read = tn;
+        }
         (isContent ? contentQueries : queries).push(query);
         const decorator = ts.getDecorators(m)![0];
         if (query.many) {
@@ -2797,6 +2880,12 @@ function classicClass(path: string, text: string, cls: ts.ClassDeclaration): Cla
     }
   }
   if (!edits.length && !ctor && !host) return null;
+  if (inputs.size) {
+    // Rewriting `@Input() x: T` to `input<T>()` changes the field's TypeScript type; strip `implements ...` on the virtual class so data interfaces stay satisfied.
+    for (const h of cls.heritageClauses ?? []) {
+      if (h.token === ts.SyntaxKind.ImplementsKeyword) edits.push({ start: h.getFullStart(), end: h.getEnd(), text: '' });
+    }
+  }
   if (host) {
     injected.unshift(`  readonly $host = new ElementRef(undefined);\n`);
     used.add('ElementRef');
@@ -3073,10 +3162,36 @@ function classContentQueries(cls: ts.ClassDeclaration): ViewQuery[] {
 }
 
 /** Every `@Component` class in `path`, with its selector, declared `<ng-content>` slots, and content queries. */
-export function componentsOf(path: string, text: string): { name: string; selector?: string; slots?: string[]; contentQueries?: ViewQuery[] }[] {
+/** Input names a component class declares (`@Input()`, `input()`, `input.required()`, `model()`). */
+function classDeclaredInputs(cls: ts.ClassDeclaration): Set<string> {
+  const names = new Set<string>();
+  for (const m of cls.members) {
+    if (!m.name || (!ts.isPropertyDeclaration(m) && !ts.isSetAccessorDeclaration(m))) continue;
+    const memberName = ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) ? m.name.text : undefined;
+    if (!memberName) continue;
+    const dec = (ts.getDecorators(m) ?? []).map((d) => d.expression).find((e): e is ts.CallExpression => ts.isCallExpression(e) && e.expression.getText() === 'Input');
+    if (dec) {
+      const arg = dec.arguments[0];
+      if (arg && ts.isStringLiteralLike(arg)) names.add(arg.text);
+      else if (arg && ts.isObjectLiteralExpression(arg)) {
+        const alias = arg.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'alias')?.initializer;
+        names.add(alias && ts.isStringLiteralLike(alias) ? alias.text : memberName);
+      } else names.add(memberName);
+      continue;
+    }
+    if (ts.isPropertyDeclaration(m) && m.initializer && ts.isCallExpression(m.initializer) && /^(input|model)(\.required)?$/.test(m.initializer.expression.getText())) {
+      const opts = m.initializer.arguments.find((a) => ts.isObjectLiteralExpression(a));
+      const alias = opts?.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'alias')?.initializer;
+      names.add(alias && ts.isStringLiteralLike(alias) ? alias.text : memberName);
+    }
+  }
+  return names;
+}
+
+export function componentsOf(path: string, text: string): { name: string; selector?: string; slots?: string[]; contentQueries?: ViewQuery[]; inputs?: Set<string>; providesValueAccessor?: boolean }[] {
   if (!text.includes('@Component')) return [];
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const out: { name: string; selector?: string; slots?: string[]; contentQueries?: ViewQuery[] }[] = [];
+  const out: { name: string; selector?: string; slots?: string[]; contentQueries?: ViewQuery[]; inputs?: Set<string>; providesValueAccessor?: boolean }[] = [];
   for (const st of sf.statements) {
     const meta = ts.isClassDeclaration(st) && st.name ? decorator(st, 'Component')?.arguments[0] : undefined;
     if (!meta || !ts.isClassDeclaration(st) || !st.name) continue;
@@ -3087,11 +3202,17 @@ export function componentsOf(path: string, text: string): { name: string; select
     const tpl = inline && ts.isStringLiteralLike(inline) ? inline.text : templateUrl && ts.isStringLiteralLike(templateUrl) && existsSync(join(dirname(path), templateUrl.text)) ? readFileSync(join(dirname(path), templateUrl.text), 'utf8') : '';
     const slots = templateSlots(path, tpl);
     const contentQueries = classContentQueries(st);
+    const inputs = classDeclaredInputs(st);
+    const providers = get('providers');
+    const providesValueAccessor = (!!providers && /\bNG_VALUE_ACCESSOR\b/.test(providers.getText()))
+      || !!st.heritageClauses?.some((h) => h.types.some((t) => t.expression.getText() === 'ControlValueAccessor'));
     out.push({
       name: st.name.text,
       selector: selector && ts.isStringLiteralLike(selector) ? selector.text : undefined,
       ...(slots.length ? { slots } : {}),
       ...(contentQueries.length ? { contentQueries } : {}),
+      ...(inputs.size ? { inputs } : {}),
+      ...(providesValueAccessor ? { providesValueAccessor } : {}),
     });
   }
   return out;

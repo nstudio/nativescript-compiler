@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { isTypedArrayType } from './library.ts';
 import { ident, identPath, isFunctionType, isNullish, isOptional, openSwiftChain, optionalType, sameClass, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { keyName, isEnumObject, receiverCell, receiverSlot } from '../semantics/placement.ts';
+import { keyName, isEnumObject, nullishField, receiverCell, receiverSlot } from '../semantics/placement.ts';
 import { uncheckedMatch } from '../semantics/lang.ts';
 import { isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
@@ -25,6 +25,11 @@ export const optionalChainsMethods = {
 		if (ts.isCallExpression(e) && !this.typeOf(e).endsWith('?')) {
 			const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 			if (decl && !ts.isJSDocSignature(decl) && this.mayReturnUndefined(decl) && this.returnTypeOf(decl).endsWith('?')) return () => this.rawRead(e);
+		}
+		// `expr as T` keeping the same Swift type: still optional when `expr` may give undefined (`popResultSelector(inputs) as ((...args: any[]) => R) | undefined`).
+		if ((ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) && !this.typeOf(e).endsWith('?') && this.typeOf(e) === this.typeOf(e.expression)) {
+			const inner = this.mayGiveUndefined(e.expression);
+			if (inner) return inner;
 		}
 		// `x ??= v` of a slot held optional, where `v` may be undefined: what it assigns, which may be.
 		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken && ['String', 'Double', 'Bool'].includes(this.typeOf(e))) {
@@ -172,7 +177,8 @@ export const optionalChainsMethods = {
 				const recvOpt = isOptional(this.typeOf(r.expression)) || this.typeOf(r.expression).endsWith('!') || !!this.mayGiveUndefined(r.expression) || (!ts.isCallExpression(ts.skipParentheses(r.expression)) && this.states.heldOptional(r.expression)) || this.implicitChain(r.expression);
 				const implicitRecv = !inChain && target === held && !!r.questionDotToken && !recvOpt && this.lenient && this.loose(r.expression);
 				const q = !inChain && target === held && (implicitRecv || (recvOpt && ((r.questionDotToken && !this.presentLink(r.expression) && !this.presentHead(r.expression)) || this.continuesOptional(r.expression)))) ? '?' : '';
-				const code = this.marks.elementOf(implicitRecv ? this.marks.implicitOf(target) : target, this.toNumber(r.argumentExpression), q);
+				const elemBase = q === '?' && !implicitRecv && target.endsWith('!') ? target.slice(0, -1) : target;
+				const code = this.marks.elementOf(implicitRecv ? this.marks.implicitOf(target) : elemBase, this.toNumber(r.argumentExpression), q);
 				// An untyped element narrowed (`args[0] instanceof Path2D`, `typeof arguments[0] === 'number'`): the element as that type.
 				const narrowed = this.typeOf(r).replace(/[?!]$/, '');
 				if (/^JSArray<Any\?>[?!]?$/.test(this.typeOf(r.expression)) && narrowed !== 'Any' && (this.isObjectRef(r) || ['Double', 'String', 'Bool'].includes(narrowed))) return `((${code} ?? nil) as? ${narrowed})`;
@@ -229,16 +235,30 @@ export const optionalChainsMethods = {
 				};
 			}
 		}
+		if (ts.isPropertyAccessExpression(e) && e.questionDotToken && !this.untypedLinks.has(e) && !this.typeOf(e).endsWith('?') && !isUntyped(spelledType(this.typeOf(e))) && !isUntyped(spelledType(this.typeOf(e.expression))) && (this.typeOf(e.expression).endsWith('?') || this.states.nullishHeld(e.expression))) {
+			const r = e;
+			return () => {
+				this.untypedLinks.add(r);
+				try {
+					return this.expr(r);
+				} finally {
+					this.untypedLinks.delete(r);
+				}
+			};
+		}
 		if (ts.isPropertyAccessExpression(e) && e.questionDotToken && !this.typeOf(e.expression).endsWith('?')) {
 			const target = this.mayGiveUndefined(e.expression),
 				r = e;
 			if (target && this.isExpando(e)) return () => `${RT.jsGetIfPresent}(${target()} as Any?, ${swiftString(r.name.text)})`;
 			if (target) {
 				return () => {
+					const code = target();
+					if (r.name.text === 'length' && this.isString(r.expression)) {
+						return code.endsWith('?? "")') ? `Optional(Double(${code}.utf16.count))` : `${code}.map { Double($0.utf16.count) }`;
+					}
 					// A native method's result inside the chain (`c?.ios?.colorWithAlphaComponent(1)?.CGColor`): Swift continues past a non-optional one with `.`.
 					const link = ts.isCallExpression(r.expression) && ts.isOptionalChain(r.expression) ? this.native.methodReturns(r.expression) : null;
 					const dot = link && !/[?!]$/.test(link) ? '.' : '?.';
-					const code = target();
 					return this.native.chainedProperty(r, code, dot) ?? this.marks.memberOf(code, dot, ident(r.name.text));
 				};
 			}
@@ -286,6 +306,35 @@ export const optionalChainsMethods = {
 				};
 			}
 		}
+		// `a || b` / `a ?? b` where `b` may give undefined (`dict[k1] || dict[k2]`, `stillLinked ?? list[0]`): undefined when `a` falls through and `b` is missing.
+		if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+			const t = this.typeOf(e);
+			if (!isOptional(t) && !t.endsWith('!') && t !== 'Bool' && t !== 'Void' && !isUntyped(spelledType(t)) && this.typeOf(e.right) === t) {
+				const right = this.mayGiveUndefined(e.right);
+				if (right) {
+					const b = e;
+					return () => {
+						const optT = optionalType(t);
+						const leftMaybe = this.maybeUndefined(b.left);
+						const lt = leftMaybe ? optionalType(this.typeOf(b.left)) : this.typeOf(b.left);
+						const leftCode = leftMaybe ?? (lt === optT || lt === t ? this.expr(b.left) : this.coerce(b.left, optT));
+						const rightCode = right();
+						const lt0 = this.tryPrefix(b.left);
+						const rt0 = this.tryPrefix(b.right);
+						if (b.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && (isOptional(lt) || lt.endsWith('!')) && lt.replace(/[?!]$/, '') === t && !lt0 && !rt0) {
+							return `(${leftCode} ?? ${rightCode})`;
+						}
+						if (this.isObjectRef(b.left) && this.isObjectRef(b.right) && !isFunctionType(t) && lt.replace(/[?!]$/, '') === t && !lt0 && !rt0) {
+							return `(${leftCode} ?? ${rightCode})`;
+						}
+						const v = this.fresh('__v');
+						const leftVal = lt === optT || lt === t ? v : isUntyped(spelledType(lt)) ? this.fromAny(v, optT) : this.convert(v, lt, optT);
+						const test = b.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ? `!${RT.jsIsNullish}(${v})` : `${RT.jsTruthy}(${v})`;
+						return `({ () ${lt0 || rt0 ? 'throws ' : ''}-> ${optT} in let ${v} = ${this.marks.tryBefore(lt0, leftCode)}; return ${test} ? ${leftVal} : ${rt0}${rightCode} }())`;
+					};
+				}
+			}
+		}
 		return null;
 	},
 
@@ -305,7 +354,7 @@ export const optionalChainsMethods = {
 	 */
 	presentLink(this: Translator, x: ts.Expression): boolean {
 		if (this.library || !ts.isPropertyAccessExpression(x) || !ts.isOptionalChain(x)) return false;
-		return !this.states.heldOptional(x) && openSwiftChain(this.expr(x));
+		return !this.states.heldOptional(x) && !nullishField(this, x) && openSwiftChain(this.expr(x));
 	},
 
 	/** Whether `x?.m()` calls through an optional: as a chain's link or head reads `x`, which Swift may hold present. */
@@ -319,7 +368,9 @@ export const optionalChainsMethods = {
 	/** A call in a chain (`s.split(',')?.sort()`) Swift holds present: where TypeScript types it so. */
 	presentChainCall(this: Translator, x: ts.Expression): boolean {
 		if (this.library || !ts.isCallExpression(x) || /[?!]$/.test(this.typeOf(x)) || this.isAny(x)) return false;
-		return openSwiftChain(this.expr(x)) || !this.states.heldOptional(x);
+		const code = this.expr(x);
+		if (/\)\.map \{ /.test(code)) return false;
+		return openSwiftChain(code) || !this.states.heldOptional(x);
 	},
 
 	/** A chain's head (`this.items?.[0]`) Swift holds present. */

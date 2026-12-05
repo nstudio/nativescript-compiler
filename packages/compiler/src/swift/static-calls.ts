@@ -1,7 +1,7 @@
 // Calls of statics as Swift: staticCall, Object.defineProperties and the promise combinators.
 import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
-import { heldType, ident, isFunctionType, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
+import { heldType, ident, isFunctionType, isNullish, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalKey, statementLevel, undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
@@ -38,7 +38,12 @@ export const staticCallsMethods = {
 				return `${fn}(${e.arguments.map((x) => this.restArgument(e, x, 'Any?')).join(', ')})`;
 			}
 			case 'JSON':
-				if (method === 'parse') return `${RT.jsJSONParse}(${this.str(arg(0))}${arg(1) ? `, reviver: ${this.restArgument(e, arg(1), 'Any?')}` : ''})`;
+				if (method === 'parse') {
+					const a = arg(0);
+					const nullDefault = a && ts.isCallExpression(a) && this.core.optionalKitValue(a) && a.arguments.some((x) => ts.skipOuterExpressions(x).kind === ts.SyntaxKind.NullKeyword);
+					const text = nullDefault ? `(${this.rawRead(a)} ?? "null")` : this.str(a);
+					return `${RT.jsJSONParse}(${text}${arg(1) ? `, reviver: ${this.restArgument(e, arg(1), 'Any?')}` : ''})`;
+				}
 				// Undefined, a function or a symbol stringifies to undefined.
 				if (method === 'stringify') {
 					const replacer = arg(1) && arg(1).kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(arg(1)) && arg(1).getText() === 'undefined') ? `, replacer: ${this.restArgument(e, arg(1), 'Any?')}` : '';
@@ -189,9 +194,13 @@ export const staticCallsMethods = {
 			case 'Promise': {
 				if (method === 'withResolvers') return `${T()}()`;
 				// `return Promise.resolve(x)` where the function declares the promise's type: that type, the value converted to it.
-				const wanted = method === 'resolve' && this.checker.getContextualType(e) ? this.type(this.checker.getContextualType(e)!, e) : null;
-				const t = wanted && /^JSPromise<.*>$/.test(wanted) && this.lenient ? wanted : T();
+				const wanted = method === 'resolve' && this.checker.getContextualType(e) ? this.type(this.checker.getContextualType(e)!, e) : method === 'resolve' && ts.isReturnStatement(e.parent) && /^JSPromise<.*>$/.test(this.returnType) ? this.returnType : null;
+				const t = wanted && /^JSPromise<.*>$/.test(wanted) ? wanted : T();
 				if (method === 'resolve' && t === 'JSPromise<Void>' && arg(0) && undefinedLiteral(arg(0))) return `${t}.resolve(())`;
+				if (method === 'resolve' && arg(0) && isNullish(arg(0))) {
+					const inner = t.replace(/^JSPromise<(.*)>$/, '$1');
+					if (inner !== 'Void' && !isOptional(inner) && !isUntyped(spelledType(inner))) return `JSPromise<Any?>.resolve(nil)`;
+				}
 				if (method === 'resolve') return arg(0) ? (isKit(spelledType(this.typeOf(arg(0))), 'JSPromise') ? `${t}.resolve(${this.expr(arg(0))})` : `${t}.resolve(${this.restArgument(e, arg(0), t.replace(/^JSPromise<(.*)>$/, '$1'))})`) : `${t}.resolve(())`;
 				// `return Promise.reject(err)` from a function giving a promise of a value: rejected, it is that promise as well as any.
 				const returned = t === 'JSPromise<Never>' && ts.isReturnStatement(e.parent) && /^JSPromise<.*>$/.test(this.returnType) ? this.returnType : t;
@@ -281,8 +290,16 @@ export const staticCallsMethods = {
 	/** `Promise.all([a, b])` and friends over a literal list, which TypeScript types as a tuple. */
 	promiseCombinator(this: Translator, method: string, list: ts.ArrayLiteralExpression, result: string): string {
 		if (list.elements.some(ts.isSpreadElement)) throw this.error(list, `Promise.${method} over a spread`);
-		const values = list.elements.map((x) => this.typeOf(x).replace(/^JSPromise<(.*)>$/, '$1'));
-		const promise = (x: ts.Expression, k: number) => (isKit(spelledType(this.typeOf(x)), 'JSPromise') ? this.expr(x) : `JSPromise<${values[k]}>.resolve(${this.expr(x)})`);
+		const values = list.elements.map((x) => this.typeOf(x).replace(/^JSPromise<(.*)>\??$/, '$1'));
+		const promise = (x: ts.Expression, k: number) => {
+			const xt = this.typeOf(x);
+			if (isKit(spelledType(xt.replace(/\?$/, '')), 'JSPromise')) {
+				const code = this.expr(x);
+				if (xt.endsWith('?') || ts.isOptionalChain(x)) return `(${code} ?? JSPromise<${values[k]}>.resolve(${values[k] === 'Void' ? '()' : 'nil'}))`;
+				return code;
+			}
+			return `JSPromise<${values[k]}>.resolve(${this.expr(x)})`;
+		};
 		const same = values.every((v) => v === values[0]);
 		const tuple = result.replace(/^JSPromise<(.*)>$/, '$1');
 		const toTuple = (element: string) => `.then { (__a: JSArray<${element}>) -> ${tuple} in (${values.map((_, k) => `__a[${k}]`).join(', ')}) }`;

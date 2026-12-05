@@ -1,6 +1,6 @@
 // Reads, writes and calls of Java classes and their members, as Kotlin.
 import ts from 'typescript';
-import { ACC_ABSTRACT, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PROTECTED, javaTypeName, type JavaClass } from './classfiles.ts';
+import { ACC_ABSTRACT, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PRIVATE, ACC_PROTECTED, ACC_STATIC, javaTypeName, methodTypes, type JavaClass } from './classfiles.ts';
 import type { AndroidNativeAPI } from './api.ts';
 import { BOXED_NUMBERS, CONVERT, KOTLIN_MAPPED, NUMERIC, skipCasts, type Callable, type Raw } from './bridging.ts';
 import { functionTypeParts, ident, kotlinString, RT } from '../syntax.ts';
@@ -19,7 +19,14 @@ export const nativeCallsMethods = {
 		if (proto) return this.superMethodValue(e, proto);
 		const raw = this.read(e);
 		if (raw?.script) return raw.code;
-		if (!raw) return null;
+		if (!raw) {
+			const p = e.parent;
+			if (!((ts.isPropertyAccessExpression(p) || ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) && !ts.isExpressionWithTypeArguments(p)) {
+				const ucls = this.untypedClass(e) ?? this.classOf(this.t.resolve(e), e);
+				if (ucls) return `${this.kotlinValueName(ucls.name, e)}::class.java`;
+			}
+			return null;
+		}
 		return this.fromRaw(raw, e);
 	},
 
@@ -55,6 +62,11 @@ export const nativeCallsMethods = {
 		return { code: `{ ${parts.params.map((p, k) => `__a${k}: ${p}`).join(', ')} -> ${parts.ret === 'Unit' ? `${call}; Unit` : this.fromJava(call, m.ret)} }`, desc: '', script: true };
 	},
 
+	classValue(this: AndroidNativeAPI, e: ts.PropertyAccessExpression): string | null {
+		const cls = this.classOf(this.t.resolve(e));
+		return cls ? `${this.kotlinValueName(cls.name, e)}::class.java` : null;
+	},
+
 	/** `X.FIELD`, `obj.field`, `X.class`: the Kotlin code and the Java type it has. */
 	read(this: AndroidNativeAPI, e: ts.PropertyAccessExpression): Raw | null {
 		const r = this.receiver(e.expression);
@@ -66,8 +78,12 @@ export const nativeCallsMethods = {
 			if (!f) {
 				const fn = this.staticMethodValue(e, r.cls.name);
 				if (fn) return fn;
-				if (this.classOf(this.t.resolve(e))) throw this.t.error(e, `${javaTypeName(`L${r.cls.name};`)}.${name} (a Java class used as a value)`, 'native');
+				const nested = this.classOf(this.t.resolve(e));
+				if (nested) return { code: `${this.kotlinValueName(nested.name, e)}::class.java`, desc: 'Ljava/lang/Class;' };
 				throw this.t.error(e, `${javaTypeName(`L${r.cls.name};`)}.${name} (no static Java field of that name)`, 'native');
+			}
+			if (name === 'INSTANCE' && f.descriptor === `L${f.owner};` && this.classpath.get(f.owner)?.kotlin) {
+				return { code: this.kotlinValueName(f.owner, e), desc: f.descriptor, nullable: false };
 			}
 			return { code: `${this.kotlinValueName(f.owner, e)}.${ident(name)}`, desc: f.descriptor, nullable: f.nullable };
 		}
@@ -83,7 +99,9 @@ export const nativeCallsMethods = {
 		if (this.t.typeOf(e.expression).replace(/\?$/, '') === 'Any') {
 			const opt = target.endsWith('?');
 			const baseTarget = target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '');
-			target = opt ? `(${baseTarget} as? ${this.kotlinTypeName(f.owner)})?` : `(${baseTarget} as ${this.kotlinTypeName(f.owner)})`;
+			const ownerCls = this.classpath.get(f.owner);
+			const ownerKt = ownerCls && this.typeParamCount(ownerCls) ? this.classRef(ownerCls, undefined, '*', e, true) : this.kotlinTypeName(f.owner);
+			target = opt ? `(${baseTarget} as? ${ownerKt})?` : `(${baseTarget} as ${ownerKt})`;
 		}
 		return { code: `${target}.${ident(name)}`, desc: f.descriptor, optional: target.endsWith('?'), nullable: f.nullable, recentlyNullable: f.recentlyNullable };
 	},
@@ -110,7 +128,7 @@ export const nativeCallsMethods = {
 		const code = this.t.expr(e);
 		const own = this.ownMember(e);
 		const nullable = (own ? this.t.typeOf(own.p.name!) : this.t.typeOf(e)).endsWith('?');
-		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return `${code}?`;
+		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return `${this.t.isAsserted(code) ? this.t.unasserted(code) : code}?`;
 		const write = ts.isBinaryExpression(access.parent) && access.parent.left === access && access.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && access.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 		return nullable || this.t.isAsserted(code) ? this.t.present(code, access.name.text, e, write) : code;
 	},
@@ -182,11 +200,11 @@ export const nativeCallsMethods = {
 			if (target && target.params.length === e.arguments.length) return { code: `${this.t.expr(callee.expression)}.${ident(callee.name.text)}(${this.argList(e, e.arguments, target, [target])})`, desc: target.ret, nullable: target.m.nullable };
 		}
 		// `super.m(…)` where script types the Java base loosely: an alias (`View['AccessibilityDelegate']`), an untyped package root (`declare const com: any`).
-		const zuperClass = callee.expression.kind === ts.SyntaxKind.SuperKeyword && (this.t.library || !this.receiver(callee.expression)) ? ts.findAncestor(callee, ts.isClassDeclaration) : undefined;
+		const zuperClass = callee.expression.kind === ts.SyntaxKind.SuperKeyword ? ts.findAncestor(callee, ts.isClassDeclaration) : undefined;
 		const zuperBase = zuperClass ? this.nativeHeritage(zuperClass)?.base : undefined;
 		if (zuperBase) {
 			const candidates = this.methods([zuperBase.name], callee.name.text, false);
-			const chosen = candidates.length ? this.overloadOrNull(candidates, [...e.arguments], e, zuperBase.name, callee.name.text) : null;
+			const chosen = (candidates.length ? this.overloadOrNull(candidates, [...e.arguments], e, zuperBase.name, callee.name.text) : null) ?? candidates.find((c) => c.params.length === e.arguments.length);
 			if (chosen) return { code: `super.${ident(callee.name.text)}(${this.argList(e, e.arguments, chosen, candidates)})`, desc: chosen.ret, nullable: chosen.m.nullable };
 		}
 		// Library mode: `superProto.toString()` in a method of a Java subclass, the superclass's method.
@@ -212,7 +230,8 @@ export const nativeCallsMethods = {
 		const chosen = this.overloadOrNull(candidates, [...e.arguments], e, owner, name);
 		if (!chosen) {
 			const recv = r.isStatic ? `${this.kotlinValueName(owner, e)}::class.java` : this.t.coerce(callee.expression, 'Any?');
-			return { code: `${RT.jsCallMethod}(${[recv, kotlinString(name), ...e.arguments.map((a) => this.t.coerce(a, 'Any?'))].join(', ')})`, desc: '', script: true };
+			const callArgs = e.arguments.map((a) => (ts.isSpreadElement(a) ? `*${RT.jsArrayFrom}(${this.t.coerce(a.expression, 'Any?')}) { it }.storage.toTypedArray()` : this.t.coerce(a, 'Any?')));
+			return { code: `${RT.jsCallMethod}(${[recv, kotlinString(name), ...callArgs].join(', ')})`, desc: '', script: true };
 		}
 		// Library mode: a protected method core calls from outside a subclass (`ViewGroup.addViewInLayout`), as NativeScript's runtime may: through reflection.
 		if (this.t.library && chosen.m.access & ACC_PROTECTED && !r.isStatic && !this.insideSubclassOf(callee, chosen.m.owner)) {
@@ -232,13 +251,19 @@ export const nativeCallsMethods = {
 		// Receiver held as a wider class (or widened `Any?` accessor like `nativeViewProtected`) than script types it: cast to the method's owner.
 		const cast = /\bas ([a-z][\w.]*\.[A-Z][\w.]*)\??\)(!!| \?: jsCannot\w+\("[^"]*"\)\))?$/.exec(target)?.[1];
 		const holder = !r.isStatic ? (cast ?? this.t.typeOf(callee.expression).replace(/\?$/, '')) : '';
+		const ownerCls = this.classpath.get(chosen.m.owner);
+		const ownerKt = ownerCls && this.typeParamCount(ownerCls) ? this.classRef(ownerCls, undefined, '*', e, true) : this.kotlinTypeName(chosen.m.owner);
 		if (!r.isStatic && holder === 'Any') {
 			const opt = target.endsWith('?');
 			const baseTarget = target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '');
-			target = opt ? `(${baseTarget} as? ${this.kotlinTypeName(chosen.m.owner)})?` : `(${baseTarget} as ${this.kotlinTypeName(chosen.m.owner)})`;
-		} else if (this.t.library && !r.isStatic) {
+			target = opt ? `(${baseTarget} as? ${ownerKt})?` : `(${baseTarget} as ${ownerKt})`;
+		} else if (!r.isStatic) {
 			const heldClass = holder && /^[a-z][\w.]*\.[A-Z]/.test(holder) ? this.classpath.get(holder.replace(/\./g, '/')) : undefined;
-			if (heldClass && this.classpath.distance(heldClass.name, chosen.m.owner) === null) target = `(${target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '')} as ${this.kotlinTypeName(chosen.m.owner)})`;
+			if (heldClass && this.classpath.distance(heldClass.name, chosen.m.owner) === null) target = `(${target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '')} as ${ownerKt})`;
+		}
+		// `java.lang.Boolean.booleanValue()` on Kotlin's `Boolean`: the boolean itself.
+		if (!r.isStatic && chosen.m.owner === 'java/lang/Boolean' && name === 'booleanValue' && !e.arguments.length) {
+			return { code: target, desc: 'Z', optional: target.endsWith('?') };
 		}
 		// `java.lang.String` methods Kotlin's String does not have (`getBytes`): on the Java class it is.
 		if (!r.isStatic && chosen.m.owner === 'java/lang/String' && ['getBytes', 'getChars', 'intern', 'codePointAt'].includes(name)) {
@@ -369,7 +394,7 @@ export const nativeCallsMethods = {
 	 */
 	kotlinProperty(this: AndroidNativeAPI, c: Callable): string | null {
 		const m = /^(get|set|is)([A-Z]\w*)$/.exec(c.m.name);
-		if (!m || (m[1] === 'set' ? c.params.length !== 1 : c.params.length)) return null;
+		if (!m || (m[1] === 'set' ? c.params.length !== 1 || c.ret !== 'V' : c.params.length)) return null;
 		// A Java class's getter of a property a Kotlin interface it implements declares (`ComponentActivity.getOnBackPressedDispatcher`).
 		const kotlinInterface = m[1] !== 'set' && this.classpath.supertypes(c.m.owner).some((x) => x.kotlin && x.access & ACC_INTERFACE && x.methods.some((y) => y.name === c.m.name && y.descriptor === c.m.descriptor));
 		if (kotlinInterface) return m[1] === 'is' ? c.m.name : m[2][0].toLowerCase() + m[2].slice(1);
@@ -377,11 +402,45 @@ export const nativeCallsMethods = {
 		if (!owner?.kotlin) return null;
 		const base = m[2][0].toLowerCase() + m[2].slice(1);
 		const names = m[1] === 'is' ? [c.m.name] : m[1] === 'set' ? [`is${m[2]}`, base] : [base];
-		const has = (n: string) => owner.fields.some((f) => f.name === n || f.name === `${n}$delegate`) || (n.startsWith('is') ? owner.methods.some((x) => x.name === n) && owner.methods.some((x) => x.name === `set${m[2]}`) : owner.methods.some((x) => x.name === `set${m[2]}`) && owner.methods.some((x) => x.name === `get${m[2]}`));
+		const propType = m[1] === 'set' ? c.params[0] : c.ret;
+		const hasGetterIn = (cls: JavaClass, n: string) => cls.methods.some((x) => (n.startsWith('is') ? x.name === n : x.name === `get${m[2]}`) && !(x.access & (ACC_PROTECTED | ACC_PRIVATE)) && methodTypes(x.descriptor).params.length === 0 && methodTypes(x.descriptor).ret === propType);
+		const hasSetterIn = (cls: JavaClass) => cls.methods.some((x) => x.name === `set${m[2]}` && !(x.access & (ACC_PROTECTED | ACC_PRIVATE)) && methodTypes(x.descriptor).ret === 'V' && methodTypes(x.descriptor).params.length === 1 && methodTypes(x.descriptor).params[0] === propType);
+		// `@JvmStatic` property on a Kotlin `Companion` (`Purchases.getSharedInstance()` -> `Purchases.sharedInstance`).
+		if (c.m.access & ACC_STATIC) {
+			const comp = this.classpath.get(`${c.m.owner}$Companion`);
+			if (comp?.kotlin) {
+				// A Kotlin `var` property always has a getter; setter-only methods (`setOnTokenListener`) are regular functions.
+				if (m[1] === 'set' && !names.some((n) => hasGetterIn(comp, n))) return null;
+				// A `@JvmStatic fun getInstance()` (like `LoginManager.getInstance()`) is a function, not a property, if `getInstance$annotations` is absent and no matching getter+setter pair exists.
+				const isJvmStaticProp = (n: string) => {
+					const hasPair = hasGetterIn(comp, n) && hasSetterIn(comp);
+					const hasField = owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || comp.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType);
+					const hasPropAnn = comp.kotlinStrings?.has(`${c.m.name}$annotations`);
+					if (m[1] === 'get' && hasField && !hasPair && !hasPropAnn && comp.kotlinStrings?.has(c.m.name)) return false;
+					return hasPair || hasField;
+				};
+				const found = names.find(isJvmStaticProp);
+				if (found) return found;
+				if (m[1] === 'get' && comp.kotlinStrings?.has(base) && !comp.methods.some((x) => x.name === base) && (comp.kotlinStrings.has(`${c.m.name}$annotations`) || !comp.kotlinStrings.has(c.m.name))) return base;
+				if (m[1] === 'is' && comp.kotlinStrings?.has(`${c.m.name}$annotations`)) return c.m.name;
+			}
+			return null;
+		}
+		// A Kotlin `var` property always has a matching public getter, is not shadowed by a protected field, and is not an overloaded regular `fun setX(...)`.
+		if (m[1] === 'set') {
+			if (!names.some((n) => hasGetterIn(owner, n))) return null;
+			if (owner.methods.filter((x) => x.name === c.m.name).length > 1) return null;
+			if (owner.kotlinStrings && !names.some((n) => owner.kotlinStrings!.has(n))) return null;
+			if (this.classpath.supertypes(owner.name).some((s) => s.fields.some((f) => names.includes(f.name) && (f.access & ACC_PROTECTED)))) return null;
+		}
+		const has = (n: string) => owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || (hasGetterIn(owner, n) && hasSetterIn(owner));
 		// An abstract getter of a Kotlin class (`Lifecycle.getCurrentState`) is an abstract property's, which has no field.
 		if (m[1] === 'get' && c.m.access & ACC_ABSTRACT) return base;
-		// A computed `val` property of a Kotlin class (`Input.placeholderTextColors`, `Style.writableValue`): no field or setter, named in `kotlin.Metadata.d2`.
-		if (m[1] === 'get' && owner.kotlinStrings?.has(base) && !owner.methods.some((x) => x.name === base)) return base;
+		// A computed `val` property of a Kotlin class (`Input.placeholderTextColors`, `AccessToken.isExpired`, `RiveAnimationView.isPlaying`).
+		// Exclude Java-style `getTitle()` when an incompatible `setTitle(...)` exists (e.g. `Alert.getTitle(): TextView` vs `setTitle(CharSequence)`).
+		const hasIncompatibleSetter = m[1] === 'get' && owner.methods.some((x) => x.name === `set${m[2]}`) && !hasSetterIn(owner);
+		if (m[1] === 'get' && !hasIncompatibleSetter && owner.kotlinStrings?.has(base) && !owner.methods.some((x) => x.name === base)) return base;
+		if (m[1] === 'is' && c.ret === 'Z' && owner.kotlinStrings?.has(c.m.name) && !owner.methods.some((x) => x.name === `get${m[2]}`)) return c.m.name;
 		return names.find(has) ?? null;
 	},
 
@@ -407,7 +466,7 @@ export const nativeCallsMethods = {
 		}
 		const sym = this.classSymbol(e.expression);
 		const decl = sym?.valueDeclaration;
-		if (decl && ts.isClassDeclaration(decl) && !decl.getSourceFile().isDeclarationFile) {
+		if (decl && ts.isClassDeclaration(decl) && !decl.getSourceFile().isDeclarationFile && !this.isNativeDeclaration(decl)) {
 			const native = this.nativeHeritage(decl);
 			if (!native || decl.members.some((m) => ts.isConstructorDeclaration(m) && m.body)) return null;
 			const chosen = this.resolveOverload(this.constructors(native.base), args, e, native.base.name, '<init>');
@@ -415,21 +474,23 @@ export const nativeCallsMethods = {
 		}
 		const cls = this.untypedClass(e.expression) ?? this.classOf(sym, e);
 		if (!cls) return null;
-		const literal = args.length === 1 && ts.isObjectLiteralExpression(args[0]) ? args[0] : null;
+		const rawLiteral = args.length === 1 ? skipCasts(args[0]) : null;
+		const literal = rawLiteral && ts.isObjectLiteralExpression(rawLiteral) ? rawLiteral : null;
 		if (cls.access & (ACC_INTERFACE | ACC_ABSTRACT)) {
 			if (!literal) throw this.t.error(e, `new ${javaTypeName(`L${cls.name};`)} (an ${cls.access & ACC_INTERFACE ? 'interface' : 'abstract class'} takes one object literal implementing it)`, 'native');
 			return this.implementation(cls, literal, e);
 		}
 		// `new java.lang.Integer(n)` and the other boxes: Kotlin's number, boxed where a Java parameter takes the box.
 		const box = ({ 'java/lang/Integer': 'I', 'java/lang/Long': 'J', 'java/lang/Float': 'F', 'java/lang/Double': 'D', 'java/lang/Short': 'S', 'java/lang/Byte': 'B', 'java/lang/Boolean': 'Z' } as Record<string, string>)[cls.name];
-		if (box && args.length === 1 && this.t.library) return this.toJava(args[0], box);
+		if (box && args.length === 1 && (this.t.library || (this.t.inPluginFile(e) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)))) return this.toJava(args[0], box);
 		// `new java.lang.String(text)`: Kotlin holds Java's strings as its own.
 		if (cls.name === 'java/lang/String' && args.length === 1 && isNamed(spelledType(this.t.typeOf(args[0])), 'String', false)) return this.t.str(args[0]);
 		const ctors = this.constructors(cls);
 		const chosen = this.overloadOrNull(ctors, args, e, cls.name, '<init>');
 		if (!chosen) return this.t.fromAnyCode(`${RT.jsNew}(${[`${this.kotlinValueName(cls.name, e)}::class.java`, ...args.map((a) => this.t.coerce(a, 'Any?'))].join(', ')})`, this.t.typeOf(e));
-		// Library mode: a generic class made without type arguments (`new java.util.ArrayList()`), of any values.
-		const generic = this.t.library && !e.typeArguments?.length && this.typeParamCount(cls) ? this.classRef(cls, undefined, 'Any?', e) : this.kotlinValueName(cls.name, e);
+		// A generic Java class constructed (`new java.util.HashMap()` or `new java.util.HashMap<string, string>()`): supply type arguments unless the enclosing variable declaration's explicit type already provides them.
+		const inferredByVar = ts.isVariableDeclaration(e.parent) && e.parent.initializer === e && !this.t.isAny(e.parent.name) && !this.t.typeOf(e.parent.name).includes('*');
+		const generic = this.typeParamCount(cls) && !inferredByVar && (e.typeArguments?.length || this.t.library || this.t.isAny(e) || this.t.inPluginFile(e)) ? this.classRef(cls, e.typeArguments?.map((a) => this.t.checker.getTypeFromTypeNode(a)), 'Any?', e) : this.kotlinValueName(cls.name, e);
 		return `${generic}(${this.argList(e, args, chosen, ctors)})`;
 	},
 
@@ -443,7 +504,9 @@ export const nativeCallsMethods = {
 		} catch (e) {
 			// So is a plugin's, written against NativeScript's runtime choosing them.
 			const reflective = this.t.library || this.t.pluginFiles.has(node.getSourceFile().fileName);
-			if (reflective && candidates.length && !args.some(ts.isSpreadElement) && e instanceof Refusal && /\((ambiguous between|no Java overload takes)/.test(e.message)) return null;
+			if (reflective && candidates.length && e instanceof Refusal && (/\((ambiguous between|no Java overload takes)/.test(e.message) || /with a spread argument/.test(e.message))) return null;
+			// Package-private Java constructors in plugins (e.g. TikTok SDK events): invoke reflectively via jsNew.
+			if (reflective && !candidates.length && name === '<init>' && !!this.classpath.get(owner)?.methods.some((m) => m.name === '<init>')) return null;
 			throw e;
 		}
 	},

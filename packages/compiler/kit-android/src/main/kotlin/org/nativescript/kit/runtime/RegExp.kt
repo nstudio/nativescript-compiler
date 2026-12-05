@@ -91,6 +91,9 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
         "unicodeSets" -> unicodeSets
         "sticky" -> sticky
         "hasIndices" -> hasIndices
+        "test" -> JSMethod { r, a -> (r as? JSRegExp)?.test(jsToString(a.getOrNull(0))) ?: false }
+        "exec" -> JSMethod { r, a -> (r as? JSRegExp)?.exec(jsToString(a.getOrNull(0))) }
+        "toString" -> JSMethod { r, _ -> (r as? JSRegExp)?.toString() ?: jsToString(r) }
         else -> null
     }
 

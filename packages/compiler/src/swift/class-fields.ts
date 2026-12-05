@@ -177,14 +177,15 @@ export const classFieldsMethods = {
 		// A plugin's field with no value over a kit property (`borderRadius: number` on its view): only a type, as its
 		// build defines no fields on the instance; the kit's property, read as that type.
 		const typeOnly = !m.initializer && this.pluginFiles.has(cls.getSourceFile().fileName) ? this.kitRedeclared(m) : null;
-		if (typeOnly && !typeOnly.same) {
-			lines.push(`    var ${ident(n)}: ${t} {`, `        get { ${this.convert(`self.${ident(m.name.getText())}`, typeOnly.type, t)} }`, `        set { self.${ident(m.name.getText())} = ${this.convert('newValue', t, typeOnly.type)} }`, '    }');
-			this.declare(n, { kind: 'var', type: t });
+		if (typeOnly && !typeOnly.same && this.convert('__x', typeOnly.type, t) !== '__x') {
+			const gt = this.lenient && this.lenientRef(t) !== t ? optionalType(t) : t;
+			lines.push(`    var ${ident(n)}: ${gt} {`, `        get { ${this.convert(`self.${ident(m.name.getText())}`, typeOnly.type, gt)} }`, `        set { self.${ident(m.name.getText())} = ${this.convert('newValue', gt, typeOnly.type)} }`, '    }');
+			this.declare(n, { kind: 'var', type: gt });
 			return true;
 		}
 		if (prototypeDecorated(this, m)) {
-			// The decorators run where the module defines the class.
-			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent)) throw this.error(m, 'a field decorator in a class declared inside a function');
+			// The decorators run where the module (or hoisted local class) defines the class.
+			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && !this.capturesLocals(cls))) throw this.error(m, 'a field decorator in a class declared inside a function');
 			const ot = optionalType(t);
 			const own = `__own_${n.replace(/\W/g, '_')}`;
 			const read = `JSPrototypes.value(type(of: self), ${swiftString(n)}, self)`;
@@ -282,7 +283,8 @@ export const classFieldsMethods = {
 			// Core's `set` runs the property's change handlers, whose errors are reported as core reports them.
 			if (this.declOwner) this.declarations?.names(this.declOwner, [n]);
 			this.declare(n, { kind: 'var', type: unset ? (this.lenient ? optionalType(t) : `${t}!`) : t });
-			lines.push(`    var ${ident(n)}: ${unset ? (this.lenient ? optionalType(t) : `${t}!`) : t} {`, `        get { ${this.fromAnyCode(this.library ? `get(${swiftString(n)})` : `(${RT.jsReported} { try get(${swiftString(n)}) } ?? nil)`, unset ? optionalType(t) : t, true)} }`, `        set { ${RT.jsReport} { try set(${swiftString(n)}, ${this.convert('newValue', unset ? optionalType(t) : t, 'Any?')}) } }`, '    }');
+			const getterType = unset ? optionalType(t) : t;
+			lines.push(`    var ${ident(n)}: ${unset ? (this.lenient ? optionalType(t) : `${t}!`) : t} {`, `        get { ${this.reportedRead(this.fromAnyCodeValue(this.library ? `get(${swiftString(n)})` : `(${RT.jsReported} { try get(${swiftString(n)}) } ?? nil)`, getterType, true), this.getterSlot(getterType))} }`, `        set { ${RT.jsReport} { try set(${swiftString(n)}, ${this.convert('newValue', getterType, 'Any?')}) } }`, '    }');
 			if (m.initializer) {
 				this.indent = '        ';
 				fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);

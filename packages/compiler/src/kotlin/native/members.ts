@@ -169,7 +169,15 @@ export const nativeMembersMethods = {
 			}
 		}
 		if (sym && sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Namespace | ts.SymbolFlags.Module) && !(sym.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property)) && e.kind !== ts.SyntaxKind.ThisKeyword && e.kind !== ts.SyntaxKind.SuperKeyword) return null;
-		const classes = this.classesOf(this.t.checker.getTypeAtLocation(e));
+		const exprType = this.t.checker.getTypeAtLocation(e);
+		const nonNullType = this.t.checker.getNonNullableType(exprType);
+		// A value whose TypeScript type is a Java class constructor (`typeof Purchases`, e.g. from `lazy(() => com.revenuecat.purchases.Purchases)()`):
+		// calls/reads on it target the Java class statically, not an instance.
+		if (nonNullType.getConstructSignatures().length > 0 && !(sym && sym.flags & ts.SymbolFlags.Class && e.kind === ts.SyntaxKind.ThisKeyword)) {
+			const cls = this.classOf(nonNullType.getSymbol(), e);
+			if (cls) return { cls, isStatic: true };
+		}
+		const classes = this.classesOf(exprType);
 		return classes ? { classes, isStatic: false } : null;
 	},
 

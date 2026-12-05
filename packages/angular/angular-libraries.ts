@@ -338,8 +338,8 @@ export function registeredElements(sources: string[], modulesDir: Packages): Map
       const imported = imports.get(clsId) ?? (localBaseClass(clsId, scope) ? imports.get(localBaseClass(clsId, scope)!) : undefined);
       if (!imported) return;
       const [name, from] = JSON.parse(imported) as [string, string];
-      // Core's own views are elements already.
-      if (from === '@nativescript/core' || core.stubbedPlugins.has(core.packageOf(from))) return;
+      // Core's own views under their own tag name are elements already; custom tag aliases (`registerElement('resource', () => GridLayout)`) are kept so components using that selector wrap in their registered native host view.
+      if ((from === '@nativescript/core' && (core.canonical(tagText) === name || core.canonical(tagText.replace(/-/g, '')) === name)) || core.stubbedPlugins.has(core.packageOf(from))) return;
       const object = meta ? objectOf(meta) : null;
       const keys = object && object.properties.every((p) => p.name && !ts.isComputedPropertyName(p.name))
         ? object.properties.flatMap((p) => {

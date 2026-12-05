@@ -123,7 +123,10 @@ export function undeclaredReadOf(e: ts.PropertyAccessExpression, checker: ts.Typ
 	if (undeclaredMemberOf(e, checker)) return true;
 	if (checker.getSymbolAtLocation(e.name)) return false;
 	const t = checker.getNonNullableType(checker.getTypeAtLocation(e.expression));
-	return !t.getConstructSignatures().length && t.isUnion() && t.types.some((u) => !!u.getProperty(e.name.text));
+	if (t.getConstructSignatures().length) return false;
+	if (t.isUnion() && t.types.some((u) => !!u.getProperty(e.name.text))) return true;
+	// `@ts-ignore` read of an undeclared property on a non-union interface/object shape (`item?.resourceMediaType`).
+	return !!(t.flags & ts.TypeFlags.Object) && !t.getProperty(e.name.text);
 }
 
 /**

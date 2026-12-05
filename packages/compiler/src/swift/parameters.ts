@@ -206,6 +206,7 @@ export const parametersMethods = {
 			return lines;
 		}
 		fn.parameters.forEach((p, k) => {
+			if (this.skippedPreludeParams?.has(p)) return;
 			const name = ts.isIdentifier(p.name) ? (p.name.text === 'self' && ts.findAncestor(fn, ts.isClassLike) ? '__param_self' : ident(p.name.text)) : `__p${k}`;
 			// A parameter the body assigns is a variable of its own (Swift parameters are constants).
 			const assigned = ts.isIdentifier(p.name) && 'body' in fn && !!fn.body && this.needsVar(p.name, this.typeOf(p.name));

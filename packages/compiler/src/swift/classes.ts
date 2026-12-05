@@ -7,7 +7,7 @@ import type { IteratorMethod, Translator } from './translator.ts';
 import type { KitMember } from '../kit/kit-index.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import { forwardedSetter, isObjectToStringCall, isSelf } from '../semantics/lang.ts';
-import { isLibDeclaration, withoutDefault, isWriteTarget } from '../semantics/ast.ts';
+import { withoutDefault, isWriteTarget } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isNativePropertyDecorator } from '../program/patterns.ts';
@@ -98,7 +98,7 @@ export const classesMethods = {
 		const swiftType = this.typeOf(e.right)
 			.replace(/^typeof /, '')
 			.replace(/\.Type$/, '');
-		if (isUntyped(spelledType(swiftType))) return isLibDeclaration(this.resolve(e.right)?.declarations?.[0]) ? null : 'always';
+		if (isUntyped(spelledType(swiftType))) return null;
 		const held = this.typeOf(e.left);
 		// A narrowed read (`value` of `string | Source` after a typeof test) is held as declared, which the test checks.
 		const declared = this.declaredTypeOf(e.left);
@@ -311,7 +311,9 @@ export const classesMethods = {
 		return [...accessors]
 			.map(([key, a]) => {
 				const n = a.member;
-				const t = (a.get && this.narrowedFrom(a.get)) ?? (a.get ? this.returnTypeOf(a.get) : optionalType(this.typeOf(a.set!.parameters[0].name)));
+				const setParam = a.set?.parameters[0];
+				const setType = setParam ? (setParam.questionToken || this.lenient ? optionalType(this.typeOf(setParam.name)) : this.typeOf(setParam.name)) : 'Any?';
+				const t = (a.get && this.narrowedFrom(a.get)) ?? (a.get ? this.returnTypeOf(a.get) : setType);
 				const self = `guard let __o = __this as? ${name} else { throw JSException(JSTypeError("Illegal invocation")) }`;
 				const get = a.get ? `{ (__this: Any?) throws -> Any? in ${self}; return ${this.convert(this.marks.tryIf(this.throwsInfo.fn(a.get) && !this.reportedGetter(a.get), `__o.${ident(n)}`), t, 'Any?')} }` : 'nil';
 				const forward = a.set ? forwardedSetter(a.set) : null;
@@ -322,7 +324,7 @@ export const classesMethods = {
 						? `{ (__this: Any?, __v: Any?) throws -> Void in ${self}; try ${RT.jsSet}(${this.withThis(a.set, '__o', false, () => this.expr(forward.expression))}, ${swiftString(forward.name.text)}, __v) }`
 						: this.setterTakesAny(a.set)
 							? `{ (__this: Any?, __v: Any?) throws -> Void in ${self}; __o.__set_${n.replace(/\W/g, '_')}(__v) }`
-							: `{ (__this: Any?, __v: Any?) throws -> Void in ${self}; __o.${ident(n)} = ${this.fromAny('__v', t)} }`;
+							: `{ (__this: Any?, __v: Any?) throws -> Void in ${self}; __o.${ident(n)} = ${this.fromAnyCode('__v', t, true)} }`;
 				return `${i}JSPrototypes.declare(${name}.self, ${swiftString(key)}, get: ${get}, set: ${set})`;
 			})
 			.join('\n');
@@ -335,8 +337,22 @@ export const classesMethods = {
 		const name = this.className(cls);
 		const plugin = this.pluginFiles.has(cls.getSourceFile().fileName);
 		const inherited = plugin ? this.classPlan(cls).inherited : null;
-		const kitRoot = plugin ? this.kitRootOf(cls) : null;
+		const kitRoot = this.kitRootOf(cls);
 		const entries: string[] = [];
+		const usesThisOrSuper = (node: ts.Node): boolean => {
+			let found = false;
+			const visit = (n: ts.Node): void => {
+				if (found) return;
+				if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) {
+					found = true;
+					return;
+				}
+				if (n !== node && (ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isClassLike(n))) return;
+				ts.forEachChild(n, visit);
+			};
+			visit(node);
+			return found;
+		};
 		for (const { method: m, key } of prototypeMethodList(cls, {
 			skip: (m, key) => isAsync(m) || m.parameters.some((p) => p.dotDotDotToken) || this.readsArguments(m) || (plugin && !inherited!.has(key) && !(kitRoot && this.core.kitMember(kitRoot, key)) && !this.facts.isNamed(key)),
 		})) {
@@ -347,7 +363,18 @@ export const classesMethods = {
 			if (!methodThrows && kitRoot && this.core.kitMember(kitRoot, key)?.throws) methodThrows = true;
 			const call = this.marks.tryIf(methodThrows, `__o.${ident(key)}(${args.join(', ')})`);
 			const body = sig.ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, sig.ret, 'Any?')}`;
-			entries.push(`${i}try? JSPrototypes.of(${name}.self).defineProperty(${swiftString(key)}, JSPropertyDescriptor(value: { (__this: Any?, __a: [Any?]) throws -> Any? in guard let __o = __this as? ${name} else { throw JSException(JSTypeError("Illegal invocation")) }; ${body} } as JSMethod, enumerable: false, writable: true, configurable: true))`);
+			if (m.body && !m.asteriskToken && !usesThisOrSuper(m.body)) {
+				const ownSig = this.signatureOf(m);
+				const ownThrows = this.throwsInfo.fn(m);
+				const unboundParams = this.params(m, false);
+				const unboundArgs = ownSig.params.map((p, k) => this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p.type.replace(/!$/, '?'), true, true)));
+				const unboundBody = this.functionBody(m, ownSig.ret, i + '    ');
+				const unboundCall = this.marks.tryIf(ownThrows, `__unbound(${unboundArgs.join(', ')})`);
+				const unboundRet = ownSig.ret === 'Void' ? `${unboundCall}; return nil` : `return ${this.convert(unboundCall, ownSig.ret, 'Any?')}`;
+				entries.push(`${i}try? JSPrototypes.of(${name}.self).defineProperty(${swiftString(key)}, JSPropertyDescriptor(value: { (__this: Any?, __a: [Any?]) throws -> Any? in if let __o = __this as? ${name} { ${body} }; @MainActor func __unbound(${unboundParams})${ownThrows ? ' throws' : ''}${ownSig.ret === 'Void' ? '' : ` -> ${ownSig.ret}`} ${unboundBody}; ${unboundRet} } as JSMethod, enumerable: false, writable: true, configurable: true))`);
+			} else {
+				entries.push(`${i}try? JSPrototypes.of(${name}.self).defineProperty(${swiftString(key)}, JSPropertyDescriptor(value: { (__this: Any?, __a: [Any?]) throws -> Any? in guard let __o = __this as? ${name} else { throw JSException(JSTypeError("Illegal invocation")) }; ${body} } as JSMethod, enumerable: false, writable: true, configurable: true))`);
+			}
 		}
 		return entries.join('\n');
 	},

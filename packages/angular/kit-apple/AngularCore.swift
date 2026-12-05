@@ -34,25 +34,48 @@ public final class DestroyRef {
 }
 
 /// `ElementRef`: a view of a template, as a view query (`@ViewChild('ref', { read: ElementRef })`) gives it.
-public final class ElementRef {
+public final class ElementRef: JSDynamic {
     nonisolated deinit {}
     public private(set) var nativeElement: Any?
-    public init(_ nativeElement: Any? = nil) { self.nativeElement = nativeElement }
+    public private(set) var component: Any?
+    public init(_ nativeElement: Any? = nil, _ component: Any? = nil) {
+        self.nativeElement = nativeElement
+        self.component = component
+    }
+
+    public var jsKeys: [String] { ["nativeElement", "component"] }
+    public var jsClassName: String? { "ElementRef" }
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "nativeElement": return nativeElement
+            case "component": return component
+            default: return nil
+            }
+        }
+        set {
+            if key == "nativeElement" { nativeElement = newValue }
+            else if key == "component" { component = newValue }
+        }
+    }
 
     /// A component's own ElementRef, made with the component: its template's root view, once made.
     public func attach(_ host: Any?) { nativeElement = host }
 
-    private static var hosts: [Any?] = []
+    private static var hosts: [(Any?, Any?)] = []
 
     /// Makes a directive of an element: its `inject(ElementRef)` is the element.
-    public static func hosting<T>(_ host: Any?, _ make: () throws -> T) rethrows -> T {
-        hosts.append(host)
+    public static func hosting<T>(_ host: Any?, component: Any? = nil, _ make: () throws -> T) rethrows -> T {
+        hosts.append((host, component))
         defer { hosts.removeLast() }
         return try make()
     }
 
     /// `inject(ElementRef)`: the element whose directive is being made; elsewhere, a ref to no view.
-    public static func current() -> ElementRef { ElementRef(hosts.last ?? nil) }
+    public static func current() -> ElementRef {
+        if let last = hosts.last { return ElementRef(last.0, last.1) }
+        return ElementRef(nil, nil)
+    }
 }
 
 /// `SimpleChange`: one input's change, as `ngOnChanges` receives it.
@@ -221,8 +244,8 @@ public final class Injector {
     /// service's `shared`, which itself asks the active injector first.
     private func get(_ token: Any?, _ notFoundValue: Any?, _ options: Any?, root: Bool, until: Injector? = nil) -> Any? {
         let unwrapped = resolveForwardRef(token)
-        let skipSelf = ((try? jsGet(options, "skipSelf")) as? Bool) == true
-        let selfOnly = ((try? jsGet(options, "self")) as? Bool) == true
+        let skipSelf = !jsIsNullish(options) && ((try? jsGet(options, "skipSelf")) as? Bool) == true
+        let selfOnly = !jsIsNullish(options) && ((try? jsGet(options, "self")) as? Bool) == true
         if !skipSelf, let key = Injector.tokenKey(unwrapped) {
             if let entry = instanceValues[key] { return entry }
             if let multis = instanceMultiFactories[key], !multis.isEmpty {
@@ -430,7 +453,7 @@ public final class Injector {
                 instanceValues.removeValue(forKey: key)
                 return
             }
-            if let dyn = flat as? JSDynamic {
+            if !(flat is Any.Type), let dyn = flat as? JSDynamic {
                 if jsHasKey(dyn, "providers") || (dyn as? JSObject)?.has("providers") == true {
                     walk(dyn[jsKey: "providers"])
                 }
@@ -469,7 +492,20 @@ public final class Injector {
                 initializers.append({ fn(); return nil })
                 return
             }
-            if let dyn = flat as? JSDynamic {
+            // A class: its own instance, as `{ provide: X, useClass: X }`.
+            if let injectable = flat as? JSInjectableType.Type, let key = tokenKey(flat) {
+                tokenFactories[key] = { try injectable.jsConstruct() }
+                multiFactories.removeValue(forKey: key)
+                tokenValues.removeValue(forKey: key)
+                return
+            }
+            if let ctor = flat as? JSConstructibleType.Type, let key = tokenKey(flat) {
+                tokenFactories[key] = { try ctor.jsConstruct([]) }
+                multiFactories.removeValue(forKey: key)
+                tokenValues.removeValue(forKey: key)
+                return
+            }
+            if !(flat is Any.Type), let dyn = flat as? JSDynamic {
                 if jsHasKey(dyn, "providers") || (dyn as? JSObject)?.has("providers") == true {
                     walk(dyn[jsKey: "providers"])
                 }
@@ -489,7 +525,7 @@ public final class Injector {
         if let active = current, active !== shared {
             return active.get(unwrapped, notFoundValue, options)
         }
-        if ((try? jsGet(options, "skipSelf")) as? Bool) == true {
+        if !jsIsNullish(options), ((try? jsGet(options, "skipSelf")) as? Bool) == true {
             return notFoundValue
         }
         return resolveRoot(unwrapped, notFoundValue: notFoundValue)
@@ -538,7 +574,7 @@ public final class InjectionToken {
     public let factory: (() throws -> Any?)?
     public init(_ desc: String = "", _ options: Any? = nil) {
         self.desc = desc
-        if let fn = jsFlat(try? jsGet(options, "factory")) {
+        if !jsIsNullish(options), let fn = jsFlat(try? jsGet(options, "factory")) {
             if let zero = fn as? () throws -> Any? {
                 self.factory = zero
             } else if let zero = fn as? () -> Any? {
@@ -691,6 +727,11 @@ public final class EmbeddedViewRef {
     public init(_ context: Any? = nil, onDestroy: (() -> Void)? = nil) {
         self.context = context
         self.onDestroyFn = onDestroy
+    }
+    public func onDestroy(_ cb: @escaping () -> Void) {
+        if destroyed { cb(); return }
+        let prev = onDestroyFn
+        onDestroyFn = { prev?(); cb() }
     }
     public func destroy() {
         if destroyed { return }

@@ -526,7 +526,7 @@ export interface TranslatorView {
 	/** Files of the plugins the build compiles from their source. */
 	readonly pluginFiles: ReadonlySet<string>;
 	/** The build's components, by name: the props each takes and the names of its generated members. */
-	readonly components: ReadonlyMap<string, { props: string[]; optional?: string[]; members: ComponentMembers; className?: string }>;
+	readonly components: ReadonlyMap<string, { props: string[]; optional?: string[]; members: ComponentMembers; className?: string; fragment?: boolean }>;
 	/** The indentation of the statement being translated. */
 	readonly indent: string;
 	/** Whether the build compiles a class of the program's sources: a plugin's only where it is reached. */

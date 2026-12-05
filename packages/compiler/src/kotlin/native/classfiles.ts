@@ -40,6 +40,8 @@ export interface JavaMember {
 	/** Annotated `@RecentlyNullable` (android.jar's newer annotations): Kotlin warns on using the result as present. */
 	recentlyNullable?: boolean;
 	/** Deprecated (Java's `@Deprecated`): Kotlin warns where it is used. */
+	/** Package-level `@NonNullApi` / `@NonNullByDefault` / `@ParametersAreNonnullByDefault` / `@NullMarked` (on `package-info`). */
+	nonNullApi?: boolean;
 	deprecated?: boolean;
 	/** The method's parameters annotated `@Nullable`. */
 	nullableParams?: boolean[];
@@ -60,6 +62,8 @@ export interface JavaClass {
 	kotlin?: boolean;
 	/** String table `d2` from `kotlin.Metadata`: identifies computed `val` properties that have no backing field. */
 	kotlinStrings?: Set<string>;
+	/** Package-level `@NonNullApi` / `@NonNullByDefault` / `@ParametersAreNonnullByDefault` / `@NullMarked` (on `package-info`). */
+	nonNullApi?: boolean;
 	deprecated?: boolean;
 }
 
@@ -248,7 +252,7 @@ export function parseClass(b: Buffer): JavaClass {
 		}
 		return type;
 	};
-	/** Whether the annotations read are `@Nullable` (1), `@NonNull` (2), `@RecentlyNullable` (3) or none of them (0). */
+	/** Whether the annotations read are `@Nullable` (1), `@NonNull` (2), `@RecentlyNullable` (3), `@NonNullApi` (4) or none of them (0). */
 	const nullableIn = (): number => {
 		let found = 0;
 		const n = b.readUInt16BE(q);
@@ -259,10 +263,11 @@ export function parseClass(b: Buffer): JavaClass {
 			if (/\/Nullable;$/.test(type)) found = 1;
 			else if (/\/RecentlyNullable;$/.test(type) && !found) found = 3;
 			else if (/\/(NonNull|NotNull|RecentlyNonNull);$/.test(type) && !found) found = 2;
+			else if (/\/(NonNullApi|NonNullByDefault|ParametersAreNonnullByDefault|NullMarked);$/.test(type) && !found) found = 4;
 		}
 		return found;
 	};
-	const attributes = (owner: { signature?: string; nullable?: boolean; nonNull?: boolean; recentlyNullable?: boolean; deprecated?: boolean; nullableParams?: boolean[]; nonNullParams?: boolean[] }) => {
+	const attributes = (owner: { signature?: string; nullable?: boolean; nonNull?: boolean; nonNullApi?: boolean; recentlyNullable?: boolean; deprecated?: boolean; nullableParams?: boolean[]; nonNullParams?: boolean[] }) => {
 		const n = b.readUInt16BE(p);
 		p += 2;
 		for (let k = 0; k < n; k++) {
@@ -276,6 +281,7 @@ export function parseClass(b: Buffer): JavaClass {
 				if (kind === 1) owner.nullable = true;
 				else if (kind === 2) owner.nonNull = true;
 				else if (kind === 3) owner.recentlyNullable = true;
+				else if (kind === 4) owner.nonNullApi = true;
 			} else if (attr === 'RuntimeVisibleParameterAnnotations' || attr === 'RuntimeInvisibleParameterAnnotations') {
 				const count = b[q++];
 				const list = owner.nullableParams ?? [];
@@ -395,6 +401,20 @@ export class ClassPath {
 			}
 		}
 		this.classes.set(name, found);
+		if (found && !name.endsWith('/package-info')) {
+			const slash = name.lastIndexOf('/');
+			const pkgInfo = slash > 0 ? this.get(`${name.slice(0, slash)}/package-info`) : null;
+			if (pkgInfo?.nonNullApi) {
+				for (const m of found.methods) {
+					const params = methodTypes(m.descriptor).params;
+					for (let i = 0; i < params.length; i++) {
+						if ((params[i].startsWith('L') || params[i].startsWith('[')) && !m.nullableParams?.[i]) {
+							(m.nonNullParams ??= [])[i] = true;
+						}
+					}
+				}
+			}
+		}
 		return found;
 	}
 

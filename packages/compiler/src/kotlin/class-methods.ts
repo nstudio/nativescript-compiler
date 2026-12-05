@@ -144,7 +144,28 @@ export const classMethodsMethods = {
 		// A template's own bindings and handlers (`$b0`, `$e1`) are read only by the module's generated views.
 		const own = !overridden.has(n) && /^\$[be]\d+$/.test(n) ? 'internal ' : '';
 		const missingKitOverride = overridden.has(n) && !base && !!kitRoot && !kit;
-		const methodMod = (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : '') + own + (kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n));
+		let baseMod = kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n);
+		// A method (`getScaleX()`, `setItems(items)`) whose JVM signature clashes with an inherited property (`View.scaleX`, `TabNavigationBase.items`): rename on JVM when no subclass overrides it.
+		let jvmMethodClash = '';
+		if (!this.library && !overridden.has(n) && !baseMod.includes('override') && !baseMod.includes('abstract')) {
+			const accessorProp = /^get[A-Z]/.test(n) && !m.parameters.length ? n[3].toLowerCase() + n.slice(4) : /^set[A-Z]/.test(n) && m.parameters.length === 1 ? n[3].toLowerCase() + n.slice(4) : /^is[A-Z]/.test(n) && !m.parameters.length ? n : null;
+			if (accessorProp) {
+				let hasInheritedProp = !!(kitRoot && this.core?.kitMember(kitRoot, accessorProp)?.kind === 'var');
+				if (!hasInheritedProp) {
+					for (let b = programBase(cls, this.checker); b && !hasInheritedProp; b = programBase(b, this.checker)) {
+						hasInheritedProp = b.members.some((bm) => !isStatic(bm) && (ts.isPropertyDeclaration(bm) || ts.isGetAccessorDeclaration(bm) || ts.isSetAccessorDeclaration(bm)) && bm.name?.getText() === accessorProp);
+					}
+				}
+				if (hasInheritedProp) {
+					const hasSubOverride = ts.isClassDeclaration(cls) && cls.name && [...this.sourceClasses().entries()].some(([sub, d]) => d !== cls && this.extendsClass(sub, this.className(cls as ts.ClassDeclaration)) && d.members.some((dm) => ts.isMethodDeclaration(dm) && !isStatic(dm) && dm.name?.getText() === n));
+					if (!hasSubOverride) {
+						baseMod = baseMod.replace(/\bopen /, '');
+						jvmMethodClash = `@JvmName("__fn_${n}") `;
+					}
+				}
+			}
+		}
+		const methodMod = (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : jvmMethodClash) + own + baseMod;
 		if (!this.generics(m) && isMemoizeDecorator(m, this.checker)) {
 			const ret = this.returnTypeOf(m);
 			const safe = n.replace(/\W/g, '_');

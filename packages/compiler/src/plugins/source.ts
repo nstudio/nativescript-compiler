@@ -52,6 +52,8 @@ export interface BundleSources {
 	listed: string[];
 	files: (string | null)[];
 	contents: (string | null)[];
+	/** Unpatched checkout files before a compiled/patches patch was applied, so bundle verification still checks the base revision. */
+	unpatchedFiles?: (string | null)[];
 }
 
 export interface SourceOptions {
@@ -289,6 +291,7 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 		}
 		files = new Map([...files].map(([js, src]) => [js, src?.startsWith(root + sep) ? join(copy, relative(root, src)) : src]));
 		for (const b of bundles.values()) {
+			b.unpatchedFiles = b.files;
 			b.files = b.files.map((f) => (f?.startsWith(root + sep) ? join(copy, relative(root, f)) : f));
 		}
 		root = copy;
@@ -924,9 +927,10 @@ export function verify(name: string, js: string, src: string, app?: string, vers
  * lacks may be the bundler's own index, re-exporting only.
  */
 export function verifyBundle(name: string, js: string, b: BundleSources, app?: string, version?: string) {
-	verifyMap(name, js, app, version);
+	if (!b.unpatchedFiles) verifyMap(name, js, app, version);
 	if (b.contents.length !== b.listed.length) throw new Error(`${name}: ${js} has no sources in its source map to check its source against (sourcesContent)`);
-	const bad = b.listed.filter((_listed, k) => (b.files[k] ? readFileSync(b.files[k]!, 'utf8') !== b.contents[k] : !/^(\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*|export\s*(\*|\{[^}]*\})\s*from\s*['"][^'"]+['"];?)*$/.test(b.contents[k] ?? '')));
+	const checkFiles = b.unpatchedFiles ?? b.files;
+	const bad = b.listed.filter((_listed, k) => (checkFiles[k] ? readFileSync(checkFiles[k]!, 'utf8') !== b.contents[k] : !/^(\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*|export\s*(\*|\{[^}]*\})\s*from\s*['"][^'"]+['"];?)*$/.test(b.contents[k] ?? '')));
 	if (bad.length) throw new Error(`${name}: ${js} was not built from its source at this revision${patchHint(app, name, version)}: ${bad.slice(0, 6).join(', ')}${bad.length > 6 ? ` and ${bad.length - 6} more` : ''} differ`);
 }
 
@@ -1108,7 +1112,7 @@ function unexplained(a: string[], b: string[]): string[] {
 			.replace(/([A-Za-z_$][\w$.]*)\s*===\s*null\s*\|\|\s*\1\s*===\s*undefined\s*\?\s*undefined\s*:\s*\((_[a-zA-Z0-9_]+)\s*=\s*([^()]+?)\)\s*===\s*null\s*\|\|\s*\2\s*===\s*undefined\s*\?\s*undefined\s*:\s*\2\./g, '$3?.')
 			.replace(/\((_[a-z])\s*=\s*([A-Za-z_$][\w$]*)\)\s*!==\s*null\s*&&\s*\1\s*!==\s*undefined\s*\?\s*\1\s*:/g, '$2 !== null && $2 !== undefined ? $2 :')
 			.replace(/\b(?:_[a-z]|param)\b/g, '_a')
-			.replace(/\b[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+\b|-?\b\d+(\.\d+)?\b/g, '#');
+			.replace(/"#"|\b[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+\b|-?\b\d+(\.\d+)?\b/g, '#');
 	const stripParens = (s: string) => s.replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
 	const stripShadowSuffix = (s: string) => s.replace(/\b([A-Za-z_$](?:[A-Za-z0-9_$]*[A-Za-z_$])?)\d+(_\d+)?\b/g, '$1$2');
 	const isImportOrReexport = (l: string) => /^(?:import\b|export\s+(?:\*|\{))/.test(l);

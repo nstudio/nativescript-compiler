@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, posix, relative } from 'node:path';
 import { runtimeRelative } from '../plugins/resolve.ts';
 import { isNativePropertyDecorator, recognizePatterns } from './patterns.ts';
+import { importsValue } from './unfound-packages.ts';
 import type { ModuleRules } from '../api/adapter-api.ts';
 
 /**
@@ -379,6 +380,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		}
 		if (ts.isVariableDeclaration(n) && patterns.requiredCore(n)) return;
 		if (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) return;
+		if (ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ImplementsKeyword) return;
 		if (ts.isImportDeclaration(n)) return;
 		// A member of a module imported whole (`permissions.request(…)`): what the module exports under that name.
 		if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && (resolveSym(n.expression)?.flags ?? 0) & ts.SymbolFlags.ValueModule) {
@@ -426,7 +428,7 @@ export function reachability(program: ts.Program, resolved: (containing: string,
 		for (const file of [...modules]) {
 			const sf = program.getSourceFile(file)!;
 			for (const st of sf.statements) {
-				if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly) continue;
+				if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly || !importsValue(st, checker)) continue;
 				const target = importedFile(st, sf);
 				const tsf = target && pluginFileSet.has(target) && !modules.has(target) && !sideEffectFreeFile(target) ? program.getSourceFile(target) : undefined;
 				if (tsf && tsf.statements.some((s) => moduleHasSideEffect(s, target!))) {

@@ -37,6 +37,9 @@ export const placementMethods = {
 		return `${this.expr(e)}.let { __f -> ${adapter} }`;
 	},
 
+	/** The inner Kotlin type of a `JSNullish<T>` property read (`T` as the class field declared it, before expression-level element widening). */
+	// nullishFieldInner is installed from semantics/lowering-methods.ts
+
 	/** A `nullishHeld` variable's, parameter's or function result's `JSNullish<T>`. */
 	nullishSlotType(this: Translator, d: ts.Declaration): string {
 		return nullishSlotTypeOf(d, (n) => this.typeOf(n), nullishType, (p) => this.paramType(p), (fn) => this.returnTypeOf(fn));
@@ -147,7 +150,7 @@ export const placementMethods = {
 			heldLoss('nullishLiteral', 'Double.NaN', { node: e });
 			return 'Double.NaN';
 		}
-		if (this.lenient && ['String', 'Double', 'Boolean'].includes(target) && (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined'))) {
+		if ((this.lenient || this.lenientApp || this.inPluginFile(e)) && ['String', 'Double', 'Boolean'].includes(target) && (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined'))) {
 			heldLoss('nullishLiteral', this.zero(target)!, { node: e });
 			return this.zero(target)!;
 		}
@@ -162,7 +165,7 @@ export const placementMethods = {
 		const iface = ts.isObjectLiteralExpression(literal) && !this.subst.has(literal) ? this.appInterfaceList().find((i) => i.name === targetBase) : undefined;
 		if (iface && (this.checker.getContextualType(literal)?.flags ?? 0) & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return this.object(literal as ts.ObjectLiteralExpression, iface.type);
 		const wantedShape = ts.isObjectLiteralExpression(literal) && !this.subst.has(literal) && /^Object_\w+$/.test(targetBase) ? this.shapes.named(targetBase) : undefined;
-		if (wantedShape && (literal as ts.ObjectLiteralExpression).properties.every((p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && wantedShape.fields.some((f) => f.name === (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : p.name.getText())))) {
+		if (wantedShape && (literal as ts.ObjectLiteralExpression).properties.every((p) => ts.isSpreadAssignment(p) || ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && wantedShape.fields.some((f) => f.name === (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : p.name.getText()))))) {
 			return this.object(literal as ts.ObjectLiteralExpression, undefined, targetBase);
 		}
 		while (ts.isParenthesizedExpression(e) && (ts.isArrowFunction(e.expression) || ts.isFunctionExpression(e.expression) || ts.isParenthesizedExpression(e.expression))) e = e.expression;
@@ -304,8 +307,11 @@ export const placementMethods = {
 		if (this.library && target === 'Double' && source !== 'Double' && this.checker.getTypeAtLocation(e).flags & ts.TypeFlags.EnumLike && this.native?.type(this.checker.getTypeAtLocation(e))) return `(${this.expr(e)}).ordinal.toDouble()`;
 		// Library mode: a typed record or array where an untyped one goes (`Record<string, unknown>` set from a `Record<string, string>`).
 		if (this.library && /^JS(Record|Array)<Any\?>\??$/.test(target) && /^JS(Record|Array)<.+>\??$/.test(source) && source.replace(/\?$/, '') !== target.replace(/\?$/, '') && source.slice(0, 8) === target.slice(0, 8)) return cast(this.expr(e), target);
-		const missing = this.library && ['String', 'Double', 'Boolean'].includes(target) && source === target ? this.maybeUndefined(e) : null;
-		if (missing) return this.undefinedAs(missing, target);
+		const missing = (this.library || this.inPluginFile(e) || this.lenientApp) && ['String', 'Double', 'Boolean'].includes(target) && source === target ? (this.maybeUndefined(e) ?? (this.declaredTypeOf(e) === `${target}?` ? this.expr(e) : null)) : null;
+		if (missing) {
+			const untypedArrElem = !this.library && ts.isElementAccessExpression(bare) && (this.declaredTypeOf(bare.expression)?.replace(/\?$/, '') === 'JSArray<Any?>' || this.typeOf(bare.expression).replace(/\?$/, '') === 'JSArray<Any?>');
+			return untypedArrElem ? this.fromAny(missing, target) : this.undefinedAs(missing, target);
+		}
 		if (/^JSRecord<Nothing>\??$/.test(source) && /^JSRecord<(.+)>\??$/.test(target) && !/^JSRecord<Nothing>\??$/.test(target)) {
 			return this.unchecked(target, this.expr(e));
 		}
@@ -350,7 +356,7 @@ export const placementMethods = {
 				return `${bare.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(bare.expression)}, ${this.propertyKey(bare.argumentExpression)})`;
 			}
 			// Library mode: a member of an untyped object, kept as it is (whatever class this use's type says it has).
-			if (this.library && ts.isPropertyAccessExpression(bare) && !isWriteTarget(bare) && this.isAny(bare.expression) && !this.staticOwnRead(bare) && bare.name.text !== 'prototype' && !(ts.isIdentifier(bare.expression) && (isLibGlobal(this, bare.expression) || this.namesClass(bare.expression)))) {
+			if (this.library && ts.isPropertyAccessExpression(bare) && !isWriteTarget(bare) && this.isAny(bare.expression) && !this.staticOwnRead(bare) && bare.name.text !== 'prototype' && !(ts.isIdentifier(bare.expression) && (isLibGlobal(this, bare.expression) || this.namesClass(bare.expression))) && !this.isJavaPackage(this.resolve(ts.isPropertyAccessExpression(bare.expression) ? bare.expression.name : bare.expression))) {
 				return `${bare.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(bare.expression)}, ${kotlinString(bare.name.text)})`;
 			}
 			// Library mode: `a || b` held untyped: either operand as it is.
@@ -573,8 +579,29 @@ export const placementMethods = {
 		}
 		// Lenient code: undefined passed where a string is declared stays falsy, as the string's zero.
 		if (this.lenient && target === 'String' && source === 'String?') return `(${this.expr(e)} ?: "")`;
+		// A value whose Kotlin declaration is `Any?` or nullable while TS strict/non-strict types it narrower.
+		const rawDeclT = !this.library ? this.declaredTypeOf(bare) : null;
+		const callSig = !this.library && !rawDeclT && ts.isCallExpression(bare) ? this.checker.getResolvedSignature(bare)?.getDeclaration() : undefined;
+		const callRetT = callSig && ts.isMethodDeclaration(callSig) && !callSig.getSourceFile().isDeclarationFile && this.returnTypeOf(callSig) === 'Any?' ? 'Any?' : null;
+		const shapeFieldT = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
+		const nullishInner = !this.library ? this.nullishFieldInner(bare) : null;
+		const declT =
+			nullishInner
+				? optionalType(nullishInner)
+				: rawDeclT && /^JSNullish<(.+)>$/.test(rawDeclT)
+					? optionalType(rawDeclT.slice('JSNullish<'.length, -1))
+					: shapeFieldT && !rawDeclT
+						? shapeFieldT
+						: (rawDeclT ?? callRetT);
+		const weakOrOptChain =
+			!this.library &&
+			!isNullable(target) &&
+			!isUntyped(spelledType(target)) &&
+			source.replace(/\?$/, '') === target &&
+			(ts.isOptionalChain(bare) || (ts.isCallExpression(bare) && ts.isPropertyAccessExpression(bare.expression) && ['get', 'deref'].includes(bare.expression.name.text) && /^JSWeakRef</.test(this.typeOf(bare.expression.expression).replace(/\?$/, ''))));
 		// A value TypeScript's strict typing calls possibly undefined where the code expects one (checked without strictNullChecks).
-		if (source === optionalType(target) && !isUntyped(spelledType(target)) && !isNullable(target) && !isFunctionType(target)) {
+		if ((source === optionalType(target) || declT === optionalType(target) || shapeFieldT === optionalType(target) || weakOrOptChain) && !isUntyped(spelledType(target)) && !isNullable(target)) {
+			if (isFunctionType(target)) return this.undefinedAs(this.expr(e), target);
 			const field = this.states.placedField(e);
 			return field ? `${RT.jsRequired}(${this.expr(e)}, ${kotlinString(field.name)})` : this.undefinedAs(this.expr(e), target);
 		}
@@ -603,11 +630,33 @@ export const placementMethods = {
 		if (target === 'Boolean' && source !== 'Boolean' && source !== 'Nothing') return `${RT.jsTruthy}(${this.expr(e)})`;
 		// Core's common code typing a value by its platform's subclass (`picker: TimePicker` given a `TimePickerBase`): cast, as TypeScript checks it structurally.
 		const [sb, tb] = [source.replace(/\?$/, ''), target.replace(/\?$/, '')];
-		if (this.lenient && sb !== tb && this.sourceClassNames().has(sb) && this.sourceClassNames().has(tb)) return this.classCast(this.functionValue(e), source, target);
-		// Library mode: one of the kit's generic containers of another element type (`JSPromise<ImageSource>` where `JSPromise<Any?>` is declared),
-		// invariant in Kotlin, the same value to script.
-		// Library mode: one Java class where script declares another (`getActivity()`'s FragmentActivity for an AppCompatActivity): cast, as script trusts it.
-		if (this.library && sb !== tb && /^[a-z]\w*(\.\w+)+$/.test(sb) && /^[a-z]\w*(\.\w+)+$/.test(tb)) return cast(this.functionValue(e), target);
+		if ((declT === 'Any?' || shapeFieldT === 'Any?') && !isUntyped(spelledType(target)) && target !== 'Unit' && !this.isAny(e)) {
+			return this.fromAny(this.expr(e), target);
+		}
+		// A value whose Kotlin declared/emitted container type differs in element nullability (`JSArray<T?>` <-> `JSArray<T>`, `JSRecord<Double>` <-> `JSRecord<Double?>`): convert.
+		const containerFrom = shapeFieldT && /^JS(?:Array|Record|Map|Set|Promise)</.test(shapeFieldT.replace(/\?$/, '')) ? shapeFieldT : declT && /^JS(?:Array|Record|Map|Set|Promise)</.test(declT.replace(/\?$/, '')) ? declT : source;
+		const containerBase = containerFrom.replace(/\?$/, '');
+		if (!this.library && /^JS(?:Array|Record|Map|Set|Promise)</.test(containerBase) && /^JS(?:Array|Record|Map|Set|Promise)</.test(tb) && containerBase !== tb && containerBase.slice(0, containerBase.indexOf('<')) === tb.slice(0, tb.indexOf('<'))) {
+			return this.convert(this.functionValue(e), containerFrom, target);
+		}
+		if (!this.library && ts.isBinaryExpression(bare) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(bare.operatorToken.kind) && /^JSArray<(.+)>\??$/.test(target)) {
+			const lb = this.typeOf(bare.left).replace(/\?$/, '');
+			const lf = ts.isPropertyAccessExpression(bare.left) ? this.shapeOrInterfaceFieldType(bare.left.expression, bare.left.name.text) : undefined;
+			const lFrom = lf && /^JSArray</.test(lf.replace(/\?$/, '')) ? lf : lb;
+			if (/^JSArray<(.+)>\??$/.test(lFrom) && lFrom.replace(/\?$/, '') !== tb) {
+				const v = this.fresh('__v');
+				const leftCode = this.expr(bare.left);
+				const cond = bare.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ? `!${RT.jsIsNullish}(${v})` : `${RT.jsTruthy}(${v})`;
+				return `kotlin.run { val ${v} = ${leftCode}; if (${cond}) ${this.convert(v, lFrom, target)} else ${this.coerce(bare.right, target)} }`;
+			}
+		}
+		// A concrete shape (`Object_todayTab`) placed into a `JSRecord<T>` slot: convert to `JSRecord`.
+		if (!this.library && this.isShapeType(sb) && /^JSRecord<.+>$/.test(tb)) {
+			return this.convert(this.expr(e), source, target);
+		}
+		if ((this.lenient || this.lenientApp || this.inPluginFile(e)) && sb !== tb && this.sourceClassNames().has(sb) && this.sourceClassNames().has(tb)) return this.classCast(this.functionValue(e), source, target);
+		// Library/plugin/app mode: one Java class where script declares another (`getActivity()`'s FragmentActivity for an AppCompatActivity, `Throwable` for `Exception`, `Exception` for `FacebookException`): cast, as script trusts it.
+		if (sb !== tb && (/^[a-z]\w*(\.\w+)+$/.test(sb) || sb === 'Throwable' || sb === 'Exception') && (/^[a-z]\w*(\.\w+)+$/.test(tb) || tb === 'Throwable' || tb === 'Exception')) return cast(this.functionValue(e), target);
 		// A Java collection where Java's wildcard (`Map<String, ?>`) or `List<T>` is declared mutable: the declared one, unchecked.
 		if (/^Mutable(Map|List|Set|Collection|Iterator|Iterable)</.test(tb)) return cast(this.functionValue(e), target);
 		// The generated kit: a base class's instance where script's type names a subclass (an ActionItem as a NavigationButton),
@@ -794,11 +843,18 @@ export const placementMethods = {
 
 	/** An expression as a value: a declared function named by a reference. */
 	functionValue(this: Translator, e: ts.Expression): string {
+		const pkgFnLambda = (ref: string, decl: ts.FunctionDeclaration) => {
+			const kinds = decl.parameters.map((p) => this.paramType(p));
+			const names = kinds.map((_, k) => this.marks.pureCode(`__p${k}`));
+			const params = names.map((n, k) => `${n}: ${kinds[k]}`).join(', ');
+			return `{ ${params}${names.length ? ' -> ' : ''}${ref}(${names.join(', ')}) }`;
+		};
 		if (ts.isIdentifier(e)) {
 			const decl = this.resolve(e)?.valueDeclaration;
 			if (decl && ts.isFunctionDeclaration(decl) && !decl.getSourceFile().isDeclarationFile) {
 				// By the name it is declared under: an import's alias (`runAll as __import0_runAll`) or a renamed top-level name is not it.
 				const ref = this.refName(e);
+				if (this.appModule && ref.startsWith(`${this.appModule}.`)) return pkgFnLambda(ref, decl);
 				const dot = ref.lastIndexOf('.');
 				return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
 			}
@@ -807,6 +863,7 @@ export const placementMethods = {
 			const decl = this.resolve(e.name)?.valueDeclaration;
 			if (decl && ts.isFunctionDeclaration(decl)) {
 				const ref = this.namespaceMember(e)!;
+				if (this.appModule && ref.startsWith(`${this.appModule}.`)) return pkgFnLambda(ref, decl);
 				const dot = ref.lastIndexOf('.');
 				return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
 			}

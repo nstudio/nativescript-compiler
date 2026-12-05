@@ -177,3 +177,53 @@ test("a plugin's Java library, declared by typings its references.d.ts reference
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test('untyped argument to a Kotlin Function1<-Param;Unit;> setter casts to ((Param) -> kotlin.Unit)? instead of Function1<*, *>?', { skip }, () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ns-plugin-fn1-'));
+	try {
+		const filesJava: Record<string, string> = {
+			'kotlin/Unit.java': 'package kotlin; public final class Unit { public static final Unit INSTANCE = new Unit(); }',
+			'kotlin/jvm/functions/Function1.java': 'package kotlin.jvm.functions; public interface Function1<P1, R> { R invoke(P1 p1); }',
+			'com/example/cal/Month.java': 'package com.example.cal; public class Month {}',
+			'com/example/cal/CalendarView.java': 'package com.example.cal; public class CalendarView { public void setMonthScrollListener(kotlin.jvm.functions.Function1<? super Month, kotlin.Unit> listener) {} }',
+		};
+		for (const [file, text] of Object.entries(filesJava)) {
+			mkdirSync(dirname(join(dir, 'java', file)), { recursive: true });
+			writeFileSync(join(dir, 'java', file), text);
+		}
+		const built = spawnSync('javac', ['-d', join(dir, 'classes'), ...Object.keys(filesJava).map((f) => join(dir, 'java', f))], { encoding: 'utf8' });
+		assert.equal(built.status, 0, built.stderr);
+		assert.equal(spawnSync('jar', ['cf', join(dir, 'cal.jar'), '-C', join(dir, 'classes'), '.']).status, 0);
+
+		const plugin = join(dir, 'plugin');
+		mkdirSync(plugin, { recursive: true });
+		const typing = join(plugin, 'android.d.ts');
+		writeFileSync(
+			typing,
+			'declare namespace com.example.cal { class Month {} class CalendarView { setMonthScrollListener(listener: any): void; } }\n',
+		);
+		const file = join(plugin, 'index.android.ts');
+		writeFileSync(
+			file,
+			'export function attach(cv: com.example.cal.CalendarView, makeListener: () => any) { cv.setMonthScrollListener(makeListener()); }\n',
+		);
+		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const { checker, program, files } = createProgram([file, typing], new Map(), 'android', modulesDir, sources);
+		const translator = new Translator(checker, new Map(), files, {
+			pluginFiles: [file],
+			appModule: 'org.example.app',
+			native: (t) => {
+				const api = new AndroidNativeAPI(t, androidClassPath(null, { archives: [join(dir, 'cal.jar')], dependencies: [] }));
+				api.pluginTypings.add(typing);
+				return api;
+			},
+		});
+		const code = translateKotlinModules(translator, program, [file])
+			.map((m) => m.code)
+			.join('\n');
+		assert.match(code, /jsAs<\(\(com\.example\.cal\.Month\) -> kotlin\.Unit\)\?>/, `expected Kotlin function type cast:\n${code}`);
+		assert.doesNotMatch(code, /kotlin\.jvm\.functions\.Function1<\*, \*>/, `must not degrade contravariant Function1 to star-projected Function1<*, *>:\n${code}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

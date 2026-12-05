@@ -91,8 +91,9 @@ export function stubbedPlugins(app: string, platform: 'ios' | 'android', availab
 	const stubs = new Set<string>((asked as string[] | undefined) ?? []);
 	for (const name of stubs) if (!available.has(name)) throw new Error(`nativescript.config: release.stubPlugins: ${name} has no stand-in: none of the packages found declares one (nativescript.compilerStubs)${available.size ? `; there are stand-ins for ${[...available.keys()].join(', ')}` : ''}`);
 	const replaced = pluginReplacements(app, platform);
+	const sourced = (releaseOptions(app, platform).pluginSources as Record<string, string> | undefined) ?? {};
 	const direct = Object.keys(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies ?? {});
-	const used = new Set([...direct, ...productionPlugins(app, platform).map((p) => p.name)].filter((name) => available.has(name) && !replaced[name]));
+	const used = new Set([...direct, ...productionPlugins(app, platform).map((p) => p.name)].filter((name) => available.has(name) && !replaced[name] && !sourced[name]));
 	const refused = [...used].filter((name) => !stubs.has(name));
 	return {
 		stubbed: [...used].filter((name) => stubs.has(name)),

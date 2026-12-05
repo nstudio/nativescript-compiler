@@ -145,6 +145,9 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
             raw = jsDynamic(instance, as: shape.dynamicType!)[jsKey: key]
         }
         var f = jsFlat(raw)
+        if f == nil, !shape.plainObject, let holder = JSPrototypes.holder(type(of: instance) as AnyClass, key) {
+            f = jsFlat(try holder.get(key, receiver: instance))
+        }
         if f == nil && JSPrototypes.objectPrototype.has(key) { f = jsFlat(JSPrototypes.objectPrototype[key]) }
         if let function = f as? JSFunctionObject { return try function.call(object, arguments) }
         if let method = f as? JSMethod { return try method(object, arguments) }
@@ -193,7 +196,7 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
     }
     var f = try jsGet(object, key)
     // What every object inherits (`hasOwnProperty`), where the object has nothing of that name.
-    if jsFlat(f) == nil, jsFlat(object) is JSDynamic, JSPrototypes.objectPrototype.has(key) { f = JSPrototypes.objectPrototype[key] }
+    if jsFlat(f) == nil, let obj = jsFlat(object), !(obj is JSNull), (obj is JSDynamic || (!(obj is Any.Type) && type(of: obj) is AnyClass)), JSPrototypes.objectPrototype.has(key) { f = JSPrototypes.objectPrototype[key] }
     if let function = jsFlat(f) as? JSFunctionObject { return try function.call(object, arguments) }
     if let method = jsFlat(f) as? JSMethod { return try method(object, arguments) }
     if let function = jsFlat(f) as? JSFunction { return try function(arguments) }

@@ -20,8 +20,10 @@ export const classConstructorMethods = {
 		else if (fieldInits.length || this.throwsInfo.initThrows(cls) || this.levelStart(cls).length) {
 			const baseThrows = appBase ? this.throwsInfo.initThrows(appBase) : !!kitRoot && this.core.initThrows(kitRoot);
 			if (baseCtor) this.declareInit(this.params(baseCtor, false), baseThrows || this.throwsInfo.initThrows(cls));
+			else if (this.errorBased(cls)) this.declareInit('_ message: String = "", cause: Any? = nil', this.throwsInfo.initThrows(cls));
 			else this.declareInit('', this.throwsInfo.initThrows(cls));
 			if (baseCtor) lines.push(`    override init(${this.params(baseCtor, false)})${baseThrows || this.throwsInfo.initThrows(cls) ? ' throws' : ''} {`, `        ${baseThrows ? 'try ' : ''}super.init(${this.readsArguments(baseCtor) ? '__arguments' : baseCtor.parameters.map((p) => ident((p.name as ts.Identifier).text)).join(', ')})`, ...this.levelStart(cls), ...fieldInits, '    }');
+			else if (this.errorBased(cls)) lines.push(`    override init(_ message: String = "", cause: Any? = nil)${this.throwsInfo.initThrows(cls) ? ' throws' : ''} {`, `        super.init(message, cause: cause)`, ...this.levelStart(cls), ...fieldInits, '    }');
 			else lines.push(`    ${appBase || kitRoot || k.collection ? 'override ' : ''}init()${this.throwsInfo.initThrows(cls) ? ' throws' : ''} {`, ...(appBase || kitRoot || k.collection ? [`        ${baseThrows ? 'try ' : ''}super.init()`] : []), ...this.levelStart(cls), ...fieldInits, '    }');
 		} else if ((this.library || this.extended.has(name) || this.extendedDecls.has(cls)) && !base && !cls.members.some((m) => ts.isConstructorDeclaration(m)) && !(ts.isClassDeclaration(cls) && this.literalClasses().has(cls))) {
 			// Library mode: Swift's implicit initializer is internal; an app makes the class (`new StyleScope()`) from another module.

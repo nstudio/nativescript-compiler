@@ -38,7 +38,7 @@ function shown(file: string, app: string | null): string {
 }
 
 /** Whether a file reads a value an import declaration binds, or the declaration runs the module for its effects (`import 'x'`). */
-function importsValue(decl: ts.ImportDeclaration, checker: ts.TypeChecker): boolean {
+export function importsValue(decl: ts.ImportDeclaration, checker: ts.TypeChecker): boolean {
 	const clause = decl.importClause;
 	if (!clause) return true;
 	if (clause.isTypeOnly) return false;

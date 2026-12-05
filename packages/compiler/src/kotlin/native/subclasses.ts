@@ -1,6 +1,6 @@
 // Java interfaces implemented from object literals, and `@NativeClass()` classes extending a Java class, as Kotlin.
 import ts from 'typescript';
-import { ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_STATIC, javaTypeName, signatureTypes, type JavaClass } from './classfiles.ts';
+import { ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_STATIC, javaTypeName, methodTypes, signatureTypes, type JavaClass } from './classfiles.ts';
 import { ARRAY_OF, CONVERT, KOTLIN_PRIMITIVE, NUMERIC, enteredGuard, hasStatic, isNativeReturn, mainThreadOverride, reportingOverride, splitArgs, withRealm, type Callable } from './bridging.ts';
 import type { AndroidNativeAPI } from './api.ts';
 import { cast, ident, kotlinString, mentions, optionalType, RT } from '../syntax.ts';
@@ -35,7 +35,8 @@ export const nativeSubclassesMethods = {
 	overrideMethodCode(this: AndroidNativeAPI, fn: ts.FunctionLikeDeclaration, name: string, target: Callable, indent: string, typeVar: string | ((name: string) => string)): string {
 		const t = this.t;
 		const sig = target.m.signature ? signatureTypes(target.m.signature) : null;
-		const types = (sig && sig.params.length === target.params.length ? sig.params : target.params).map((s) => this.kotlinType(s, typeVar));
+		const readonlyCols = !!this.classpath.get(target.m.owner)?.kotlin;
+		const types = (sig && sig.params.length === target.params.length ? sig.params : target.params).map((s) => this.kotlinType(s, typeVar, readonlyCols));
 		const declaredRet = t.returnTypeOf(fn);
 		// Library mode: an object result may be null whatever the declaration says (`instantiateItem(…): java.lang.Object` returning null).
 		const tsRet = t.library && declaredRet === 'Any' && (target.ret.startsWith('L') || target.ret.startsWith('[')) ? 'Any?' : declaredRet;
@@ -46,10 +47,10 @@ export const nativeSubclassesMethods = {
 			const p = fn.parameters[k];
 			const tsType = p ? t.typeOf(p.name) : 'Any?';
 			const ref = desc.startsWith('L') || desc.startsWith('[');
-			return `${types[k]}${ref && !types[k].endsWith('?') && !target.m.nonNullParams?.[k] && !typeVarParam(k) && (tsType.endsWith('?') || !p || target.m.nullableParams?.[k]) ? '?' : ''}`;
+			return `${types[k]}${ref && !types[k].endsWith('?') && !target.m.nonNullParams?.[k] && (!typeVarParam(k) || !!target.m.nullableParams?.[k]) && (tsType.endsWith('?') || !p || target.m.nullableParams?.[k]) ? '?' : ''}`;
 		});
 		// `onReceivedError(...args)`, reading `arguments`: what Java passes, as one list.
-		const rest = t.library && fn.parameters.length === 1 && !!fn.parameters[0].dotDotDotToken;
+		const rest = fn.parameters.length === 1 && !!fn.parameters[0].dotDotDotToken;
 		const packed = rest ? `${RT.jsArrayOf}<Any?>(${target.params.map((d, k) => this.fromJava(`__a${k}`, d)).join(', ')})` : '';
 		// Java's parameters take the script's names (`__aN` past them); one script types otherwise is bound, as it types it, under its name.
 		const names = target.params.map((_, k) => {
@@ -58,27 +59,31 @@ export const nativeSubclassesMethods = {
 		});
 		const binds = rest
 			? [t.readsArguments(fn) ? `${indent}    val __arguments: JSArray<Any?> = ${packed}` : `${indent}    val ${ident((fn.parameters[0].name as ts.Identifier).text)}: JSArray<Any?> = ${packed}`]
-			: fn.parameters
-					.map((p, k) => {
-						if (!target.params[k] || !ts.isIdentifier(p.name)) return '';
-						const own = names[k];
-						if (t.typeOf(p.name) === paramTypes[k] && this.fromJava(own, target.params[k]) === own && !(target.m.nullableParams?.[k] && !paramTypes[k].endsWith('?'))) return '';
-						const tsType = t.typeOf(p.name);
-						const unwrapped = target.m.nullableParams?.[k] && !tsType.endsWith('?') && !isUntyped(spelledType(tsType)) ? this.t.asserted(own) : own;
-						const desc = target.params[k];
-						// Script types a parameter more narrowly than Java (`activity: AppCompatActivity` for an Activity, `result: string` for an Object): cast, as script trusts it.
-						const narrowed = (t.library || desc === 'Ljava/lang/Object;') && desc.startsWith('L') && !isUntyped(spelledType(tsType)) && types[k].replace(/\?$/, '') !== tsType.replace(/\?$/, '');
-						// A Java class narrower than Java's (`host: ViewGroup` for any View): held as Java's, its methods cast to as script trusts.
-						if (narrowed && desc !== 'Ljava/lang/Object;' && /^[a-z]\w*[._]/.test(tsType)) {
-							t.widenedAccessors.set(p, types[k]);
-							return types[k] === paramTypes[k] ? '' : `${indent}    val ${own}: ${types[k]} = ${own}`;
-						}
-						// A CharSequence script reads as a string (an EditText's Editable): its text.
-						const text = narrowed && desc === 'Ljava/lang/CharSequence;' && isNamed(spelledType(tsType), 'String', false) ? `${unwrapped}${tsType.endsWith('?') ? '?' : ''}.toString()` : null;
-						const value = text ?? (narrowed ? (desc === 'Ljava/lang/Object;' ? t.fromAnyCode(unwrapped, tsType, true) : cast(unwrapped, tsType)) : this.fromJava(unwrapped, desc));
-						return `${indent}    val ${ident(p.name.text)}: ${tsType} = ${value}`;
-					})
-					.filter(Boolean);
+			: [
+					...(t.readsArguments(fn) ? [`${indent}    val __arguments: JSArray<Any?> = ${RT.jsArrayOf}<Any?>(${target.params.map((d, k) => this.fromJava(names[k], d)).join(', ')})`] : []),
+					...fn.parameters
+						.map((p, k) => {
+							if (!target.params[k] || !ts.isIdentifier(p.name)) return '';
+							const own = names[k];
+							if (t.typeOf(p.name) === paramTypes[k] && this.fromJava(own, target.params[k]) === own && !(target.m.nullableParams?.[k] && !paramTypes[k].endsWith('?'))) return '';
+							const tsType = t.typeOf(p.name);
+							const unwrapped = target.m.nullableParams?.[k] && !tsType.endsWith('?') && !isUntyped(spelledType(tsType)) ? this.t.asserted(own) : own;
+							const desc = target.params[k];
+							// Script types a parameter more narrowly than Java (`activity: AppCompatActivity` for an Activity, `result: string` for an Object): cast, as script trusts it.
+							const narrowed = (t.library || t.inPluginFile(fn) || desc === 'Ljava/lang/Object;') && desc.startsWith('L') && !isUntyped(spelledType(tsType)) && types[k].replace(/\?$/, '') !== tsType.replace(/\?$/, '');
+							// A Java class narrower than Java's (`host: ViewGroup` for any View): held as Java's, its methods cast to as script trusts.
+							if (narrowed && desc !== 'Ljava/lang/Object;' && /^[a-z]\w*[._]/.test(tsType)) {
+								t.widenedAccessors.set(p, types[k]);
+								return types[k] === paramTypes[k] ? '' : `${indent}    val ${own}: ${types[k]} = ${own}`;
+							}
+							// A CharSequence script reads as a string (an EditText's Editable): its text.
+							const text = narrowed && desc === 'Ljava/lang/CharSequence;' && isNamed(spelledType(tsType), 'String', false) ? `${unwrapped}${tsType.endsWith('?') ? '?' : ''}.toString()` : null;
+							const isNullRef = paramTypes[k].endsWith('?') && !unwrapped.endsWith('!!');
+							const value = text ?? (narrowed ? (desc === 'Ljava/lang/Object;' ? t.fromAnyCode(unwrapped, tsType, true) : cast(unwrapped, tsType)) : this.fromJava(unwrapped, desc, isNullRef));
+							return `${indent}    val ${ident(p.name.text)}: ${tsType} = ${value}`;
+						})
+						.filter(Boolean),
+				];
 		const head = `${this.deprecatedOverride(target.m, indent)}${indent}override fun ${ident(name)}(${paramTypes.map((pt, k) => `${names[k]}: ${pt}`).join(', ')})`;
 		const guard = enteredGuard(name, names, target, indent);
 		// A binding the body never reads is left out.
@@ -118,7 +123,8 @@ export const nativeSubclassesMethods = {
 	overrideWithValueCode(this: AndroidNativeAPI, value: ts.Expression, decl: ts.SignatureDeclaration, name: string, target: Callable, indent: string, typeVar: string | ((name: string) => string)): string {
 		const t = this.t;
 		const sig = target.m.signature ? signatureTypes(target.m.signature) : null;
-		const types = (sig && sig.params.length === target.params.length ? sig.params : target.params).map((s) => this.kotlinType(s, typeVar));
+		const readonlyCols = !!this.classpath.get(target.m.owner)?.kotlin;
+		const types = (sig && sig.params.length === target.params.length ? sig.params : target.params).map((s) => this.kotlinType(s, typeVar, readonlyCols));
 		const params = target.params.map((desc, k) => `__a${k}: ${desc.startsWith('L') || desc.startsWith('[') ? optionalType(types[k]) : types[k]}`);
 		const args = decl.parameters.map((p, k) => {
 			if (!target.params[k]) return 'null';
@@ -193,7 +199,13 @@ ${indent}}`;
 		const t = this.t;
 		const base = t.indent;
 		const isInterface = !!(cls.access & ACC_INTERFACE);
-		const typeArgs = (t.checker.getTypeAtLocation(e) as ts.TypeReference).typeArguments;
+		let typeArgs = (t.checker.getTypeAtLocation(e) as ts.TypeReference).typeArguments;
+		if (!typeArgs?.length || typeArgs.every((a) => !!(a.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)))) {
+			const rawCtx = t.checker.getContextualType(e);
+			const ctx = rawCtx ? t.checker.getNonNullableType(rawCtx) : undefined;
+			const ctxArgs = ctx && this.classOf(ctx.getSymbol())?.name === cls.name ? (ctx as ts.TypeReference).typeArguments : undefined;
+			if (ctxArgs?.length) typeArgs = ctxArgs;
+		}
 		let supertype = this.classRef(cls, typeArgs, 'Any?', e);
 		// The interface's type variables in its methods are the arguments the implementation gives them.
 		const argsGiven = /<(.*)>$/.exec(supertype)?.[1];
@@ -223,8 +235,29 @@ ${indent}}`;
 		}
 		if (isInterface) {
 			const objectMethods = new Set((this.classpath.get('java/lang/Object')?.methods ?? []).map((m) => m.name + m.descriptor));
-			const missing = this.classpath.supertypes(cls.name).flatMap((c) => c.methods.filter((m) => m.access & ACC_ABSTRACT && !(m.access & ACC_STATIC) && !provided.has(m.name) && !objectMethods.has(m.name + m.descriptor)).map((m) => m.name));
-			if (missing.length) throw t.error(literal, `an implementation of ${javaTypeName(`L${cls.name};`)} without ${[...new Set(missing)].join(', ')}`, 'native');
+			const missing = this.classpath.supertypes(cls.name).flatMap((c) => c.methods.filter((m) => m.access & ACC_ABSTRACT && !(m.access & ACC_STATIC) && !provided.has(m.name) && !objectMethods.has(m.name + m.descriptor)));
+			if (missing.length) {
+				if (!t.library && !t.inPluginFile(literal)) throw t.error(literal, `an implementation of ${javaTypeName(`L${cls.name};`)} without ${[...new Set(missing.map((m) => m.name))].join(', ')}`, 'native');
+				const seen = new Set<string>();
+				for (const m of missing) {
+					const key = m.name + m.descriptor;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					const { params, ret } = methodTypes(m.descriptor);
+					const sig = m.signature ? signatureTypes(m.signature) : null;
+					const tv = ownerVar(m.owner);
+					const ptList = (sig && sig.params.length === params.length ? sig.params : params).map((s, k) => `p${k}: ${this.kotlinType(s, tv)}${(params[k].startsWith('L') || params[k].startsWith('[')) && !m.nonNullParams?.[k] ? '?' : ''}`);
+					const indent = base + '    ';
+					if (ret === 'V') {
+						members.push(`${this.deprecatedOverride(m, indent)}${indent}override fun ${ident(m.name)}(${ptList.join(', ')}) {}`);
+					} else {
+						const rt = sig ? this.kotlinType(sig.ret, tv) : this.kotlinType(ret, tv);
+						const ref = ret.startsWith('L') || ret.startsWith('[');
+						const def = ret === 'Z' ? 'false' : ret === 'C' ? "'\\u0000'" : ret === 'J' ? '0L' : ret === 'F' ? '0f' : ret === 'D' ? '0.0' : ret === 'S' ? '0.toShort()' : ret === 'B' ? '0.toByte()' : ret === 'I' ? '0' : 'null';
+						members.push(`${this.deprecatedOverride(m, indent)}${indent}override fun ${ident(m.name)}(${ptList.join(', ')}): ${rt}${ref && !m.nonNull ? '?' : ''} = ${def}`);
+					}
+				}
+			}
 		}
 		return `object : ${supertype} {\n${withRealm(members, base + '    ').join('\n')}\n${base}}`;
 	},
@@ -316,14 +349,58 @@ ${indent}}`;
 				const superAt = stmts.findIndex((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression) && s.expression.expression.kind === ts.SyntaxKind.SuperKeyword);
 				if (superAt !== 0) throw t.error(ctor, `a constructor of a class extending ${javaTypeName(`L${base.name};`)} that does not start with super(…)`, 'native');
 				const superCall = (stmts[0] as ts.ExpressionStatement).expression as ts.CallExpression;
-				const chosen = this.resolveOverload(ctors, [...superCall.arguments], superCall, base.name, '<init>');
 				const rest = stmts.slice(1).filter((s) => !isNativeReturn(s));
 				const params = ctor.parameters.map((p, k) => `${ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`}: ${t.paramType(p)}`);
 				t.indent = '        ';
 				const body = [...t.paramPrelude(ctor), ...paramProps.map((p) => `        this.${ident((p.name as ts.Identifier).text)} = ${ident((p.name as ts.Identifier).text)}`), ...t.statements(rest)];
 				t.indent = '    ';
-				const head = `    constructor(${params.join(', ')}) : super(${this.argList(superCall, superCall.arguments, chosen, ctors)})`;
-				lines.push(body.length ? `${head} {\n${body.join('\n')}\n    }` : head);
+				const chosen = this.overloadOrNull(ctors, [...superCall.arguments], superCall, base.name, '<init>');
+				if (chosen) {
+					const head = `    constructor(${params.join(', ')}) : super(${this.argList(superCall, superCall.arguments, chosen, ctors)})`;
+					lines.push(body.length ? `${head} {\n${body.join('\n')}\n    }` : head);
+				} else {
+					// Plugin/library subclass calling `super(untyped)` where Java base has multiple constructors of that arity:
+					// emit one Kotlin secondary constructor per matching Java overload so runtime resolution (`jsNew`) picks the right one.
+					const arityMatches = ctors.filter((c) => c.params.length === superCall.arguments.length);
+					if (!arityMatches.length) this.resolveOverload(ctors, [...superCall.arguments], superCall, base.name, '<init>');
+					for (const ov of arityMatches) {
+						const ovParams = ctor.parameters.map((p, k) => {
+							const pName = ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`;
+							const superIdx = superCall.arguments.findIndex((a) => ts.isIdentifier(a) && ts.isIdentifier(p.name) && a.text === p.name.text);
+							if (superIdx >= 0) {
+								const desc = ov.params[superIdx];
+								const kt = this.kotlinType(desc, 'Any?');
+								return `${pName}: ${kt}${(desc.startsWith('L') || desc.startsWith('[')) && !ov.m.nonNullParams?.[superIdx] ? '?' : ''}`;
+							}
+							return `${pName}: ${t.paramType(p)}`;
+						});
+						const superArgs = superCall.arguments.map((a, k) => {
+							if (ts.isIdentifier(a) && ctor.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === a.text)) return ident(a.text);
+							return this.toJava(a, ov.params[k], !!ov.m.nullableParams?.[k], !!ov.m.nonNullParams?.[k]);
+						});
+						const head = `    constructor(${ovParams.join(', ')}) : super(${superArgs.join(', ')})`;
+						lines.push(body.length ? `${head} {\n${body.join('\n')}\n    }` : head);
+					}
+					// If the TS constructor accepts an untyped argument forwarded to `super(...)`, emit a companion `invoke` dispatcher
+					// so `MyAdapter(untypedArg, ...)` resolves cleanly and picks the matching Java constructor at runtime.
+					const untypedSuperIdx = ctor.parameters.findIndex((p) => ts.isIdentifier(p.name) && isUntyped(spelledType(t.paramType(p))) && superCall.arguments.some((a) => ts.isIdentifier(a) && a.text === (p.name as ts.Identifier).text));
+					if (arityMatches.length > 1 && untypedSuperIdx >= 0) {
+						const simple = name.split('.').pop()!;
+						const invokeParams = ctor.parameters.map((p, k) => `${ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`}: ${t.paramType(p)}`);
+						const invokeArgNames = ctor.parameters.map((p, k) => (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`));
+						const dispParam = invokeArgNames[untypedSuperIdx];
+						const superArgPos = superCall.arguments.findIndex((a) => ts.isIdentifier(a) && a.text === (ctor.parameters[untypedSuperIdx].name as ts.Identifier).text);
+						const branches = arityMatches.map((ov) => {
+							const kt = this.kotlinType(ov.params[superArgPos], 'Any?');
+							const testType = kt.replace(/<.*>$/, '<*>');
+							const callArgs = invokeArgNames.map((n, k) => (k === untypedSuperIdx ? n : n));
+							return `is ${testType} -> ${ident(simple)}(${callArgs.join(', ')})`;
+						});
+						const fallbackKt = this.kotlinType(arityMatches[0].params[superArgPos], 'Any?');
+						const fallbackArgs = invokeArgNames.map((n, k) => (k === untypedSuperIdx ? `(${n} as? ${fallbackKt})` : n));
+						statics.push(`        operator fun invoke(${invokeParams.join(', ')}): ${ident(simple)} = when (${dispParam}) { ${branches.join('; ')}; else -> ${ident(simple)}(${fallbackArgs.join(', ')}) }`);
+					}
+				}
 			} else if (!plain) {
 				for (const c of ctors) {
 					const ps = c.params.map((d, k) => `p${k}: ${this.kotlinType(d, 'Any?')}${c.m.nullableParams?.[k] ? '?' : ''}`);
@@ -348,6 +425,7 @@ ${indent}}`;
 				lines.push(a.get ? `        get() ${t.functionBody(a.get, type, '        ')}` : '        get() = null');
 				if (a.set) lines.push(`        set(${ident((a.set.parameters[0].name as ts.Identifier).text)}) ${t.functionBody(a.set, 'Unit', '        ')}`);
 			}
+			const provided = new Set<string>();
 			for (const m of cls.members) {
 				if (!ts.isMethodDeclaration(m) || !m.body) continue;
 				const n = m.name.getText();
@@ -359,8 +437,35 @@ ${indent}}`;
 					t.indent = '    ';
 					continue;
 				}
+				provided.add(n);
 				const targets = this.overrideTargets(m, classes, n);
 				lines.push(targets.length ? targets.map((target) => this.overrideMethod(m, n, target, '    ', target.m.owner === base.name ? baseTypeVar : baseChosen.length ? this.supertypeVars(base, baseChosen, target.m.owner) : 'Any?')).join('\n') : '    ' + t.func(m, ident(n)));
+			}
+			// Auto-stub unimplemented abstract methods from implemented Java interfaces (matching NativeScript JS runtime).
+			if (interfaces.length) {
+				const objectMethods = new Set((this.classpath.get('java/lang/Object')?.methods ?? []).map((m) => m.name + m.descriptor));
+				const seenStubs = new Set<string>();
+				for (const iface of interfaces) {
+					const missing = this.classpath.supertypes(iface.name).flatMap((c) => c.methods.filter((m) => m.access & ACC_ABSTRACT && !(m.access & ACC_STATIC) && !provided.has(m.name) && !objectMethods.has(m.name + m.descriptor)));
+					for (const m of missing) {
+						const key = `${m.name}${m.descriptor}`;
+						if (seenStubs.has(key)) continue;
+						seenStubs.add(key);
+						const mt = methodTypes(m.descriptor);
+						const sig = m.signature ? signatureTypes(m.signature) : null;
+						const readonlyCols = !!this.classpath.get(m.owner)?.kotlin;
+						const pTypes = (sig && sig.params.length === mt.params.length ? sig.params : mt.params).map((s, k) => {
+							const kt = this.kotlinType(s, 'Any?', readonlyCols);
+							const ref = mt.params[k].startsWith('L') || mt.params[k].startsWith('[');
+							return `${kt}${ref && !kt.endsWith('?') && !m.nonNullParams?.[k] ? '?' : ''}`;
+						});
+						const retKt = sig ? this.kotlinType(sig.ret, 'Any?', readonlyCols) : this.kotlinType(mt.ret, 'Any?', readonlyCols);
+						const refRet = mt.ret.startsWith('L') || mt.ret.startsWith('[');
+						const retDecl = mt.ret === 'V' ? '' : `: ${retKt}${refRet && !m.nonNull ? '?' : ''}`;
+						const stubBody = mt.ret === 'V' ? '' : mt.ret === 'Z' ? ' = false' : mt.ret === 'C' ? " = '\\u0000'" : NUMERIC.has(mt.ret) ? ` = 0${CONVERT[mt.ret]}` : ' = null';
+						lines.push(`    override fun ${ident(m.name)}(${pTypes.map((pt, k) => `p${k}: ${pt}`).join(', ')})${retDecl}${stubBody || ' {}'}`);
+					}
+				}
 			}
 		} finally {
 			t.indent = '';

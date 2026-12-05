@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { ident, isFunctionType, isNullish, negation, splitTopLevel, swiftString, throwingSetter, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { asOperation, assignmentOf, type ReadWrite } from '../semantics/lang.ts';
+import { asOperation, assignmentOf, methodValues, type ReadWrite } from '../semantics/lang.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isArrayLengthWrite } from '../semantics/throws.ts';
@@ -21,8 +21,13 @@ export const assignmentMethods = {
 			switch (unary.kind) {
 				case 'not': {
 					const cell = negatedCell(this.conditions, e.operand);
-					const operand = cell.step === 'bool' ? this.expr(cell.e) : this.cond(e.operand, cell);
-					return negation(operand);
+					if (cell.step === 'bool') {
+						const decl = ts.isPropertyAccessExpression(cell.e) ? this.checker.getSymbolAtLocation(cell.e.name)?.valueDeclaration : undefined;
+						const optProp = !!decl && ts.isPropertyDeclaration(decl) && (ts.getDecorators(decl)?.length ?? 0) > 0;
+						const code = this.expr(cell.e);
+						return negation(ts.isOptionalChain(cell.e) || this.declaredTypeOf(cell.e) === 'Bool?' || optProp ? `(${code} == true)` : code);
+					}
+					return negation(this.cond(e.operand, cell));
 				}
 				// `-0` is negative zero; Swift reads the literal `-0` as an integer zero.
 				case 'negate':
@@ -243,7 +248,7 @@ export const assignmentMethods = {
 			return `(${this.expr(left.expression)} as JSDynamic)[jsKey: ${swiftString(left.name.text)}] = ${this.stored(right, left, 'Any?', checks)}`;
 		}
 		if (ts.isPropertyAccessExpression(left) && this.isNativeExpando(left)) return `${RT.jsSetNativeExpando}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
-		if (ts.isPropertyAccessExpression(left) && this.isExpando(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (ts.isPropertyAccessExpression(left) && (this.isExpando(left) || this.core.isUntypedMember(left.expression))) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (ts.isPropertyAccessExpression(left)) {
 			const special = this.core.assign(left, right) ?? this.native.assign(left, right);
 			if (special) return special;
@@ -254,7 +259,7 @@ export const assignmentMethods = {
 		}
 		if (ts.isPropertyAccessExpression(left) && this.isAny(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		// An array written at a key that may be no index (`frames[time]`, time untyped): as script writes it.
-		if (ts.isElementAccessExpression(left) && isKit(spelledType(this.typeOf(left.expression).replace(/[?!]$/, '')), 'JSArray') && this.typeOf(left.argumentExpression) !== 'Double') return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (ts.isElementAccessExpression(left) && isKit(spelledType(this.typeOf(left.expression).replace(/[?!]$/, '')), 'JSArray') && this.typeOf(left.argumentExpression).replace(/[?!]$/, '') !== 'Double') return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
 		// A homogeneous Swift tuple indexed dynamically (`next[startIndex] = start`): switch on the integer index.
 		if (ts.isElementAccessExpression(left) && this.typeOf(left.expression).startsWith('(') && this.checker.isTupleType(this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)))) {
 			const parts = splitTopLevel(this.typeOf(left.expression).slice(1, -1));
@@ -267,7 +272,7 @@ export const assignmentMethods = {
 			}
 		}
 		if (ts.isElementAccessExpression(left) && (this.isAny(left.expression) || isIndexableTypeParameter(left.expression, this.checker))) return `${RT.jsSet}(${this.coerce(left.expression, 'Any?')}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
-		if (this.library && this.holdsMethods(left) && this.carriesMethod(right)) {
+		if (methodValues(this, left) && this.holdsMethods(left) && this.carriesMethod(right)) {
 			const place = this.place(left);
 			return this.marks.assignedCode(place.code, this.expr(right), place.throws);
 		}
@@ -276,16 +281,24 @@ export const assignmentMethods = {
 		if (keyed) return `${RT.jsSet}(${this.expr((left as ts.PropertyAccessExpression).expression)}, ${swiftString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (isArrayLengthWrite(left, right, this.checker)) return `${this.expr(left.expression)}.jsSetLength(checked: ${this.toNumber(right)})`;
 		const element = ts.isElementAccessExpression(left) && this.states.nullishElements(left.expression) ? this.elementTypeOf(left.expression) : null;
-		// `record.k = v` writes the record's entry, of the type the record holds (a function held untyped, as `record['k']` holds it).
-		const entry = ts.isPropertyAccessExpression(left) && byKey(this, left) ? /^JSRecord<(.*)>\??$/.exec(this.typeOf(left.expression))?.[1] : undefined;
+		// `record.k = v` or `record[k] = v` writes the record's entry, of the type the record holds (a function held untyped, as `record['k']` holds it).
+		const entry =
+			(ts.isPropertyAccessExpression(left) && byKey(this, left)) || (ts.isElementAccessExpression(left) && isKit(spelledType(this.typeOf(left.expression).replace(/\?$/, '')), 'JSRecord'))
+				? /^JSRecord<(.*)>\??$/.exec(this.typeOf(left.expression))?.[1]
+				: undefined;
 		const place = this.place(left);
 		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
 		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left)?.arm === 'param' ? 'Any?' : undefined;
 		let targetType = element ?? entry ?? erasedField ?? this.declaredTypeOf(left) ?? this.typeOf(left);
 		if (!this.library && ts.isPropertyAccessExpression(left) && left.name.text === 'stack' && (this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSError' || this.isErrorObject(left.expression))) targetType = 'String';
 		// A lenient class's function field is held optional (`fieldType`): a function that may be missing is stored as it is.
-		const fnField = ts.isPropertyAccessExpression(left) && isFunctionType(targetType) ? this.checker.getSymbolAtLocation(left.name)?.valueDeclaration : undefined;
-		if (fnField && ts.isPropertyDeclaration(fnField) && !fnField.getSourceFile().isDeclarationFile) targetType = this.inFile(fnField.getSourceFile().fileName, () => this.lenientRef(targetType));
+		let fnField = ts.isPropertyAccessExpression(left) && isFunctionType(targetType.replace(/^\((.*)\)[?!]$/, '$1')) ? this.checker.getSymbolAtLocation(left.name)?.valueDeclaration : undefined;
+		if (fnField && fnField.getSourceFile().isDeclarationFile && ts.isPropertyAccessExpression(left)) {
+			const compiledCls = this.compiledCounterpart(this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getSymbol());
+			const compiledProp = compiledCls ? this.checker.getDeclaredTypeOfSymbol(compiledCls).getProperty(left.name.text)?.valueDeclaration : undefined;
+			if (compiledProp && !compiledProp.getSourceFile().isDeclarationFile) fnField = compiledProp;
+		}
+		if (fnField && ts.isPropertyDeclaration(fnField) && !fnField.getSourceFile().isDeclarationFile) targetType = this.inFile(fnField.getSourceFile().fileName, () => this.lenientRef(this.typeOf(fnField.name)));
 		return this.marks.assignedCode(place.code, this.stored(right, left, targetType, checks), place.throws);
 	},
 };
