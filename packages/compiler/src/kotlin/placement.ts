@@ -5,7 +5,7 @@ import type { NulledRead } from '../semantics/states/value-states.ts';
 import { anyArguments, branch, cast, functionTypeParts, ident, isDeclarationName, isFunctionType, isNullable, isThisParameter, kotlinString, lambda, negated, nullishType, optionalType, returnsNull, slotFunctionParts, wrapsWhole, RT, adaptOf } from './syntax.ts';
 import { substitutedExpr } from '../semantics/lang.ts';
 import type { Translator } from './translator.ts';
-import { conditionCell, nullishField, nullishSlotTypeOf } from '../semantics/placement.ts';
+import { conditionCell, nullishSlotTypeOf } from '../semantics/placement.ts';
 import type { ConditionCell } from '../semantics/placement.ts';
 import { isFunctionHeld, notedField, spelledOptional } from '../semantics/shapes.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
@@ -38,14 +38,7 @@ export const placementMethods = {
 	},
 
 	/** The inner Kotlin type of a `JSNullish<T>` property read (`T` as the class field declared it, before expression-level element widening). */
-	nullishFieldInner(this: Translator, e: ts.Expression): string | null {
-		const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
-		if (!ts.isPropertyAccessExpression(bare) || !nullishField(this, bare)) return null;
-		const sym = this.checker.getSymbolAtLocation(bare.name);
-		const decl = sym?.valueDeclaration;
-		if (!sym || !decl || !ts.isPropertyDeclaration(decl)) return null;
-		return this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl).replace(/\?$/, '');
-	},
+	// nullishFieldInner is installed from semantics/lowering-methods.ts
 
 	/** A `nullishHeld` variable's, parameter's or function result's `JSNullish<T>`. */
 	nullishSlotType(this: Translator, d: ts.Declaration): string {
@@ -363,7 +356,7 @@ export const placementMethods = {
 				return `${bare.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(bare.expression)}, ${this.propertyKey(bare.argumentExpression)})`;
 			}
 			// Library mode: a member of an untyped object, kept as it is (whatever class this use's type says it has).
-			if (this.library && ts.isPropertyAccessExpression(bare) && !isWriteTarget(bare) && this.isAny(bare.expression) && !this.staticOwnRead(bare) && bare.name.text !== 'prototype' && !(ts.isIdentifier(bare.expression) && (isLibGlobal(this, bare.expression) || this.namesClass(bare.expression)))) {
+			if (this.library && ts.isPropertyAccessExpression(bare) && !isWriteTarget(bare) && this.isAny(bare.expression) && !this.staticOwnRead(bare) && bare.name.text !== 'prototype' && !(ts.isIdentifier(bare.expression) && (isLibGlobal(this, bare.expression) || this.namesClass(bare.expression))) && !this.isJavaPackage(this.resolve(ts.isPropertyAccessExpression(bare.expression) ? bare.expression.name : bare.expression))) {
 				return `${bare.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(bare.expression)}, ${kotlinString(bare.name.text)})`;
 			}
 			// Library mode: `a || b` held untyped: either operand as it is.

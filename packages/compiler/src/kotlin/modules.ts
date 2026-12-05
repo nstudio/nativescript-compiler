@@ -613,32 +613,7 @@ export const modulesMethods = {
 		});
 	},
 
-	/** The emitted Kotlin field type for property `prop` on a shape or interface object class (`ResourcesBySection.resources`). */
-	shapeOrInterfaceFieldType(this: Translator, ownerExpr: ts.Node, prop: string): string | undefined {
-		const owner = this.typeOf(ownerExpr).replace(/[?!]$/, '');
-		const shaped = this.shapes.named(owner)?.fields.find((f) => f.name === prop)?.type;
-		if (shaped) return shaped;
-		let fields = this.interfaceFieldsCache.get(owner);
-		if (!fields) {
-			const ot = this.checker.getNonNullableType(this.checker.getTypeAtLocation(ownerExpr));
-			const decl = ot.getSymbol()?.declarations?.[0];
-			const alias = ot.aliasSymbol?.declarations?.[0];
-			const members =
-				decl && ts.isInterfaceDeclaration(decl)
-					? this.withInherited(decl, decl.members)
-					: decl && ts.isTypeLiteralNode(decl)
-						? decl.members
-						: alias && ts.isTypeAliasDeclaration(alias)
-							? ts.isTypeLiteralNode(alias.type)
-								? alias.type.members
-								: intersectionAliasMembers(alias, this.checker)
-							: null;
-			if (!members) return undefined;
-			fields = this.interfaceFields(members);
-			this.interfaceFieldsCache.set(owner, fields);
-		}
-		return fields.find((f) => f.name === prop)?.type;
-	},
+	// shapeOrInterfaceFieldType is installed from semantics/lowering-methods.ts
 
 	/** An object type's fields: its properties, and its methods as fields holding functions, the first of each name. */
 	interfaceFields(this: Translator, all: readonly ts.TypeElement[]): ShapeField[] {

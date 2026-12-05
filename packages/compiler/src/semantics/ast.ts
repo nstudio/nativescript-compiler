@@ -298,6 +298,12 @@ export function appMember(name: ts.Node, checker: ts.TypeChecker): boolean {
 	return !!decl && !decl.getSourceFile().isDeclarationFile && !(decl.flags & ts.NodeFlags.Ambient);
 }
 
+/** Component props excluding names implemented as `get`/`set` accessors on `cls`. */
+export function nonAccessorProps(cls: ts.ClassDeclaration, props: readonly string[]): Set<string> {
+	const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
+	return new Set(props.filter((p) => !accessors.has(p)));
+}
+
 /** A function declaration with a `this` parameter (not `this: void`). */
 export function declaresThis(fn: ts.SignatureDeclaration): boolean {
 	const first = fn.parameters[0];

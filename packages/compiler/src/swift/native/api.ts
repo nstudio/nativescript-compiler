@@ -193,7 +193,16 @@ export class NativeAPI {
 	qualifyNative(mod: string | undefined, swift: string): string {
 		if (!mod || this.counterpartModules.has(mod) || swift.startsWith(`${mod}.`)) return swift;
 		if (this.t.isKitType(swift) || this.internalTypes.has(swift)) return `${mod}.${swift}`;
-		if (!['Foundation', 'UIKit', 'CoreGraphics', 'QuartzCore', 'ObjectiveC', 'Dispatch', 'Security', 'AVFoundation', 'CoreFoundation'].includes(mod) && !lookupClass(mod, mod)) return `${mod}.${swift}`;
+		if (lookupClass(mod, mod)) return swift;
+		// Qualify only when another imported module in this program directly declares a different type of the same Swift name.
+		for (const other of new Set([...this.modules, ...this.t.pluginModules])) {
+			if (other === mod) continue;
+			const table = nativeTable(other);
+			if (Object.values(table.classes).some((c) => c.swift === swift && (c.module ?? other) !== mod)) return `${mod}.${swift}`;
+			if (Object.values(table.enums).some((en) => en.swift === swift)) return `${mod}.${swift}`;
+			if (Object.values(table.structs).some((st) => st.swift === swift)) return `${mod}.${swift}`;
+			if (table.typealiases && Object.hasOwn(table.typealiases, swift)) return `${mod}.${swift}`;
+		}
 		return swift;
 	}
 

@@ -169,7 +169,8 @@ export const accessMethods = {
 				.replace(/^JSRecord<(.*)>$/, '$1');
 			return `${RT.jsRecordOrNull}<${value}>(${this.expr(target)}${e.questionDotToken || this.typeOf(target).endsWith('?') ? '?' : ''}.groups)`;
 		}
-		const targetDeclaredUntyped = !this.library && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
+		const isCoreTarget = ts.isIdentifier(target) && isCoreDeclaration(this.resolve(target)?.declarations?.[0]);
+		const targetDeclaredUntyped = !this.library && !isCoreTarget && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
 		const method = e.questionDotToken && !isWriteTarget(e) && !targetDeclaredUntyped ? this.native?.methodValue?.(e) : null;
 		if (method) return method;
 		const coreEarly = e.questionDotToken && !this.untypedThis.has(target) && !targetDeclaredUntyped ? this.core?.property(e) : null;
@@ -258,7 +259,7 @@ export const accessMethods = {
 		}
 		if (name === 'length' && (base.startsWith('Pair<') || base.startsWith('Triple<'))) return base.startsWith('Pair<') ? '2.0' : '3.0';
 		const staticOwn = this.staticOwnRead(e);
-		const targetUntyped = this.isAny(target) || (!this.library && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
+		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
 		if (targetUntyped && !staticOwn) {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;

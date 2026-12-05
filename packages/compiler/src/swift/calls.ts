@@ -352,7 +352,7 @@ export const callsMethods = {
 			}
 			if (t === 'Bool' && method === 'toString' && !e.arguments.length) return `(${this.expr(target)}${q || this.typeOf(target).endsWith('?') ? ' == true' : ''} ? "true" : "false")`;
 			// `n?.toString()`, `s?.trim().split(',')`: the method on the value when there is one.
-			if ((t === 'String' || t === 'Double') && (callee.questionDotToken || continued !== null || ts.isOptionalChain(target)) && (this.typeOf(target).endsWith('?') || !!callee.questionDotToken || ts.isOptionalChain(target))) {
+			if ((t === 'String' || t === 'Double') && (callee.questionDotToken || continued !== null || ts.isOptionalChain(target)) && (this.typeOf(target).endsWith('?') || !!this.declaredTypeOf(target)?.endsWith('?') || ts.isOptionalChain(target))) {
 				const recv = this.expr(target);
 				const v = this.fresh('__v');
 				this.subst.set(target, v);

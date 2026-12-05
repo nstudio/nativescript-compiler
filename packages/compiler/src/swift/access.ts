@@ -444,7 +444,9 @@ export const accessMethods = {
 			if (!openSwiftChain(open)) throw this.error(c.receiver, `an optional chain's link read past it as \`${open}\``);
 			return `${open}.${RT.jsUnwrap}(${swiftString(key)}${c.isNull ? ', null: true' : ''})`;
 		}
-		return c.cell === 'asIs' ? null : set && !c.isNull ? `${RT.jsUnwrap}(${c.code}, setting: ${swiftString(key)})` : `${RT.jsUnwrap}(${c.code}, ${swiftString(key)}${c.isNull ? ', null: true' : ''})`;
+		if (c.cell === 'asIs') return null;
+		if (c.code.startsWith(`${RT.jsUnwrap}(`) && c.code.endsWith(')') && balanced(c.code.slice(RT.jsUnwrap.length + 1, -1))) return c.code;
+		return set && !c.isNull ? `${RT.jsUnwrap}(${c.code}, setting: ${swiftString(key)})` : `${RT.jsUnwrap}(${c.code}, ${swiftString(key)}${c.isNull ? ', null: true' : ''})`;
 	},
 
 	elementAccess(this: Translator, e: ts.ElementAccessExpression): string {

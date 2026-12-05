@@ -351,8 +351,11 @@ export const operatorsMethods = {
 				// The library's classes: the runtime's type of any of their instances (a promise of any result).
 				const builtin = BUILTIN_CLASSES[name];
 				if (builtin && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) return `(${l()} is ${builtin})`;
-				// A native Apple/CocoaPod class referenced without TS types (e.g. `data instanceof NSNull` in a JS plugin).
+				// A native Apple/CocoaPod class or struct (e.g. `insets instanceof UIEdgeInsets` or untyped `data instanceof NSNull`).
 				if (ts.isIdentifier(e.right) && this.isAny(e.right)) {
+					const sym = this.resolve(e.right);
+					const nativeType = sym ? this.native.type(this.checker.getDeclaredTypeOfSymbol(sym)) : null;
+					if (nativeType) return `(${this.observed(e.left)} is ${nativeType})`;
 					const nat = this.native.globalNative(e.right.text);
 					if (nat?.isClass) {
 						return `(${RT.jsIdentity}(${this.observed(e.left)}) is ${nat.name})`;

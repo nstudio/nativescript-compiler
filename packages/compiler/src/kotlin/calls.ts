@@ -11,7 +11,7 @@ import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator
 import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, programBase, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
-import { isKitInstanceMethod } from '../program/core-facts.ts';
+import { isCoreDeclaration, isKitInstanceMethod } from '../program/core-facts.ts';
 import { globalOp, type NamedGlobal } from '../semantics/apis/globals.ts';
 
 /** `e` with `callee` as its callee, placed where `e` is: what reads its file or context reads `e`'s. */
@@ -270,7 +270,8 @@ export const callsMethods = {
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
 			const untypedJavaField = this.library && ts.isPropertyAccessExpression(target) && this.untypedJavaFields().has(this.checker.getSymbolAtLocation(target.name)?.valueDeclaration as ts.Node);
-			const targetUntyped = !this.library && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
+			const isCoreTarget = ts.isIdentifier(target) && isCoreDeclaration(this.resolve(target)?.declarations?.[0]);
+			const targetUntyped = !this.library && !isCoreTarget && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
 			const core = untypedJavaField || targetUntyped ? null : (this.core?.call(e) ?? this.native?.call(e));
 			if (core) return core;
 			let bare: ts.Expression = target;

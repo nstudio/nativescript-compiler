@@ -158,8 +158,8 @@ export const nativeCallsMethods = {
 		if (collection) return collection;
 		const cls = lookupClass(r.module, r.name);
 		if (r.isStatic && name === 'new' && cls) {
-			const hasInit = Object.hasOwn(cls.inits, 'init');
-			const made = hasInit ? `${this.className(cls)}()` : `jsObjCNew(${this.className(cls)}.self)`;
+			const hasInit = Object.hasOwn(cls.inits, 'init') || Object.keys(cls.inits).length === 0;
+			const made = hasInit ? `${this.className(cls)}()` : `${RT.jsObjCNew}(${this.className(cls)}.self)`;
 			return this.fromSwift(made, this.className(cls), e);
 		}
 		if (r.isStatic && r.name === 'NSString' && name === 'stringWithCString' && e.arguments.length >= 1) return this.fromSwift(`NSString(string: ${this.t.coerce(e.arguments[0], 'String')})`, 'NSString', e);
@@ -567,7 +567,11 @@ export const nativeCallsMethods = {
 		if (sym && !(sym.flags & ts.SymbolFlags.Variable)) return null;
 		const k = lookupConstant(native.module, native.name);
 		if (!k) {
-			if (!sym || (sym.flags & ts.SymbolFlags.Variable)) return null;
+			const st = lookupStruct(native.module, native.name);
+			if (st) return `${st.swift}.self`;
+			const en = lookupEnum(native.module, native.name);
+			if (en?.swift) return `${this.qualifyNative(native.module, en.swift)}.self`;
+			if (!sym) return null;
 			throw this.t.error(e, `${native.name} (${this.noCounterpart(native.module, native.name)})`, 'native');
 		}
 		this.usesEnumOf(k, native.module, native.name, e);

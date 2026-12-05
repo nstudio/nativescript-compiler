@@ -7,7 +7,7 @@ import { capturesThis, escapingParam, ident, isFunctionType, isMethodValue, isOp
 import type { Translator } from './translator.ts';
 import { equalOption, isReadonlySignalProperty } from '../semantics/signals.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
-import { extendsHeritage, hasModifier, nonSuperStatements } from '../semantics/ast.ts';
+import { extendsHeritage, hasModifier, nonAccessorProps, nonSuperStatements } from '../semantics/ast.ts';
 import { nullableTypeNode, resultsAreUndefinedElements } from '../semantics/lang.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
@@ -125,8 +125,7 @@ export const componentMethods = {
 	/** The class's members; the caller adds `render()`. Returns the Swift lines inside the class. */
 	componentMembers(this: Translator, cls: ts.ClassDeclaration, props: string[], plainFields?: boolean): string[] {
 		if (plainFields === undefined) plainFields = this.plainFields;
-		const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
-		this.props = new Set(props.filter((p) => !accessors.has(p)));
+		this.props = nonAccessorProps(cls, props);
 		this.computed = new Set(cls.members.filter((m) => ts.isPropertyDeclaration(m) && !!this.framework.memoized(m, this.checker)).map((m) => (m.name as ts.Identifier).text));
 		this.signalFields = new Set(cls.members.filter((m) => ts.isPropertyDeclaration(m) && m.initializer && this.framework.heldSignal(this.calleeName(m.initializer))).map((m) => (m.name as ts.Identifier).text));
 		const lines: string[] = [];
@@ -376,27 +375,17 @@ export const componentMethods = {
 			if (isUntyped(spelledType(conv.from))) return { convert: (v) => `try ${conv.to}(any: ${v})`, throws: true };
 			return { convert: (v) => `${conv.to}(${v})`, throws: false };
 		}
-		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
-		if (!field || method === null) return null;
-		const ft = this.typeOf(field.name);
-		const to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
-		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
-		if (!m) return null;
-		const from = this.returnTypeOf(m);
-		if (from === to) return null;
-		const converted = this.convert('$0', from, to);
-		if (converted !== '$0') return { convert: (v) => this.convert(v, from, to), throws: /\btry\b/.test(converted) };
-		// `JSArray<A>` -> `JSArray<B>` where B is a structural interface/shape (`TodayCard` -> `ResourceCard`).
-		const aFrom = /^JSArray<([^?>]+)>[?!]?$/.exec(from)?.[1];
-		const aTo = /^JSArray<([^?>]+)>$/.exec(to)?.[1];
-		if (aFrom && aTo && aFrom !== aTo && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), aTo) || !!this.shapes.named(aTo))) {
-			return { convert: (v) => `JSArray<${aTo}>((${v}${from.endsWith('?') ? ` ?? JSArray<${aFrom}>()` : ''}).storage.map { (jsFlat($0) as? ${aTo}) ?? ${aTo}.jsView($0) })`, throws: false };
+		const plan = this.propBindingConversion(cls, child, prop, method);
+		if (!plan) return null;
+		const converted = this.convert('$0', plan.from, plan.to);
+		if (converted !== '$0') return { convert: (v) => this.convert(v, plan.from, plan.to), throws: /\btry\b/.test(converted) };
+		if (plan.shapeArray) {
+			const [aFrom, aTo] = plan.shapeArray;
+			return { convert: (v) => `JSArray<${aTo}>((${v}${plan.from.endsWith('?') ? ` ?? JSArray<${aFrom}>()` : ''}).storage.map { (${RT.jsFlat}($0) as? ${aTo}) ?? ${aTo}.jsView($0) })`, throws: false };
 		}
-		// `JSArray<T?>?` -> `JSArray<T>` (optional array of optional elements bound to non-optional array input).
-		const optArrFrom = /^JSArray<(.+)\?>\?$/.exec(from)?.[1];
-		if (optArrFrom && to === `JSArray<${optArrFrom}>`) {
-			const z = this.zero(optArrFrom);
-			return { convert: (v) => (z ? `${to}((${v})?.storage.map { $0 ?? ${z} } ?? [])` : `${to}((${v})?.storage.compactMap { $0 } ?? [])`), throws: false };
+		if (plan.optArray) {
+			const z = this.zero(plan.optArray);
+			return { convert: (v) => (z ? `${plan.to}((${v})?.storage.map { $0 ?? ${z} } ?? [])` : `${plan.to}((${v})?.storage.compactMap { $0 } ?? [])`), throws: false };
 		}
 		return null;
 	},

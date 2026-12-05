@@ -235,7 +235,7 @@ export const optionalChainsMethods = {
 				};
 			}
 		}
-		if (ts.isPropertyAccessExpression(e) && e.questionDotToken && !this.untypedLinks.has(e) && !this.typeOf(e).endsWith('?') && !isUntyped(spelledType(this.typeOf(e))) && (this.typeOf(e.expression).endsWith('?') || this.states.nullishHeld(e.expression))) {
+		if (ts.isPropertyAccessExpression(e) && e.questionDotToken && !this.untypedLinks.has(e) && !this.typeOf(e).endsWith('?') && !isUntyped(spelledType(this.typeOf(e))) && !isUntyped(spelledType(this.typeOf(e.expression))) && (this.typeOf(e.expression).endsWith('?') || this.states.nullishHeld(e.expression))) {
 			const r = e;
 			return () => {
 				this.untypedLinks.add(r);

@@ -488,8 +488,9 @@ export const nativeCallsMethods = {
 		const ctors = this.constructors(cls);
 		const chosen = this.overloadOrNull(ctors, args, e, cls.name, '<init>');
 		if (!chosen) return this.t.fromAnyCode(`${RT.jsNew}(${[`${this.kotlinValueName(cls.name, e)}::class.java`, ...args.map((a) => this.t.coerce(a, 'Any?'))].join(', ')})`, this.t.typeOf(e));
-		// A generic Java class constructed (`new java.util.HashMap()` or `new java.util.HashMap<string, string>()`): supply type arguments so Kotlin infers them.
-		const generic = this.typeParamCount(cls) && (e.typeArguments?.length || this.t.library || this.t.isAny(e) || this.t.inPluginFile(e)) ? this.classRef(cls, e.typeArguments?.map((a) => this.t.checker.getTypeFromTypeNode(a)), 'Any?', e) : this.kotlinValueName(cls.name, e);
+		// A generic Java class constructed (`new java.util.HashMap()` or `new java.util.HashMap<string, string>()`): supply type arguments unless the enclosing variable declaration's explicit type already provides them.
+		const inferredByVar = ts.isVariableDeclaration(e.parent) && e.parent.initializer === e && !this.t.isAny(e.parent.name) && !this.t.typeOf(e.parent.name).includes('*');
+		const generic = this.typeParamCount(cls) && !inferredByVar && (e.typeArguments?.length || this.t.library || this.t.isAny(e) || this.t.inPluginFile(e)) ? this.classRef(cls, e.typeArguments?.map((a) => this.t.checker.getTypeFromTypeNode(a)), 'Any?', e) : this.kotlinValueName(cls.name, e);
 		return `${generic}(${this.argList(e, args, chosen, ctors)})`;
 	},
 

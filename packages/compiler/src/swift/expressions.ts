@@ -121,7 +121,11 @@ export const expressionsMethods = {
 		// A forced cast's value (`(x as! T)`, a narrowed read) is present: nothing is left to check.
 		if (this.marks.presentCast(code)) return code;
 		const key = this.looseReceiverKey(e);
-		if (key !== null) return this.chainingLoose ? this.marks.marked(`${RT.jsImplicit}(${code})?`, { op: 'implicit', of: this.marks.valueOf(code), chained: true }) : this.marks.helper('jsUnwrap', this.marks.unwrapInner(code) ?? code, this.assigned(e.parent as ts.Expression) ? `, setting: ${swiftString(key)}` : `, ${swiftString(key)}`);
+		if (key !== null) {
+			const held = this.marks.markOf(code);
+			if (!this.chainingLoose && held?.op === 'helper' && held.name === 'jsUnwrap') return code;
+			return this.chainingLoose ? this.marks.marked(`${RT.jsImplicit}(${code})?`, { op: 'implicit', of: this.marks.valueOf(code), chained: true }) : this.marks.helper('jsUnwrap', this.marks.unwrapInner(code) ?? code, this.assigned(e.parent as ts.Expression) ? `, setting: ${swiftString(key)}` : `, ${swiftString(key)}`);
+		}
 		if (this.chainingLoose || (assignmentValue(e) && this.lenient) || !this.loose(e) || this.looseTolerated(e)) return code;
 		return this.required(e, this.marks.unwrapInner(code) ?? code);
 	},

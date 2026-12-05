@@ -527,7 +527,7 @@ fun jsGet(target: Any?, key: String): Any? = if (key == "constructor" && target 
     JSNull -> throw JSException(JSTypeError("Cannot read properties of null (reading '$key')"))
     // What every object inherits (`{}.toString`), where the object has nothing of that name.
     is JSObject -> target.jsGet(key) ?: if (!target.has(key) && !target.jsNullPrototype) (if (JSPrototypes.objectPrototype.has(key)) JSPrototypes.objectPrototype[key] else if (key == "constructor") jsObjectBuiltin else null) else null
-    is JSDynamic -> target.jsGet(key) ?: if (target !is JSExpando && !target.jsHasMember(key) && key !in target.jsKeys) JSPrototypes.value(target.javaClass, key, target) else null
+    is JSDynamic -> target.jsGet(key) ?: if (key == "toString" && target is JSStringConvertible) JSMethod { r, _ -> (r as? JSStringConvertible)?.toString() ?: jsToString(r) } else if (target !is JSExpando && !target.jsHasMember(key) && key !in target.jsKeys) JSPrototypes.value(target.javaClass, key, target) else null
     is JSArray<*> -> when {
         key == "length" -> target.size.toDouble()
         // A named property set on the array (`arr.label = …`, Object.defineProperty) before the method of that name.

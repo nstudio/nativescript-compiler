@@ -299,7 +299,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				const key = keyed(s.key ? call(s.key) : '');
 				const element = options.itemType?.(s.items.method);
 				// Untyped items (`Any?`) are iterated as JavaScript iterates them.
-				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : `jsForEachItems(${call(s.items)})`;
+				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : `${RT.jsForEachItems}(${call(s.items)})`;
 				const items = `{ ${element ? `() throws -> [${element}] in ` : ''}${read} }`;
 				// Iterating reads the array through its tracker: pushing to an array a ref holds re-renders the rows.
 				say(depth, opening(s.fragment, items, key));

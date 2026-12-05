@@ -4,7 +4,7 @@ import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
 import { ident, isFunctionType, isNullable, kotlinString, nullishType, optionalType, ownReturns, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { UNKEYED, definesDuringConstruction, implementedOptionalMembers, restrictsField, definedField } from '../semantics/shapes.ts';
-import { extendsHeritage, hasModifier, isLibDeclaration, nonSuperStatements } from '../semantics/ast.ts';
+import { extendsHeritage, hasModifier, isLibDeclaration, nonAccessorProps, nonSuperStatements } from '../semantics/ast.ts';
 import { implementedInterfaces, isEmittedInterface } from '../semantics/lang.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -43,8 +43,7 @@ export const componentMethods = {
 
 	componentMembersCode(this: Translator, cls: ts.ClassDeclaration, props: string[], plainFields?: boolean): { params: string[]; lines: string[]; statics: string[] } {
 		if (plainFields === undefined) plainFields = this.plainFields;
-		const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
-		this.props = new Set(props.filter((p) => !accessors.has(p)));
+		this.props = nonAccessorProps(cls, props);
 		const lines: string[] = [];
 		const params: string[] = [];
 		// A component's or service's static members, in its companion object.
@@ -321,27 +320,17 @@ export const componentMethods = {
 			if (isUntyped(spelledType(conv.from))) return (v) => this.nullishOfAny(v, conv.inner);
 			return (v) => `JSNullish.of(${v})`;
 		}
-		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
-		if (!field || method === null) return null;
-		const ft = this.typeOf(field.name);
-		const to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
-		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
-		if (!m) return null;
-		const from = this.returnTypeOf(m);
-		if (from === to) return null;
-		const converted = this.convert('it', from, to);
-		if (converted !== 'it') return (v) => this.convert(v, from, to);
-		// `JSArray<A>` -> `JSArray<B>` where B is a structural interface/shape (`TodayCard` -> `ResourceCard`).
-		const aFrom = /^JSArray<([^?>]+)>[?]?$/.exec(from)?.[1];
-		const aTo = /^JSArray<([^?>]+)>$/.exec(to)?.[1];
-		if (aFrom && aTo && aFrom !== aTo && (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), aTo) || !!this.shapes.named(aTo))) {
-			return (v) => `JSArray<${aTo}>((${v}${from.endsWith('?') ? ` ?: JSArray<${aFrom}>()` : ''}).storage.map { (jsBox(it) as? ${aTo}) ?: ${aTo}.jsView(it) }.toMutableList())`;
+		const plan = this.propBindingConversion(cls, child, prop, method);
+		if (!plan) return null;
+		const converted = this.convert('it', plan.from, plan.to);
+		if (converted !== 'it') return (v) => this.convert(v, plan.from, plan.to);
+		if (plan.shapeArray) {
+			const [aFrom, aTo] = plan.shapeArray;
+			return (v) => `JSArray<${aTo}>((${v}${plan.from.endsWith('?') ? ` ?: JSArray<${aFrom}>()` : ''}).storage.map { (${RT.jsBox}(it) as? ${aTo}) ?: ${aTo}.jsView(it) }.toMutableList())`;
 		}
-		// `JSArray<T?>?` -> `JSArray<T>` (optional array of optional elements bound to non-optional array input).
-		const optArrFrom = /^JSArray<(.+)\?>\?$/.exec(from)?.[1];
-		if (optArrFrom && to === `JSArray<${optArrFrom}>`) {
-			const z = this.zero(optArrFrom);
-			return (v) => (z ? `${to}((${v})?.storage?.map { it ?: ${z} }?.toMutableList() ?: mutableListOf())` : `${to}((${v})?.storage?.filterNotNull()?.toMutableList() ?: mutableListOf())`);
+		if (plan.optArray) {
+			const z = this.zero(plan.optArray);
+			return (v) => (z ? `${plan.to}((${v})?.storage?.map { it ?: ${z} }?.toMutableList() ?: mutableListOf())` : `${plan.to}((${v})?.storage?.filterNotNull()?.toMutableList() ?: mutableListOf())`);
 		}
 		return null;
 	},

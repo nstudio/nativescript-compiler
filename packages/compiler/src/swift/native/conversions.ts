@@ -112,10 +112,10 @@ export const nativeConversionsMethods = {
 			return this.t.marks.unwrappedIf(ptr, !optional(target));
 		}
 		if (/^UnsafePointer<CGFloat>$/.test(b) && (isUntyped(spelledType(source)) || /^JSArray<Double>[?!]?$/.test(source) || BUFFER_SOURCE.test(source))) {
-			return this.t.marks.unwrappedIf(`jsCGFloatPointer(${t.expr(e)})`, !optional(target));
+			return this.t.marks.unwrappedIf(`${RT.jsCGFloatPointer}(${t.expr(e)})`, !optional(target));
 		}
 		if (/^UnsafeMutablePointer<CGFloat>$/.test(b) && (isUntyped(spelledType(source)) || /^JSArray<Double>[?!]?$/.test(source) || BUFFER_SOURCE.test(source))) {
-			return this.t.marks.unwrappedIf(`jsCGFloatMutablePointer(${t.expr(e)})`, !optional(target));
+			return this.t.marks.unwrappedIf(`${RT.jsCGFloatMutablePointer}(${t.expr(e)})`, !optional(target));
 		}
 		if (b === 'CFArray' && /^JSArray<.+>[?!]?$/.test(source)) {
 			return optional(source) ? `((${t.expr(e)}?.storage ?? []) as CFArray)` : `(${t.expr(e)}.storage as CFArray)`;

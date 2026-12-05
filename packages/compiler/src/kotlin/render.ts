@@ -287,7 +287,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				// its sections, a row's item one of a section's `items`.
 				const bind = s.sections ? 'kitBindSections' : s.tag === 'ListView' ? 'bind' : 'kitBindItems';
 				const itemsRet = !s.sections ? options.methodReturnType?.(s.items.method) : undefined;
-				const itemsExpr = itemsRet && !/^JSArray<.*>\??$/.test(itemsRet) ? `jsListItems(${call(s.items)})` : call(s.items);
+				const itemsExpr = itemsRet && !/^JSArray<.*>\??$/.test(itemsRet) ? `${RT.jsListItems}(${call(s.items)})` : call(s.items);
 				const source = s.sections ? `sections = { ${call(s.items)} }, rows = { it.items.elements }` : `items = { ${itemsExpr} }`;
 				if (!s.templates.length) return say(depth, `${s.view}.${bind}(${source}${sel})`);
 				if (s.header) throw new Error(`${c.name}: Kotlin's lists hand core a sectioned list's header as XML (Ledger.listHeaderRendered)`);

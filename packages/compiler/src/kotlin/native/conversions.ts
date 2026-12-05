@@ -124,7 +124,7 @@ export const nativeConversionsMethods = {
 			return cast(t.expr(inner), tv.endsWith('?') ? tv : `${tv.replace(/\?$/, '')}`);
 		}
 		const readonlyCols = desc.startsWith('L') && !!this.classpath.get(desc.slice(1, -1))?.kotlin;
-		if (k.kind === 'any') return cast(t.expr(inner), `${this.kotlinType(signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature) ? signature : desc, 'Any?', readonlyCols)}${nonNullParam ? '' : '?'}`);
+		if (k.kind === 'any') return cast(t.expr(inner), `${this.kotlinType(signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];/.test(signature) ? signature : desc, 'Any?', readonlyCols)}${nonNullParam ? '' : '?'}`);
 		// Library mode: a number where Java takes one of its enums (core's typings declare them numbers): the constant of that ordinal.
 		const enumClass = t.library && k.kind === 'number' && desc.startsWith('L') ? this.classpath.get(desc.slice(1, -1)) : undefined;
 		if (enumClass && enumClass.access & ACC_ENUM) return `${this.kotlinName(enumClass.name)}.values()[${atom(t.toNumber(inner))}.toInt()]`;
@@ -136,7 +136,10 @@ export const nativeConversionsMethods = {
 		// A generic collection script fills untyped (`new java.util.HashMap()`) where Java's parameter names its element type.
 		if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature) && this.classesOf(t.checker.getTypeAtLocation(inner))?.some((c) => this.classpath.distance(c, desc.slice(1, -1)) !== null)) {
 			const ktSig = this.kotlinType(signature, 'Any?', readonlyCols);
-			if (this.t.library || ktSig !== t.typeOf(inner).replace(/\?$/, '')) return cast(t.expr(inner), `${ktSig}${nonNullParam ? '' : '?'}`);
+			const innerT = t.typeOf(inner).replace(/\?$/, '');
+			const sigArgs = /<(.+)>$/.exec(ktSig)?.[1];
+			const innerArgs = /<(.+)>$/.exec(innerT)?.[1];
+			if (this.t.library || (ktSig !== innerT && (!sigArgs || innerArgs !== sigArgs))) return cast(t.expr(inner), `${ktSig}${nonNullParam ? '' : '?'}`);
 		}
 		if (takesNull && (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner))) {
 			t.nullOk.add(inner);
@@ -169,7 +172,7 @@ export const nativeConversionsMethods = {
 		const callRetNullable = ts.isCallExpression(inner) && (() => { const d = t.checker.getResolvedSignature(inner)?.getDeclaration(); return !!d && !ts.isJSDocSignature(d) && !d.getSourceFile().isDeclarationFile && t.returnTypeOf(d).endsWith('?'); })();
 		const paramNullable = ts.isIdentifier(inner) && (() => { const d = t.resolve(inner)?.valueDeclaration; return !!d && ts.isParameter(d) && t.paramType(d).endsWith('?'); })();
 		if (nonNullParam && desc.startsWith('L') && (t.typeOf(inner).endsWith('?') || t.declaredTypeOf(inner)?.endsWith('?') || /\?\)$/.test(exprOut) || callRetNullable || paramNullable)) {
-			const nonNullTarget = signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature) ? this.kotlinType(signature, 'Any?') : this.kotlinType(desc, 'Any?');
+			const nonNullTarget = signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];/.test(signature) ? this.kotlinType(signature, 'Any?') : this.kotlinType(desc, 'Any?');
 			return `(${exprOut} ?: ${RT.jsUncheckedNull}<${nonNullTarget}>())`;
 		}
 		return exprOut;

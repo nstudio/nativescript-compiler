@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
-import { nullishField, nullishSlotTypeOf, place } from '../semantics/placement.ts';
+import { nullishSlotTypeOf, place } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
 import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
@@ -100,14 +100,7 @@ export const placementMethods = {
 	},
 
 	/** The inner Swift type of a `JSNullish<T>` property read (`T` as the class field declared it, before expression-level element widening). */
-	nullishFieldInner(this: Translator, e: ts.Expression): string | null {
-		const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
-		if (!ts.isPropertyAccessExpression(bare) || !nullishField(this, bare)) return null;
-		const sym = this.checker.getSymbolAtLocation(bare.name);
-		const decl = sym?.valueDeclaration;
-		if (!sym || !decl || !ts.isPropertyDeclaration(decl)) return null;
-		return this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl).replace(/[?!]$/, '');
-	},
+	// nullishFieldInner is installed from semantics/lowering-methods.ts
 
 	/** A `nullishHeld` variable's, parameter's or function result's `JSNullish<T>`. */
 	nullishSlotType(this: Translator, d: ts.Declaration): string {
