@@ -6,22 +6,35 @@
  */
 export class ShapeMap<S extends { readonly name: string }> extends Map<string, S> {
 	private readonly byName = new Map<string, S>();
+	private readonly byLower = new Map<string, S>();
+	private readonly caseInsensitive: boolean;
+
+	constructor(caseInsensitive = false) {
+		super();
+		this.caseInsensitive = caseInsensitive;
+	}
 
 	override set(key: string, shape: S): this {
 		const old = super.get(key);
-		if (old) this.byName.delete(old.name);
+		if (old) {
+			this.byName.delete(old.name);
+			if (this.caseInsensitive && this.byLower.get(old.name.toLowerCase()) === old) this.byLower.delete(old.name.toLowerCase());
+		}
 		this.byName.set(shape.name, shape);
+		if (this.caseInsensitive) this.byLower.set(shape.name.toLowerCase(), shape);
 		return super.set(key, shape);
 	}
 
 	override delete(key: string): boolean {
 		const old = super.get(key);
 		if (old && this.byName.get(old.name) === old) this.byName.delete(old.name);
+		if (old && this.caseInsensitive && this.byLower.get(old.name.toLowerCase()) === old) this.byLower.delete(old.name.toLowerCase());
 		return super.delete(key);
 	}
 
 	override clear(): void {
 		this.byName.clear();
+		this.byLower.clear();
 		super.clear();
 	}
 
@@ -33,7 +46,7 @@ export class ShapeMap<S extends { readonly name: string }> extends Map<string, S
 	/** `name` itself, or with as many `_` after it as no shape's class, nor a name `taken` holds, has it already. */
 	freeName(name: string, taken?: (name: string) => boolean): string {
 		let free = name;
-		while (this.byName.has(free) || taken?.(free)) free += '_';
+		while (this.byName.has(free) || (this.caseInsensitive && this.byLower.has(free.toLowerCase())) || taken?.(free)) free += '_';
 		return free;
 	}
 

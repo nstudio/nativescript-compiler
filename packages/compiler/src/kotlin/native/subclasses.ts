@@ -381,6 +381,25 @@ ${indent}}`;
 						const head = `    constructor(${ovParams.join(', ')}) : super(${superArgs.join(', ')})`;
 						lines.push(body.length ? `${head} {\n${body.join('\n')}\n    }` : head);
 					}
+					// If the TS constructor accepts an untyped argument forwarded to `super(...)`, emit a companion `invoke` dispatcher
+					// so `MyAdapter(untypedArg, ...)` resolves cleanly and picks the matching Java constructor at runtime.
+					const untypedSuperIdx = ctor.parameters.findIndex((p) => ts.isIdentifier(p.name) && isUntyped(spelledType(t.paramType(p))) && superCall.arguments.some((a) => ts.isIdentifier(a) && a.text === (p.name as ts.Identifier).text));
+					if (arityMatches.length > 1 && untypedSuperIdx >= 0) {
+						const simple = name.split('.').pop()!;
+						const invokeParams = ctor.parameters.map((p, k) => `${ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`}: ${t.paramType(p)}`);
+						const invokeArgNames = ctor.parameters.map((p, k) => (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${k}`));
+						const dispParam = invokeArgNames[untypedSuperIdx];
+						const superArgPos = superCall.arguments.findIndex((a) => ts.isIdentifier(a) && a.text === (ctor.parameters[untypedSuperIdx].name as ts.Identifier).text);
+						const branches = arityMatches.map((ov) => {
+							const kt = this.kotlinType(ov.params[superArgPos], 'Any?');
+							const testType = kt.replace(/<.*>$/, '<*>');
+							const callArgs = invokeArgNames.map((n, k) => (k === untypedSuperIdx ? n : n));
+							return `is ${testType} -> ${ident(simple)}(${callArgs.join(', ')})`;
+						});
+						const fallbackKt = this.kotlinType(arityMatches[0].params[superArgPos], 'Any?');
+						const fallbackArgs = invokeArgNames.map((n, k) => (k === untypedSuperIdx ? `(${n} as? ${fallbackKt})` : n));
+						statics.push(`        operator fun invoke(${invokeParams.join(', ')}): ${ident(simple)} = when (${dispParam}) { ${branches.join('; ')}; else -> ${ident(simple)}(${fallbackArgs.join(', ')}) }`);
+					}
 				}
 			} else if (!plain) {
 				for (const c of ctors) {

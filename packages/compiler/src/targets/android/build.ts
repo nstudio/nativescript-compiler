@@ -268,7 +268,11 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 			const members = lines.map((l) => (conformance.overrides.has(declared(l) ?? '') ? l.replace(/^ {4}((?:@\S+ )*)/, '    $1override ') : l));
 			const ctorFields = params.map((x) => (conformance.overrides.has(/^(?:@\S+ )*(?:val|var) `?(\w+)/.exec(x)?.[1] ?? '') ? `override ${x}` : x));
 			const supertypes = conformance.supertypes.length ? ` : ${conformance.supertypes.join(', ')}` : '';
-			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name) }), '}'];
+			const methodReturnType = (method: string) => {
+				const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
+				return m ? translator.returnTypeOf(m) : undefined;
+			};
+			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name), methodReturnType }), '}'];
 			const source = b.componentSource?.(c) ?? c.file.replace(/\.ts$/, '');
 			write(join(sources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + body.join('\n') + '\n');
 		} catch (e) {

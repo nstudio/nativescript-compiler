@@ -300,14 +300,10 @@ private val listTemplateKey = jsSymbol("NativeScriptKit:listTemplate")
  * on `itemLoading`, where a reused cell's view is kept when its template is the row's. Items that throw are
  * reported and the list keeps its items; a selector that throws is reported and the row takes the default template.
  */
-fun <Item> ListView.bind(items: () -> JSArray<Item>, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null) =
-    kitBindItems(items, templates, selector, render)
+fun <Item> ListView.bind(items: () -> JSArray<Item>?, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null): Unit =
+    kitBindItems<Item>(items, templates, selector, render)
 
-@JvmName("bindAny")
-fun ListView.bind(items: () -> Any?, templates: List<String> = listOf("default"), selector: ((Any?, Double) -> String)? = null, render: ((String, ListRow<Any?>) -> View)? = null) =
-    kitBindItems({ jsListItems(items()) }, templates, selector, render)
-
-private fun jsListItems(value: Any?): JSArray<Any?> {
+fun jsListItems(value: Any?): JSArray<Any?> {
     if (value == null || value === JSNull) return JSArray()
     if (value is JSArray<*>) return JSArray(value.storage.toMutableList())
     val arr = jsGet(value, "_array")
@@ -322,7 +318,7 @@ private fun jsListItems(value: Any?): JSArray<Any?> {
 }
 
 /** Any view taking core's item templates as ListView does (`itemTemplates`, `itemLoading`, `items`): a plugin's Pager. */
-fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null) {
+fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>?, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null) {
     var current: List<Item> = emptyList()
     bindRows(
         templates, selector, render,
@@ -330,7 +326,7 @@ fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>, templates: List<Str
         loading = { data -> jsToNumber(jsGet(data, "index")).let { index -> if (index < 0 || index.toInt() >= current.size) null else current[index.toInt()] to index } },
     )
     val list = java.lang.ref.WeakReference(this)
-    listItems(items) { elements ->
+    listItems({ items() ?: JSArray() }) { elements ->
         current = elements
         list.get()?.kitSet("items", JSArray<Any?>(elements.map { it as Any? }))
     }

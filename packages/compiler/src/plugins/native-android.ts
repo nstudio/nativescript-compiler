@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { archiveClasses, newer } from '../kotlin/native/classfiles.ts';
 import type { PluginSource } from './source.ts';
 import { cacheDir, gradleWrapper, KIT_ANDROID } from '../driver/paths.ts';
@@ -253,17 +253,25 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 	// A cached AAR is rebuilt when a dependency it declares is not in Gradle's cache: the translation reads its classes from there.
 	const stale = libraries.filter((l) => !existsSync(l.aar) || l.include?.dependencies.some((d) => !inGradleCache(d.coords)));
 	if (stale.length || fetches.length) buildLibraries([...stale, ...fetches], options, sharedDeps, sharedRepos);
-	archives.push(...libraries.map((l) => l.aar));
+	const builtNames = new Set(libraries.map((l) => basename(l.aar)));
+	const seenShipped = new Set<string>();
+	const dedupedArchives = archives.filter((a) => {
+		const name = basename(a);
+		if (builtNames.has(name) || seenShipped.has(name)) return false;
+		seenShipped.add(name);
+		return true;
+	});
+	dedupedArchives.push(...libraries.map((l) => l.aar));
 
 	return {
-		archives,
+		archives: dedupedArchives,
 		dependencies,
 		repositories: [...new Set(includes.flatMap((i) => i.repositories))],
 		minSdk: Math.max(KIT_MIN_SDK, ...includes.map((i) => i.minSdk ?? 0)),
 		constraints: [...new Map(includes.flatMap((i) => i.constraints).map((d) => [`${d.configuration} ${d.coords}`, d])).values()],
 		packaging: { excludes: [...new Set(includes.flatMap((i) => i.packaging.excludes))], pickFirsts: [...new Set(includes.flatMap((i) => i.packaging.pickFirsts))] },
 		excludes: [...new Map(includes.flatMap((i) => i.excludes).map((e) => [`${e.group ?? ''}:${e.module ?? ''}`, e])).values()],
-		keepRules: topPackages(archives.flatMap(archiveClasses)).map(keepRule),
+		keepRules: topPackages(dedupedArchives.flatMap(archiveClasses)).map(keepRule),
 		buildscriptClasspath: highestVersionPerArtifact(buildscripts.flatMap((b) => b.classpath)),
 		buildscriptRepositories: [...new Set(buildscripts.flatMap((b) => b.repositories))],
 		plugins: [...new Set(includes.flatMap((i) => i.plugins))],

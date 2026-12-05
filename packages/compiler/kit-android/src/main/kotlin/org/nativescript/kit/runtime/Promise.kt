@@ -384,6 +384,25 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
         return derived
     }
 
+    /** `then` whose callback may return either a promise or a plain value on different branches. */
+    @Suppress("UNCHECKED_CAST")
+    fun <U> thenAdoptAny(onFulfilled: (T) -> Any?, onRejected: ((Any?) -> Any?)? = null): JSPromise<U> {
+        viaScript<U>(scriptThen, onFulfilled, onRejected)?.let { return it }
+        val derived = JSPromise<U>()
+        val resolvers = JSResolvers(derived)
+        fun settle(res: Any?) {
+            if (res is JSPromise<*>) resolvers.resolvePromiseOrUndefined(res as JSPromise<U>)
+            else resolvers.resolve(res as U)
+        }
+        performThen({ v ->
+            try { settle(onFulfilled(v)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
+        }, { r ->
+            if (onRejected == null) resolvers.reject(r)
+            else try { settle(onRejected(r)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
+        })
+        return derived
+    }
+
     /** `catch` recovering with a value of the promise's own type. */
     fun catch(onRejected: (Any?) -> T): JSPromise<T> {
         (viaScript<T>(scriptCatch, onRejected) ?: viaScript<T>(scriptThen, null, onRejected))?.let { return it }

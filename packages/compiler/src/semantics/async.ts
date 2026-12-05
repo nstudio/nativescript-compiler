@@ -638,30 +638,32 @@ export class AsyncLowering {
 		const x = this.s;
 		const clauses = s.caseBlock.clauses;
 		for (const c of clauses) if (ts.isCaseClause(c) && containsAwait(c.expression)) throw t.error(c, 'await in a case label');
-		return this.linearize([s.expression], ctx, () => {
-			const i = t.indent;
-			const subject = t.fresh('__switch');
-			const start = t.fresh('__start');
-			const after = ctx.next ?? ctx.ret(null, false);
-			const st = t.typeOf(s.expression);
-			if (!clauses.length) return [`${i}${x.constant(subject, st, `${t.tryPrefix(s.expression)}${t.expr(s.expression)}`)}`, `${i}${after}`];
-			const out = [`${i}${x.constant(subject, st, `${t.tryPrefix(s.expression)}${t.expr(s.expression)}`)}`, `${i}var ${start} = ${clauses.length}`];
-			const tests = clauses.map((c, k) => (ts.isCaseClause(c) ? `${k === 0 ? '' : 'else '}${x.ifLine(isUntyped(parseNativeType(st)) || isUntyped(parseNativeType(t.typeOf(c.expression))) ? `${x.runtime.jsStrictEquals}(${subject}, ${t.coerce(c.expression, this.s.untypedType)})` : `${subject} == ${t.coerce(c.expression, st)}`, `${start} = ${k}`)}` : ''));
-			const caseTests = tests.filter(Boolean).map((y, k) => (k === 0 ? y.replace(/^else /, '') : y));
-			if (caseTests.length) out.push(`${i}${caseTests.join(' ')}`);
-			const fallback = clauses.findIndex(ts.isDefaultClause);
-			if (fallback >= 0) out.push(`${i}${x.ifLine(`${start} == ${clauses.length}`, `${start} = ${fallback}`)}`);
-			const names = clauses.map(() => t.fresh('__clause'));
-			out.push(`${i}${x.constant(`${names.at(-1)}_end`, this.thunk(), x.inline(after))}`);
-			for (let k = clauses.length - 1; k >= 0; k--) {
-				const next = k + 1 < clauses.length ? `${names[k + 1]}()` : `${names.at(-1)}_end()`;
-				const inner: AsyncCtx = { ...ctx, next, brk: after };
-				const body = t.nested(() => [`${t.indent}${x.ifLine(`${start} > ${k}`, `${next}; return`)}`, ...t.withLoweredLoop(() => this.list([...clauses[k].statements], inner))]);
-				out.push(`${i}${x.constant(names[k], this.thunk(), this.closure([], body, ctx.onError))}`);
-			}
-			out.push(`${i}${names[0]}()`);
-			return out;
-		});
+		return this.linearize([s.expression], ctx, () =>
+			t.withAsync(ctx, () => {
+				const i = t.indent;
+				const subject = t.fresh('__switch');
+				const start = t.fresh('__start');
+				const after = ctx.next ?? ctx.ret(null, false);
+				const st = t.typeOf(s.expression);
+				if (!clauses.length) return [`${i}${x.constant(subject, st, `${t.tryPrefix(s.expression)}${t.expr(s.expression)}`)}`, `${i}${after}`];
+				const out = [`${i}${x.constant(subject, st, `${t.tryPrefix(s.expression)}${t.expr(s.expression)}`)}`, `${i}var ${start} = ${clauses.length}`];
+				const tests = clauses.map((c, k) => (ts.isCaseClause(c) ? `${k === 0 ? '' : 'else '}${x.ifLine(isUntyped(parseNativeType(st)) || isUntyped(parseNativeType(t.typeOf(c.expression))) ? `${x.runtime.jsStrictEquals}(${subject}, ${t.coerce(c.expression, this.s.untypedType)})` : `${subject} == ${t.coerce(c.expression, st)}`, `${start} = ${k}`)}` : ''));
+				const caseTests = tests.filter(Boolean).map((y, k) => (k === 0 ? y.replace(/^else /, '') : y));
+				if (caseTests.length) out.push(`${i}${caseTests.join(' ')}`);
+				const fallback = clauses.findIndex(ts.isDefaultClause);
+				if (fallback >= 0) out.push(`${i}${x.ifLine(`${start} == ${clauses.length}`, `${start} = ${fallback}`)}`);
+				const names = clauses.map(() => t.fresh('__clause'));
+				out.push(`${i}${x.constant(`${names.at(-1)}_end`, this.thunk(), x.inline(after))}`);
+				for (let k = clauses.length - 1; k >= 0; k--) {
+					const next = k + 1 < clauses.length ? `${names[k + 1]}()` : `${names.at(-1)}_end()`;
+					const inner: AsyncCtx = { ...ctx, next, brk: after };
+					const body = t.nested(() => [`${t.indent}${x.ifLine(`${start} > ${k}`, `${next}; return`)}`, ...t.withLoweredLoop(() => this.list([...clauses[k].statements], inner))]);
+					out.push(`${i}${x.constant(names[k], this.thunk(), this.closure([], body, ctx.onError))}`);
+				}
+				out.push(`${i}${names[0]}()`);
+				return out;
+			}),
+		);
 	}
 
 	private tryStatement(s: ts.TryStatement, ctx: AsyncCtx): string[] {

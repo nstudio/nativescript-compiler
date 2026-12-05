@@ -283,6 +283,7 @@ export const globalCallsMethods = {
 		// `a?.length` is undefined, NaN as a number, where `a` is (the type says number where null checks are off).
 		if (t === 'Double' && e.flags & ts.NodeFlags.OptionalChain && (ts.isPropertyAccessExpression(e) || ts.isCallExpression(e) || ts.isElementAccessExpression(e))) return this.undefinedAs(this.expr(e), 'Double');
 		if (t === 'Double') {
+			if (!this.library && (this.declaredTypeOf(e) === 'Any?' || (ts.isElementAccessExpression(e) && this.declaredTypeOf(e.expression)?.replace(/\?$/, '') === 'JSArray<Any?>'))) return `${RT.jsToNumber}(${this.expr(e)})`;
 			const code = this.expr(e);
 			return !this.library && this.heldOptionalNumber(e) && this.marks.markOf(code)?.op !== 'undefinedAs' ? this.undefinedAs(code, 'Double') : code;
 		}

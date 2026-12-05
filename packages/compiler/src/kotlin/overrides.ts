@@ -162,13 +162,16 @@ export const overridesMethods = {
 	convert(this: Translator, code: string, from: string, to: string): string {
 		if (from === to || isUntyped(spelledType(to))) return code;
 		// A function of other parameter or result types (`(EventData) -> Unit` where `(Any?) -> Unit` is declared, or `(View?) -> Boolean` where `(ViewCommon) -> Boolean` is): adapted, each value converted.
-		const f = isFunctionType(from) ? functionTypeParts(from) : null,
-			g = isFunctionType(to) ? functionTypeParts(to) : null;
+		const fromFn = from.replace(/^\((.*)\)\?$/, '$1'),
+			toFn = to.replace(/^\((.*)\)\?$/, '$1');
+		const f = isFunctionType(fromFn) ? functionTypeParts(fromFn) : null,
+			g = isFunctionType(toFn) ? functionTypeParts(toFn) : null;
 		if (f && g && f.params.length <= g.params.length) {
 			const names = g.params.map((_, k) => this.marks.pureCode(`__c${k}`));
 			const call = `__f(${f.params.map((p, k) => this.convert(names[k], g.params[k], p)).join(', ')})`;
 			const result = g.ret !== 'Unit' ? this.convert(call, f.ret, g.ret) : f.ret === 'Unit' ? call : `${call}; Unit`;
-			return `${code}.let { __f -> { ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${result} } }`;
+			const body = `{ ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${result} }`;
+			return /^\(.*\)\?$/.test(from) ? `${code}?.let { __f -> ${body} }` : `${code}.let { __f -> ${body} }`;
 		}
 		// A kit base class where a kit subclass is expected (`ViewCommon` -> `View?`): cast.
 		const fromKitBase = from.replace(/\?$/, ''),
@@ -347,7 +350,7 @@ export const overridesMethods = {
 				if (!ts.isIdentifier(p.name)) return '';
 				const own = this.paramType(p);
 				const sym = this.checker.getSymbolAtLocation(p.name);
-				if (sym && this.states.mayBeNull(p)) this.nullableDecls.add(sym);
+				if (sym && (this.states.mayBeNull(p) || (isNullable(own) && !isUntyped(spelledType(own))))) this.nullableDecls.add(sym);
 				if (this.library && k < baseTypes.length && this.unreadParameter(m, p)) return '';
 				// A rest parameter over the base's fixed ones (`showModal(...args)`): the arguments from here on, as many as script
 				// passed, which code reads through `args.length`.
@@ -667,9 +670,10 @@ export const overridesMethods = {
 			}
 		}
 		// A renamed declaration takes its module's name: the shortest end of its path no other name has taken
-		// (`label__index`, else `label__two_index` for another folder's index.ts).
-		const taken = new Set(byName.keys());
-		const renamed = (name: string, file: ts.SourceFile) => moduleSuffixedName(name, file.fileName, taken);
+		// (`label__index`, else `label__two_index` for another folder's index.ts). Case-insensitive on the JVM so
+		// `Observable__Observable.class` and `Observable__observable.class` never overwrite each other on macOS/Windows.
+		const taken = new Set([...byName.keys()].map((n) => n.toLowerCase()));
+		const renamed = (name: string, file: ts.SourceFile) => moduleSuffixedName(name, file.fileName, taken, true);
 		for (const x of sameFileTypes) this.renamedTop.set(x.decl, this.library ? `${x.name}Interface` : renamed(`${x.name}Interface`, x.file));
 		for (const [name, list] of byName) {
 			// A plugin's or the app's type named as a kit-android type takes its module's name too: a class (one extending core's
@@ -690,10 +694,12 @@ export const overridesMethods = {
 				for (const d of declarationsNamedWith(x.decl, x.file, name, this.checker)) this.renamedTop.set(d, to);
 			}
 		}
-		// Library mode: names apart only in case (`ios`, `iOS`) are one class file on a case-insensitive disk: all but the first take their module's name.
-		if (this.library) {
+		// Names apart only in case (`ios`, `iOS`, or two type declarations) share one `.class` file on case-insensitive disks: all but the first take their module's name.
+		{
+			const isJvmTypeDecl = (d: ts.Node) => ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isEnumDeclaration(d) || ts.isModuleDeclaration(d);
 			const byLower = new Map<string, string>();
 			for (const [name, list] of byName) {
+				if (!this.library && !list.some((x) => isJvmTypeDecl(x.decl))) continue;
 				const first = byLower.get(name.toLowerCase());
 				if (first === undefined) {
 					byLower.set(name.toLowerCase(), name);
@@ -702,7 +708,10 @@ export const overridesMethods = {
 				if (first === name) continue;
 				for (const x of list) {
 					if (this.renamedTop.has(x.decl)) continue;
-					this.renamedTop.set(x.decl, renamed(name, x.file));
+					if (!this.library && !isJvmTypeDecl(x.decl)) continue;
+					const to = renamed(name, x.file);
+					this.renamedTop.set(x.decl, to);
+					for (const d of declarationsNamedWith(x.decl, x.file, name, this.checker)) this.renamedTop.set(d, to);
 				}
 			}
 		}

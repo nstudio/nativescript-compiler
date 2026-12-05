@@ -38,7 +38,7 @@ export class Translator implements AsyncTranslator {
 	readonly used = new Set<string>();
 	emittedInterfaces: Set<string> | null = null;
 	interfaces = new Map<string, { file: string; code: () => string }>();
-	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>();
+	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>(true);
 	/** Kotlin function types ending in an array, by what the TypeScript signatures giving them declare it: a rest parameter, an array, or both. */
 	restFunctionTypes = new Map<string, 'rest' | 'array' | 'both'>();
 	shaping = new Set<ts.Type>();

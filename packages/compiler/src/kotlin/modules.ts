@@ -614,7 +614,7 @@ export const modulesMethods = {
 	},
 
 	/** The emitted Kotlin field type for property `prop` on a shape or interface object class (`ResourcesBySection.resources`). */
-	shapeOrInterfaceFieldType(this: Translator, ownerExpr: ts.Expression, prop: string): string | undefined {
+	shapeOrInterfaceFieldType(this: Translator, ownerExpr: ts.Node, prop: string): string | undefined {
 		const owner = this.typeOf(ownerExpr).replace(/[?!]$/, '');
 		const shaped = this.shapes.named(owner)?.fields.find((f) => f.name === prop)?.type;
 		if (shaped) return shaped;

@@ -295,7 +295,7 @@ export function moduleBlockVars(sf: ts.SourceFile, checker: ts.TypeChecker): ts.
 /** A member name the program's own source declares (not a declaration file, the platform's typings among them). */
 export function appMember(name: ts.Node, checker: ts.TypeChecker): boolean {
 	const decl = checker.getSymbolAtLocation(name)?.declarations?.[0];
-	return !!decl && !decl.getSourceFile().isDeclarationFile;
+	return !!decl && !decl.getSourceFile().isDeclarationFile && !(decl.flags & ts.NodeFlags.Ambient);
 }
 
 /** A function declaration with a `this` parameter (not `this: void`). */

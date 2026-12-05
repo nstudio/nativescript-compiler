@@ -360,7 +360,9 @@ export const literalsMethods = {
 						continue;
 					}
 					const prev = missing ? (given.get(f.name) ?? 'null') : null;
-					given.set(f.name, prev === null ? `${readSrc}.${ident(f.name)}` : prev === 'null' && !f.type.endsWith('?') ? `(${readSrc} ?: ${RT.jsObjectRequired}()).${ident(f.name)}` : prev === 'null' ? `(${readSrc})?.${ident(f.name)}` : `((${readSrc})?.${ident(f.name)} ?: ${prev})`);
+					const srcFieldT = !this.library ? this.shapeOrInterfaceFieldType(p.expression, f.name) : undefined;
+					const readField = (raw: string) => (srcFieldT && srcFieldT === optionalType(f.type) && !isNullable(f.type) ? this.undefinedAs(raw, f.type) : raw);
+					given.set(f.name, prev === null ? readField(`${readSrc}.${ident(f.name)}`) : prev === 'null' && !f.type.endsWith('?') ? readField(`(${readSrc} ?: ${RT.jsObjectRequired}()).${ident(f.name)}`) : prev === 'null' ? `(${readSrc})?.${ident(f.name)}` : `((${readSrc})?.${ident(f.name)} ?: ${prev})`);
 				}
 			} else if (ts.isMethodDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();

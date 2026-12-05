@@ -518,6 +518,9 @@ class Signal<T>(private var stored: T, private val equals: ((T, T) -> Boolean)? 
     /** The error a read throws until the first write, for a signal made with no value ([unset]). */
     private var unsetError: String? = null
 
+    /** Calling a signal as a function reads its value (Angular `Signal<T>`). */
+    operator fun invoke(): T = value
+
     @Suppress("UNCHECKED_CAST")
     var value: T
         get() {

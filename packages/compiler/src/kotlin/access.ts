@@ -92,6 +92,10 @@ export const accessMethods = {
 		if (this.isAmbient(e)) return `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})`;
 		// A Java package used as a value (`const graphics = androidx.core.graphics`, `android.support.v7` fallback), or read on through `?.`.
 		if (this.isJavaPackage(this.resolve(e.name)) && (this.library ? !ts.isPropertyAccessExpression(e.parent) || !!e.parent.questionDotToken : (ts.isPropertyAccessExpression(e.parent) && (!!e.parent.questionDotToken || (e.getText().replace(/\s+/g, '') === 'android.support'))) || !ts.isPropertyAccessExpression(e.parent))) return `JSJavaPackage(${kotlinString(e.getText().replace(/\s+|\?/g, ''))})`;
+		if (e.questionDotToken && !isWriteTarget(e) && !this.library) {
+			const clsVal = this.native?.classValue?.(e);
+			if (clsVal) return clsVal;
+		}
 		if (name === 'prototype') this.refuseClassPrototype(e);
 		// `Function.prototype`: a function doing nothing.
 		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && this.resolve(target)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return 'JSFunction { null }';
@@ -198,10 +202,10 @@ export const accessMethods = {
 		if (cls && cls.flags & ts.SymbolFlags.Class && cls.declarations?.some((d) => this.native?.isNativeDeclaration(d)) && !((ts.isPropertyAccessExpression(p) || ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) && !ts.isExpressionWithTypeArguments(p)) return `${e.getText().replace(/\s+/g, '')}::class.java`;
 		// A field the app's class only types again: the kit class's property, read as the app declares it.
 		const retyped = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
-		if (!isWriteTarget(e) && this.kitRedeclared(retyped)) {
+		if (!isWriteTarget(e) && !targetDeclaredUntyped && this.kitRedeclared(retyped)) {
 			const kitType = this.core!.kitMember(this.kitRootOf(retyped!.parent as ts.ClassLikeDeclaration)!, name)!.type;
 			const own = this.typeOf(e);
-			const read = `${this.typeOf(target).endsWith('?') ? (e.questionDotToken ? `${this.expr(target)}?` : this.present(this.expr(target), name, target)) : this.expr(target)}.${ident(name)}`;
+			const read = `${e.questionDotToken ? `${this.expr(target)}?` : this.typeOf(target).endsWith('?') || (!this.library && this.declaredTypeOf(target)?.endsWith('?')) ? this.present(this.expr(target), name, target) : this.expr(target)}.${ident(name)}`;
 			return kitType === own ? read : kitType.replace(/\?$/, '') === own.replace(/\?$/, '') ? this.convert(read, kitType, own) : this.unchecked(own, read);
 		}
 		if (this.structuralTypeParam(target)) {
@@ -531,7 +535,8 @@ export const accessMethods = {
 			if (isWriteTarget(e)) return `${this.elementReceiver(e, read, target)}${q}[${this.toNumber(key)}]`;
 			// An untyped element the checker narrows (`Array.isArray(xs[0])`): read as the narrowed type.
 			const rt = this.typeOf(e);
-			if (t === 'JSArray<Any?>' && !isUntyped(spelledType(rt))) return this.fromAny(this.maybeUndefined(e)!, rt);
+			const heldArrT = !this.library ? ((ts.isPropertyAccessExpression(e.expression) ? this.shapeOrInterfaceFieldType(e.expression.expression, e.expression.name.text) : undefined) ?? this.declaredTypeOf(e.expression)) : undefined;
+			if ((t === 'JSArray<Any?>' || heldArrT?.replace(/\?$/, '') === 'JSArray<Any?>') && !isUntyped(spelledType(rt))) return this.fromAny(this.maybeUndefined(e)!, rt);
 			if (t === 'JSArray<Double>' && rt === 'Double' && !q && !(e.flags & ts.NodeFlags.OptionalChain) && (!this.typeOf(e.expression).endsWith('?') || !this.library)) {
 				const cell = elementReceiverCell(this.receivers, e);
 				const missing = !this.library && this.typeOf(e.expression).endsWith('?');
@@ -557,7 +562,8 @@ export const accessMethods = {
 			const optional = q || (e.flags & ts.NodeFlags.OptionalChain && this.typeOf(e.expression).endsWith('?'));
 			const read = optional ? `${target}?.get(${this.str(key)})` : `${target}[${this.str(key)}]`;
 			// An untyped record value narrowed where it is read (`Array.isArray(headers[key])`, `typeof event.button === 'number'`).
-			if (!optional && /^JSRecord<Any\?>\??$/.test(t) && !isUntyped(spelledType(vt))) return this.fromAnyCode(read, vt, true);
+			const heldRecT = !this.library ? ((ts.isPropertyAccessExpression(e.expression) ? this.shapeOrInterfaceFieldType(e.expression.expression, e.expression.name.text) : undefined) ?? this.declaredTypeOf(e.expression)) : undefined;
+			if (!optional && (/^JSRecord<Any\?>\??$/.test(t) || /^JSRecord<Any\?>\??$/.test(heldRecT ?? '')) && !isUntyped(spelledType(vt))) return this.fromAnyCode(read, vt, true);
 			if (!this.library && !this.lenient && ['String', 'Double', 'Boolean'].includes(vt) && !optional && convertedRead(e)) return this.undefinedAs(read, vt);
 			return vt.endsWith('?') || optional ? read : z && z !== 'null' ? `(${read} ?: ${z})` : this.asserted(read);
 		}

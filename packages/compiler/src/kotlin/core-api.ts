@@ -333,6 +333,16 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		return `${this.receiver(e.expression, e)}.${view ? 'get' : 'jsGet'}(${kotlinString(e.name.text)})`;
 	}
 
+	/** Whether `e` reads a nullable kit property (`currentPage._styleScope` or `currentPage['_styleScope']` -> `StyleScope?`). */
+	isNullableProperty(e: ts.PropertyAccessExpression | ts.ElementAccessExpression): boolean {
+		const propName = ts.isPropertyAccessExpression(e) ? e.name.text : ts.isStringLiteral(e.argumentExpression) ? e.argumentExpression.text : null;
+		if (!propName) return false;
+		const owner = ts.isPropertyAccessExpression(e) ? this.ownerOf(e.expression, e.name) : this.owner(e.expression);
+		if (!owner) return false;
+		const m = kitMember(this.index, owner.name, this.kitName(owner.name, propName));
+		return !!m && m.kind === 'var' && m.type.trim().endsWith('?') && !isUntyped(spelledType(m.type.trim()));
+	}
+
 	property(e: ts.PropertyAccessExpression): string | null {
 		const constant = this.constant(e);
 		if (constant !== null) return constant;
@@ -415,7 +425,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (top?.type.endsWith('?')) return access.questionDotToken ? `${code}?` : this.t.present(code, key, target, write);
 		// One the kit holds present (`Device`), whatever the declarations type it.
 		if (top?.kind === 'var' && !access.questionDotToken) return code;
-		const nullable = this.t.typeOf(target).endsWith('?');
+		const nullable = this.t.typeOf(target).endsWith('?') || (!this.t.library && (this.t.declaredTypeOf(target)?.endsWith('?') ?? false));
 		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return `${code}?`;
 		return nullable ? this.t.present(code, key, target, write) : code;
 	}
@@ -457,8 +467,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		const kitType = m.type.trim();
 		// Core views' `backgroundColor` / `color` / `borderColor` properties accept `Color | string` in JS, while Kotlin holds `Color?`.
 		if (kitType === 'Color?' && !owner.isStatic) {
-			const vt = t.typeOf(value).replace(/\?$/, '');
-			if (vt === 'String') return `${recv}.${name} = Color(${RT.jsArrayOf}<Any?>(${t.str(value)}))`;
+			const vt = t.typeOf(value);
+			if (vt.replace(/\?$/, '') === 'String') return `${recv}.${name} = Color(${RT.jsArrayOf}<Any?>(${t.str(value)}))`;
 			if (isUntyped(spelledType(vt))) return `${recv}.${name} = ${t.expr(value)}.let { __v -> when (__v) { is Color -> __v; is String -> Color(${RT.jsArrayOf}<Any?>(__v)); else -> null } }`;
 		}
 		const target = /__\w+$/.test(kitType.replace(/\?$/, '')) ? kitType : t.typeOf(left);

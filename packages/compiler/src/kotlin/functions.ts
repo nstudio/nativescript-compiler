@@ -9,6 +9,7 @@ import { isAsync } from '../semantics/throws.ts';
 import { methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { literalCallback } from '../semantics/conversion.ts';
+import { programBase } from '../semantics/classes.ts';
 
 export const functionsMethods = {
 	enumDecl(this: Translator, e: ts.EnumDeclaration, merged: string[] = []): string {
@@ -222,7 +223,33 @@ export const functionsMethods = {
 		if (this.library && this.returnsNullApart(fn)) return 'Any?';
 		const raw = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
 		// An inferred `never` with value returns holds a value; one declared `never` (`unexpected(): never { return this.raise(…) }`) stays Kotlin's Nothing.
-		const t = raw === 'Nothing' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
+		let t = raw === 'Nothing' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
+		// An empty or stub `return undefined` plugin base method (`protected getLayoutManager() { return undefined; }`) overridden by subclasses returning values holds `Any?`, not `Unit`.
+		const fnBody = 'body' in fn && fn.body && ts.isBlock(fn.body) ? fn.body : null;
+		const isStubVoid = !!fnBody && (!fnBody.statements.length || (fnBody.statements.length === 1 && ts.isReturnStatement(fnBody.statements[0]) && (!fnBody.statements[0].expression || (ts.isIdentifier(fnBody.statements[0].expression) && fnBody.statements[0].expression.text === 'undefined'))));
+		if (!this.library && t === 'Unit' && ts.isMethodDeclaration(fn) && !fn.type && isStubVoid && ts.isIdentifier(fn.name) && ts.isClassLike(fn.parent) && !fn.getSourceFile().isDeclarationFile && this.pluginFiles.has(fn.getSourceFile().fileName)) {
+			const mName = fn.name.text;
+			const baseCls = fn.parent;
+			const hasValOverride = this.sourceFiles.some((sf) => {
+				if (sf.isDeclarationFile) return false;
+				let found = false;
+				const scan = (n: ts.Node) => {
+					if (found) return;
+					if (ts.isClassLike(n) && n !== baseCls) {
+						let b: ts.ClassLikeDeclaration | undefined = programBase(n, this.checker);
+						while (b && b !== baseCls) b = programBase(b, this.checker);
+						if (b === baseCls) {
+							const ov = n.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body && ts.isIdentifier(m.name) && m.name.text === mName);
+							if (ov?.body && hasValueReturn(ov.body)) found = true;
+						}
+					}
+					ts.forEachChild(n, scan);
+				};
+				scan(sf);
+				return found;
+			});
+			if (hasValOverride) t = 'Any?';
+		}
 		if (this.library && this.nullablePrimitiveReturn(fn) && ['String', 'Double', 'Boolean'].includes(t)) return optionalType(t);
 		if (!this.library && !isNullable(t) && !['Unit', 'Nothing'].includes(t) && (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) && !fn.getSourceFile().isDeclarationFile && fn.body && returnsNull(fn.body)) return optionalType(t);
 		if (this.states.looseDeclaration(fn) || this.widenedResultType(fn, t) !== t || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && this.unset.returnsElement(fn))) return optionalType(t);
@@ -401,7 +428,7 @@ export const functionsMethods = {
 					slotParts.params.map((t) => spelledType(t)),
 					own.map((t) => spelledType(t)),
 				) === 'adapt';
-			const widenedAdapt = ts.isMethodDeclaration(fn) && own.some((t, k) => !fn.parameters[k].initializer && !fn.parameters[k].questionToken && slotParts.params[k] === optionalType(t) && t !== slotParts.params[k]);
+			const widenedAdapt = (ts.isMethodDeclaration(fn) || !this.library) && own.some((t, k) => !fn.parameters[k].initializer && !fn.parameters[k].questionToken && slotParts.params[k] === optionalType(t) && t !== slotParts.params[k]);
 			if (untypedAdapt || widenedAdapt) {
 				const args = own.map((t, k) => {
 					const from = slotParts.params[k];

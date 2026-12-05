@@ -95,7 +95,7 @@ export const componentMethods = {
 				if (this.states.nullishHeld(m) && !this.states.nullishProp(m, plainFields, this.props)) {
 					const held = nullishType(this.typeOf(m.name));
 					this.indent = '        ';
-					lines.push(`    var ${ident(name)}: ${held} = ${m.initializer ? this.stored(m.initializer, m, held) : 'JSNullish.Undefined'}`);
+					lines.push(`    ${this.accessorJvmNames(cls, name, true, '')}var ${ident(name)}: ${held} = ${m.initializer ? this.stored(m.initializer, m, held) : 'JSNullish.Undefined'}`);
 					this.indent = '    ';
 					continue;
 				}
@@ -143,27 +143,28 @@ export const componentMethods = {
 				}
 				// A field without an initializer is a field like any other where the framework declares props otherwise.
 				if (!m.initializer && plainFields && !this.props.has(name)) {
+					const jvm = this.accessorJvmNames(cls, name, true, '');
 					// One the class tests for (a view kept from its `loaded` event): missing until then, unwrapped where it is read.
 					if (this.isObjectType(t) && !isNullable(t) && !isFunctionType(t) && this.memberTruthTested(cls, name)) {
 						const sym = this.checker.getSymbolAtLocation(m.name);
 						if (sym) this.nullableDecls.add(sym);
-						lines.push(`    var ${ident(name)}: ${optionalType(t)} = null`);
+						lines.push(`    ${jvm}var ${ident(name)}: ${optionalType(t)} = null`);
 						continue;
 					}
-					lines.push(`    ${this.deferredDeclaration(ident(name), t)}`);
+					lines.push(`    ${jvm}${this.deferredDeclaration(ident(name), t)}`);
 					continue;
 				}
 				if (!m.initializer) {
 					const pt = this.states.nullishHeld(m) ? nullishType(t) : t;
 					// A prop the parent may leave out is undefined.
 					params.push(`${ident(name)}: ${pt}${m.questionToken ? (pt.startsWith('JSNullish<') ? ' = JSNullish.Undefined' : isNullable(pt) ? ' = null' : '') : ''}`);
-					lines.push(`    val ${ident(name)}: Signal<${pt}> = ${this.newSignal(pt, ident(name), 'identity')}`);
+					lines.push(`    ${this.accessorJvmNames(cls, name, false, '')}val ${ident(name)}: Signal<${pt}> = ${this.newSignal(pt, ident(name), 'identity')}`);
 					continue;
 				}
 				this.indent = '        ';
 				// A field the class assigns after construction (a script's `let`) is a Kotlin `var`.
 				const reassigned = !hasModifier(m, ts.SyntaxKind.ReadonlyKeyword) && this.isAssigned(cls, name);
-				lines.push(`    ${reassigned ? 'var' : 'val'} ${ident(name)}: ${t} = ${this.stored(m.initializer, m, t)}`);
+				lines.push(`    ${this.accessorJvmNames(cls, name, reassigned, '')}${reassigned ? 'var' : 'val'} ${ident(name)}: ${t} = ${this.stored(m.initializer, m, t)}`);
 				this.indent = '    ';
 				continue;
 			}
@@ -175,13 +176,13 @@ export const componentMethods = {
 				const set = cls.members.find((x): x is ts.SetAccessorDeclaration => ts.isSetAccessorDeclaration(x) && x.name.getText() === aName && !isStatic(x));
 				if (get && !set) {
 					const t = this.returnTypeOf(get);
-					lines.push(`    val ${ident(aName)}: ${t}`, `        get() ${this.functionBody(get, t, '        ')}`);
+					lines.push(`    ${this.accessorJvmNames(cls, aName, false, '')}val ${ident(aName)}: ${t}`, `        get() ${this.functionBody(get, t, '        ')}`);
 				} else if (set) {
 					const t = get ? this.returnTypeOf(get) : this.typeOf(set.parameters[0].name);
 					const p = set.parameters[0].name as ts.Identifier;
 					const getLine = get ? `        get() ${this.functionBody(get, t, '        ')}` : `        get() = ${isNullable(t) || isUntyped(spelledType(t)) ? 'null' : (this.zero(t) ?? 'null')}`;
 					const setLine = `        set(${ident(p.text)}) ${this.functionBody(set, 'Unit', '        ')}`;
-					lines.push(`    var ${ident(aName)}: ${t}`, getLine, setLine);
+					lines.push(`    ${this.accessorJvmNames(cls, aName, true, '')}var ${ident(aName)}: ${t}`, getLine, setLine);
 				}
 				continue;
 			}
@@ -198,7 +199,7 @@ export const componentMethods = {
 				continue;
 			}
 		}
-		for (const m of implementedOptionalMembers(cls, this.checker)) lines.push(`    var ${ident(m.name.text)}: ${optionalType(this.typeOf(m))} = null`);
+		for (const m of implementedOptionalMembers(cls, this.checker)) lines.push(`    ${this.accessorJvmNames(cls, m.name.text, true, '')}var ${ident(m.name.text)}: ${optionalType(this.typeOf(m))} = null`);
 		// The constructor's body runs once every field has its value, as TypeScript's class fields come first.
 		const ctorStmts = nonSuperStatements(ctor);
 		if (ctorStmts.length && ctor?.body && ownReturns(ctor.body)) {

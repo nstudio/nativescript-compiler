@@ -30,7 +30,10 @@ export const operatorsMethods = {
 		if (big) return big;
 		const untyped = this.untypedOperation(e);
 		const thrown = untypedBinary(this, untyped, e);
-		if (thrown) return thrown;
+		if (thrown) {
+			const et = this.typeOf(e);
+			return !this.library && untyped?.kind === 'add' && !isUntyped(spelledType(et)) ? this.fromAnyCode(thrown, et) : thrown;
+		}
 		const bit = !BIT_ASSIGNMENTS[op] && bitOperation(op, RT);
 		if (bit) return `${bit}(${this.toNumber(e.left)}, ${this.toNumber(e.right)})`;
 		// A member written by key, or a record's entry (read back nullable): the operation's value, assigned as `=` assigns it.
@@ -73,7 +76,8 @@ export const operatorsMethods = {
 					return `${RT.jsSet}(${p.obj}, ${p.key}, ${add}(${RT.jsGet}(${p.obj}, ${p.key}), ${this.coerce(e.right, 'Any?')}))`;
 				}
 				if (this.heldOptionalNumber(e.left)) return `${target()} = ${heldNumber()} + (${untyped ? untypedConversion(this, untyped, e.right) : this.toNumber(e.right)})`;
-				if (this.isAny(e.left)) return `${target()} = ${add}(${l()}, ${this.coerce(e.right, 'Any?')})`;
+				const leftAny = this.isAny(e.left) || (!this.library && this.declaredTypeOf(e.left) === 'Any?') || (!this.library && ts.isElementAccessExpression(e.left) && this.declaredTypeOf(e.left.expression)?.replace(/\?$/, '') === 'JSArray<Any?>');
+				if (leftAny) return `${target()} = ${add}(${l()}, ${this.coerce(e.right, 'Any?')})`;
 				const added = () => (untyped?.kind === 'concat' ? concatOperand(this, e.right, untyped) : this.str(e.right));
 				// A string that may be missing converts first: Kotlin's `+` on a null string writes "null" for undefined too.
 				if (this.isString(e.left) && isNullable(this.declaredTypeOf(e.left) ?? this.typeOf(e.left))) return `${target()} = ${this.str(e.left)} + (${added()})`;
@@ -86,7 +90,7 @@ export const operatorsMethods = {
 			}
 			case K.MinusEqualsToken:
 			case K.AsteriskEqualsToken:
-			case K.SlashEqualsToken:
+			case K.SlashEqualsToken: {
 				if (this.heldOptionalNumber(e.left)) {
 					return `${target()} = ${heldNumber()} ${({ [K.MinusEqualsToken]: '-', [K.AsteriskEqualsToken]: '*', [K.SlashEqualsToken]: '/' } as Record<number, string>)[op]} (${this.toNumber(e.right)})`;
 				}
@@ -94,12 +98,16 @@ export const operatorsMethods = {
 					const p = this.untypedPlace(e.left)!;
 					return `${RT.jsSet}(${p.obj}, ${p.key}, ${RT.jsToNumber}(${RT.jsGet}(${p.obj}, ${p.key})) ${({ [K.MinusEqualsToken]: '-', [K.AsteriskEqualsToken]: '*', [K.SlashEqualsToken]: '/' } as Record<number, string>)[op]} (${this.toNumber(e.right)}))`;
 				}
-				if (op === K.MinusEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} - (${this.toNumber(e.right)})` : `${target()} -= ${this.toNumber(e.right)}`;
-				if (op === K.AsteriskEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} * (${this.toNumber(e.right)})` : `${target()} *= ${this.toNumber(e.right)}`;
-				if (op === K.SlashEqualsToken) return this.isAny(e.left) ? `${target()} = ${this.toNumber(e.left)} / (${this.toNumber(e.right)})` : `${target()} /= ${this.toNumber(e.right)}`;
-			case K.PercentEqualsToken:
-				if (this.isAny(e.left)) return `${target()} = ${this.toNumber(e.left)} % (${this.toNumber(e.right)})`;
+				const leftAny = this.isAny(e.left) || (!this.library && this.declaredTypeOf(e.left) === 'Any?') || (!this.library && ts.isElementAccessExpression(e.left) && this.declaredTypeOf(e.left.expression)?.replace(/\?$/, '') === 'JSArray<Any?>');
+				if (op === K.MinusEqualsToken) return leftAny ? `${target()} = ${this.toNumber(e.left)} - (${this.toNumber(e.right)})` : `${target()} -= ${this.toNumber(e.right)}`;
+				if (op === K.AsteriskEqualsToken) return leftAny ? `${target()} = ${this.toNumber(e.left)} * (${this.toNumber(e.right)})` : `${target()} *= ${this.toNumber(e.right)}`;
+				if (op === K.SlashEqualsToken) return leftAny ? `${target()} = ${this.toNumber(e.left)} / (${this.toNumber(e.right)})` : `${target()} /= ${this.toNumber(e.right)}`;
+			}
+			case K.PercentEqualsToken: {
+				const leftAny = this.isAny(e.left) || (!this.library && this.declaredTypeOf(e.left) === 'Any?') || (!this.library && ts.isElementAccessExpression(e.left) && this.declaredTypeOf(e.left.expression)?.replace(/\?$/, '') === 'JSArray<Any?>');
+				if (leftAny) return `${target()} = ${this.toNumber(e.left)} % (${this.toNumber(e.right)})`;
 				return this.heldOptionalNumber(e.left) ? `${target()} = ${this.undefinedAs(this.expr(e.left), 'Double')} % (${this.toNumber(e.right)})` : `${target()} %= ${this.toNumber(e.right)}`;
+			}
 			case K.AsteriskAsteriskEqualsToken:
 				return `${target()} = ${RT.jsPow}(${this.heldOptionalNumber(e.left) ? this.undefinedAs(this.expr(e.left), 'Double') : this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`;
 			case K.QuestionQuestionEqualsToken:
@@ -236,6 +244,7 @@ export const operatorsMethods = {
 				if (op === K.BarBarToken && leftValue === v && !isNullable(t) && !isUntyped(spelledType(t))) leftValue = this.unwrapped(v);
 				// `done && subscriber.complete()` as a value: the falsy left operand, else undefined.
 				if (op === K.AmpersandAmpersandToken && !ts.isExpressionStatement(at) && this.typeOf(e.right) === 'Unit' && t !== 'Unit' && leftType.replace(/\?$/, '') === t.replace(/\?$/, '')) return `${RT.jsAnd}<${optionalType(t)}>(${left}) { ${this.expr(e.right)}; null }`;
+				if (op === K.AmpersandAmpersandToken && t === 'Boolean' && (nullableLeft || ts.isOptionalChain(e.left))) return `(${RT.jsTruthy}(${left}) && ${right})`;
 				if (leftValue === v) return `${op === K.BarBarToken ? RT.jsOr : RT.jsAnd}(${left}) { ${right} }`;
 				// A boolean of a value's truth: the truth itself, as the operator gives it.
 				if (leftValue === `${RT.jsTruthy}(${v})` && t === 'Boolean') return `(${RT.jsTruthy}(${left}) ${sym} ${right})`;

@@ -4,7 +4,7 @@ import { ACC_INTERFACE, ACC_VARARGS, javaTypeName, signatureTypes, type JavaMemb
 import type { AndroidNativeAPI } from './api.ts';
 import { BOXED_NUMBERS, FRACTION_RANK, NATIVE_BUFFER_TYPES, NUMBER_RANK, NUMERIC, atom, extensionClasses, numericLiteral, type Callable, type Kind } from './bridging.ts';
 import { argumentSlot, place } from '../../semantics/placement.ts';
-import { cast } from '../syntax.ts';
+import { cast, RT } from '../syntax.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isKit, isUntyped, spelledType } from '../../semantics/types.ts';
 import { Integrality } from './integral.ts';
@@ -219,17 +219,22 @@ export const nativeOverloadsMethods = {
 			.map((a, k) => {
 				const desc = chosen.params[k];
 				const ownerCls = this.classpath.get(chosen.m.owner);
-				const nonNull = !!chosen.m.nonNullParams?.[k] || (!!ownerCls?.kotlin && !chosen.m.nullableParams?.[k]);
+				const inheritedNonNull = this.classpath.supertypes(chosen.m.owner).some((s) => s.methods.some((sm) => sm.name === chosen.m.name && sm.descriptor === chosen.m.descriptor && !!sm.nonNullParams?.[k]));
+				const nonNull = !!chosen.m.nonNullParams?.[k] || inheritedNonNull || (!!ownerCls?.kotlin && !chosen.m.nullableParams?.[k]);
 				const generic = chosen.m.signature ? signatureTypes(chosen.m.signature) : null;
 				const at = call.arguments?.indexOf(a) ?? -1;
 				const native = { nullable: !!chosen.m.nullableParams?.[k], nonNull, signature: generic && generic.params.length === chosen.params.length ? generic.params[k] : undefined, typeVar };
 				const rawArg = ts.isAsExpression(a) && a.type.kind === ts.SyntaxKind.NeverKeyword && !this.isBuffer(a) ? a.expression : a;
 				let code = place(this.t.placement, rawArg, argumentSlot(this.t.placement, desc, undefined, { call, k: at, a: at < 0 ? undefined : rawArg }, { native }));
 				// Java's null, not script's: an untyped slot holds null as `jsNull`, which no Java reference type is.
-				if (ts.skipOuterExpressions(rawArg).kind === ts.SyntaxKind.NullKeyword && !nonNull && (desc.startsWith('L') || desc.startsWith('['))) code = 'null';
+				const bareRawArg = ts.skipOuterExpressions(rawArg);
+				if ((code === 'jsNull' || bareRawArg.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(bareRawArg) && bareRawArg.text === 'undefined')) && (desc.startsWith('L') || desc.startsWith('['))) {
+					if (!chosen.m.nonNullParams?.[k] && !inheritedNonNull) code = 'null';
+					else if (code === 'jsNull' && desc !== 'Ljava/lang/Object;') code = `${RT.jsUncheckedNull}<${this.kotlinType(desc, 'Any?')}>()`;
+				}
 				// Kotlin resolves the overload again: a null or untyped argument names the parameter type it means.
 				const loose = this.kind(a).kind;
-				const castDesc = native.signature && !/\bT[A-Z]?;|<[A-Z];/.test(native.signature) ? native.signature : desc;
+				const castDesc = native.signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(native.signature) ? native.signature : desc;
 				if (overloaded && (desc.startsWith('L') || desc.startsWith('[')) && (loose === 'null' || loose === 'any')) code = cast(code, `${this.kotlinType(castDesc, 'Any?')}${nonNull && loose === 'any' ? '' : '?'}`);
 				// An array where Kotlin declares `vararg`: spread, or Kotlin passes it as one element.
 				if (k === last && code !== 'null') {

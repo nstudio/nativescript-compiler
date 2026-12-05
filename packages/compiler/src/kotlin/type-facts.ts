@@ -14,6 +14,13 @@ export const typeFactsMethods = {
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
 		// `super`'s symbol is the base class's, which a library class declares as its constructor variable (`var Map: MapConstructor`).
 		if (e.kind === ts.SyntaxKind.SuperKeyword) return null;
+		if (!this.library && ts.isPropertyAccessExpression(e) && this.typeOf(e.expression).replace(/\?$/, '') === 'ComponentRef' && e.name.text === 'instance') return 'Any?';
+		if (!this.library && ts.isCallExpression(e) && !e.arguments.length && this.isKotlinComputedProperty(e.expression)) {
+			const calleeDecl = this.resolve(e.expression)?.valueDeclaration;
+			if (calleeDecl && (ts.isPropertyDeclaration(calleeDecl) || ts.isVariableDeclaration(calleeDecl)) && calleeDecl.initializer && ts.isCallExpression(calleeDecl.initializer) && this.framework.memoized(calleeDecl, this.checker)) {
+				return this.computedType(calleeDecl.initializer);
+			}
+		}
 		if (this.holdsFunctionObject(e) || this.states.heldNullish(e)) return 'Any?';
 		// A shorthand property (`{ positions }`) names the variable it reads.
 		let sym = ts.isIdentifier(e) && ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e ? this.checker.getShorthandAssignmentValueSymbol(e.parent) : this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
@@ -39,6 +46,7 @@ export const typeFactsMethods = {
 		if (this.library && this.untypedJavaFields().has(decl)) return 'Any?';
 		const evolved = ts.isVariableDeclaration(decl) ? evolvingArrayType(decl, this.checker) : null;
 		let t = this.type(evolved ?? this.checker.getTypeOfSymbolAtLocation(sym, decl), decl);
+		if (!this.library && ts.isGetAccessorDeclaration(decl)) t = this.heldElements(decl, t);
 		if (this.isLenientDecl(decl) || ts.isGetAccessorDeclaration(decl)) t = this.lenientRef(t);
 		// Library mode: a getter declared `string | undefined` is read as it returns, missing or not.
 		if (this.library && ts.isGetAccessorDeclaration(decl) && this.nullablePrimitiveReturn(decl)) t = optionalType(t);
@@ -67,11 +75,23 @@ export const typeFactsMethods = {
 		const classProp = classExprDecl?.members.find((cm): cm is ts.PropertyDeclaration => ts.isPropertyDeclaration(cm) && !isStatic(cm) && cm.name.getText() === decl.name.getText());
 		const pluginUninitClassExprField = !!classProp && (!classProp.initializer || classProp.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(classProp.initializer) && classProp.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
 		const deferredField = ts.isPropertyDeclaration(decl) && this.deferredNullableField(decl, t);
-		if ((this.nullableDecls.has(sym) || deferredField || pluginUninitField || overriddenPluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
+		const inheritedRootField = !this.library && ts.isPropertyDeclaration(decl) && !isStatic(decl) ? this.redeclaredField(decl) : null;
+		const inheritedNonNull =
+			!!inheritedRootField &&
+			ts.isPropertyDeclaration(inheritedRootField) &&
+			!!inheritedRootField.initializer &&
+			inheritedRootField.initializer.kind !== ts.SyntaxKind.NullKeyword &&
+			!(ts.isIdentifier(inheritedRootField.initializer) && inheritedRootField.initializer.text === 'undefined') &&
+			!this.nullableDecls.has(this.checker.getSymbolAtLocation(inheritedRootField.name)!) &&
+			!this.states.looseDeclaration(inheritedRootField) &&
+			!this.states.lenientNullField(inheritedRootField) &&
+			!this.deferredNullableField(inheritedRootField, t);
+		if (!inheritedNonNull && (this.nullableDecls.has(sym) || deferredField || pluginUninitField || overriddenPluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
 		if (this.holdingNull(t, e)) t = t.replace(/>$/, '?>');
 		if (this.overUntypedField(decl)) return 'Any?';
 		const sig = this.heldSignal(e);
-		return sig ? (isNullable(t) ? optionalType(sig) : sig) : t;
+		const heldSig = sig && ts.isPropertyDeclaration(decl) ? this.heldElements(decl, sig) : sig;
+		return heldSig ? (isNullable(t) ? optionalType(heldSig) : heldSig) : t;
 	},
 
 	/** Library mode: an argument to a parameter the program's method declares nullable in Kotlin (lenient, `bundle: Bundle?`), which takes it unwrapped or not. */

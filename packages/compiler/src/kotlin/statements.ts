@@ -348,7 +348,7 @@ export const statementsMethods = {
 			a = this.asyncCtx;
 		switch (cell.step) {
 			case 'empty':
-				return a ? `${i}${a.ret(null, false)}\n${i}return` : cell.code ? `${i}${this.returnKeyword()} ${cell.code}` : `${i}${this.returnKeyword()}`;
+				return a ? `${i}${a.ret(null, false)}\n${i}return` : cell.code ? `${i}${this.returnKeyword()} ${cell.code}` : slot.target !== 'Unit' ? `${i}${this.returnKeyword()} ${this.zero(slot.target) ?? 'null'}` : `${i}${this.returnKeyword()}`;
 			case 'drop': {
 				const code = this.exprStatement(cell.e);
 				return this.marks.isPure(code) ? `${i}return` : `${i}${code}\n${i}return`;

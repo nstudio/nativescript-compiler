@@ -179,7 +179,10 @@ export const argumentsMethods = {
 			}
 			out.push(place(this.placement, a, slot(k, a)));
 		}
-		if (restAt >= 0 && appDeclared && covered <= restAt) out.push(`${restArray ?? this.restType(params[restAt])}()`);
+		if (restAt >= 0 && appDeclared && covered <= restAt) {
+			for (let k = covered; k < restAt; k++) out.push('null');
+			out.push(`${restArray ?? this.restType(params[restAt])}()`);
+		}
 		// A function declaring `this`, called plainly: its `this` is undefined; called as a namespace's member, the namespace.
 		const own = sig?.getDeclaration();
 		if (own && ts.isFunctionDeclaration(own) && own.parameters[0] && isThisParameter(own.parameters[0]) && !this.voidThis(own.parameters[0]) && ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {

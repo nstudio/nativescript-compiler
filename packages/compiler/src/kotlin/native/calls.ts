@@ -62,6 +62,11 @@ export const nativeCallsMethods = {
 		return { code: `{ ${parts.params.map((p, k) => `__a${k}: ${p}`).join(', ')} -> ${parts.ret === 'Unit' ? `${call}; Unit` : this.fromJava(call, m.ret)} }`, desc: '', script: true };
 	},
 
+	classValue(this: AndroidNativeAPI, e: ts.PropertyAccessExpression): string | null {
+		const cls = this.classOf(this.t.resolve(e));
+		return cls ? `${this.kotlinValueName(cls.name, e)}::class.java` : null;
+	},
+
 	/** `X.FIELD`, `obj.field`, `X.class`: the Kotlin code and the Java type it has. */
 	read(this: AndroidNativeAPI, e: ts.PropertyAccessExpression): Raw | null {
 		const r = this.receiver(e.expression);
@@ -252,7 +257,7 @@ export const nativeCallsMethods = {
 			const opt = target.endsWith('?');
 			const baseTarget = target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '');
 			target = opt ? `(${baseTarget} as? ${ownerKt})?` : `(${baseTarget} as ${ownerKt})`;
-		} else if (this.t.library && !r.isStatic) {
+		} else if (!r.isStatic) {
 			const heldClass = holder && /^[a-z][\w.]*\.[A-Z]/.test(holder) ? this.classpath.get(holder.replace(/\./g, '/')) : undefined;
 			if (heldClass && this.classpath.distance(heldClass.name, chosen.m.owner) === null) target = `(${target.replace(/^\((.*) \?: jsCannot\w+\("[^"]*"\)\)$/, '$1').replace(/(\?|!!)$/, '')} as ${ownerKt})`;
 		}
@@ -421,10 +426,11 @@ export const nativeCallsMethods = {
 			}
 			return null;
 		}
-		// A Kotlin `var` property always has a matching public getter, is not shadowed by a protected field, and is not declared as a regular `fun setX(...)` in Kotlin metadata.
+		// A Kotlin `var` property always has a matching public getter, is not shadowed by a protected field, and is not an overloaded regular `fun setX(...)`.
 		if (m[1] === 'set') {
 			if (!names.some((n) => hasGetterIn(owner, n))) return null;
-			if (owner.kotlinStrings?.has(c.m.name)) return null;
+			if (owner.methods.filter((x) => x.name === c.m.name).length > 1) return null;
+			if (owner.kotlinStrings && !names.some((n) => owner.kotlinStrings!.has(n))) return null;
 			if (this.classpath.supertypes(owner.name).some((s) => s.fields.some((f) => names.includes(f.name) && (f.access & ACC_PROTECTED)))) return null;
 		}
 		const has = (n: string) => owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || (hasGetterIn(owner, n) && hasSetterIn(owner));

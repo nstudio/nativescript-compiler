@@ -12,6 +12,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { classExprScriptName, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
+import { isUntyped, spelledType } from '../semantics/types.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
 export interface ClassParts {
@@ -136,7 +137,7 @@ export const classDeclMethods = {
 			const errBase = errorClassName(baseName);
 			if (appBase) {
 				const resolvedBase = appBase;
-				base = this.type(c.getTypeAtLocation(heritage), heritage);
+				base = resolvedBase.typeParameters?.length ? this.type(c.getTypeAtLocation(heritage), heritage) : this.className(resolvedBase);
 				// `any` for a bounded type parameter (`Test<any>` of `Test<T extends View>`): its bound, as Kotlin holds the parameter to it.
 				const bounds = resolvedBase.typeParameters?.map((p) => (p.constraint && !this.library && !this.pluginFiles.has(resolvedBase.getSourceFile().fileName) ? this.type(c.getTypeFromTypeNode(p.constraint), p) : null));
 				if (bounds?.some(Boolean) && heritage.typeArguments?.some((a) => a.kind === ts.SyntaxKind.AnyKeyword)) {
@@ -320,7 +321,14 @@ export const classDeclMethods = {
 			const own = (a.get ?? a.set)!;
 			// Kotlin keeps a private or protected property from the code that defines the class.
 			if (!keys.has(n) || isStatic(own) || hasModifier(own, ts.SyntaxKind.PrivateKeyword) || hasModifier(own, ts.SyntaxKind.ProtectedKeyword)) continue;
-			const t = a.get ? this.returnTypeOf(a.get) : optionalType(this.typeOf(a.set!.parameters[0].name));
+			let t = a.get ? this.returnTypeOf(a.get) : optionalType(this.typeOf(a.set!.parameters[0].name));
+			if (isUntyped(spelledType(t)) && a.get) {
+				const under = this.fieldUnderGetter(a);
+				if (under) {
+					const ut = ts.isGetAccessorDeclaration(under) ? this.returnTypeOf(under) : ts.isPropertyDeclaration(under) ? this.typeOf(under.name) : this.paramType(under as ts.ParameterDeclaration);
+					if (!isUntyped(spelledType(ut))) t = ut;
+				}
+			}
 			const get = a.get ? `{ __this -> ${self}; __o.${ident(n)} }` : 'null';
 			const set = a.set ? `{ __this, __v -> ${self}; __o.${ident(n)} = ${this.fromAnyCode('__v', t, true)} }` : 'null';
 			this.staticInits.push(`    JSPrototypes.declare(${owner}::class.java, ${kotlinString(n)}, ${get}, ${set})`);
