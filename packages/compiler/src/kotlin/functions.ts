@@ -251,7 +251,7 @@ export const functionsMethods = {
 			if (hasValOverride) t = 'Any?';
 		}
 		if (this.library && this.nullablePrimitiveReturn(fn) && ['String', 'Double', 'Boolean'].includes(t)) return optionalType(t);
-		if (!this.library && !isNullable(t) && !['Unit', 'Nothing'].includes(t) && (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) && !fn.getSourceFile().isDeclarationFile && fn.body && returnsNull(fn.body)) return optionalType(t);
+		if (!this.library && !isAsync(fn) && !isNullable(t) && !['Unit', 'Nothing'].includes(t) && (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) && !fn.getSourceFile().isDeclarationFile && fn.body && returnsNull(fn.body)) return optionalType(t);
 		if (this.states.looseDeclaration(fn) || this.widenedResultType(fn, t) !== t || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && this.unset.returnsElement(fn))) return optionalType(t);
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(String|Double|Boolean)>$/, 'JSPromise<$1?>');
 		return fn.getSourceFile().isDeclarationFile || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? t : this.lenientRef(t);

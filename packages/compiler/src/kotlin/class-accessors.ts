@@ -125,8 +125,8 @@ export const classAccessorsMethods = {
 		if (getterOnly) parts.push(`${pad}    set(@Suppress("UNUSED_PARAMETER") value) { ${refused} }`);
 		let mod = a.get && isStatic(a.get) ? '' : n === 'jsToStringTag' ? 'override ' : this.memberMods(k, n);
 		// An open property whose JVM getter a method of the class names: final where no subclass redeclares it, so it can be renamed.
-		if (mod === 'open ' && !this.library && ts.isClassDeclaration(cls) && cls.name && this.accessorJvmNames(cls, n, !!a.set, '') && ![...this.sourceClasses().entries()].some(([sub, d]) => d !== cls && this.extendsClass(sub, this.className(cls as ts.ClassDeclaration)) && d.members.some((m) => m.name?.getText() === n))) mod = '';
-		target.push(`${pad}${this.accessorJvmNames(cls, n, !!a.set || getterOnly, mod)}${mod}${a.set || getterOnly ? 'var' : 'val'} ${ident(n)}: ${t}`, ...parts);
+		const { mod: accMod, jvm } = this.accessorJvmMod(cls, n, !!a.set || getterOnly, mod);
+		target.push(`${pad}${jvm}${accMod}${a.set || getterOnly ? 'var' : 'val'} ${ident(n)}: ${t}`, ...parts);
 		// Library mode: read and set by name as well (`node.cssType` of an untyped node), as the prototype's accessor is.
 		const own = (a.get ?? a.set)!;
 		const pluginClass = this.pluginFiles.has(cls.getSourceFile().fileName);

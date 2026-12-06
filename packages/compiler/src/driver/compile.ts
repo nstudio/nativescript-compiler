@@ -85,8 +85,28 @@ export interface CompileOptions {
 	xmlStrict?: boolean;
 	/** `--whole-kit`: every file of the iOS kit compiled, however little of it the app reaches. */
 	wholeKit?: boolean;
+	/** `--profile-startup`: instrument `__Entry` to log per-module startup init and first-frame timings for `ns compile verify`. */
+	profileStartup?: boolean;
+	/** Module path substrings whose top-level initializers are deferred until the first main-queue turn after launch. */
+	deferInits?: string[];
 	/** Where progress lines go; by default standard output, as `[ns-compiled] …`. */
 	say?: (message: string) => void;
+}
+
+/** Merges deferred module initializer patterns from CLI options, `nativescript.config.ts` (`release.deferInits`), and `platforms/compiled/ns-compiled.profile.json`. */
+export function loadDeferInits(app: string, platform: 'ios' | 'android', explicit?: string[]): string[] {
+	const set = new Set<string>(explicit ?? []);
+	const cfg = releaseOptions(app, platform).deferInits;
+	if (Array.isArray(cfg)) for (const x of cfg) if (typeof x === 'string' && x.trim()) set.add(x.trim());
+	const profilePath = join(app, 'platforms', 'compiled', 'ns-compiled.profile.json');
+	if (existsSync(profilePath)) {
+		try {
+			const data = JSON.parse(readFileSync(profilePath, 'utf8'));
+			const list = data?.[platform]?.deferInits ?? data?.deferInits;
+			if (Array.isArray(list)) for (const x of list) if (typeof x === 'string' && x.trim()) set.add(x.trim());
+		} catch {}
+	}
+	return [...set];
 }
 
 /**
@@ -585,6 +605,8 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			assignFields: assignsFields,
 			bindings: bindings.filter((b) => replacements[b.package] === b.script),
 			narrowKitKeeps: releaseOptions(app, platform).narrowKitKeeps === true,
+			profileStartup: !!o.profileStartup || releaseOptions(app, platform).profileStartup === true,
+			deferInits: loadDeferInits(app, platform, o.deferInits),
 			xmlRunTimeFree,
 			xmlMemberKeys,
 			cssAST: kitAst(sheets),
@@ -648,6 +670,8 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		allErrors: !!o.allErrors,
 		keepGoing: !!o.keepGoing,
 		wholeKit: !!o.wholeKit,
+		profileStartup: !!o.profileStartup || releaseOptions(app, platform).profileStartup === true,
+		deferInits: loadDeferInits(app, platform, o.deferInits),
 		bundle: o.bundle,
 		build: !!o.build,
 		device: !!o.device,

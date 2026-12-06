@@ -96,6 +96,10 @@ export interface AndroidBuild {
 	bindings?: AndroidBinding[];
 	/** `android.release.narrowKitKeeps`: R8 keeps only what the kit's reflection needs (kitKeepRules). */
 	narrowKitKeeps?: boolean;
+	/** `--profile-startup`: emit lightweight startup & per-module init timing logs (`NS_VERIFY_STARTUP` / `NS_VERIFY_FIRST_FRAME`). */
+	profileStartup?: boolean;
+	/** Module path substrings whose top-level initializers run on the first main-looper turn after launch. */
+	deferInits?: string[];
 	/** The app compiles the generated kit's XML-free overlay (kit/overlay.ts) in place of the files it replaces. */
 	xmlRunTimeFree?: boolean;
 	/** The keys core reads app objects by when nothing parses XML at run time (`xml/keys.ts`). */
@@ -317,10 +321,30 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		)
 		.join('');
 	const frameworkEntry = b.entry?.({ components: b.infos, rootView, className: kotlinClass, string: kotlinString }) ?? {};
-	const eagerInits = modules.filter((m) => m.init && !translator.workerScripts!.has(m.file) && !lazyFiles.has(m.file));
+	const allEagerInits = modules.filter((m) => m.init && !translator.workerScripts!.has(m.file) && !lazyFiles.has(m.file));
+	const prof = !!b.profileStartup;
+	const modLabel = (file: string) => relative(b.app, file).split('\\').join('/');
+	const deferPatterns = b.deferInits ?? [];
+	const isDeferredInit = (file: string) => {
+		if (!deferPatterns.length) return false;
+		const rel = modLabel(file);
+		if (/(?:^|\/)(?:main|app)\.(?:[jt]sx?|android\.ts)$/.test(rel)) return false;
+		return deferPatterns.some((p) => rel.includes(p) || file.replace(/\\/g, '/').includes(p));
+	};
+	const deferredInits = allEagerInits.filter((m) => isDeferredInit(m.file));
+	const eagerInits = allEagerInits.filter((m) => !isDeferredInit(m.file));
 	// Inline try/catch rather than a lambda to satisfy Android lint's WrongThreadInterprocedural check.
-	const eagerBlock = eagerInits.length ? `        try {\n${eagerInits.map((m) => `            ${m.init}()\n`).join('')}        } catch (__e: Throwable) {\n            ${RT.jsReportThrown}(__e)\n        }\n` : '';
-	const inits = (frameworkEntry.setup ?? '') + workers + lazyImports + eagerBlock;
+	const eagerBlock = eagerInits.length
+		? prof
+			? `        val __spApp0 = android.os.SystemClock.elapsedRealtimeNanos()\n        try {\n${eagerInits.map((m) => `            run { val __mt = android.os.SystemClock.elapsedRealtimeNanos(); ${m.init}(); val __md = (android.os.SystemClock.elapsedRealtimeNanos() - __mt) / 1_000_000.0; if (__md >= 0.5) __spSlow.add(Pair(${kotlinString(modLabel(m.file))}, __md)) }\n`).join('')}        } catch (__e: Throwable) {\n            ${RT.jsReportThrown}(__e)\n        }\n        val __spAppMs = (android.os.SystemClock.elapsedRealtimeNanos() - __spApp0) / 1_000_000.0\n`
+			: `        try {\n${eagerInits.map((m) => `            ${m.init}()\n`).join('')}        } catch (__e: Throwable) {\n            ${RT.jsReportThrown}(__e)\n        }\n`
+		: prof
+			? `        val __spAppMs = 0.0\n`
+			: '';
+	const deferredBlock = deferredInits.length
+		? `        android.os.Handler(android.os.Looper.getMainLooper()).post {\n            try {\n${deferredInits.map((m) => `                ${m.init}()\n`).join('')}            } catch (__e: Throwable) {\n                ${RT.jsReportThrown}(__e)\n            }\n        }\n`
+		: '';
+	const inits = (frameworkEntry.setup ?? '') + workers + lazyImports + eagerBlock + deferredBlock;
 	const routes = frameworkEntry.beforeRoot ?? '';
 	// Set before the module initializers run: they may make views.
 	const switches = uncaughtErrorSwitches(b.app, 'android');
@@ -328,7 +352,14 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const installs = (b.bindings ?? []).map((x) => `        ${x.installer}.install()\n`).join('');
 	// Core's own activity runs the app, which the app's `android.app.Application` starts, as NativeScript's runtime does,
 	// with the stylesheet as its build parses it.
-	const extract = copyAndroidAppFiles(b.app, b.appDir, join(b.out, 'src', 'main', 'assets')) ? '        NativeScriptApplication.extractAppFiles(this)\n' : '';
+	const hasAssets = copyAndroidAppFiles(b.app, b.appDir, join(b.out, 'src', 'main', 'assets'));
+	const extract = hasAssets
+		? prof
+			? '        val __spExt0 = android.os.SystemClock.elapsedRealtimeNanos()\n        NativeScriptApplication.extractAppFiles(this)\n        val __spExtractMs = (android.os.SystemClock.elapsedRealtimeNanos() - __spExt0) / 1_000_000.0\n'
+			: '        NativeScriptApplication.extractAppFiles(this)\n'
+		: prof
+			? '        val __spExtractMs = 0.0\n'
+			: '';
 	let xmlModules = '';
 	if (b.xml) {
 		// An element the kit has no class for (`<template>`, a platform block) is the Builder's own, or fails where a page names it, as in JavaScript.
@@ -358,8 +389,21 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		for (const c of b.components) visit(c.template);
 		if (named.size) xmlModules = `        AppModules.register(listOf("@nativescript/core/ui")) { ${jsObjectCode([...named].sort().map((e) => [kotlinString(e), `${e}::class.java`]))} }\n`;
 	}
+	const profStart = prof ? `        val __sp0 = android.os.SystemClock.elapsedRealtimeNanos()\n        val __spSlow = mutableListOf<Pair<String, Double>>()\n` : '';
+	const profCore = prof
+		? `        val __spCore0 = android.os.SystemClock.elapsedRealtimeNanos()\n        CoreModules.initialize()\n        val __spCoreMs = (android.os.SystemClock.elapsedRealtimeNanos() - __spCore0) / 1_000_000.0\n`
+		: `        CoreModules.initialize()\n`;
+	const profEnd = prof
+		? `        val __spTotalMs = (android.os.SystemClock.elapsedRealtimeNanos() - __sp0) / 1_000_000.0
+        val __spTop = __spSlow.sortedByDescending { it.second }.take(20).joinToString(",") { "{\\"name\\":\\"" + it.first.replace("\\\\", "\\\\\\\\").replace("\\"", "\\\\\\"") + "\\",\\"ms\\":" + String.format(java.util.Locale.US, "%.2f", it.second) + "}" }
+        android.util.Log.i("NSVerify", "NS_VERIFY_STARTUP " + String.format(java.util.Locale.US, "{\\"coreInitMs\\":%.2f,\\"appInitMs\\":%.2f,\\"extractMs\\":%.2f,\\"totalPreRunMs\\":%.2f,\\"initCount\\":%d,\\"slowInits\\":[%s]}", __spCoreMs, __spAppMs, __spExtractMs, __spTotalMs, ${eagerInits.length}, __spTop))
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.util.Log.i("NSVerify", "NS_VERIFY_FIRST_FRAME " + String.format(java.util.Locale.US, "{\\"ms\\":%.2f}", (android.os.SystemClock.elapsedRealtimeNanos() - __sp0) / 1_000_000.0))
+        }
+`
+		: '';
 	const makeRoot = b.behaviour.kit?.construct ? `${b.behaviour.kit.construct} { ${kotlinClass(b.root)}() }` : `${kotlinClass(b.root)}()`;
-	const run = `${extract}${installs}${switches}        Reactivity.schedule = Reactivity.Schedule.${b.behaviour.schedule.toUpperCase()}\n` + (b.mounted ? `        NativeScriptApplication.prepare(cssAST = appCSS)\n        CoreModules.initialize()\n${xmlModules}${inits}` : `        NativeScriptApplication.prepare(cssAST = appCSS)\n        CoreModules.initialize()\n${xmlModules}${inits}${routes}        NativeScriptApplication.start { ${rootView(b.root, `${makeRoot}.${b.infos.get(b.root)!.members.render}()`)} }\n`);
+	const run = `${profStart}${extract}${installs}${switches}        Reactivity.schedule = Reactivity.Schedule.${b.behaviour.schedule.toUpperCase()}\n` + (b.mounted ? `        NativeScriptApplication.prepare(cssAST = appCSS)\n${profCore}${xmlModules}${inits}${profEnd}` : `        NativeScriptApplication.prepare(cssAST = appCSS)\n${profCore}${xmlModules}${inits}${routes}        NativeScriptApplication.start { ${rootView(b.root, `${makeRoot}.${b.infos.get(b.root)!.members.render}()`)} }\n${profEnd}`);
 	writeFileSync(
 		join(sources, '__Entry.kt'),
 		hideKitAndroid(`// Compiled by ns-compiled: the app's entry and its CSS.

@@ -89,18 +89,7 @@ export const builtinMethods = {
 		const shapeEl = !this.library && ts.isPropertyAccessExpression(targetBase) ? /^JSArray<(.+)>\??$/.exec(this.shapeOrInterfaceFieldType(targetBase.expression, targetBase.name.text) ?? '')?.[1] : undefined;
 		const objValuesEl =
 			!this.library && ts.isCallExpression(targetBase) && ts.isPropertyAccessExpression(targetBase.expression) && targetBase.expression.name.text === 'values' && ts.isIdentifier(targetBase.expression.expression) && targetBase.expression.expression.text === 'Object' && targetBase.arguments[0]
-				? (() => {
-						const arg = ts.skipOuterExpressions(targetBase.arguments[0]);
-						const argDecl = ts.isIdentifier(arg) ? this.resolve(arg)?.valueDeclaration : undefined;
-						const propFieldT = ts.isPropertyAccessExpression(arg) ? this.shapeOrInterfaceFieldType(arg.expression, arg.name.text) : undefined;
-						const declArgT = this.declaredTypeOf(arg);
-						const heldDeclT = argDecl && ts.isVariableDeclaration(argDecl) ? this.heldElements(argDecl, this.typeOf(argDecl.name)) : null;
-						const initNullishT = argDecl && ts.isVariableDeclaration(argDecl) && argDecl.initializer ? this.nullishFieldInner(argDecl.initializer) : null;
-						const initArgT = argDecl && ts.isVariableDeclaration(argDecl) && argDecl.initializer ? this.declaredTypeOf(argDecl.initializer) : null;
-						const initRecT = initNullishT ? /JSRecord<([^>]+)>/.exec(initNullishT)?.[0] : initArgT ? /JSRecord<([^>]+)>/.exec(initArgT)?.[0] : null;
-						const argT = propFieldT ?? (declArgT && /^JSRecord<.*\?>\??$/.test(declArgT) ? declArgT : null) ?? (initRecT && /^JSRecord<.*\?>$/.test(initRecT) ? initRecT : null) ?? (heldDeclT && /^JSRecord<.*\?>\??$/.test(heldDeclT) ? heldDeclT : null) ?? declArgT ?? heldDeclT ?? this.typeOf(arg);
-						return /^JSRecord<(.+)>\??$/.exec(argT)?.[1];
-					})()
+				? this.emittedRecordElementType(targetBase.arguments[0])
 				: undefined;
 		const declArrEl = !this.library ? /^JSArray<(.+)>\??$/.exec(this.declaredTypeOf(targetBase) ?? '')?.[1] : undefined;
 		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (declArrEl === 'Any?' ? declArrEl : undefined) ?? objValuesEl ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
@@ -273,6 +262,7 @@ export const builtinMethods = {
 				const types = (acc: string) => [acc, elType, 'Double', `JSArray<${elType}>`].slice(0, Math.max(2, Math.min(literal ? 3 : 4, arity)));
 				if (init) {
 					let acc = this.typeOf(e);
+					if (e.flags & ts.NodeFlags.OptionalChain && acc.endsWith('?') && this.typeOf(init) === acc.slice(0, -1)) acc = acc.slice(0, -1);
 					if (!this.library && literal && f.parameters[0]) {
 						const p0 = this.paramType(f.parameters[0]);
 						if (p0 === acc.replace(/>$/, '?>')) acc = p0;

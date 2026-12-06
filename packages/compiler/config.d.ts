@@ -27,6 +27,13 @@ export interface NativeScriptCompilerReleaseConfig {
 	generatedKit?: boolean;
 	/** Android: R8 keeps only what the kit's reflection needs, instead of every kit class. */
 	narrowKitKeeps?: boolean;
+	/** Instrument compiled startup to log core/module init and first-frame timings (used by `ns compile verify`). */
+	profileStartup?: boolean;
+	/**
+	 * Module path substrings whose top-level initializers are deferred until the first main-queue turn after launch
+	 * (populated automatically by `ns compile verify --auto-optimize`, or configured manually).
+	 */
+	deferInits?: string[];
 }
 
 declare module '@nativescript/core' {

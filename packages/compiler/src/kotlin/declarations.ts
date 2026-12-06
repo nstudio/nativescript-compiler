@@ -111,7 +111,7 @@ export const declarationsMethods = {
 			const asNeverInit = d.initializer && ts.isAsExpression(d.initializer) && d.initializer.type.kind === ts.SyntaxKind.NeverKeyword ? d.initializer.expression : null;
 			const rawType = this.typeOf(d.name);
 			let t = rawType === 'Unit' ? 'Any?' : rawType === 'Nothing' && asNeverInit ? this.typeOf(asNeverInit) : rawType;
-			if (!this.library && isUntyped(spelledType(t))) {
+			if (!this.library && rawType !== 'Unit' && isUntyped(spelledType(t))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.untypedDecls.add(sym);
 			}
@@ -218,7 +218,16 @@ export const declarationsMethods = {
 			}
 			// A plugin's copy of a value declared nullable (`const side = this.mShowingSide`), or a core/native value kept nullable for this binding (`const styleScope = currentPage._styleScope` or `currentPage['_styleScope']`): nullable as well.
 			const coreNullableProp = !this.library && !!d.initializer && (ts.isPropertyAccessExpression(d.initializer) || ts.isElementAccessExpression(d.initializer)) && !!this.core?.isNullableProperty?.(d.initializer);
-			if (d.initializer && !lowered && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && ((this.pluginFiles.has(d.getSourceFile().fileName) && (isNullable(this.declaredTypeOf(d.initializer) ?? '') || coreNullableProp)) || (!this.library && this.states.nilKept(d.initializer)))) {
+			const nullableFallback =
+				!!d.initializer &&
+				ts.isBinaryExpression(d.initializer) &&
+				[ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(d.initializer.operatorToken.kind) &&
+				(() => {
+					const r = ts.skipOuterExpressions(d.initializer.right);
+					const rd = ts.isCallExpression(r) ? this.checker.getResolvedSignature(r)?.getDeclaration() : undefined;
+					return isNullable(this.declaredTypeOf(r) ?? '') || (!!rd && !ts.isJSDocSignature(rd) && !rd.getSourceFile().isDeclarationFile && isNullable(this.returnTypeOf(rd as ts.SignatureDeclaration)));
+				})();
+			if (d.initializer && !lowered && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && ((this.pluginFiles.has(d.getSourceFile().fileName) && (isNullable(this.declaredTypeOf(d.initializer) ?? '') || coreNullableProp || nullableFallback)) || (!this.library && this.states.nilKept(d.initializer)))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer, d, optionalType(t))}`;

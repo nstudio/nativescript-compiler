@@ -144,27 +144,7 @@ export const classMethodsMethods = {
 		// A template's own bindings and handlers (`$b0`, `$e1`) are read only by the module's generated views.
 		const own = !overridden.has(n) && /^\$[be]\d+$/.test(n) ? 'internal ' : '';
 		const missingKitOverride = overridden.has(n) && !base && !!kitRoot && !kit;
-		let baseMod = kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n);
-		// A method (`getScaleX()`, `setItems(items)`) whose JVM signature clashes with an inherited property (`View.scaleX`, `TabNavigationBase.items`): rename on JVM when no subclass overrides it.
-		let jvmMethodClash = '';
-		if (!this.library && !overridden.has(n) && !baseMod.includes('override') && !baseMod.includes('abstract')) {
-			const accessorProp = /^get[A-Z]/.test(n) && !m.parameters.length ? n[3].toLowerCase() + n.slice(4) : /^set[A-Z]/.test(n) && m.parameters.length === 1 ? n[3].toLowerCase() + n.slice(4) : /^is[A-Z]/.test(n) && !m.parameters.length ? n : null;
-			if (accessorProp) {
-				let hasInheritedProp = !!(kitRoot && this.core?.kitMember(kitRoot, accessorProp)?.kind === 'var');
-				if (!hasInheritedProp) {
-					for (let b = programBase(cls, this.checker); b && !hasInheritedProp; b = programBase(b, this.checker)) {
-						hasInheritedProp = b.members.some((bm) => !isStatic(bm) && (ts.isPropertyDeclaration(bm) || ts.isGetAccessorDeclaration(bm) || ts.isSetAccessorDeclaration(bm)) && bm.name?.getText() === accessorProp);
-					}
-				}
-				if (hasInheritedProp) {
-					const hasSubOverride = ts.isClassDeclaration(cls) && cls.name && [...this.sourceClasses().entries()].some(([sub, d]) => d !== cls && this.extendsClass(sub, this.className(cls as ts.ClassDeclaration)) && d.members.some((dm) => ts.isMethodDeclaration(dm) && !isStatic(dm) && dm.name?.getText() === n));
-					if (!hasSubOverride) {
-						baseMod = baseMod.replace(/\bopen /, '');
-						jvmMethodClash = `@JvmName("__fn_${n}") `;
-					}
-				}
-			}
-		}
+		const { mod: baseMod, jvm: jvmMethodClash } = this.methodJvmClash(cls, m, n, overridden.has(n), kitRoot, kotlinEquals ? 'override ' : missingKitOverride ? memberOpen : this.memberMods(k, n));
 		const methodMod = (this.erasedSignatureMethods.has(m) ? `@JvmName("${n}__typed") ` : jvmMethodClash) + own + baseMod;
 		if (!this.generics(m) && isMemoizeDecorator(m, this.checker)) {
 			const ret = this.returnTypeOf(m);
@@ -216,19 +196,30 @@ export const classMethodsMethods = {
 			let root = inherited.has(m.name.getText()) ? this.inheritedMethod(cls, m.name.getText()) : undefined;
 			for (let up = root && this.inheritedMethod(root.parent as ts.ClassLikeDeclaration, m.name.getText()); up; up = this.inheritedMethod(up.parent as ts.ClassLikeDeclaration, m.name.getText())) root = up;
 			const kitSym = !root && k.kitRoot ? this.core?.kitMember(k.kitRoot, keyed.member) : null;
+			// Called by its symbol with the Kotlin signature it has: the overridden one's.
+			const sig = root && root !== m ? root : m;
+			const dynOk = !isStatic(m) && !sig.parameters.some((p) => p.dotDotDotToken) && !this.generics(sig) && !this.readsArguments(sig);
+			let dynMember = keyed.member;
 			if (kitSym && kitSym.kind === 'func' && !kitSym.static && kitSym.type.trim() !== this.returnTypeOf(m)) {
 				lines.push(this.kitOverride(m, kitSym, keyed.member));
 			} else if (root && (root.parameters.length !== m.parameters.length || root.parameters.some((p, k) => this.paramType(p) !== this.paramType(m.parameters[k])) || this.returnTypeOf(root) !== this.returnTypeOf(m))) lines.push(this.appOverride(m, root, keyed.member));
 			else {
 				if (root) this.takeBaseNames(m, this.paramNames(root));
 				const mods = kitSym ? 'override ' : this.memberMods(k, m.name.getText());
-				lines.push('    ' + this.func(m, keyed.member, mods));
+				// Non-virtual trampoline for `open`/`override` symbol-named methods so `super.jsGet(sym)` calls this class's own body instead of dispatching back into a subclass override.
+				if (dynOk && (mods.includes('open') || mods.includes('override'))) {
+					dynMember = `${keyed.member}__own`;
+					lines.push('    ' + this.func(m, dynMember, 'private '));
+					const ret = this.returnTypeOf(m);
+					const pNames = m.parameters.filter((p) => !isThisParameter(p)).map((p, idx) => this.baseParamNames.get(p) ?? (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${idx}`));
+					lines.push(`    ${mods}fun ${keyed.member}(${this.params(m, false, mods.includes('override'))})${ret === 'Unit' ? '' : `: ${ret}`} = ${dynMember}(${pNames.join(', ')})`);
+				} else {
+					lines.push('    ' + this.func(m, keyed.member, mods));
+				}
 			}
-			// Called by its symbol with the Kotlin signature it has: the overridden one's.
-			const sig = root && root !== m ? root : m;
-			if (!isStatic(m) && !sig.parameters.some((p) => p.dotDotDotToken) && !this.generics(sig) && !this.readsArguments(sig)) {
+			if (dynOk) {
 				const key = keyed.fixed ? keyed.key : this.capturedSymbolKey(k, keyed.key);
-				k.dynMethods.push({ name: keyed.member, key, fixed: keyed.fixed, either: keyed.either, maybeUndefined: keyed.key.includes('?: "undefined"'), params: sig.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(sig) });
+				k.dynMethods.push({ name: dynMember, key, fixed: keyed.fixed, either: keyed.either, maybeUndefined: keyed.key.includes('?: "undefined"'), params: sig.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(sig) });
 			}
 			return true;
 		}

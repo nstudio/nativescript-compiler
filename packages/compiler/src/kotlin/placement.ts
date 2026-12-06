@@ -156,8 +156,8 @@ export const placementMethods = {
 		}
 		// Lenient code: null where an object type goes (`signal<Person>(null)`), which its checks let through.
 		if ((this.lenient || this.lenientApp) && !this.library && !isNullable(target) && (this.isObjectType(target) || (this.lenientApp && isFunctionType(target))) && (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined'))) return `${RT.jsUncheckedNull}<${target}>()`;
-		if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text) && !e.arguments?.length && /^JS(Map|Set)</.test(target.replace(/\?$/, ''))) return `${target.replace(/\?$/, '')}()`;
-		if (ts.isArrayLiteralExpression(bare) && !bare.elements.length && /^JSArray<.*>$/.test(target.replace(/\?$/, ''))) return `${target.replace(/\?$/, '')}()`;
+		if (ts.isNewExpression(e) && !this.subst.has(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text) && !e.arguments?.length && /^JS(Map|Set)</.test(target.replace(/\?$/, ''))) return `${target.replace(/\?$/, '')}()`;
+		if (ts.isArrayLiteralExpression(bare) && !this.subst.has(bare) && !this.subst.has(e) && !bare.elements.length && /^JSArray<.*>$/.test(target.replace(/\?$/, ''))) return `${target.replace(/\?$/, '')}()`;
 		// A literal where the slot is an app interface or concrete shape: made as it, whatever the checker's contextual type (an untyped slot,
 		// `(m ??= new Map()).set(k, { … })`).
 		const literal = ts.skipOuterExpressions(e);
@@ -226,14 +226,17 @@ export const placementMethods = {
 		if (structural) return structural;
 		// A tuple (a Kotlin Pair) where an array goes: an array of its elements; a conditional's branches each so.
 		// So is one where an untyped value goes in a build compiling packages (a package's `combineLatest([a$, b$])` tests `Array.isArray`), as Swift's.
-		const array = /^JSArray<(.*)>\??$/.exec(target) ?? (isUntyped(spelledType(target)) && /^(Pair|Triple)</.test(source) ? [target, 'Any?'] : null);
+		const yielded = ts.isYieldExpression(e.parent) && e.parent.expression === e;
+		const array = /^JSArray<(.*)>\??$/.exec(target) ?? (!yielded && isUntyped(spelledType(target)) && /^(Pair|Triple)</.test(source) ? [target, 'Any?'] : null);
 		if (!this.library && array && ts.isConditionalExpression(e) && [e.whenTrue, e.whenFalse].some((x) => /^(Pair|Triple)</.test(this.typeOf(x)))) {
 			return `(if (${this.cond(e.condition)}) ${branch(this.coerce(e.whenTrue, target))} else ${branch(this.coerce(e.whenFalse, target))})`;
 		}
 		if (!this.library && array && /^(Pair|Triple)</.test(source)) {
+			const raw = this.expr(e);
+			if (this.marks.markOf(raw)?.op === 'array' || /^jsArrayOf</.test(raw)) return raw;
 			const parts = source.startsWith('Triple') ? ['first', 'second', 'third'] : ['first', 'second'];
 			const nullable = isNullable(source) || isNullable(this.declaredTypeOf(e) ?? '');
-			const converted = `(${this.expr(e)})${nullable ? '?' : ''}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${parts.map((p) => `__t.${p}`).join(', ')}) }`;
+			const converted = `(${raw})${nullable ? '?' : ''}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${parts.map((p) => `__t.${p}`).join(', ')}) }`;
 			return nullable && !isNullable(target) ? this.asserted(converted) : converted;
 		}
 		// A branch giving nothing where a value or nothing goes (`c ? doInnerSub(v) : buffer.push(v)` as `number | void`): undefined.
@@ -580,19 +583,8 @@ export const placementMethods = {
 		// Lenient code: undefined passed where a string is declared stays falsy, as the string's zero.
 		if (this.lenient && target === 'String' && source === 'String?') return `(${this.expr(e)} ?: "")`;
 		// A value whose Kotlin declaration is `Any?` or nullable while TS strict/non-strict types it narrower.
-		const rawDeclT = !this.library ? this.declaredTypeOf(bare) : null;
-		const callSig = !this.library && !rawDeclT && ts.isCallExpression(bare) ? this.checker.getResolvedSignature(bare)?.getDeclaration() : undefined;
-		const callRetT = callSig && ts.isMethodDeclaration(callSig) && !callSig.getSourceFile().isDeclarationFile && this.returnTypeOf(callSig) === 'Any?' ? 'Any?' : null;
 		const shapeFieldT = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
-		const nullishInner = !this.library ? this.nullishFieldInner(bare) : null;
-		const declT =
-			nullishInner
-				? optionalType(nullishInner)
-				: rawDeclT && /^JSNullish<(.+)>$/.test(rawDeclT)
-					? optionalType(rawDeclT.slice('JSNullish<'.length, -1))
-					: shapeFieldT && !rawDeclT
-						? shapeFieldT
-						: (rawDeclT ?? callRetT);
+		const declT = this.emittedTypeOf(bare);
 		const weakOrOptChain =
 			!this.library &&
 			!isNullable(target) &&
@@ -636,7 +628,7 @@ export const placementMethods = {
 		// A value whose Kotlin declared/emitted container type differs in element nullability (`JSArray<T?>` <-> `JSArray<T>`, `JSRecord<Double>` <-> `JSRecord<Double?>`): convert.
 		const containerFrom = shapeFieldT && /^JS(?:Array|Record|Map|Set|Promise)</.test(shapeFieldT.replace(/\?$/, '')) ? shapeFieldT : declT && /^JS(?:Array|Record|Map|Set|Promise)</.test(declT.replace(/\?$/, '')) ? declT : source;
 		const containerBase = containerFrom.replace(/\?$/, '');
-		if (!this.library && /^JS(?:Array|Record|Map|Set|Promise)</.test(containerBase) && /^JS(?:Array|Record|Map|Set|Promise)</.test(tb) && containerBase !== tb && containerBase.slice(0, containerBase.indexOf('<')) === tb.slice(0, tb.indexOf('<'))) {
+		if (!this.library && /^JS(?:Array|Record|Map|Set|Promise)</.test(containerBase) && /^JS(?:Array|Record|Map|Set|Promise)</.test(tb) && containerBase !== tb && containerBase.replace(/\?/g, '') === tb.replace(/\?/g, '')) {
 			return this.convert(this.functionValue(e), containerFrom, target);
 		}
 		if (!this.library && ts.isBinaryExpression(bare) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(bare.operatorToken.kind) && /^JSArray<(.+)>\??$/.test(target)) {
@@ -688,8 +680,8 @@ export const placementMethods = {
 			if (head(lb) && head(lb) === head(tb) && lb !== tb) return cast(this.functionValue(e), target);
 		}
 		const genericHead = (t: string) => /^(\w+)<.+>$/.exec(t)?.[1];
-		const fnDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
-		const genericFnRef = !!fnDecl && ts.isFunctionDeclaration(fnDecl) && !!fnDecl.typeParameters?.length;
+		const fnDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : ts.isPropertyAccessExpression(bare) ? this.resolve(bare.name)?.valueDeclaration : undefined;
+		const genericFnRef = !!fnDecl && (ts.isFunctionDeclaration(fnDecl) || ts.isMethodDeclaration(fnDecl)) && !!fnDecl.typeParameters?.length;
 		if (sb !== tb && (anyArguments(sb, tb) || anyArguments(tb, sb) || (genericHead(sb) && genericHead(sb) === genericHead(tb) && !head(sb)) || (!genericFnRef && isFunctionType(sb) && isFunctionType(tb) && (sb.includes('Any?') || tb.includes('Any?'))))) return this.unchecked(target, this.functionValue(e));
 		const shapeField = ts.isPropertyAccessExpression(bare) ? this.shapes.named(this.typeOf(bare.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === bare.name.text) : undefined;
 		if (shapeField && shapeField.type !== target && shapeField.type.includes('Any?') && isFunctionType(target.replace(/^\((.*)\)\?$/, '$1'))) return this.unchecked(target, this.expr(e));

@@ -372,7 +372,7 @@ fun jsBoundTo(value: Any?, receiver: Any?): Any? = if (value is JSMethod) JSFunc
 fun jsCallMethod(target: Any?, key: String): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *JS_EMPTY_ARGS)
     var f = jsGet(target, key)
-    if (jsBox(f) == null && jsBox(target) is JSDynamic && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, JS_EMPTY_ARGS))
     return jsCall(f)
 }
@@ -380,7 +380,7 @@ fun jsCallMethod(target: Any?, key: String): Any? {
 fun jsCallMethod(target: Any?, key: String, a0: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0))
     var f = jsGet(target, key)
-    if (jsBox(f) == null && jsBox(target) is JSDynamic && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0)))
     return jsCall(f, a0)
 }
@@ -388,7 +388,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?): Any? {
 fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0, a1))
     var f = jsGet(target, key)
-    if (jsBox(f) == null && jsBox(target) is JSDynamic && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0, a1)))
     return jsCall(f, a0, a1)
 }
@@ -396,7 +396,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?): Any? {
 fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?, a2: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0, a1, a2))
     var f = jsGet(target, key)
-    if (jsBox(f) == null && jsBox(target) is JSDynamic && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0, a1, a2)))
     return jsCall(f, a0, a1, a2)
 }
@@ -418,7 +418,7 @@ fun jsCallMethod(target: Any?, key: String, vararg args: Any?): Any? {
     }
     var f = jsGet(target, key)
     // What every object inherits (`hasOwnProperty`), where the object has nothing of that name.
-    if (jsBox(f) == null && jsBox(target) is JSDynamic && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, args))
     return jsCall(f, *args)
 }
