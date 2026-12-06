@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compareAndRenderDiff, comparePng, decodePng, encodePng } from '../../src/tools/verify-image.ts';
-import { comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile, type ShotReport } from '../../src/tools/verify-diagnostics.ts';
-import { diffLayoutTrees, normalizeLayoutNode, parseAndroidUiAutomatorXml } from '../../src/tools/verify-layout.ts';
+import { analyzeBlankScreen, compareAndRenderDiff, comparePng, decodePng, encodePng } from '../../src/tools/verify-image.ts';
+import { comparePerformance, diagnoseVerifyResults, diffRuntimeFaults, formatVerifySummary, median, parseRuntimeFaults, parseStartupLogs, writeOptimizeProfile, type ShotReport } from '../../src/tools/verify-diagnostics.ts';
+import { diffLayoutTrees, discoverExploreTargets, findNodeByLabel, normalizeLayoutNode, parseAndroidUiAutomatorXml } from '../../src/tools/verify-layout.ts';
 import { loadDeferInits } from '../../src/driver/compile.ts';
 
 function solidImage(w: number, h: number, r: number, g: number, b: number): Uint8Array {
@@ -287,4 +287,86 @@ test('diffLayoutTrees detects shifts, resizes, missing/extra nodes and ignores s
 	const summary = formatVerifySummary({ platform: 'ios', shots: [shot], crashes: [], diagnostics: diags }, '/tmp/out');
 	assert.match(summary, /layout: 2\/3 matched, shifted=1 \(max 14pt\), resized=1 \(max 16pt\), missing=1, extra=1/);
 	assert.match(summary, /Card Body/);
+});
+
+test('analyzeBlankScreen flags solid white/black screens and accepts screens with real UI', () => {
+	const w = 120,
+		h = 200;
+	const white = { width: w, height: h, rgba: solidImage(w, h, 255, 255, 255) };
+	const blankRes = analyzeBlankScreen(white);
+	assert.equal(blankRes.isBlank, true);
+	assert.ok(blankRes.uniformPercent >= 99);
+
+	const uiRgba = solidImage(w, h, 255, 255, 255);
+	paintRect(uiRgba, w, 10, 30, 100, 60, 20, 150, 130);
+	paintRect(uiRgba, w, 10, 110, 100, 50, 240, 180, 40);
+	const uiRes = analyzeBlankScreen({ width: w, height: h, rgba: uiRgba });
+	assert.equal(uiRes.isBlank, false);
+	assert.ok(uiRes.uniformPercent < 80);
+});
+
+test('parseRuntimeFaults, diffRuntimeFaults, and diagnoseVerifyResults surface SwiftUI faults, blank screens, and stuck transitions', () => {
+	const jsLog = `2026-12-06 10:00:00.000 Df app[1:1] normal boot log`;
+	const compLog = [
+		`2026-12-06 10:04:07.352 F app[1:1] [com.apple.runtime-issues:SwiftUI] Accessing State<Array<Particle>>'s value without being installed on a View. This will create a new Array<Particle> instance each time.`,
+		`2026-12-06 10:04:07.368 F app[1:1] [com.apple.runtime-issues:SwiftUI] Accessing State<Array<Particle>>'s value without being installed on a View. This will create a new Array<Particle> instance each time.`,
+		`2026-12-06 10:04:08.001 E app[1:1] TypeError: Cannot read properties of undefined (reading 'id')`,
+	].join('\n');
+
+	const jsFaults = parseRuntimeFaults(jsLog, 'insights');
+	const compFaults = parseRuntimeFaults(compLog, 'insights');
+	assert.equal(jsFaults.length, 0);
+	assert.equal(compFaults.length, 2);
+	assert.equal(compFaults[0].category, 'swiftui');
+	assert.equal(compFaults[0].count, 2);
+	assert.equal(compFaults[1].category, 'js-error');
+
+	const diffed = diffRuntimeFaults(jsFaults, compFaults);
+	assert.equal(diffed.length, 2);
+
+	const blankShot: ShotReport = {
+		screen: 'library',
+		shot: 'collection',
+		width: 400,
+		height: 850,
+		differ: 200000,
+		diffPercent: 60,
+		maxChannelDelta: 240,
+		bbox: [0, 50, 400, 800],
+		regions: [{ x: 0, y: 50, width: 400, height: 750, pixels: 200000, percent: 60 }],
+		blankScreen: { jsUniformPct: 42, compiledUniformPct: 99.5, compiledBlank: true, layoutCollapsed: true },
+	};
+	const stuck = [{ screen: 'insights', fromShot: 'open', toShot: 'closed', action: 'tap(374, 90)', jsChangePct: 48.2, compiledChangePct: 0.1 }];
+	const diags = diagnoseVerifyResults(undefined, [blankShot], diffed, stuck);
+	assert.ok(diags.some((d) => d.kind === 'bug' && d.title.includes('Blank/uniform screen')));
+	assert.ok(diags.some((d) => d.kind === 'bug' && d.title.includes('Unresponsive interaction / stuck screen')));
+	assert.ok(diags.some((d) => d.kind === 'bug' && d.detail.includes('SWIFT_REFLECTION_METADATA_LEVEL')));
+
+	const summary = formatVerifySummary({ platform: 'ios', shots: [blankShot], crashes: [], runtimeFaults: diffed, stuckTransitions: stuck, diagnostics: diags }, '/tmp/out');
+	assert.match(summary, /\[STUCK\] insights/);
+	assert.match(summary, /\[SWIFTUI\] insights \(x2\)/);
+	assert.match(summary, /\[BUG\]\[HIGH\]/);
+});
+
+test('findNodeByLabel and discoverExploreTargets locate safe controls and skip destructive buttons', () => {
+	const tree = normalizeLayoutNode({
+		type: 'Application',
+		frame: { x: 0, y: 0, width: 400, height: 860 },
+		children: [
+			{ type: 'Button', label: 'Week', frame: { x: 140, y: 120, width: 80, height: 36 } },
+			{ type: 'Button', label: 'Month', frame: { x: 240, y: 120, width: 80, height: 36 } },
+			{ type: 'StaticText', label: 'Featured Collection', frame: { x: 20, y: 320, width: 160, height: 40 } },
+			{ type: 'Button', label: 'Log Out', frame: { x: 20, y: 700, width: 140, height: 44 } },
+		],
+	});
+	const hit = findNodeByLabel(tree, 'featured collection');
+	assert.ok(hit);
+	assert.equal(hit.x, 100);
+	assert.equal(hit.y, 340);
+
+	const targets = discoverExploreTargets(tree, { maxTargets: 4 });
+	assert.ok(targets.some((t) => t.label === 'Week'));
+	assert.ok(targets.some((t) => t.label === 'Month'));
+	assert.ok(targets.some((t) => t.label === 'Featured Collection'));
+	assert.ok(!targets.some((t) => t.label === 'Log Out'), 'unsafe destructive labels must be excluded from auto-explore');
 });

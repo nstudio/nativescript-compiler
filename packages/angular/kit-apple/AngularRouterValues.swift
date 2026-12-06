@@ -151,10 +151,10 @@ public final class DefaultUrlSerializer {
 public final class ActivatedRouteSnapshot {
     nonisolated deinit {}
     public let params: JSRecord<String>
-    public let queryParams: JSRecord<String>
+    public var queryParams: JSRecord<String>
     public let data: JSRecord<Any?>
     public let url: JSArray<UrlSegment>
-    public let fragment: String?
+    public var fragment: String?
     public let outlet: String
     public let routeConfig: JSObject?
     public var title: String?

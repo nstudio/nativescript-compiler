@@ -998,3 +998,98 @@ export const { untypedContext, typedButHeldUntyped, functionValueCall, nullishFi
 	emptyComparison: emptyComparisonAnswer,
 	assertedFrom: assertedFromAnswer,
 });
+
+export type LiteralParamDefault =
+	| { kind: 'bool'; value: boolean }
+	| { kind: 'number'; text: string }
+	| { kind: 'string'; value: string };
+
+/** Reads a simple primitive literal default initializer on a parameter (`= false`, `= 0`, `= "a"`), else null. */
+export function literalParamDefault(param: ts.ParameterDeclaration): LiteralParamDefault | null {
+	const init = param.initializer ? ts.skipParentheses(param.initializer) : undefined;
+	if (!init) return null;
+	if (init.kind === ts.SyntaxKind.TrueKeyword) return { kind: 'bool', value: true };
+	if (init.kind === ts.SyntaxKind.FalseKeyword) return { kind: 'bool', value: false };
+	if (ts.isNumericLiteral(init)) return { kind: 'number', text: init.text };
+	if (ts.isPrefixUnaryExpression(init) && init.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(init.operand)) {
+		return { kind: 'number', text: `-${init.operand.text}` };
+	}
+	if (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)) return { kind: 'string', value: init.text };
+	return null;
+}
+
+/** Formats a parameter's literal default for the target backend (`boolType`, `numberType`, `stringType`, `quoteString`, `zero`). */
+export function formatLiteralParamDefault(
+	param: ts.ParameterDeclaration,
+	to: string,
+	fmt: { boolType: string; numberType: string; stringType: string; formatNumber: (text: string) => string; quoteString: (s: string) => string; zero: (t: string) => string | null; nil: string },
+): string {
+	const lit = literalParamDefault(param);
+	if (lit?.kind === 'bool' && to === fmt.boolType) return String(lit.value);
+	if (lit?.kind === 'number' && to === fmt.numberType) return fmt.formatNumber(lit.text);
+	if (lit?.kind === 'string' && to === fmt.stringType) return fmt.quoteString(lit.value);
+	return fmt.zero(to) ?? fmt.nil;
+}
+
+export interface DefaultedCallPlan {
+	/** Indices of slot parameters that are nullable/optional while the declared parameter has a default initializer and is non-nullable. */
+	optDefault: number[];
+	/** Whether every parameter from `optDefault[0]` through `slotCount - 1` can be omitted in a trailing suffix call. */
+	trailingSuffix: boolean;
+}
+
+/**
+ * Decides how a function/method reference with default parameters adapts to a slot whose corresponding parameters
+ * are nullable/optional: trailing defaulted parameters can be omitted when `nil`/`null` so the callee's own default runs.
+ */
+export function planDefaultedCall(
+	ownParams: readonly ts.ParameterDeclaration[],
+	slotCount: number,
+	slotIsOptional: (k: number) => boolean,
+	haveIsOptional: (k: number) => boolean,
+	canOmitTrailing = true,
+): DefaultedCallPlan {
+	const optDefault: number[] = [];
+	for (let k = 0; k < slotCount; k++) {
+		const param = ownParams[k];
+		if (param?.initializer && !param.dotDotDotToken && slotIsOptional(k) && !haveIsOptional(k)) {
+			optDefault.push(k);
+		}
+	}
+	const trailingSuffix =
+		canOmitTrailing &&
+		optDefault.length > 0 &&
+		ownParams.slice(optDefault[0], slotCount).every((param) => !!(param.initializer || param.questionToken) && !param.dotDotDotToken);
+	return { optDefault, trailingSuffix };
+}
+
+/**
+ * Renders the branching call body for optional-defaulted parameters so `nil`/`null` trailing arguments omit the
+ * parameter (invoking the callee's own default) instead of force-unwrapping. Shared by Swift and Kotlin backends.
+ */
+export function buildDefaultedBranches(
+	plan: DefaultedCallPlan,
+	slotCount: number,
+	argName: (k: number) => string,
+	nilLiteral: 'nil' | 'null',
+	argAt: (k: number, guaranteed: boolean) => string,
+	emitArgs: (args: string[]) => string,
+	emitSingle: (firstOpt: number, prefix: string[]) => string,
+): string {
+	const { optDefault, trailingSuffix } = plan;
+	const makeArgs = (count: number, lastGuar: boolean) => Array.from({ length: count }, (_, k) => argAt(k, lastGuar && k === count - 1));
+	if (!trailingSuffix) return emitArgs(makeArgs(slotCount, false));
+	const firstOpt = optDefault[0];
+	if (optDefault.length === 1 && firstOpt === slotCount - 1) return emitSingle(firstOpt, makeArgs(firstOpt, false));
+	const isSwift = nilLiteral === 'nil';
+	const branches: string[] = [];
+	for (let count = firstOpt; count < slotCount; count++) {
+		const cond = Array.from({ length: slotCount - count }, (_, j) => `${argName(count + j)} == ${nilLiteral}`).join(' && ');
+		const body = emitArgs(makeArgs(count, true));
+		const prefix = branches.length === 0 ? '' : 'else ';
+		branches.push(isSwift ? `${prefix}if ${cond} { ${body} }` : `${prefix}if (${cond}) ${body}`);
+	}
+	const lastBody = emitArgs(makeArgs(slotCount, true));
+	branches.push(isSwift ? `else { ${lastBody} }` : `else ${lastBody}`);
+	return branches.join(' ');
+}

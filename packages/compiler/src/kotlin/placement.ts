@@ -5,7 +5,7 @@ import type { NulledRead } from '../semantics/states/value-states.ts';
 import { anyArguments, branch, cast, functionTypeParts, ident, isDeclarationName, isFunctionType, isNullable, isThisParameter, kotlinString, lambda, negated, nullishType, optionalType, returnsNull, slotFunctionParts, wrapsWhole, RT, adaptOf } from './syntax.ts';
 import { substitutedExpr } from '../semantics/lang.ts';
 import type { Translator } from './translator.ts';
-import { conditionCell, nullishSlotTypeOf } from '../semantics/placement.ts';
+import { buildDefaultedBranches, conditionCell, formatLiteralParamDefault, nullishSlotTypeOf, planDefaultedCall } from '../semantics/placement.ts';
 import type { ConditionCell } from '../semantics/placement.ts';
 import { isFunctionHeld, notedField, spelledOptional } from '../semantics/shapes.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
@@ -270,9 +270,16 @@ export const placementMethods = {
 		// Library mode, a package's generic function (`identity`), or a declared function whose Kotlin signature differs from the slot's
 		// (`readsArguments`, `this`-parameter, optional/nullability mismatch): adapted.
 		const fnDeclRefTarget = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) && this.namespaceMember(e) ? e.name : undefined;
-		const fnDeclRef = fnDeclRefTarget ? this.resolve(fnDeclRefTarget)?.declarations?.find((d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d) && !!d.body && !d.getSourceFile().isDeclarationFile) : undefined;
-		const fnRef = this.library || this.genericFunctionRef(e) || (!!fnDeclRef && (this.readsArguments(fnDeclRef) || fnDeclRef.parameters.some(isThisParameter) || this.implicitThis(fnDeclRef) || fnDeclRef.parameters.some((p) => !!p.questionToken || !!p.initializer || !!p.dotDotDotToken || this.states.mayBeNull(p)))) ? this.functionRefAdapter(e, target) : null;
+		const fnDeclRefDecls = fnDeclRefTarget ? this.resolve(fnDeclRefTarget)?.declarations?.filter(ts.isFunctionDeclaration) : undefined;
+		const fnDeclRef = fnDeclRefDecls?.find((d) => !!d.body && !d.getSourceFile().isDeclarationFile);
+		const overloadedFnRef = !!fnDeclRef && (fnDeclRefDecls?.length ?? 0) > 1;
+		const fnRef = this.library || this.genericFunctionRef(e) || overloadedFnRef || (!!fnDeclRef && (this.readsArguments(fnDeclRef) || fnDeclRef.parameters.some(isThisParameter) || this.implicitThis(fnDeclRef) || fnDeclRef.parameters.some((p) => !!p.questionToken || !!p.initializer || !!p.dotDotDotToken || this.states.mayBeNull(p)))) ? this.functionRefAdapter(e, target) : null;
 		if (fnRef) return fnRef;
+		if (overloadedFnRef && !this.readsArguments(fnDeclRef) && !this.implicitThis(fnDeclRef) && !fnDeclRef.parameters.some(isThisParameter)) {
+			const g = functionTypeParts(target.replace(/^\((.*)\)\?$/, '$1'));
+			const implParams = fnDeclRef.parameters.map((p) => (p.dotDotDotToken ? this.typeOf(p.name) : this.paramType(p)));
+			if (g && implParams.length === g.params.length && implParams.every((p, k) => p === g.params[k]) && this.returnTypeOf(fnDeclRef) === g.ret) return this.functionValue(e);
+		}
 		// Library mode: a string where core's code declares a number (`toString(eventNames)` of GestureTypes), as script's operators read it.
 		if (this.library && target === 'Double' && /^String\??$/.test(this.declaredTypeOf(e) ?? source)) return `${RT.jsToNumber}(${this.expr(e)})`;
 		if (!this.library && isNamed(spelledType(source), 'JSMatch', false) && /^JSArray<String\?>\??$/.test(target)) {
@@ -744,6 +751,22 @@ export const placementMethods = {
 		if (!takesThis && !receiver && packed && params.every((p, k) => p === g.params[k]) && params.length === g.params.length && (ret === g.ret || g.ret === 'Unit')) return null;
 		// A rest parameter takes what the slot passes from its position on.
 		const el = rest >= 0 ? params[rest].replace(/^JSArray<(.*)>$/, '$1') : '';
+		const plan = rest < 0 ? planDefaultedCall(ownParams, params.length, (k) => isNullable(values[k]), (k) => isNullable(params[k])) : { optDefault: [] as number[], trailingSuffix: false };
+		const emitRet = (call: string) => (g.ret === 'Unit' ? call : this.convert(call, ret, g.ret));
+		if (plan.optDefault.length > 0) {
+			const defaultFallback = (k: number) =>
+				formatLiteralParamDefault(ownParams[k], params[k], { boolType: 'Boolean', numberType: 'Double', stringType: 'String', formatNumber: (t) => (t.includes('.') ? t : `${t}.0`), quoteString: kotlinString, zero: (t) => this.zero(t), nil: 'null' });
+			const body = buildDefaultedBranches(
+				plan, params.length, (k) => valueNames[k], 'null',
+				(k, guar) => (plan.optDefault.includes(k) ? (guar ? `${valueNames[k]}!!` : `(${valueNames[k]} ?: ${defaultFallback(k)})`) : pass(valueNames[k], values[k], params[k])),
+				(args) => emitRet(`${callee}(${[...self, ...args].join(', ')})`),
+				(firstOpt, prefix) => `if (${valueNames[firstOpt]} != null) ${emitRet(`${callee}(${[...self, ...prefix, valueNames[firstOpt]].join(', ')})`)} else ${emitRet(`${callee}(${[...self, ...prefix].join(', ')})`)}`,
+			);
+			return lambda(
+				g.params.map((p, k) => `${names[k]}: ${p}`),
+				body,
+			);
+		}
 		const valueArgs =
 			rest < 0
 				? params.map((p, k) => pass(valueNames[k], values[k], p))
@@ -757,7 +780,7 @@ export const placementMethods = {
 		const call = `${callee}(${[...self, ...valueArgs].join(', ')})`;
 		return lambda(
 			g.params.map((p, k) => `${names[k]}: ${p}`),
-			g.ret === 'Unit' ? call : this.convert(call, ret, g.ret),
+			emitRet(call),
 		);
 	},
 

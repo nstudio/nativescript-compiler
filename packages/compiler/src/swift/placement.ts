@@ -3,14 +3,14 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
-import { nullishSlotTypeOf, place } from '../semantics/placement.ts';
+import { buildDefaultedBranches, formatLiteralParamDefault, nullishSlotTypeOf, place, planDefaultedCall } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
 import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { structural } from '../semantics/conversion.ts';
 import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, parseNativeType, spelledType } from '../semantics/types.ts';
 import type { Value } from '../semantics/conversion.ts';
-import { hasEnclosingTypeParameter, hasModifier, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
+import { hasEnclosingTypeParameter, hasModifier, implementationOf, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { holdsNil, notedField, resultShapeNamed } from '../semantics/shapes.ts';
 import { implementedInterfaces, isUntypedFunctionCoalesce, isUntypedFunctionElementRead, literalKey, takesReceiver } from '../semantics/lang.ts';
 import { slotOf } from '../semantics/trust.ts';
@@ -808,12 +808,20 @@ export const placementMethods = {
 		}
 		const spread = source !== target ? (this.restFunction(e, source, target) ?? this.defaultedFunction(e, source, target)) : null;
 		if (spread) return spread;
-		// A function declaration giving undefined where its type says a value (lenient code): its Swift result is optional.
+		// A function or method declaration whose emitted signature differs from the slot (e.g. a defaulted parameter
+		// `useInts: boolean = false` typed `Bool?` in the slot, or lenient code's optional result): handle defaults first
+		// so passing `nil` omits the argument rather than force-unwrapping it.
 		const member = ts.isPropertyAccessExpression(bare) ? this.resolve(bare.name)?.valueDeclaration : undefined;
-		const fnDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : member && !member.getSourceFile().isDeclarationFile ? member : undefined;
-		if (fnDecl && ts.isFunctionDeclaration(fnDecl) && functionParts(unwrapFunction(target, false))) {
+		const rawDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : member && !member.getSourceFile().isDeclarationFile ? member : undefined;
+		const fnDecl = rawDecl && (ts.isFunctionDeclaration(rawDecl) || ts.isMethodDeclaration(rawDecl)) ? (implementationOf(rawDecl) ?? rawDecl) : undefined;
+		if (fnDecl && (ts.isFunctionDeclaration(fnDecl) || ts.isMethodDeclaration(fnDecl)) && fnDecl.body && !fnDecl.getSourceFile().isDeclarationFile && functionParts(unwrapFunction(target, false))) {
 			const actual = this.functionValueType(fnDecl);
-			if (actual !== target) return this.convert(this.expr(e), actual, target);
+			const unwrappedTarget = unwrapFunction(target, false);
+			if (actual !== unwrappedTarget) {
+				const def = this.defaultedFunction(e, actual, unwrappedTarget);
+				if (def) return def;
+			}
+			if (ts.isFunctionDeclaration(fnDecl)) return actual === target ? this.expr(e) : this.convert(this.expr(e), actual, target);
 		}
 		const fnDeclared = ts.isIdentifier(bare) ? this.declaredTypeOf(bare) : null;
 		const fnSource = fnDeclared && functionParts(unwrapFunction(fnDeclared, false)) ? fnDeclared : source;
@@ -964,24 +972,58 @@ export const placementMethods = {
 		return this.adapter(this.expr(e), escapingFunction(have), want, params, body, this.loose(e) && this.optionalSlot);
 	},
 
-	/** A declared function where a function of fewer parameters is wanted: called by name, so the rest take their defaults. */
+	/**
+	 * A declared function where a function of fewer parameters—or optional parameters matching defaulted Swift
+	 * parameters (`useInts: Bool = false` in a `(Double, Bool?) -> ...` slot)—is wanted: called by name so omitted or
+	 * `nil` arguments take their defaults instead of force-unwrapping `nil`.
+	 */
 	defaultedFunction(this: Translator, e: ts.Expression, source: string, target: string): string | null {
 		if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return null;
-		const decl = this.resolve(ts.isPropertyAccessExpression(e) ? e.name : e)?.valueDeclaration;
+		const raw = this.resolve(ts.isPropertyAccessExpression(e) ? e.name : e)?.valueDeclaration;
+		const decl = raw && (ts.isFunctionDeclaration(raw) || ts.isMethodDeclaration(raw)) ? (implementationOf(raw) ?? raw) : undefined;
 		if (!decl || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) || !decl.body || decl.getSourceFile().isDeclarationFile) return null;
+		if (this.readsArguments(decl)) return null;
+		const ownParams = decl.parameters.filter((param) => !(ts.isIdentifier(param.name) && param.name.text === 'this'));
 		const have = functionParts(source),
 			want = functionParts(target);
-		if (!have || !want || want.params.length >= have.params.length || want.params.length >= decl.parameters.length) return null;
-		if (!decl.parameters.slice(want.params.length).every((p) => (p.questionToken || p.initializer) && !p.dotDotDotToken)) return null;
+		if (!have || !want || want.rest >= 0 || want.params.length > have.params.length || want.params.length > ownParams.length) return null;
+		if (!ownParams.slice(want.params.length).every((param) => (param.questionToken || param.initializer) && !param.dotDotDotToken)) return null;
 		const p = (t: string) => t.replace(/^@escaping /, '');
+		const canOmitTrailing = splitTopLevel(this.params(decl, false)).every((param) => param.trim().startsWith('_ '));
+		const plan = planDefaultedCall(
+			ownParams,
+			want.params.length,
+			(k) => isOptional(p(want.params[k])),
+			(k) => isOptional(p(have.params[k])),
+			canOmitTrailing,
+		);
+		const { optDefault } = plan;
+		if (want.params.length === have.params.length && optDefault.length === 0) return null;
+		if (optDefault.length > 0 && ownParams.slice(0, want.params.length).some((param) => !!param.dotDotDotToken)) return null;
 		const params = want.params.map((t, k) => `__q${k}: ${escapingParam(p(t))}`);
 		const callee = this.byName(() => this.expr(e));
-		const call = this.marks.tryCode(`${callee}(${want.params.map((t, k) => this.convert(`__q${k}`, p(t), p(have.params[k]))).join(', ')})`);
 		const actualRet = this.inFile(decl.getSourceFile().fileName, () => {
 			const r = this.returnTypeOf(decl);
 			return this.lenient && this.lenientRef(r) !== r ? optionalType(r) : r;
 		});
-		const body = want.result === 'Void' ? `_ = ${call}` : `return ${this.convert(call, actualRet, want.result)}`;
+		const emitCall = (args: string[]) => {
+			const call = this.marks.tryCode(`${callee}(${args.join(', ')})`);
+			return want.result === 'Void' ? `_ = ${call}` : `return ${this.convert(call, actualRet, want.result)}`;
+		};
+		const fallbackFor = (k: number): string =>
+			formatLiteralParamDefault(ownParams[k], p(have.params[k]), { boolType: 'Bool', numberType: 'Double', stringType: 'String', formatNumber: (t) => t, quoteString: swiftString, zero: (t) => this.zero(t), nil: 'nil' });
+		const body =
+			optDefault.length === 0
+				? emitCall(want.params.map((t, k) => this.convert(`__q${k}`, p(t), p(have.params[k]))))
+				: buildDefaultedBranches(
+						plan,
+						want.params.length,
+						(k) => `__q${k}`,
+						'nil',
+						(k, guar) => (optDefault.includes(k) ? (guar ? `__q${k}!` : `(__q${k} ?? ${fallbackFor(k)})`) : this.convert(`__q${k}`, p(want.params[k]), p(have.params[k]))),
+						emitCall,
+						(firstOpt, prefix) => `if let __d${firstOpt} = __q${firstOpt} { ${emitCall([...prefix, `__d${firstOpt}`])} } else { ${emitCall(prefix)} }`,
+					);
 		// A method's value (one per receiver and method), or a declared function's (`declaredValue`), is the identity the adapter takes on.
 		const declared = ts.isIdentifier(e) && this.declaredFunctionRead(e) ? this.expr(e) : null;
 		const value = ts.isPropertyAccessExpression(e) ? this.methodValueRead(e) : declared?.startsWith('FunctionCell_') ? declared : null;

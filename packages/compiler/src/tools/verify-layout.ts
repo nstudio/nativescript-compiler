@@ -408,3 +408,81 @@ export function diffLayoutTrees(jsTree: LayoutNode, compiledTree: LayoutNode, op
 		deltas: deltas.slice(0, maxDeltas),
 	};
 }
+
+export interface ExploreTarget {
+	label: string;
+	type: string;
+	x: number;
+	y: number;
+	frame: LayoutFrame;
+}
+
+/** Finds a visible node by label or identifier (exact case-insensitive match first, then substring) and returns its tap center. */
+export function findNodeByLabel(root: LayoutNode, query: string, opts: LayoutDiffOptions = {}): ExploreTarget | null {
+	const needle = query.replace(/\s+/g, ' ').trim().toLowerCase();
+	if (!needle) return null;
+	const nodes = flattenVisible(root, opts);
+	const exact = nodes.find((f) => f.normLabel.toLowerCase() === needle || (f.node.identifier ?? '').toLowerCase() === needle);
+	const hit = exact ?? nodes.find((f) => f.normLabel.toLowerCase().includes(needle) || (f.node.identifier ?? '').toLowerCase().includes(needle));
+	if (!hit) return null;
+	return {
+		label: hit.normLabel || hit.node.identifier || query,
+		type: hit.node.type,
+		x: Math.round(hit.cx),
+		y: Math.round(hit.cy),
+		frame: hit.node.frame,
+	};
+}
+
+const UNSAFE_EXPLORE_LABEL = /\b(log\s*out|sign\s*out|delete|remove|erase|purchase|buy|subscribe|pay|checkout|reset|uninstall)\b/i;
+const EXPLORE_TYPES = new Set(['Button', 'TabBar', 'SegmentedControl', 'Link', 'ImageButton', 'StaticText', 'TextView', 'GenericElement', 'Other']);
+
+/**
+ * Discovers distinct, safe interactive targets on a screen's layout tree for `--explore` automated smoke probing.
+ * Prioritizes buttons, segmented selectors, and labeled cards spaced apart across the viewport.
+ */
+export function discoverExploreTargets(root: LayoutNode, opts: { ignoreTopPx?: number; ignoreBottomY?: number; maxTargets?: number } = {}): ExploreTarget[] {
+	const maxTargets = opts.maxTargets ?? 4;
+	const rootW = root.frame.width || 400;
+	const rootH = root.frame.height || 850;
+	const ignoreTop = opts.ignoreTopPx ?? Math.round(rootH * 0.07);
+	const ignoreBottom = opts.ignoreBottomY ?? Math.round(rootH * 0.94);
+	const nodes = flattenVisible(root, { ignoreTopPx: ignoreTop, ignoreBottomY: ignoreBottom });
+
+	const candidates: Array<ExploreTarget & { score: number }> = [];
+	const seenLabels = new Set<string>();
+	for (const f of nodes) {
+		const label = f.normLabel || f.node.identifier || '';
+		if (!label || label.length > 48 || UNSAFE_EXPLORE_LABEL.test(label)) continue;
+		// Skip single-character glyph/icon font strings that aren't meaningful labels.
+		if (/^[\uE000-\uF8FF]+$/.test(label)) continue;
+		if (!EXPLORE_TYPES.has(f.node.type)) continue;
+		const { width, height } = f.node.frame;
+		if (width < 20 || height < 18 || width > rootW * 0.96 || height > rootH * 0.5) continue;
+		if (f.cx < 4 || f.cx > rootW - 4 || f.cy < ignoreTop || f.cy > ignoreBottom) continue;
+		const key = label.toLowerCase();
+		if (seenLabels.has(key)) continue;
+		seenLabels.add(key);
+
+		const isButton = f.node.type === 'Button' || f.node.type === 'SegmentedControl' || f.node.type === 'Link' || f.node.type === 'ImageButton';
+		const score = (isButton ? 100 : 40) + (label.length >= 3 && label.length <= 24 ? 20 : 0) - Math.abs(f.cy - rootH * 0.45) * 0.02;
+		candidates.push({
+			label,
+			type: f.node.type,
+			x: Math.round(f.cx),
+			y: Math.round(f.cy),
+			frame: f.node.frame,
+			score,
+		});
+	}
+
+	candidates.sort((a, b) => b.score - a.score);
+	const chosen: ExploreTarget[] = [];
+	for (const c of candidates) {
+		if (chosen.length >= maxTargets) break;
+		// Keep targets spatially separated so we probe distinct controls/cards.
+		if (chosen.some((prev) => Math.hypot(prev.x - c.x, prev.y - c.y) < 36)) continue;
+		chosen.push({ label: c.label, type: c.type, x: c.x, y: c.y, frame: c.frame });
+	}
+	return chosen;
+}

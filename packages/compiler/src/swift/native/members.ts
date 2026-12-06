@@ -221,15 +221,15 @@ export const nativeMembersMethods = {
 	},
 
 	/**
-	 * Lenient code: a native property or method result Swift has optional where TypeScript declares it present, of a
-	 * type lenient code otherwise holds present (an array, a dictionary, a struct, an enum), whose member is read: a
-	 * missing one throws JavaScript's TypeError there.
+	 * A native property or method result Swift has optional where TypeScript declares it present
+	 * (`player.currentItem.presentationSize`, `NSURL.URLWithString(s).absoluteString`), whose member is read without
+	 * `?.`: a missing one throws JavaScript's TypeError (`jsUnwrap`) instead of trapping on a force-unwrap.
 	 */
 	optionalRead(this: NativeAPI, e: ts.Expression): boolean {
-		if (!this.t.lenient || ts.isOptionalChain(e)) return false;
+		if (ts.isOptionalChain(e)) return false;
 		const p = ts.walkUpParenthesizedExpressions(e.parent);
-		const receiver = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && ts.skipOuterExpressions(p.expression, ts.OuterExpressionKinds.Parentheses) === e && !p.questionDotToken;
-		if (!receiver && !this.t.looseTolerated(e)) return false;
+		const receiver = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && ts.skipOuterExpressions(p.expression, ts.OuterExpressionKinds.Parentheses) === e && !p.questionDotToken && !ts.isOptionalChain(p);
+		if (!receiver && !(this.t.lenient && this.t.looseTolerated(e))) return false;
 		const swift = ts.isPropertyAccessExpression(e) ? this.memberType(e) : ts.isCallExpression(e) ? this.methodReturns(e) : null;
 		return !!swift && optional(swift);
 	},

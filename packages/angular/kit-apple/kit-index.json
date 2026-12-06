@@ -11,7 +11,7 @@
 				"data": [{"kind":"var","type":"RxBehaviorSubject<JSRecord<Any?>>"}],
 				"firstChild": [{"kind":"var","type":"ActivatedRoute?"}],
 				"fragment": [{"kind":"var","type":"RxBehaviorSubject<String?>"}],
-				"init": [{"kind":"init","static":true,"type":"ActivatedRoute","params":[{"label":"params","name":"params","type":"[String: String]"},{"label":"outlet","name":"outlet","type":"String","default":"Router.primary"},{"label":"url","name":"url","type":"[String]","default":"[]"},{"label":"queryParams","name":"queryParams","type":"[String: String]","default":"[:]"},{"label":"data","name":"data","type":"[(String, Any?)]","default":"[]"},{"label":"routeConfig","name":"routeConfig","type":"JSObject?","default":"nil"}]}],
+				"init": [{"kind":"init","static":true,"type":"ActivatedRoute","params":[{"label":"params","name":"params","type":"[String: String]"},{"label":"outlet","name":"outlet","type":"String","default":"Router.primary"},{"label":"url","name":"url","type":"[String]","default":"[]"},{"label":"queryParams","name":"queryParams","type":"[String: String]","default":"[:]"},{"label":"fragment","name":"fragment","type":"String?","default":"nil"},{"label":"data","name":"data","type":"[(String, Any?)]","default":"[]"},{"label":"routeConfig","name":"routeConfig","type":"JSObject?","default":"nil"}]}],
 				"outlet": [{"kind":"var","type":"String"}],
 				"paramMap": [{"kind":"var","type":"RxBehaviorSubject<ParamMap>"}],
 				"params": [{"kind":"var","type":"RxBehaviorSubject<JSRecord<String>>"}],

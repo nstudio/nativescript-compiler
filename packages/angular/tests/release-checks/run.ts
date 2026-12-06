@@ -4432,4 +4432,30 @@ export class SampleEffects {
   }
 })();
 
+// ---- AngularRouter queryParams, fragment, queryParamsHandling, and in-place updates (Swift + Kotlin) ----
+(() => {
+  const angularDir = resolve(here, '../..');
+  const swRouter = readFileSync(join(angularDir, 'kit-apple', 'AngularRouter.swift'), 'utf8');
+  const swValues = readFileSync(join(angularDir, 'kit-apple', 'AngularRouterValues.swift'), 'utf8');
+  const ktRouter = readFileSync(join(angularDir, 'kit-android', 'fromcore', 'AngularRouter.kt'), 'utf8');
+  const ktValues = readFileSync(join(angularDir, 'kit-android', 'main', 'AngularRouterValues.kt'), 'utf8');
+  for (const [label, router, values] of [
+    ['Swift', swRouter, swValues],
+    ['Kotlin', ktRouter, ktValues],
+  ] as const) {
+    check(
+      router.includes('splitUrlQueryAndFragment')
+        && router.includes('resolveQueryAndFragment')
+        && router.includes('queryParamsHandling')
+        && router.includes('preserveFragment')
+        && router.includes('updateQuery'),
+      `AngularRouter (${label}) propagates queryParams, fragment, queryParamsHandling, preserveFragment, and in-place query updates`,
+    );
+    check(
+      /\bvar\s+queryParams\b/.test(values) && /\bvar\s+fragment\b/.test(values),
+      `ActivatedRouteSnapshot (${label}) keeps queryParams and fragment mutable for in-place query updates`,
+    );
+  }
+})();
+
 finish();

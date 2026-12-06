@@ -124,9 +124,11 @@ export const classesMethods = {
 	spreadKeys(this: Translator, e: ts.Expression): string {
 		const t = this.typeOf(e);
 		const base = t.replace(/[?!]$/, '');
+		const mayBeEmpty = this.states.spreadMayBeEmpty(e);
+		const raw = mayBeEmpty ? (this.maybeUndefined(e) ?? this.marks.unwrapInner(this.expr(e)) ?? this.expr(e)) : this.expr(e);
 		// Held implicitly unwrapped, or maybe missing: through an optional.
-		if (this.classNamed(base) || this.isObjectShape(base)) return this.definitelyPresent(e) && !/[?!]$/.test(t) ? `(${this.expr(e)}).jsKeys` : `((${this.expr(e)} as ${base}?)?.jsKeys ?? [])`;
-		return `((${this.expr(e)}) as? JSDynamic)?.jsKeys ?? []`;
+		if (this.classNamed(base) || this.isObjectShape(base)) return !mayBeEmpty && this.definitelyPresent(e) && !/[?!]$/.test(t) ? `(${raw}).jsKeys` : `((${raw} as ${base}?)?.jsKeys ?? [])`;
+		return `((${raw}) as? JSDynamic)?.jsKeys ?? []`;
 	},
 
 	/** Whether calling a function value throws: one naming a function declaration throws as its body does; any other may. */

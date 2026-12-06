@@ -787,7 +787,30 @@ private func jsCollectionMember(_ object: NSObject, _ key: String) -> Any?? {
         default: return nil
         }
     }
-    return nil
+    switch key {
+    case "addObserverForKeyPathOptionsContext":
+        return { (args: [Any?]) throws -> Any? in
+            guard let observer = jsFlat(jsArg(args, 0)).flatMap(jsAsNSObject) else { return nil }
+            let keyPath = jsToString(jsArg(args, 1))
+            let options = NSKeyValueObservingOptions(rawValue: jsNativeInteger(jsToNumber(jsArg(args, 2)), UInt.self))
+            object.addObserver(observer, forKeyPath: keyPath, options: options, context: nil)
+            return nil
+        } as JSFunction
+    case "removeObserverForKeyPath":
+        return { (args: [Any?]) throws -> Any? in
+            guard let observer = jsFlat(jsArg(args, 0)).flatMap(jsAsNSObject) else { return nil }
+            object.removeObserver(observer, forKeyPath: jsToString(jsArg(args, 1)))
+            return nil
+        } as JSFunction
+    case "removeObserverForKeyPathContext":
+        return { (args: [Any?]) throws -> Any? in
+            guard let observer = jsFlat(jsArg(args, 0)).flatMap(jsAsNSObject) else { return nil }
+            object.removeObserver(observer, forKeyPath: jsToString(jsArg(args, 1)), context: nil)
+            return nil
+        } as JSFunction
+    default:
+        return nil
+    }
 }
 
 /// `getClass(value)` from core's utils/types: the class name script sees for a value.

@@ -525,13 +525,20 @@ private enum __NSStartupProfiler {
 		const hasWorkers = !!(b.workers && b.workers.length);
 		const swiftMode = { SWIFT_VERSION: '"6"', SWIFT_DEFAULT_ACTOR_ISOLATION: 'MainActor', SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: 'YES', ...(hasWorkers ? { OTHER_SWIFT_FLAGS: '"$(inherited) -Xfrontend -disable-dynamic-actor-isolation"' } : {}) };
 		// Release only: Debug keeps Swift 6's run-time isolation checks when no workers are present.
-		const swiftModeRelease = (...flags: string[]) => `      configs:\n        Release:\n          OTHER_SWIFT_FLAGS: "${['$(inherited)', ...(hasWorkers ? [] : ['-Xfrontend', '-disable-dynamic-actor-isolation']), ...flags].join(' ')}"\n`;
+		const swiftModeRelease = (extra: Record<string, string>, ...flags: string[]) =>
+			`      configs:\n        Release:\n          OTHER_SWIFT_FLAGS: "${['$(inherited)', ...(hasWorkers ? [] : ['-Xfrontend', '-disable-dynamic-actor-isolation']), ...flags].join(' ')}"\n${Object.entries(extra)
+				.map(([k, v]) => `          ${k}: ${v}\n`)
+				.join('')}`;
 		// The app's own Swift (App_Resources/iOS/src), compiled in the app's target, was written for Swift 5: the target keeps that mode,
 		// with the Swift 6 features the generated code relies on (a default argument evaluated in its function's isolation).
 		const appMode = native.appSwift ? { ...swiftMode, SWIFT_VERSION: '"5"', SWIFT_UPCOMING_FEATURE_ISOLATED_DEFAULT_VALUES: 'YES', SWIFT_UPCOMING_FEATURE_REGION_BASED_ISOLATION: 'YES', SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES: 'YES', SWIFT_UPCOMING_FEATURE_GLOBAL_ACTOR_ISOLATED_TYPES_USABILITY: 'YES' } : swiftMode;
 		const appSettings = { PRODUCT_BUNDLE_IDENTIFIER: bundle, ...appMode, ...resources.settings, ...coreNative.settings, ...pluginLines.settings, ...signing };
 		// Reflection metadata keeps every type's descriptor, and through it the type and all it calls, in the
-		// binary; the kit reflects only on tuples (Mirror of a tuple needs none), so a Release build has none.
+		// binary. NativeScriptKit reflects only on tuples (Mirror of a tuple needs none), so its Release build drops
+		// reflection metadata—and so does an app target with no custom Swift sources. Targets that compile SwiftUI views
+		// (App_Resources/iOS/src, plugin Swift targets, widget/Live Activity extensions) MUST keep reflection metadata
+		// because SwiftUI's DynamicProperty (@State, @ObservedObject, @Environment, @Binding) installs fields via
+		// reflection metadata at run time.
 		// A framework the kit imports for code the app never reaches (WebKit for WebView, Photos for saving
 		// images) is left out of the link, and so not loaded at launch, by `-dead_strip_dylibs`.
 		// Exclusive access is enforced as it compiles, not again at run time: the translated code's class and
@@ -539,6 +546,7 @@ private enum __NSStartupProfiler {
 		// Virtual function and witness elimination hold only when every Swift module in the link is compiled
 		// for them: code from pods and packages, built without, would call methods they removed or thunks they need.
 		const wholeProgram = !pods && !packages.length && !pluginLines.packages;
+		const appReleaseExtra: Record<string, string> = native.appSwift ? {} : { SWIFT_REFLECTION_METADATA_LEVEL: 'none' };
 		writeIfChanged(
 			join(out, 'project.yml'),
 			`name: ${name}
@@ -553,7 +561,6 @@ settings:
       SWIFT_LTO: YES
 ${wholeProgram ? '      OTHER_SWIFT_FLAGS: -Xfrontend -enable-llvm-vfe -Xfrontend -enable-llvm-wme -Xfrontend -internalize-at-link\n' : ''}      DEAD_CODE_STRIPPING: YES
       OTHER_LDFLAGS: "$(inherited) -Wl,-dead_strip_dylibs"
-      SWIFT_REFLECTION_METADATA_LEVEL: none
       SWIFT_ENFORCE_EXCLUSIVE_ACCESS: compile-time
 ${pluginLines.packages || packages.length ? `packages:\n${pluginLines.packages}${packageLines(packages, out)}` : ''}targets:
   NativeScriptKit:
@@ -567,7 +574,7 @@ ${Object.entries({ ...swiftMode, ...kitWarnings })
 	.map(([k, v]) => `        ${k}: ${v}\n`)
 	.join('')}${Object.entries(coreNative.settings)
 				.map(([k, v]) => `        ${k}: ${v}\n`)
-				.join('')}${swiftModeRelease()}${pluginLines.targets}${extensions.targets}  ${name}:
+				.join('')}${swiftModeRelease({ SWIFT_REFLECTION_METADATA_LEVEL: 'none' })}${pluginLines.targets}${extensions.targets}  ${name}:
     type: application
     platform: iOS
     sources:
@@ -578,7 +585,7 @@ ${coreNative.appDependencies}${pluginLines.dependencies}${productLines(packages)
       base:
 ${Object.entries(appSettings)
 	.map(([k, v]) => `        ${k}: ${v}\n`)
-	.join('')}${swiftModeRelease(...TRACEABLE_SWIFT_FLAGS)}`,
+	.join('')}${swiftModeRelease(appReleaseExtra, ...TRACEABLE_SWIFT_FLAGS)}`,
 		);
 
 		// The Xcode project is generated here (and integrated with CocoaPods where the app has pods), so a build of it
