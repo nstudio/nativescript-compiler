@@ -20,9 +20,10 @@ import { xcodegen } from '../targets/ios/xcodegen.ts';
 import { compareVersions } from '../program/order.ts';
 import { compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, type CompareOptions, type DecodedPng, type DiffRegion, type PngDiffResult } from './verify-image.ts';
 import { comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile, type LaunchMetrics, type LaunchRunSample, type PerfComparison, type PerfThresholds, type ShotReport, type StartupProfile, type VerifyDiagnostic, type VerifyReport } from './verify-diagnostics.ts';
+import { diffLayoutTrees, normalizeLayoutNode, parseAndroidUiAutomatorXml, type LayoutDelta, type LayoutDiffOptions, type LayoutDiffSummary, type LayoutFrame, type LayoutNode } from './verify-layout.ts';
 
-export { compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile };
-export type { CompareOptions, DecodedPng, DiffRegion, PngDiffResult, LaunchMetrics, LaunchRunSample, PerfComparison, PerfThresholds, ShotReport, StartupProfile, VerifyDiagnostic, VerifyReport };
+export { compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile, diffLayoutTrees, normalizeLayoutNode, parseAndroidUiAutomatorXml };
+export type { CompareOptions, DecodedPng, DiffRegion, PngDiffResult, LaunchMetrics, LaunchRunSample, PerfComparison, PerfThresholds, ShotReport, StartupProfile, VerifyDiagnostic, VerifyReport, LayoutDelta, LayoutDiffOptions, LayoutDiffSummary, LayoutFrame, LayoutNode };
 
 type Step = [string, ...(string | number)[]];
 interface Screen {
@@ -47,6 +48,10 @@ export interface VerifyOptions {
 	runs?: number;
 	/** Optional launch/TTI budgets and regression thresholds. */
 	perf?: PerfThresholds;
+	/** Preserve existing app data/Keychain session across JS & compiled installs (skip uninstall). */
+	keepData?: boolean;
+	/** Capture & diff native layout trees alongside each screenshot (default true). */
+	layoutDiff?: boolean;
 	/** When true, returns the structured report without exiting non-zero on perf/visual failure alone. */
 	returnReport?: boolean;
 }
@@ -60,8 +65,9 @@ function adbBin(): string {
 	return existsSync(candidate) ? candidate : 'adb';
 }
 
-const adb = (serial: string, ...args: string[]) => execFileSync(adbBin(), ['-s', serial, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const adbRaw = (serial: string, ...args: string[]) => execFileSync(adbBin(), ['-s', serial, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+const adbTimed = (serial: string, timeout: number, ...args: string[]) => execFileSync(adbBin(), ['-s', serial, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout });
+const adb = (serial: string, ...args: string[]) => adbTimed(serial, 60_000, ...args);
+const adbRaw = (serial: string, ...args: string[]) => execFileSync(adbBin(), ['-s', serial, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
 
 /** The newest iOS simulator runtime and an iPhone it runs, as a device made for this run. */
 function makeDevice(): string {
@@ -403,12 +409,14 @@ async function measureAndroidLaunch(serial: string, pkg: string, activity: strin
 	};
 }
 
-async function runIos(udid: string, driver: UIDriver, app: string, label: string, screens: Screen[], out: string, other: string, perfRuns: number): Promise<{ crashes: string[]; metrics?: LaunchMetrics }> {
+async function runIos(udid: string, driver: UIDriver, app: string, label: string, screens: Screen[], out: string, other: string, perfRuns: number, keepData: boolean, captureLayout: boolean): Promise<{ crashes: string[]; metrics?: LaunchMetrics }> {
 	const bundle = bundleId(app);
-	// A build installed over another of the same id keeps the other's files.
-	try {
-		simctl('uninstall', udid, bundle);
-	} catch {}
+	// A build installed over another of the same id keeps the other's files (desirable with --keep-data for authenticated sessions).
+	if (!keepData) {
+		try {
+			simctl('uninstall', udid, bundle);
+		} catch {}
+	}
 	simctl('install', udid, app);
 
 	const metrics = perfRuns > 0 ? await measureIosLaunch(udid, app, perfRuns, out, label) : undefined;
@@ -431,8 +439,14 @@ async function runIos(udid: string, driver: UIDriver, app: string, label: string
 		}
 		await sleep(2);
 		for (const [op, ...args] of screen.steps) {
-			if (op === 'shot') await settledShotIos(udid, join(out, `${label}-${screen.name}-${args[0]}.png`));
-			else if (op === 'wait') await sleep(Number(args[0]));
+			if (op === 'shot') {
+				await settledShotIos(udid, join(out, `${label}-${screen.name}-${args[0]}.png`));
+				if (captureLayout) {
+					try {
+						await driver.run({ op: 'tree', app: bundle, out: join(out, `${label}-${screen.name}-${args[0]}.layout.json`) });
+					} catch {}
+				}
+			} else if (op === 'wait') await sleep(Number(args[0]));
 			else if (op === 'tap') await driver.run({ op: 'tap', x: args[0], y: args[1], duration: args[2] ?? 0 });
 			else if (op === 'taps') await driver.run({ op: 'taps', x: args[0], y: args[1], count: args[2] ?? 2 });
 			else if (op === 'swipe') await driver.run({ op: 'swipe', x: args[0], y: args[1], toX: args[2], toY: args[3] });
@@ -464,13 +478,25 @@ function setAndroidDemoMode(serial: string, enable: boolean): void {
 	} catch {}
 }
 
-async function runAndroid(serial: string, apk: string, label: string, screens: Screen[], out: string, perfRuns: number): Promise<{ crashes: string[]; metrics?: LaunchMetrics }> {
+async function runAndroid(serial: string, apk: string, label: string, screens: Screen[], out: string, perfRuns: number, keepData: boolean, captureLayout: boolean): Promise<{ crashes: string[]; metrics?: LaunchMetrics }> {
 	const pkg = apkPackageId(apk);
 	if (!pkg) throw new Error(`${apk}: could not determine Android package ID (ensure Android build-tools with aapt2 is installed)`);
-	try {
-		adb(serial, 'uninstall', pkg);
-	} catch {}
-	adb(serial, 'install', '-r', apk);
+	// Keep the emulator display awake and unlocked so `am start -W`, `screencap`, and `uiautomator` never stall behind a sleeping screen or keyguard.
+	for (const cmd of [
+		['shell', 'svc', 'power', 'stayon', 'true'],
+		['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'],
+		['shell', 'wm', 'dismiss-keyguard'],
+	]) {
+		try {
+			adbTimed(serial, 10_000, ...cmd);
+		} catch {}
+	}
+	if (!keepData) {
+		try {
+			adb(serial, 'uninstall', pkg);
+		} catch {}
+	}
+	adbTimed(serial, 180_000, 'install', '-r', apk);
 	const resolved = adb(serial, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', pkg).trim().split(/\r?\n/).pop()!.trim();
 	const activity = resolved.includes('/') ? resolved : `${pkg}/com.tns.NativeScriptActivity`;
 
@@ -484,8 +510,19 @@ async function runAndroid(serial: string, apk: string, label: string, screens: S
 		adb(serial, 'shell', 'am', 'start', '-W', '-n', activity);
 		await sleep(2);
 		for (const [op, ...args] of screen.steps) {
-			if (op === 'shot') await settledShotAndroid(serial, join(out, `${label}-${screen.name}-${args[0]}.png`));
-			else if (op === 'wait') await sleep(Number(args[0]));
+			if (op === 'shot') {
+				await settledShotAndroid(serial, join(out, `${label}-${screen.name}-${args[0]}.png`));
+				if (captureLayout) {
+					try {
+						adbTimed(serial, 5_000, 'shell', 'rm', '-f', '/sdcard/ns-verify-tree.xml');
+						adbTimed(serial, 10_000, 'shell', 'uiautomator', 'dump', '--compressed', '/sdcard/ns-verify-tree.xml');
+						const xml = adbTimed(serial, 10_000, 'exec-out', 'cat', '/sdcard/ns-verify-tree.xml');
+						if (xml.includes('<hierarchy')) {
+							writeFileSync(join(out, `${label}-${screen.name}-${args[0]}.layout.json`), JSON.stringify(parseAndroidUiAutomatorXml(xml)));
+						}
+					} catch {}
+				}
+			} else if (op === 'wait') await sleep(Number(args[0]));
 			else if (op === 'tap') adb(serial, 'shell', 'input', 'tap', String(args[0]), String(args[1]));
 			else if (op === 'taps') {
 				const count = Number(args[2] ?? 2);
@@ -538,6 +575,8 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 			];
 	mkdirSync(o.out, { recursive: true });
 	const perfRuns = o.runs ?? 2;
+	const keepData = !!o.keepData;
+	const captureLayout = o.layoutDiff !== false;
 	let crashes: string[] = [];
 	let jsMetrics: LaunchMetrics | undefined;
 	let compiledMetrics: LaunchMetrics | undefined;
@@ -553,9 +592,9 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 			simctl('bootstatus', udid, '-b');
 			// The clock and the signal would differ between two runs.
 			simctl('status_bar', udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--cellularBars', '4', '--wifiBars', '3');
-			if (screens.some((s) => s.steps.some(([op]) => ['tap', 'taps', 'swipe', 'drag', 'type'].includes(op)))) await driver.start();
-			const jsRes = await runIos(udid, driver, o.js, 'js', screens, o.out, bundleId(o.compiled), perfRuns);
-			const compRes = await runIos(udid, driver, o.compiled, 'compiled', screens, o.out, bundleId(o.js), perfRuns);
+			if (captureLayout || screens.some((s) => s.steps.some(([op]) => ['tap', 'taps', 'swipe', 'drag', 'type'].includes(op)))) await driver.start();
+			const jsRes = await runIos(udid, driver, o.js, 'js', screens, o.out, bundleId(o.compiled), perfRuns, keepData, captureLayout);
+			const compRes = await runIos(udid, driver, o.compiled, 'compiled', screens, o.out, bundleId(o.js), perfRuns, keepData, captureLayout);
 			crashes = [...jsRes.crashes, ...compRes.crashes];
 			jsMetrics = jsRes.metrics;
 			compiledMetrics = compRes.metrics;
@@ -577,8 +616,8 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 		const serial = o.device ?? findAndroidDevice();
 		setAndroidDemoMode(serial, true);
 		try {
-			const jsRes = await runAndroid(serial, o.js, 'js', screens, o.out, perfRuns);
-			const compRes = await runAndroid(serial, o.compiled, 'compiled', screens, o.out, perfRuns);
+			const jsRes = await runAndroid(serial, o.js, 'js', screens, o.out, perfRuns, keepData, captureLayout);
+			const compRes = await runAndroid(serial, o.compiled, 'compiled', screens, o.out, perfRuns, keepData, captureLayout);
 			crashes = [...jsRes.crashes, ...compRes.crashes];
 			jsMetrics = jsRes.metrics;
 			compiledMetrics = compRes.metrics;
@@ -601,6 +640,22 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 			const diffPng = join(o.out, `diff-${screen.name}-${name}.png`);
 			const compareImg = join(o.out, `compare-${screen.name}-${name}.png`);
 			const res = compareAndRenderDiff(jsPng, compPng, diffPng, compareImg, compareOpts);
+			let layout: LayoutDiffSummary | undefined;
+			const jsLayoutFile = join(o.out, `js-${screen.name}-${name}.layout.json`);
+			const compLayoutFile = join(o.out, `compiled-${screen.name}-${name}.layout.json`);
+			if (existsSync(jsLayoutFile) && existsSync(compLayoutFile)) {
+				try {
+					const jsTree = normalizeLayoutNode(JSON.parse(readFileSync(jsLayoutFile, 'utf8')));
+					const compTree = normalizeLayoutNode(JSON.parse(readFileSync(compLayoutFile, 'utf8')));
+					const rootH = jsTree.frame.height || (platform === 'ios' ? 852 : res.height);
+					layout = diffLayoutTrees(jsTree, compTree, {
+						positionTolerance: platform === 'ios' ? 2 : 4,
+						sizeTolerance: platform === 'ios' ? 2 : 4,
+						ignoreTopPx: platform === 'ios' ? Math.round(rootH * 0.06) : Math.round(rootH * 0.04),
+						ignoreBottomY: Math.round(rootH * 0.98),
+					});
+				} catch {}
+			}
 			shots.push({
 				screen: screen.name,
 				shot: String(name),
@@ -612,6 +667,7 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 				bbox: res.bbox,
 				regions: res.regions,
 				...(res.differ ? { diffImage: diffPng, compareImage: compareImg } : {}),
+				...(layout ? { layout } : {}),
 			});
 		}
 	}
@@ -665,6 +721,8 @@ if (entry === fileURLToPath(import.meta.url) || entry.endsWith('ns-compiled-veri
 		maxDiffPercent: numOpt('--max-diff-percent'),
 		channelTolerance: numOpt('--channel-tolerance'),
 		runs: numOpt('--runs'),
+		keepData: args.includes('--keep-data'),
+		layoutDiff: !args.includes('--no-layout-diff'),
 		perf: {
 			maxLaunchMs: numOpt('--max-launch-ms'),
 			maxTtiMs: numOpt('--max-tti-ms'),

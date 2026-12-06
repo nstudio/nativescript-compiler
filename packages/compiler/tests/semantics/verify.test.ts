@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compareAndRenderDiff, comparePng, decodePng, encodePng } from '../../src/tools/verify-image.ts';
 import { comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile, type ShotReport } from '../../src/tools/verify-diagnostics.ts';
+import { diffLayoutTrees, normalizeLayoutNode, parseAndroidUiAutomatorXml } from '../../src/tools/verify-layout.ts';
 import { loadDeferInits } from '../../src/driver/compile.ts';
 
 function solidImage(w: number, h: number, r: number, g: number, b: number): Uint8Array {
@@ -213,4 +214,77 @@ test('writeOptimizeProfile writes and merges ns-compiled.profile.json cleanly', 
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test('parseAndroidUiAutomatorXml extracts class, label, resource-id, and bounds', () => {
+	const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" content-desc="" bounds="[0,0][1080,2400]">
+    <node index="0" text="Good morning &amp; welcome" resource-id="com.app:id/hero_title" class="android.widget.TextView" content-desc="" bounds="[48,220][1032,310]" />
+    <node index="1" text="" resource-id="" class="android.widget.Button" content-desc="Continue" bounds="[48,2100][1032,2240]" />
+  </node>
+</hierarchy>`;
+	const tree = parseAndroidUiAutomatorXml(xml);
+	assert.equal(tree.type, 'FrameLayout');
+	assert.deepEqual(tree.frame, { x: 0, y: 0, width: 1080, height: 2400 });
+	assert.equal(tree.children.length, 2);
+	assert.equal(tree.children[0].type, 'TextView');
+	assert.equal(tree.children[0].label, 'Good morning & welcome');
+	assert.equal(tree.children[0].identifier, 'hero_title');
+	assert.deepEqual(tree.children[0].frame, { x: 48, y: 220, width: 984, height: 90 });
+	assert.equal(tree.children[1].type, 'Button');
+	assert.equal(tree.children[1].label, 'Continue');
+});
+
+test('diffLayoutTrees detects shifts, resizes, missing/extra nodes and ignores status bar', () => {
+	const jsTree = normalizeLayoutNode({
+		type: 'Application',
+		frame: { x: 0, y: 0, width: 393, height: 852 },
+		children: [
+			{ type: 'StatusBar', frame: { x: 0, y: 0, width: 393, height: 54 }, children: [{ type: 'StaticText', label: '9:41', frame: { x: 20, y: 14, width: 40, height: 20 } }] },
+			{ type: 'StaticText', label: 'Today', frame: { x: 16, y: 100, width: 120, height: 32 } },
+			{ type: 'StaticText', label: 'Card Body', frame: { x: 16, y: 160, width: 361, height: 80 } },
+			{ type: 'Button', label: 'Start', frame: { x: 16, y: 740, width: 361, height: 52 } },
+		],
+	});
+	const compTree = normalizeLayoutNode({
+		type: 'Application',
+		frame: { x: 0, y: 0, width: 393, height: 852 },
+		children: [
+			{ type: 'StatusBar', frame: { x: 0, y: 0, width: 393, height: 54 }, children: [{ type: 'StaticText', label: '9:42', frame: { x: 22, y: 14, width: 40, height: 20 } }] },
+			{ type: 'StaticText', label: 'Today', frame: { x: 16, y: 100, width: 120, height: 32 } },
+			{ type: 'StaticText', label: 'Card Body', frame: { x: 16, y: 174, width: 361, height: 96 } },
+			{ type: 'StaticText', label: 'Unexpected Badge', frame: { x: 300, y: 104, width: 60, height: 20 } },
+		],
+	});
+
+	const diff = diffLayoutTrees(jsTree, compTree, { positionTolerance: 2, sizeTolerance: 2, ignoreTopPx: 54 });
+	assert.equal(diff.matched, 2);
+	assert.equal(diff.shifted, 1);
+	assert.equal(diff.resized, 1);
+	assert.equal(diff.missing, 1);
+	assert.equal(diff.extra, 1);
+	assert.equal(diff.maxShift, 14);
+	assert.equal(diff.maxResize, 16);
+	assert.ok(diff.deltas.some((d) => d.kind === 'missing' && d.label === 'Start'));
+	assert.ok(diff.deltas.some((d) => d.kind === 'extra' && d.label === 'Unexpected Badge'));
+	assert.ok(diff.deltas.some((d) => d.label === 'Card Body' && d.dy === 14 && d.dh === 16));
+
+	const shot: ShotReport = {
+		screen: 'today',
+		shot: 'cards',
+		width: 1179,
+		height: 2556,
+		differ: 500,
+		diffPercent: 0.02,
+		maxChannelDelta: 120,
+		bbox: [48, 480, 1131, 810],
+		regions: [{ x: 48, y: 480, width: 1083, height: 330, pixels: 500, percent: 0.02 }],
+		layout: diff,
+	};
+	const diags = diagnoseVerifyResults(undefined, [shot]);
+	assert.ok(diags.some((d) => d.title.includes('Native layout-tree delta on today/cards')));
+	const summary = formatVerifySummary({ platform: 'ios', shots: [shot], crashes: [], diagnostics: diags }, '/tmp/out');
+	assert.match(summary, /layout: 2\/3 matched, shifted=1 \(max 14pt\), resized=1 \(max 16pt\), missing=1, extra=1/);
+	assert.match(summary, /Card Body/);
 });

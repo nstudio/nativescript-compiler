@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DiffRegion } from './verify-image.ts';
+import type { LayoutDiffSummary } from './verify-layout.ts';
 
 export interface SlowInitEntry {
 	name: string;
@@ -72,6 +73,7 @@ export interface ShotReport {
 	regions: DiffRegion[];
 	diffImage?: string;
 	compareImage?: string;
+	layout?: LayoutDiffSummary;
 }
 
 export interface VerifyReport {
@@ -305,6 +307,28 @@ export function diagnoseVerifyResults(perf: PerfComparison | undefined, shots: r
 				detail: `Largest differing box at (${top.x}, ${top.y}) ${top.width}x${top.height}px (${top.percent}%). Inspect ${shot.compareImage ?? shot.diffImage ?? 'verify output'} — localized horizontal/vertical bands often indicate margin/padding/className application order differences.`,
 			});
 		}
+		if (shot.layout && (shot.layout.shifted || shot.layout.resized || shot.layout.missing || shot.layout.extra)) {
+			const l = shot.layout;
+			const sample = l.deltas
+				.slice(0, 3)
+				.map((d) => {
+					const who = d.label ? `${d.type} "${d.label.slice(0, 32)}"` : d.identifier ? `${d.type}#${d.identifier}` : d.type;
+					if (d.kind === 'missing' || d.kind === 'extra') return `${d.kind} ${who}`;
+					const parts: string[] = [];
+					if (d.dx) parts.push(`dx=${d.dx > 0 ? '+' : ''}${d.dx}`);
+					if (d.dy) parts.push(`dy=${d.dy > 0 ? '+' : ''}${d.dy}`);
+					if (d.dw) parts.push(`dw=${d.dw > 0 ? '+' : ''}${d.dw}`);
+					if (d.dh) parts.push(`dh=${d.dh > 0 ? '+' : ''}${d.dh}`);
+					return `${who} (${parts.join(', ')})`;
+				})
+				.join('; ');
+			out.push({
+				kind: 'compiler-config',
+				severity: l.missing || l.maxShift >= 8 || l.maxResize >= 8 ? 'high' : 'medium',
+				title: `Native layout-tree delta on ${shot.screen}/${shot.shot} (shifted=${l.shifted}, resized=${l.resized}, missing=${l.missing}, extra=${l.extra})`,
+				detail: `Top deltas: ${sample}. Check margin/padding/lineHeight/className resolution on these views.`,
+			});
+		}
 	}
 
 	return out;
@@ -362,6 +386,21 @@ export function formatVerifySummary(report: VerifyReport, outDir: string): strin
 		for (const s of report.shots) {
 			const regionSummary = s.regions.length ? `, ${s.regions.length} region(s): ` + s.regions.slice(0, 3).map((r) => `(${r.x},${r.y} ${r.width}x${r.height}px)`).join(', ') : '';
 			lines.push(`  ${s.screen}/${s.shot}: ${s.differ} px (${s.diffPercent}%, maxΔ=${s.maxChannelDelta})${regionSummary}`);
+			if (s.layout) {
+				const l = s.layout;
+				const unit = report.platform === 'ios' ? 'pt' : 'px';
+				lines.push(`    layout: ${l.matched}/${l.jsNodes} matched, shifted=${l.shifted} (max ${l.maxShift}${unit}), resized=${l.resized} (max ${l.maxResize}${unit}), missing=${l.missing}, extra=${l.extra}`);
+				for (const d of l.deltas.slice(0, 5)) {
+					const who = d.label ? `${d.type} "${d.label.slice(0, 40)}"` : d.identifier ? `${d.type}#${d.identifier}` : d.type;
+					if (d.kind === 'missing' || d.kind === 'extra') {
+						const f = d.jsFrame ?? d.compiledFrame;
+						lines.push(`      - [${d.kind}] ${who}${f ? ` @ (${f.x},${f.y} ${f.width}x${f.height}${unit})` : ''}`);
+					} else {
+						const sign = (n: number) => (n > 0 ? `+${n}` : `${n}`);
+						lines.push(`      - [${d.kind}] ${who}: dx=${sign(d.dx)}, dy=${sign(d.dy)}, dw=${sign(d.dw)}, dh=${sign(d.dh)}${unit}`);
+					}
+				}
+			}
 		}
 	}
 

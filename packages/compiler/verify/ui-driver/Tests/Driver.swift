@@ -40,6 +40,16 @@ final class Driver: XCTestCase {
                 case "type":
                     guard let bundle = command["app"] as? String, let text = command["text"] as? String else { result = "type needs app and text"; break }
                     XCUIApplication(bundleIdentifier: bundle).typeText(text)
+                case "tree":
+                    guard let bundle = command["app"] as? String, let outPath = command["out"] as? String else { result = "tree needs app and out"; break }
+                    let app = XCUIApplication(bundleIdentifier: bundle)
+                    do {
+                        let snap = try app.snapshot()
+                        let data = try JSONSerialization.data(withJSONObject: Driver.serialize(snap))
+                        try data.write(to: URL(fileURLWithPath: outPath))
+                    } catch {
+                        result = "tree failed: \(error.localizedDescription)"
+                    }
                 case "stop":
                     try? "ok".write(toFile: "\(dir)/done-\(id)", atomically: true, encoding: .utf8)
                     return
@@ -50,5 +60,57 @@ final class Driver: XCTestCase {
             }
             usleep(20_000)
         }
+    }
+
+    private static func elementTypeName(_ type: XCUIElement.ElementType) -> String {
+        switch type {
+        case .application: return "Application"
+        case .window: return "Window"
+        case .other: return "Other"
+        case .staticText: return "StaticText"
+        case .button: return "Button"
+        case .image: return "Image"
+        case .textField: return "TextField"
+        case .secureTextField: return "SecureTextField"
+        case .textView: return "TextView"
+        case .scrollView: return "ScrollView"
+        case .table: return "Table"
+        case .cell: return "Cell"
+        case .collectionView: return "CollectionView"
+        case .navigationBar: return "NavigationBar"
+        case .tabBar: return "TabBar"
+        case .switch: return "Switch"
+        case .slider: return "Slider"
+        case .segmentedControl: return "SegmentedControl"
+        case .searchField: return "SearchField"
+        case .webView: return "WebView"
+        case .link: return "Link"
+        case .statusBar: return "StatusBar"
+        case .keyboard: return "Keyboard"
+        case .sheet: return "Sheet"
+        case .alert: return "Alert"
+        default: return "Element(\(type.rawValue))"
+        }
+    }
+
+    private static func serialize(_ snap: XCUIElementSnapshot) -> [String: Any] {
+        let f = snap.frame
+        var obj: [String: Any] = [
+            "type": elementTypeName(snap.elementType),
+            "frame": [
+                "x": (f.origin.x * 10).rounded() / 10,
+                "y": (f.origin.y * 10).rounded() / 10,
+                "width": (f.size.width * 10).rounded() / 10,
+                "height": (f.size.height * 10).rounded() / 10,
+            ],
+        ]
+        let label = !snap.label.isEmpty ? snap.label : snap.title
+        if !label.isEmpty { obj["label"] = label }
+        if !snap.identifier.isEmpty { obj["identifier"] = snap.identifier }
+        if let val = snap.value as? String, !val.isEmpty { obj["value"] = val }
+        if !snap.children.isEmpty {
+            obj["children"] = snap.children.map { serialize($0) }
+        }
+        return obj
     }
 }

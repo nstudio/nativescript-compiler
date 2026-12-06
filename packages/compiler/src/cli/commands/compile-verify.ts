@@ -58,6 +58,8 @@ const options = {
 	maxLaunchRegressionPct: stringOption({ description: 'Maximum allowed compiled cold-launch regression % vs JS baseline (default: 15).' }),
 	maxTtiRegressionPct: stringOption({ description: 'Maximum allowed compiled TTI regression % vs JS baseline (default: 15).' }),
 	autoOptimize: booleanOption({ description: 'Automatically apply safe compiler startup optimizations (deferring slow non-boot initializers), recompile, re-verify, and roll back if anything regresses.' }),
+	keepData: booleanOption({ description: 'Preserve existing app data/Keychain session across JS & compiled installs (skip uninstall).' }),
+	noLayoutDiff: booleanOption({ description: 'Skip native layout-tree snapshot & diff capture alongside screenshots.' }),
 	allowCoreMismatch: booleanOption({ description: 'Warn instead of failing when @nativescript/core differs from the kit version.' }),
 };
 
@@ -133,6 +135,8 @@ export const compileVerifyCommand = defineCommand({
 			if (context.options.maxTtiMs !== undefined) args.push('--max-tti-ms', context.options.maxTtiMs);
 			if (context.options.maxLaunchRegressionPct !== undefined) args.push('--max-launch-regression-pct', context.options.maxLaunchRegressionPct);
 			if (context.options.maxTtiRegressionPct !== undefined) args.push('--max-tti-regression-pct', context.options.maxTtiRegressionPct);
+			if (context.options.keepData) args.push('--keep-data');
+			if (context.options.noLayoutDiff) args.push('--no-layout-diff');
 			return args;
 		};
 
