@@ -70,7 +70,10 @@ enum Probe {
         var line = "PROBE \(pad)\((try? view.typeName) ?? "?")\(classes.isEmpty ? "" : "." + classes) matched=\(matched)"
         if let state = view._cssState { line += " applied=[\(jsKeysOf(state._appliedPropertyValues).joined(separator: ","))] version=\(state._appliedSelectorsVersion)" }
         if let v = view as? View, let style = v.style {
-            line += " bg=\(jsToString(style.backgroundColor)) color=\(jsToString(style.color)) font=\(jsToString(style.fontSize)) pad=\(jsToString(style.paddingTop))"
+            line += " bg=\(jsToString(style.backgroundColor)) color=\(jsToString(style.color)) font=\(jsToString(style.fontSize)) lh=\(jsToString((try? jsGet(style, "lineHeight")) ?? nil))"
+            line += " margin=(\(jsToString(style.marginTop)),\(jsToString(style.marginRight)),\(jsToString(style.marginBottom)),\(jsToString(style.marginLeft)))"
+            line += " pad=(\(jsToString(style.paddingTop)),\(jsToString(style.paddingRight)),\(jsToString(style.paddingBottom)),\(jsToString(style.paddingLeft)))"
+            line += " br=\(jsToString((try? jsGet(style, "borderTopLeftRadius")) ?? nil))"
             if let native = v.nativeViewProtected as? UIView {
                 line += " frame=\(native.frame)"
                 if let siblings = native.superview?.subviews, siblings.count > 1, let at = siblings.firstIndex(of: native) { line += " subview=\(at)/\(siblings.count)" }

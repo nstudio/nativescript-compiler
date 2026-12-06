@@ -5,13 +5,14 @@ import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinStrin
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { isMultiArityMethodMember } from '../semantics/shapes.ts';
-import { hookedDynamicImport, intlConstructor, isObjectToStringCall, literalKey, mergedInterfaceMemberOf, isSelf } from '../semantics/lang.ts';
+import { hookedDynamicImport, intlConstructor, isObjectToStringCall, mergedInterfaceMemberOf, isSelf } from '../semantics/lang.ts';
 import { callableSignal } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, programBase, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isCoreDeclaration, isKitInstanceMethod } from '../program/core-facts.ts';
+import { appModuleRegistrations, dynamicImportModule } from '../program/module-order.ts';
 import { globalOp, type NamedGlobal } from '../semantics/apis/globals.ts';
 
 /** `e` with `callee` as its callee, placed where `e` is: what reads its file or context reads `e`'s. */
@@ -148,16 +149,9 @@ export const callsMethods = {
 		}
 		// The module registry, where modules only `await import(…)` reaches run when imported: each module's exports read when
 		// they are first loaded, the module run first.
-		if (this.moduleKey && ts.isIdentifier(callee) && callee.text === '__nsRegisterAppModules' && e.arguments[0] && ts.isObjectLiteralExpression(e.arguments[0])) {
-			const entries = e.arguments[0].properties.filter(ts.isPropertyAssignment).map((p) => {
-				const first = ts.isObjectLiteralExpression(p.initializer) ? p.initializer.properties.find(ts.isPropertyAssignment) : undefined;
-				const ref = first && (ts.isIdentifier(first.initializer) ? first.initializer : ts.isCallExpression(first.initializer) && ts.isArrowFunction(first.initializer.arguments[0]) && ts.isNewExpression(first.initializer.arguments[0].body) ? first.initializer.arguments[0].body.expression : undefined);
-				const sym = ref && ts.isIdentifier(ref) ? this.checker.getSymbolAtLocation(ref) : undefined;
-				const file = (sym && sym.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(sym) : sym)?.declarations?.[0]?.getSourceFile().fileName;
-				const run = file ? `AppModules.runImport(${kotlinString(this.moduleKey!(file))}); ` : '';
-				return `AppModules.register(${kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}) { ${run}${ts.isObjectLiteralExpression(p.initializer) ? this.dynamicObject(p.initializer) : this.stored(p.initializer, p, 'Any?')} }`;
-			});
-			return `kotlin.run { ${entries.join('; ')} }`;
+		const registered = this.moduleKey ? appModuleRegistrations(callee, e.arguments[0], this.checker) : null;
+		if (registered) {
+			return `kotlin.run { ${registered.map(({ prop, key, file }) => `AppModules.register(${kotlinString(key)}) { ${file ? `AppModules.runImport(${kotlinString(this.moduleKey!(file))}); ` : ''}${ts.isObjectLiteralExpression(prop.initializer) ? this.dynamicObject(prop.initializer) : this.stored(prop.initializer, prop, 'Any?')} }`).join('; ')} }`;
 		}
 		if (ts.isIdentifier(callee)) return this.core?.call(e) ?? this.globalCall(callee, e);
 		const nsMember = ts.isPropertyAccessExpression(callee) ? this.namespaceMember(callee) : null;
@@ -199,7 +193,7 @@ export const callsMethods = {
 			const ce = constClassExpr(target, this.checker);
 			if (ce) return `${this.emitClassExprCode(ce)}.${ident(method)}(${this.args(e).join(', ')})`;
 			// `await import('./x')`, which the build reads as `Promise.resolve({ a: __import0_a })`: the module runs first, if it has not.
-			const imported = this.moduleKey && method === 'resolve' && ts.isIdentifier(target) && target.text === 'Promise' && isLibGlobal(this, target) ? this.dynamicImport(e.arguments[0]) : null;
+			const imported = this.moduleKey && method === 'resolve' && ts.isIdentifier(target) && target.text === 'Promise' && isLibGlobal(this, target) ? dynamicImportModule(e.arguments[0], this.checker) : null;
 			if (imported) return `kotlin.run { AppModules.runImport(${kotlinString(this.moduleKey!(imported))}); ${this.staticCall('Promise', method, e)} }`;
 			// `(super[prop.setNative] as any).call(this, value)`: the base class's method under the key, called on this object.
 			let inner: ts.Expression = target;

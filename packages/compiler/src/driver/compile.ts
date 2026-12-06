@@ -609,7 +609,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			deferInits: loadDeferInits(app, platform, o.deferInits),
 			xmlRunTimeFree,
 			xmlMemberKeys,
-			cssAST: kitAst(sheets),
+			cssAST: kitAst(sheets, 'android'),
 			xml: xml
 				? {
 						pages: xml.xml,

@@ -1,4 +1,5 @@
 // The order a program's modules evaluate in, as JavaScript runs them: each module after the modules it imports.
+import { basename } from 'node:path';
 import ts from 'typescript';
 
 /**
@@ -103,4 +104,64 @@ function elided(st: ts.ImportDeclaration | ts.ExportDeclaration, values: Set<str
 function isDynamicImport(st: ts.Statement): boolean {
 	const named = ts.isImportDeclaration(st) ? st.importClause?.namedBindings : undefined;
 	return !!named && ts.isNamedImports(named) && named.elements.length > 0 && named.elements.every((el) => /^__import\d+_/.test(el.name.text));
+}
+
+/**
+ * The modules only `await import(…)` reaches, each with what running it runs first (itself and the modules only
+ * `await import(…)` reaches that it imports). The module registry (`__app_modules`) imports every module to name its
+ * exports, as the bundle's does without running them: it is no importer here.
+ */
+export function importedLazily(program: ts.Program, files: string[], resolved?: (containing: string, specifier: string) => string | undefined): Map<string, Set<string>> {
+	const all = new Set(files);
+	const registry = (f: string) => basename(f) === '__app_modules.ts';
+	const statics = new Map(files.map((f) => [f, registry(f) ? [] : evaluatedImports(program, f, all, resolved, false)]));
+	const targets = new Set(files.flatMap((f) => evaluatedImports(program, f, all, resolved, true)));
+	if (!targets.size) return new Map();
+	const imported = new Set([...statics.values()].flat());
+	const closure = (roots: string[]) => {
+		const seen = new Set<string>();
+		const visit = (f: string) => {
+			if (seen.has(f)) return;
+			seen.add(f);
+			for (const g of statics.get(f) ?? []) visit(g);
+		};
+		roots.forEach(visit);
+		return seen;
+	};
+	const eager = closure(files.filter((f) => !imported.has(f) && !targets.has(f)));
+	const lazy = [...closure([...targets])].filter((f) => !eager.has(f));
+	return new Map(lazy.map((f) => [f, new Set([...closure([f])].filter((g) => !eager.has(g)))]));
+}
+
+/** The module `{ a: __import0_a, … }` reads the names of (the build's rewrite of `await import(…)`), or null. */
+export function dynamicImportModule(arg: ts.Expression | undefined, checker: ts.TypeChecker): string | null {
+	if (!arg || !ts.isObjectLiteralExpression(arg) || !arg.properties.length) return null;
+	const files = arg.properties.map((p) => {
+		if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.initializer) || !/^__import\d+_/.test(p.initializer.text)) return null;
+		const sym = checker.getSymbolAtLocation(p.initializer);
+		const target = sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+		return target?.declarations?.[0]?.getSourceFile().fileName ?? null;
+	});
+	return files.every((f) => f && f === files[0]) ? files[0] : null;
+}
+
+/** Entries of `__nsRegisterAppModules({ "path": { Export, ... } })`, each with its resolved source file. */
+export function appModuleRegistrations(callee: ts.Expression, arg: ts.Expression | undefined, checker: ts.TypeChecker): { prop: ts.PropertyAssignment; key: string; file: string | null }[] | null {
+	if (!ts.isIdentifier(callee) || callee.text !== '__nsRegisterAppModules' || !arg || !ts.isObjectLiteralExpression(arg)) return null;
+	return arg.properties.filter(ts.isPropertyAssignment).map((p) => {
+		const first = ts.isObjectLiteralExpression(p.initializer) ? p.initializer.properties.find((x): x is ts.PropertyAssignment | ts.ShorthandPropertyAssignment => ts.isPropertyAssignment(x) || ts.isShorthandPropertyAssignment(x)) : undefined;
+		const ref = !first
+			? undefined
+			: ts.isShorthandPropertyAssignment(first)
+				? first.name
+				: ts.isIdentifier(first.initializer)
+					? first.initializer
+					: ts.isCallExpression(first.initializer) && ts.isArrowFunction(first.initializer.arguments[0]) && ts.isNewExpression(first.initializer.arguments[0].body)
+						? first.initializer.arguments[0].body.expression
+						: undefined;
+		const sym = ref && ts.isIdentifier(ref) ? (ts.isShorthandPropertyAssignment(first!) ? checker.getShorthandAssignmentValueSymbol(first) : checker.getSymbolAtLocation(ref)) : undefined;
+		const file = (sym && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym)?.declarations?.[0]?.getSourceFile().fileName ?? null;
+		const key = ts.isStringLiteralLike(p.name) || ts.isNumericLiteral(p.name) || ts.isIdentifier(p.name) ? p.name.text : p.name.getText();
+		return { prop: p, key, file };
+	});
 }

@@ -273,3 +273,16 @@ test('instanceof on a native struct constructor variable emits a Swift is check 
 	assert.doesNotMatch(swift, /jsInstanceOf\(.*UIEdgeInsets\)/, `must not emit bare UIEdgeInsets inside jsInstanceOf:\n${swift}`);
 	assert.match(swift, /UIEdgeInsets\.self/, `struct value reference must emit .self metatype:\n${swift}`);
 });
+
+test('lenient && with untyped left operand coerced to Double maps nullish falsy values to .nan so != null checks do not treat null as 0', () => {
+	const swift = kitSwift(`
+		declare function lookup(s: string): number;
+		export function parseColorKeyword(keyword: any): number {
+			const parsed = keyword && lookup(keyword.value);
+			if (parsed != null) return parsed + keyword.end;
+			return -1;
+		}
+	`);
+	assert.match(swift, /\(jsLenientNumberOrNil\(__v_\d+\) \?\? \.nan\)/, `expected nullish-to-.nan coercion:\n${swift}`);
+	assert.doesNotMatch(swift, /:\s*jsLenientNumber\(__v_\d+\)/, `must not coerce nullish && left operand to 0 via jsLenientNumber:\n${swift}`);
+});

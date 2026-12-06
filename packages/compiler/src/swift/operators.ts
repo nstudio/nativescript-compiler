@@ -299,7 +299,9 @@ export const operatorsMethods = {
 										? this.undefinedAs(v, t)
 										: `${RT.jsPresent}(${v})`
 									: isUntyped(spelledType(leftType))
-										? this.fromAny(v, t)
+										? this.lenient && op === K.AmpersandAmpersandToken && t === 'Double'
+											? `(${RT.jsLenientNumberOrNil}(${v}) ?? .nan)`
+											: this.fromAny(v, t)
 										: t === 'Bool'
 											? `${RT.jsTruthy}(${v})`
 											: t.endsWith('?') && leftType.endsWith('?') && op === K.AmpersandAmpersandToken

@@ -12,6 +12,7 @@ import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
 import { baseMethod } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { isKitInstanceMethod } from '../program/core-facts.ts';
+import { appModuleRegistrations, dynamicImportModule } from '../program/module-order.ts';
 
 export const callsMethods = {
 	/** How many parameters the called function declares (JavaScript ignores extra arguments). */
@@ -173,6 +174,12 @@ export const callsMethods = {
 			const fn = this.expr(callee);
 			return fn.endsWith('!') ? `${fn}(${this.args(e).join(', ')})` : `${fn}?(${this.args(e).join(', ')})`;
 		}
+		// The module registry, where modules only `await import(…)` reaches run when imported: each module's exports read when
+		// they are first loaded, the module run first.
+		const registered = this.moduleKey ? appModuleRegistrations(callee, e.arguments[0], this.checker) : null;
+		if (registered) {
+			return `({ ${registered.map(({ prop, key, file }) => `AppModules.register(file: ${swiftString(key)}) { ${file ? `AppModules.runImport(${swiftString(this.moduleKey!(file))}); ` : ''}return ${ts.isObjectLiteralExpression(prop.initializer) ? this.dynamicObject(prop.initializer) : this.stored(prop.initializer, prop, 'Any?')} }`).join('; ')} }())`;
+		}
 		if (ts.isIdentifier(callee)) return this.globalCall(callee, e);
 		const nsMember = ts.isPropertyAccessExpression(callee) ? this.namespaceMember(callee) : null;
 		if (nsMember) {
@@ -228,6 +235,12 @@ export const callsMethods = {
 			if (hooked !== undefined) return hooked;
 			if ((kind === 'writable' || kind === 'computed') && method === 'asReadonly') return this.expr(target);
 			const libGlobal = libGlobalName(this, target) ?? (['Math', 'JSON'].includes(this.symbolName(target)) && this.checker.getTypeAtLocation(target).getSymbol()?.declarations?.every(isLibDeclaration) ? this.symbolName(target) : null);
+			// `await import('./x')`, which the build reads as `Promise.resolve({ a: __import0_a })`: the module runs first, if it has not.
+			const imported = this.moduleKey && libGlobal === 'Promise' && method === 'resolve' ? dynamicImportModule(e.arguments[0], this.checker) : null;
+			if (imported) {
+				const resolved = this.staticCall(libGlobal!, method, e);
+				return `AppModules.runImport(${swiftString(this.moduleKey!(imported))}) { ${resolved} }`;
+			}
 			if (libGlobal) return this.staticCall(libGlobal, method, e);
 			// `Cls.class()`: the class itself.
 			if (method === 'class' && !e.arguments.length && this.resolve(target)?.flags! & ts.SymbolFlags.Class && this.resolve(callee.name)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) {

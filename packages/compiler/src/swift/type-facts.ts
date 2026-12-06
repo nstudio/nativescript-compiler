@@ -308,7 +308,21 @@ export const typeFactsMethods = {
 		if ((t === 'Bool' || t === 'String' || t === 'Double') && (this.holdsUndefined(e) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && this.states.shapeFieldOptional(sym)))) return `${t}?`;
 		if (isFunctionType(t) && this.widenedFunctionField(decl)) return optionalType(t);
 		if (ts.isParameter(decl) && this.states.nullishHeld(decl)) return optionalType(t);
-		return isWriteTarget(e) && !nonOptProp && (this.looseObjectDeclaration(decl, t) || (ts.isParameter(decl) && this.states.mayBeNull(decl))) ? optionalType(t) : t;
+		const implicitProp =
+			!this.library &&
+			!!ownProp &&
+			!ownProp.getSourceFile().isDeclarationFile &&
+			!isStatic(ownProp) &&
+			!isOptional(t) &&
+			!isUntyped(spelledType(t)) &&
+			!this.states.nullishHeld(ownProp) &&
+			this.deferred(t).endsWith('!') &&
+			ts.isClassLike(ownProp.parent) &&
+			(ts.isClassDeclaration(ownProp.parent) && this.isComponentClass(ownProp.parent)
+				? !ownProp.initializer && this.plainFields && ts.isIdentifier(ownProp.name) && !this.props.has(ownProp.name.text) && !this.signalFields.has(ownProp.name.text) && !(ts.getDecorators(ownProp)?.length)
+				: (!ownProp.initializer || isNullish(ownProp.initializer)) && !(!ownProp.initializer && !this.keyPlan(ownProp.parent)?.ordered && this.facts.definiteFields(ownProp.parent).has(ownProp)));
+		const implicitVar = !this.library && ts.isVariableDeclaration(decl) && !decl.initializer && !isOptional(t) && !isUntyped(spelledType(t)) && !this.states.nullishHeld(decl) && this.deferred(t).endsWith('!');
+		return isWriteTarget(e) && !nonOptProp && (implicitProp || implicitVar || this.looseObjectDeclaration(decl, t) || (ts.isParameter(decl) && this.states.mayBeNull(decl))) ? optionalType(t) : t;
 	},
 
 	/**

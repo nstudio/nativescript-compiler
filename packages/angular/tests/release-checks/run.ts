@@ -4388,4 +4388,48 @@ bootstrapApplication(AppComponent, { providers: [${providers}] });
   check(kept(entry("EXPERIMENTAL_ZONELESS ? provideZonelessChangeDetection() : { provide: 'x', useValue: 1 }")), "a conditional giving one of the app's providers keeps the bootstrap call");
 })();
 
+// ---- platform attribute prefixes (:ios:/:android:) and runtime-enumerated effect injectables ----
+await (async () => {
+  const comp = angularComponent('/app/icon.component.ts', `import { Component } from '@angular/core';
+@Component({ selector: 'IconCard', template: '<Image ios:width="30" android:width="25" [attr.ios:height]="h"></Image>' })
+export class IconCard { h = 30; }
+`, new Map())!;
+  const img = comp.template[0] as { kind: string; attrs?: { name: string; value?: string; method?: string }[] };
+  check(
+    !!img.attrs?.some((a) => a.name === 'ios:width' && a.value === '30')
+      && !!img.attrs?.some((a) => a.name === 'android:width' && a.value === '25')
+      && !!img.attrs?.some((a) => a.name === 'ios:height' && !!a.method)
+      && !img.attrs?.some((a) => a.name.startsWith(':')),
+    'Angular HTML-namespaced platform attributes (:ios:width, :android:width, [attr.ios:height]) normalize to ios:/android:',
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), 'ns-ng-effects-'));
+  try {
+    const fxFile = join(dir, 'sample.effects.ts');
+    writeFileSync(fxFile, `import { Injectable } from '@angular/core';
+function createEffect<T>(fn: () => T): T { return fn(); }
+@Injectable()
+export class SampleEffects {
+  load$ = createEffect(() => 'ok');
+}
+`);
+    const p = createProgram([fxFile], new Map(), 'ios', modulesDir);
+    const sw = new SwiftTranslator(p.checker, new Map(), p.files, { hooks: angular.swift, pluginFiles: new Set(p.pluginFiles) });
+    const swOut = translateModules(sw, p.program, [fxFile]).map((m) => m.code).join('\n');
+    check(
+      swOut.includes('class SampleEffects: JSDynamic') && swOut.includes('extension SampleEffects: JSInjectableType') && swOut.includes('"load$"'),
+      'an @Injectable class declaring createEffect(...) members conforms to JSDynamic + JSInjectableType (Swift)',
+    );
+    const pk = createProgram([fxFile], new Map(), 'android', modulesDir);
+    const kt = new Translator(pk.checker, new Map(), pk.files, { appModule: 'org.example.fx', hooks: angular.kotlin, pluginFiles: new Set(pk.pluginFiles), native: (t) => new AndroidNativeAPI(t, androidClassPath(null, { archives: [], dependencies: [] })) });
+    const ktOut = translateKotlinModules(kt, pk.program, [fxFile]).map((m) => m.code).join('\n');
+    check(
+      ktOut.includes('class SampleEffects') && ktOut.includes('JSDynamic') && ktOut.includes('AppInjector.service(SampleEffects::class.java') && ktOut.includes('"load\\$"'),
+      'an @Injectable class declaring createEffect(...) members conforms to JSDynamic + AppInjector.service (Kotlin)',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 finish();

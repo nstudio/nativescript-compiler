@@ -95,8 +95,6 @@ export class Translator implements AsyncTranslator {
 	readonly nativeDeclared = (d: ts.Declaration): boolean => !!this.native?.isNativeDeclaration(d);
 	/** The innermost statement or expression being translated: where code made from a type alone is placed. */
 	translating: ts.Node | undefined;
-	/** The generated kit: a module's name for `AppModules.runImport`, set where modules `await import(…)` reaches run when imported. */
-	readonly moduleKey?: (file: string) => string;
 
 	/** The program's whole-program answers, shared with any translator of the same checker and files. */
 	readonly facts: ProgramFacts;
@@ -168,7 +166,6 @@ export class Translator implements AsyncTranslator {
 		this.checker = checker;
 		this.lenient = c.lenient ?? false;
 		this.moduleThread = c.moduleThread ?? null;
-		this.moduleKey = c.moduleKey;
 		this.components = components;
 		this.sourceFiles = files;
 		this.facts = ProgramFacts.of(checker, files, { library: this.library, pluginFiles: this.pluginFiles });

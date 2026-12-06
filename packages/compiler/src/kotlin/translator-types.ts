@@ -123,8 +123,6 @@ export interface KotlinConfig extends TranslatorConfig<KotlinTranslatorView, Kot
 	readonly native?: (t: Translator) => KotlinNative;
 	/** The thread each module's code runs on (threading.ts). */
 	readonly moduleThread?: ((file: string) => ModuleThread | undefined) | null;
-	/** A module's name for `AppModules.runImport`, where modules `await import(…)` reaches run when imported. */
-	readonly moduleKey?: (file: string) => string;
 }
 
 /** A call's parameters as `args` reads them: the signature it resolves to, an overload's implementation, and whether the program declares them. */

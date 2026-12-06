@@ -215,3 +215,32 @@ export class AmbientCanvas {
 	assert.deepEqual(definedNamesOf(cls, translator.states, { ...baseFacts, byName: () => true }), ['canvas']);
 	assert.deepEqual(definedNamesOf(cls, translator.states, { ...baseFacts, byName: () => false }), []);
 });
+
+test('assigning an optional value to an implicitly unwrapped field or local does not force-unwrap', () => {
+	const { code } = translateSwift(
+		{
+			'entry.ts': `
+export interface Item { id: string; }
+declare function getStream(): { subscribe(cb: (v: Item | null) => void): void };
+export class Holder {
+  current: Item;
+  update(items: Item[], id: string) {
+    let local: Item;
+    const found = items.find((i) => i.id === id);
+    local = found;
+    getStream().subscribe((v) => {
+      this.current = v;
+    });
+    return local;
+  }
+}
+`,
+		},
+		{ lenientApp: true },
+	);
+	assert.ok(code.includes('var local: Item!'), `expected implicitly unwrapped local:\n${code}`);
+	assert.ok(!code.includes('local = found!'), `must not force-unwrap optional written to IUO local:\n${code}`);
+	assert.ok(code.includes('local = found'), `expected plain assignment to IUO local:\n${code}`);
+	assert.ok(!code.includes('self.current = v!'), `must not force-unwrap optional written to IUO field:\n${code}`);
+	assert.ok(code.includes('self.current = v'), `expected plain assignment to IUO field:\n${code}`);
+});

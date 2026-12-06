@@ -7,6 +7,8 @@ import type { ComponentIR, TNode } from '../../src/api/ir.ts';
 import type { TemplateBehaviour } from '../../src/api/adapter-api.ts';
 import { DEFAULT_BEHAVIOUR, type ComponentInfo } from '../../src/template/model.ts';
 import { COMPONENT_MEMBERS, componentMembers, renderPlan, type Block, type Step } from '../../src/template/plan.ts';
+import { render as renderSwift } from '../../src/swift/render.ts';
+import { render as renderKotlin } from '../../src/kotlin/render.ts';
 import { KOTLIN_LEDGER, SWIFT_LEDGER } from '../../src/semantics/ledger.ts';
 
 const component = (template: TNode[], extra: Partial<ComponentIR> = {}): ComponentIR => ({ name: 'Home', file: '/app/home.ts', source: '', props: [], template, ...extra });
@@ -180,4 +182,57 @@ test("in two passes, content hooks follow the embedded views and precede the chi
 	assert.deepEqual(branch.update?.map(named), [`${kn}.__init`, `content(${kn}.__contentChecked)`, 'updateChild', `${kn}.__afterView`]);
 	assert.deepEqual(plan.passes && [plan.passes.afterContent?.method, plan.passes.contentChecked?.method, plan.passes.viewChecked?.method], ['aci', 'acc', 'avc']);
 	assert.deepEqual(plan.passes && [...plan.passes.before, ...plan.passes.after].map((h) => `${h.member} ${h.every}`), ['__init null', '__afterContent null', '__contentChecked C', '__afterView null', '__viewChecked V']);
+});
+
+test('host fall-through classes and directive host class bindings emit isolated kitSetClass slots on both backends', () => {
+	const dir: NonNullable<Extract<TNode, { kind: 'element' }>['directives']>[number] = {
+		name: '$d0',
+		make: '$mkDir',
+		inputs: [],
+		listeners: [],
+		bindings: [{ prop: 'class', method: '$dirClass' }],
+		attributes: [],
+	};
+	const el: TNode = { kind: 'element', tag: 'Label', attrs: [{ name: 'class', value: 'text-sm' }], events: [], children: [], directives: [dir] };
+	const card: TNode = { kind: 'component', name: 'Card', props: [{ name: 'class', method: '$hostClass' }], events: [] };
+	const c = component([stack([el, card])]);
+	const infos = new Map<string, ComponentInfo>([['Card', { props: [] }]]);
+	const passes: TemplateBehaviour = { ...DEFAULT_BEHAVIOUR, deferBindings: true, insertion: 'created', inputsAfterConstruction: true, passes: true, checkEveryBinding: 'check+onPush', kit: { check: 'Check', directiveHost: 'ElementRef.hosting' } };
+	const swift = renderSwift(c, infos, () => false, passes).join('\n');
+	const kotlin = renderKotlin(c, infos, { behaviour: passes }).join('\n');
+	assert.match(swift, /v1\.kitSetClass\("text-sm"\)/);
+	assert.match(swift, /v1\.kitSetClass\(\$0, slot: "d2"\)/);
+	assert.match(swift, /v3\.kitSetClass\(\$0, slot: "host:Home:c4"\)/);
+	assert.match(kotlin, /v1\.kitSetClass\("text-sm"\)/);
+	assert.match(kotlin, /v1\.kitSetClass\(it, "d2"\)/);
+	assert.match(kotlin, /v3\.kitSetClass\(it, "host:Home:c4"\)/);
+});
+
+test('fragment component layout attributes proxy onto its region via kitProxy on both backends', () => {
+	const frag: TNode = {
+		kind: 'component',
+		name: 'FragCard',
+		props: [
+			{ name: 'compact', value: 'true' },
+			{ name: 'col', value: '1' },
+			{ name: 'row', method: '$row' },
+			{ name: 'class', value: 'ignored-on-fragment' },
+		],
+		events: [],
+	};
+	const c = component([stack([frag])]);
+	const infos = new Map<string, ComponentInfo>([['FragCard', { props: ['compact'], fragment: true }]]);
+	const passes: TemplateBehaviour = { ...DEFAULT_BEHAVIOUR, deferBindings: true, insertion: 'created', inputsAfterConstruction: true, passes: true, checkEveryBinding: 'check+onPush', kit: { check: 'Check' } };
+	const swift = renderSwift(c, infos, () => false, passes).join('\n');
+	const kotlin = renderKotlin(c, infos, { behaviour: passes }).join('\n');
+	assert.match(swift, /let r\d+ = v0\.kitAddRegion\(\)/);
+	assert.match(swift, /r\d+\.kitProxy\("col", "1"\)/);
+	assert.match(swift, /r\d+\.kitProxy\("row", \$0\)/);
+	assert.match(swift, /c\d+\.__create\(into: r\d+\)/);
+	assert.doesNotMatch(swift, /ignored-on-fragment/);
+	assert.match(kotlin, /val r\d+ = v0\.kitAddRegion\(\)/);
+	assert.match(kotlin, /r\d+\.kitProxy\("col", "1"\)/);
+	assert.match(kotlin, /r\d+\.kitProxy\("row", it\)/);
+	assert.match(kotlin, /c\d+\.__create\(r\d+\)/);
+	assert.doesNotMatch(kotlin, /ignored-on-fragment/);
 });

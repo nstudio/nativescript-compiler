@@ -317,7 +317,9 @@ export function generateKotlinKit(o: KotlinKitOptions): KotlinKitResult {
 		}
 	}
 	out.forEach((f, k) => {
-		const code = f.name === 'ui_switch_index.kt' ? patchAndroidSwitchCompat(kitCodes[k]) : kitCodes[k];
+		let code = kitCodes[k];
+		if (f.name === 'ui_switch_index.kt') code = patchAndroidSwitchCompat(code);
+		if (f.name === 'application_application.kt') code = patchAndroidApplicationAccessibility(code);
 		f.code = withKitImports(f.name, code);
 	});
 	if (exported) out.push({ name: '__Exports.kt', code: withKitImports('__Exports.kt', exported.trim()), sources: {} });
@@ -347,6 +349,17 @@ export function generateKotlinKit(o: KotlinKitOptions): KotlinKitResult {
 	out.push({ name: '__Modules.kt', sources: {}, code: `${header()}import androidx.annotation.MainThread\n\nobject CoreModules {\n    private var initialized = false\n\n    @MainThread\n    fun initialize() {\n        if (initialized) return\n        initialized = true\n${inits.map((i) => `        ${i}()\n`).join('')}    }\n}\n` });
 	if (errors.length && !o.report) throw new Error(errors.join('\n'));
 	return { files: out, errors: [...new Set(errors)], attempted: order.length, translated, lines, overlay: o.overlay ? { files: overlay, unkept } : undefined };
+}
+
+/**
+ * `forEachLoadedView` visits every `ViewBase` child (including non-`View` items such as `TabViewItem`),
+ * whereas `applyAccessibilityToView` expects `View?`. Guard the cast instead of throwing `jsCast`.
+ */
+function patchAndroidApplicationAccessibility(code: string): string {
+	return code.replace(
+		new RegExp(`Core_application_application\\.applyAccessibilityToView\\(\\s*${RT.jsCast}\\(view,\\s*View::class\\.java\\),\\s*level,?\\s*\\)`, 'g'),
+		'if (view is View) { Core_application_application.applyAccessibilityToView(view, level) }',
+	);
 }
 
 /**

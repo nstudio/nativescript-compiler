@@ -108,15 +108,19 @@ export type Step =
 	| { kind: 'hostAttach'; host: string; view: string }
 	| { kind: 'ref'; call: Call; view: string }
 	/** A static attribute; `class` is the view's class name. */
-	| { kind: 'setAttr'; view: string; name: string; value: string }
+	| { kind: 'setAttr'; view: string; name: string; value: string; classSlot?: string }
 	/** A bound attribute: re-read on each check (`check`), or an effect; under `slots`, the value as JSX gives it. */
-	| { kind: 'bindAttr'; view: string; name: string; call: Call; mode: 'check' | 'effect'; slots: boolean }
+	| { kind: 'bindAttr'; view: string; name: string; call: Call; mode: 'check' | 'effect'; slots: boolean; classSlot?: string }
+	/** A static layout attribute proxied onto a fragment component's region (`<my-card col="1">`). */
+	| { kind: 'proxyAttr'; region: string; name: string; value: string }
+	/** A bound layout attribute proxied onto a fragment component's region (`<my-card [col]="c()">`). */
+	| { kind: 'bindProxyAttr'; region: string; name: string; call: Call; mode: 'check' | 'effect'; slots: boolean }
 	/** Steps run only when the parent gave the prop a spread passes on. */
 	| { kind: 'ifPassed'; prop: string; steps: Step[] }
 	| { kind: 'directive'; name: string; view: string; component?: string; make: Call }
 	| { kind: 'checkRun'; read: Call; run: Call }
 	| { kind: 'flushChanges'; target: string }
-	| { kind: 'checkSet'; view: string; prop: string; call: Call }
+	| { kind: 'checkSet'; view: string; prop: string; call: Call; classSlot?: string }
 	/** A view's listener; added only when `when` gives a truthy value (reported and false where it throws), and only if the prop was passed. */
 	| { kind: 'listen'; view: string; event: string; call: Call; when: Call | null; ifPassed: string | null }
 	| { kind: 'subscribe'; target: string; output: string; call: Call }
@@ -126,15 +130,15 @@ export type Step =
 	| { kind: 'change'; component: string; prop: string; value: string }
 	| { kind: 'bindProp'; call: Call; write: PropWrite; mode: 'check' | 'effect' }
 	| { kind: 'output'; component: string; field: string; call: Call }
-	/** A child's `render` member (`member`): its views in a region added to `parent`, or its view. */
-	| { kind: 'renderInto'; component: string; parent: string; member: string }
+	/** A child's `render` member (`member`): its views in a region added to `parent` (or `region`), or its view. */
+	| { kind: 'renderInto'; component: string; parent: string; region?: string; member: string }
 	| { kind: 'renderView'; view: string; component: string; member: string }
 	/**
 	 * Under `passes`: a child's creation pass (`member`), its view (`createView`) or its views in a region added to
-	 * `parent` (`createInto`), its update pass named `update`.
+	 * `parent` (or `region`) (`createInto`), its update pass named `update`.
 	 */
 	| { kind: 'createView'; view: string; component: string; member: string; update: string }
-	| { kind: 'createInto'; component: string; parent: string; member: string; update: string }
+	| { kind: 'createInto'; component: string; parent: string; region?: string; member: string; update: string }
 	/** A child's hook (`ComponentMembers`), which its parent runs. */
 	| { kind: 'childHook'; component: string; member: string }
 	/** Flushes a child component's construction-scoped initial effects (`TemplateKit.flushEffects`). */
@@ -272,6 +276,34 @@ export function componentMembersOf(cls: ts.ClassDeclaration, checker: ts.TypeChe
 	return componentMembers([...instance, ...statics]);
 }
 
+/**
+ * Layout properties that NativeScript's `ProxyViewContainer` forwards to its child views.
+ * When a fragment component has no single root view, these attributes are proxied via its `Region`.
+ */
+const PROXY_LAYOUT_ATTRS = new Set([
+	'left',
+	'top',
+	'dock',
+	'flexDirection',
+	'flexWrap',
+	'justifyContent',
+	'alignItems',
+	'alignContent',
+	'order',
+	'flexGrow',
+	'flexShrink',
+	'flexWrapBefore',
+	'alignSelf',
+	'flexFlow',
+	'flex',
+	'column',
+	'columnSpan',
+	'col',
+	'colSpan',
+	'row',
+	'rowSpan',
+]);
+
 /** The native return type of a component's `render()`: `ViewBase` when its root element is a non-View `ViewBase` (`FormattedString`, `Span`, etc.), else `View`. */
 const NON_VIEW_ELEMENTS = new Set(['FormattedString', 'Span', 'ActionItem', 'NavigationButton', 'TabViewItem', 'SegmentedBarItem', 'ActionBar']);
 export function rootViewType(plan: RenderPlan): 'View' | 'ViewBase' {
@@ -367,17 +399,18 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 		}
 		if ((insertion === 'created') === (at === 'created')) say(step);
 	};
-	const attr = (view: string, a: Attr, loops: readonly Loop[]) => {
+	const attr = (view: string, a: Attr, loops: readonly Loop[], classSlot?: string) => {
 		if (a.ifPassed) {
 			const steps: Step[] = [];
 			say({ kind: 'ifPassed', prop: a.ifPassed, steps });
 			out.push(steps);
-			attr(view, { ...a, ifPassed: undefined }, loops);
+			attr(view, { ...a, ifPassed: undefined }, loops, classSlot);
 			out.pop();
 			return;
 		}
-		if ('value' in a) say({ kind: 'setAttr', view, name: a.name, value: a.value });
-		else binding({ kind: 'bindAttr', view, name: a.name, call: call(a.method, loops), mode: checkAll ? 'check' : 'effect', slots });
+		const slot = classSlot && (a.name === 'class' || a.name === 'className') ? { classSlot } : {};
+		if ('value' in a) say({ kind: 'setAttr', view, name: a.name, value: a.value, ...slot });
+		else binding({ kind: 'bindAttr', view, name: a.name, call: call(a.method, loops), mode: checkAll ? 'check' : 'effect', slots, ...slot });
 	};
 
 	/**
@@ -396,7 +429,7 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 			queried(u.queries, loops, view, d);
 			const inner = [...loops, { item: u.name, itemExpr: d }];
 			if (u.destroy) say({ kind: 'cleanup', call: call(u.destroy, inner) });
-			for (const a of u.attributes) say({ kind: 'setAttr', view, name: a.name, value: a.value });
+			for (const a of u.attributes) say({ kind: 'setAttr', view, name: a.name, value: a.value, ...(a.name === 'class' || a.name === 'className' ? { classSlot: d } : {}) });
 			for (const i of u.inputs) {
 				if ('value' in i) (passes ? say : binding)({ kind: 'run', call: call(i.set, inner, [{ string: i.value }]) });
 				else binding({ kind: 'checkRun', read: call(i.method, loops), run: call(i.set, inner, [{ checked: true }]) });
@@ -404,7 +437,7 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 			if (u.changes) hook({ kind: 'flushChanges', target: d });
 			if (u.init) hook({ kind: 'run', call: call(u.init, inner) });
 			if (u.doCheck) hook(every({ kind: 'run', call: call(u.doCheck, inner) }, 'check'));
-			for (const b of u.bindings) binding({ kind: 'checkSet', view, prop: b.prop, call: call(b.method, inner) });
+			for (const b of u.bindings) binding({ kind: 'checkSet', view, prop: b.prop, call: call(b.method, inner), ...(b.prop === 'class' || b.prop === 'className' ? { classSlot: d } : {}) });
 			for (const l of u.listeners) listener({ kind: 'listen', view, event: l.event, call: call(l.method, inner, ['event']), when: null, ifPassed: null });
 			for (const o of u.outputs ?? []) listener({ kind: 'subscribe', target: d, output: o.name, call: call(o.method, inner, ['event']) });
 			if (u.afterContentInit) content.push({ kind: 'run', call: call(u.afterContentInit, inner) });
@@ -490,8 +523,22 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 		};
 		const output = (e: (typeof node.events)[number], object: string | null): Step => ({ kind: 'output', component: cv, field: info.outputFields?.[e.name] ?? e.name, call: call(e.method, loops, [e.payload ? 'value' : { eventData: e.name, object }]) });
 		const fallThrough = () => {
-			// Attributes that are not props fall through to the component's root view.
-			for (const a of node.props) if (!info.props.some((p) => (info.propAliases?.[p] ?? p) === a.name)) attr(view, a, loops);
+			// Attributes that are not props fall through to the component's root view; class uses a host slot so it composes with the component's own classes.
+			const hostSlot = `host:${c.name}:${cv}`;
+			for (const a of node.props) if (!info.props.some((p) => (info.propAliases?.[p] ?? p) === a.name)) attr(view, a, loops, hostSlot);
+		};
+		const proxiedAttrs = info.fragment
+			? node.props.filter((a) => !info.props.some((p) => (info.propAliases?.[p] ?? p) === a.name) && PROXY_LAYOUT_ATTRS.has(a.name))
+			: [];
+		const makeProxyRegion = (): string | undefined => {
+			if (!proxiedAttrs.length) return undefined;
+			const r = `r${n++}`;
+			say({ kind: 'region', name: r, parent: parent!, detached: false });
+			for (const a of proxiedAttrs) {
+				if ('value' in a) say({ kind: 'proxyAttr', region: r, name: a.name, value: a.value });
+				else binding({ kind: 'bindProxyAttr', region: r, name: a.name, call: call(a.method, loops), mode: checkAll ? 'check' : 'effect', slots });
+			}
+			return r;
 		};
 		const events = () => {
 			for (const e of node.events) say(info.outputs?.includes(e.name) ? output(e, view) : { kind: 'listen', view, event: e.name, call: call(e.method, loops, ['event']), when: null, ifPassed: null });
@@ -509,7 +556,8 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 			if (info.fragment) {
 				for (const e of node.events) say(output(e, null));
 				queried(node.queries, loops, cv, cv);
-				say({ kind: 'createInto', component: cv, parent: parent!, member: members(node.name).create, update: u });
+				const pr = makeProxyRegion();
+				say({ kind: 'createInto', component: cv, parent: parent!, ...(pr ? { region: pr } : {}), member: members(node.name).create, update: u });
 			} else {
 				say({ kind: 'createView', view, component: cv, member: members(node.name).create, update: u });
 				queried(node.queries, loops, view, cv);
@@ -538,7 +586,8 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 			for (const e of node.events) say(output(e, null));
 			changed();
 			queried(node.queries, loops, cv, cv);
-			say({ kind: 'renderInto', component: cv, parent: parent!, member: members(node.name).render });
+			const pr = makeProxyRegion();
+			say({ kind: 'renderInto', component: cv, parent: parent!, ...(pr ? { region: pr } : {}), member: members(node.name).render });
 			return false;
 		}
 		props();

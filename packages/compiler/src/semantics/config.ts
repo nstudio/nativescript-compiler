@@ -59,6 +59,8 @@ export interface TranslatorConfig<V extends TranslatorView = TranslatorView, L =
 	readonly workerScripts?: ReadonlyMap<string, string> | null;
 	/** Resolves an app path alias (`~/x`, `@/x`) to its absolute file path. */
 	readonly resolveAlias?: ((specifier: string, importer?: string) => string | undefined) | null;
+	/** A module's name for `AppModules.runImport`, where modules `await import(…)` reaches run when imported. */
+	readonly moduleKey?: ((file: string) => string) | null;
 }
 
 /** What both translators hold of their config, its defaults filled in (`configFields`). */
@@ -105,6 +107,8 @@ export interface ConfigFields<L> {
 	readonly workerScripts: ReadonlyMap<string, string> | null;
 	/** Resolves an app path alias (`~/x`, `@/x`) to its absolute file path. */
 	readonly resolveAlias: ((specifier: string, importer?: string) => string | undefined) | null;
+	/** A module's name for `AppModules.runImport`, where modules `await import(…)` reaches run when imported. */
+	readonly moduleKey: ((file: string) => string) | null;
 }
 
 /** The fields both translators hold of `config`; `ledger` where the config gives none. */
@@ -128,6 +132,7 @@ export function configFields<L>(config: TranslatorConfig<never, L>, ledger: Ledg
 		errors: config.errors ?? null,
 		workerScripts: config.workerScripts ?? null,
 		resolveAlias: config.resolveAlias ?? null,
+		moduleKey: config.moduleKey ?? null,
 	};
 }
 

@@ -10,8 +10,36 @@ package org.nativescript.kit
  */
 class Region(internal var host: RegionHost?) : RegionHost {
     private var parts: List<RegionPart> = emptyList()
+    private val proxied = LinkedHashMap<String, Any?>()
 
     val views: List<ViewBase> get() = parts.flatMap { it.views }
+
+    /** Layout attributes proxied from a fragment component's host element (`<my-card col="1">`) onto its child views. */
+    fun kitProxy(name: String, value: Any?) {
+        proxied[name] = value
+        for (v in views) v.kitSet(name, value)
+    }
+
+    private fun inheritedProxied(): Map<String, Any?> {
+        val chain = ArrayList<Region>()
+        var cur: Region? = this
+        while (cur != null) {
+            if (cur.proxied.isNotEmpty()) chain.add(cur)
+            cur = cur.host as? Region
+        }
+        if (chain.isEmpty()) return emptyMap()
+        val merged = LinkedHashMap<String, Any?>()
+        for (i in chain.indices.reversed()) merged.putAll(chain[i].proxied)
+        return merged
+    }
+
+    private fun applyProxied(targetViews: List<ViewBase>) {
+        val props = inheritedProxied()
+        if (props.isEmpty()) return
+        for (v in targetViews) {
+            for ((k, value) in props) v.kitSet(k, value)
+        }
+    }
 
     /** Set by `Choose` while it renders a branch: the branch's first `attach` replaces the old views. */
     internal var replacing = false
@@ -21,6 +49,7 @@ class Region(internal var host: RegionHost?) : RegionHost {
     internal fun setParts(parts: List<RegionPart>) {
         replacing = false
         this.parts = parts
+        applyProxied(this.views)
         host?.regionChanged(this)
     }
 
@@ -32,11 +61,13 @@ class Region(internal var host: RegionHost?) : RegionHost {
         if (replacing) parts = emptyList()
         replacing = false
         parts = parts + RegionPart.Child(view)
+        applyProxied(listOf(view))
         host?.regionChanged(this)
     }
 
     /** A region nested in a row or branch of this one changed: so did this one. */
     override fun regionChanged(region: Region) {
+        if (proxied.isNotEmpty()) applyProxied(region.views)
         host?.regionChanged(this)
     }
 }

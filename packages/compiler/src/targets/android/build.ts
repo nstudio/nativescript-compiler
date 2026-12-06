@@ -11,7 +11,7 @@ import { ndk, prepareBindingArchives, type AndroidBinding } from '../../plugins/
 import { render } from '../../kotlin/render.ts';
 import type { ComponentMembers, EntryCode, EntryContext, KotlinTranslatorView, TemplateBehaviour, TranslatorHooks } from '../../api/adapter-api.ts';
 import { addKotlinInterfaces, sourceName, translateKotlinModules, type KotlinModule } from '../../kotlin/app-modules.ts';
-import { evaluatedImports } from '../../program/module-order.ts';
+import { importedLazily } from '../../program/module-order.ts';
 import { sharedWorkerState, sharedWorkerStateError } from '../../semantics/worker-state.ts';
 import { CoreKotlin } from '../../kotlin/core-api.ts';
 import { AndroidNativeAPI } from '../../kotlin/native/api.ts';
@@ -724,33 +724,6 @@ function kitKeepRules(narrow: boolean, unkept: string[]): string {
 	// `unkept`: the XML run time's classes, which an app with the XML-free overlay keeps only where code still names them.
 	if (!narrow) return `-keep class ${[...unkept.flatMap((c) => [`!${c}`, `!${c}$*`]), 'org.nativescript.**'].join(',')} { *; }\n`;
 	return ['-keepnames class org.nativescript.**', '-keepclassmembernames class org.nativescript.** { *; }', '-keepclassmembers class org.nativescript.** { <init>(...); }', '-keepclassmembers class org.nativescript.** { public static ** Companion; }', '-keepclassmembers class org.nativescript.**$Companion { public *** fromJS(...); }', '-keepclassmembers class * extends org.nativescript.kit.ViewBase { public *** get*(); }'].join('\n') + '\n';
-}
-
-/**
- * The modules only `await import(…)` reaches, each with what running it runs first (itself and the modules only
- * `await import(…)` reaches that it imports). The module registry (`__app_modules`) imports every module to name its
- * exports, as the bundle's does without running them: it is no importer here.
- */
-function importedLazily(program: ts.Program, files: string[], resolved?: (containing: string, specifier: string) => string | undefined): Map<string, Set<string>> {
-	const all = new Set(files);
-	const registry = (f: string) => basename(f) === '__app_modules.ts';
-	const statics = new Map(files.map((f) => [f, registry(f) ? [] : evaluatedImports(program, f, all, resolved, false)]));
-	const targets = new Set(files.flatMap((f) => evaluatedImports(program, f, all, resolved, true)));
-	if (!targets.size) return new Map();
-	const imported = new Set([...statics.values()].flat());
-	const closure = (roots: string[]) => {
-		const seen = new Set<string>();
-		const visit = (f: string) => {
-			if (seen.has(f)) return;
-			seen.add(f);
-			for (const g of statics.get(f) ?? []) visit(g);
-		};
-		roots.forEach(visit);
-		return seen;
-	};
-	const eager = closure(files.filter((f) => !imported.has(f) && !targets.has(f)));
-	const lazy = [...closure([...targets])].filter((f) => !eager.has(f));
-	return new Map(lazy.map((f) => [f, new Set([...closure([f])].filter((g) => !eager.has(g)))]));
 }
 
 /**

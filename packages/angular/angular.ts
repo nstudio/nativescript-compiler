@@ -1042,9 +1042,11 @@ function compileOneComponent(path: string, written: string, text: string, target
         for (const a of n.attributes) {
           if (link && ROUTER_LINK_INPUTS.has(a.name)) continue;
           if (a.name === 'ngClass' && !appOwns('ngClass')) continue;
+          // Angular's HTML parser prefixes namespaced platform attributes (`ios:width`, `android:height`) with a leading colon (`:ios:width`).
+          const attrName = a.name.replace(/^:(ios|android):/, '$1:');
           // A static attribute is the element's too, as Angular writes every one to its host.
-          attrs.push({ name: a.name, value: a.value });
-          if (hosted?.inputs.has(a.name)) hostProps.push({ name: a.name, value: a.value });
+          attrs.push({ name: attrName, value: a.value });
+          if (hosted?.inputs.has(attrName)) hostProps.push({ name: attrName, value: a.value });
         }
         const targetComponent = selectors.get(n.name);
         const targetSlots = targetComponent ? options.componentSlots?.get(targetComponent) : hosted?.slots;
@@ -1095,7 +1097,7 @@ function compileOneComponent(path: string, written: string, text: string, target
           if (i.type === ng.BindingType.Style && i.name !== 'style' && !selectors.has(n.name)) continue;
           // `[attr.name]`: the renderer's setAttribute, which on a NativeScript view sets the property of that name.
           if (i.type === ng.BindingType.Attribute) {
-            attrs.push({ name: i.name, method: expr(code(i.value, allScoped), allScoped, true) });
+            attrs.push({ name: i.name.replace(/^:(ios|android):/, '$1:'), method: expr(code(i.value, allScoped), allScoped, true) });
             continue;
           }
           if (i.type !== ng.BindingType.Property && i.type !== ng.BindingType.TwoWay) throw new Error(`${path}: the [${ng.BindingType[i.type].toLowerCase()}.${i.name}] binding is not supported in a release build yet`);

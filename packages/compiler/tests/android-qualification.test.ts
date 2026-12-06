@@ -187,6 +187,14 @@ test('Android kit runtime preserves JS globals, non-callable falsiness, Object.p
 
 	const prototypes = readFileSync(resolve(repoRoot, 'packages/compiler/kit-android/src/main/kotlin/org/nativescript/kit/runtime/Prototypes.kt'), 'utf8');
 	assert.ok(prototypes.includes('p["constructor"] = cls'), 'JSPrototypes.of must attach non-enumerable constructor');
+	assert.ok(prototypes.includes('if (key == "constructor" && !table.containsKey(cls) && !declared.containsKey(cls))'), 'JSPrototypes.value must return the concrete class for constructor before walking to a decorated superclass prototype');
+
+	const kotlinKitGen = readFileSync(resolve(repoRoot, 'packages/compiler/src/kotlin/kit-gen.ts'), 'utf8');
+	assert.ok(kotlinKitGen.includes('patchAndroidApplicationAccessibility'), 'Kotlin kit-gen must guard non-View ViewBase children in backfillAccessibilityForLoadedViews');
+	assert.ok(kotlinKitGen.includes('if (view is View)'), 'Kotlin kit-gen backfillAccessibilityForLoadedViews patch must check view is View');
+
+	const swiftKitGen = readFileSync(resolve(repoRoot, 'packages/compiler/src/swift/kit-gen.ts'), 'utf8');
+	assert.ok(swiftKitGen.includes('if let __view = view as? View'), 'Swift kit-gen must guard non-View ViewBase children in backfillAccessibilityForLoadedViews');
 
 	const collections = readFileSync(resolve(repoRoot, 'packages/compiler/kit-android/src/main/kotlin/org/nativescript/kit/runtime/Collections.kt'), 'utf8');
 	assert.ok(collections.includes('null, Unit, JSNull -> null'), 'jsRecordOrNull must treat Unit as undefined/null');
