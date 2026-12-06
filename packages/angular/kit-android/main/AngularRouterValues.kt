@@ -120,16 +120,30 @@ class ActivatedRouteSnapshot(
     val url: JSArray<UrlSegment> = JSArray(),
     val fragment: String? = null,
     val outlet: String = "primary",
-    val routeConfig: JSObject? = null,
+    var routeConfig: JSObject? = null,
 ) {
     var title: String? = null
+    internal var parentSnapshot: ActivatedRouteSnapshot? = null
+    internal var childSnapshot: ActivatedRouteSnapshot? = null
     val paramMap: ParamMap get() = ParamMap(params)
     val queryParamMap: ParamMap get() = ParamMap(queryParams)
-    val root: ActivatedRouteSnapshot get() = this
-    val parent: ActivatedRouteSnapshot? get() = null
-    val firstChild: ActivatedRouteSnapshot? get() = null
-    val children: JSArray<ActivatedRouteSnapshot> get() = JSArray()
-    val pathFromRoot: JSArray<ActivatedRouteSnapshot> get() = JSArray(mutableListOf(this))
+    val root: ActivatedRouteSnapshot
+        get() {
+            var r = this
+            while (r.parentSnapshot != null) r = r.parentSnapshot!!
+            return r
+        }
+    val parent: ActivatedRouteSnapshot? get() = parentSnapshot
+    val firstChild: ActivatedRouteSnapshot? get() = childSnapshot
+    val children: JSArray<ActivatedRouteSnapshot> get() = childSnapshot?.let { JSArray(mutableListOf(it)) } ?: JSArray()
+    val pathFromRoot: JSArray<ActivatedRouteSnapshot>
+        get() {
+            val chain = ArrayList<ActivatedRouteSnapshot>()
+            var r: ActivatedRouteSnapshot? = this
+            while (r != null) { chain.add(r); r = r.parentSnapshot }
+            chain.reverse()
+            return JSArray(chain)
+        }
 }
 
 class NavigationStart(val id: Double, val url: String) {

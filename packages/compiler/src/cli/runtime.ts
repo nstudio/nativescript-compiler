@@ -19,6 +19,7 @@ export interface CompileCommonOptions {
 	allowCoreMismatch?: boolean;
 	allowUntestedFrameworks?: boolean;
 	skipToolchainCheck?: boolean;
+	profileStartup?: boolean;
 }
 
 export interface CompileIosOptions extends CompileCommonOptions {
@@ -187,6 +188,7 @@ export function buildCompileArgs(platform: 'ios' | 'android', projectData: CliPr
 	if (options.allowCoreMismatch) args.push('--allow-core-mismatch');
 	if (options.allowUntestedFrameworks) args.push('--allow-untested-frameworks');
 	if (options.skipToolchainCheck) args.push('--skip-toolchain-check');
+	if (options.profileStartup) args.push('--profile-startup');
 	return args;
 }
 

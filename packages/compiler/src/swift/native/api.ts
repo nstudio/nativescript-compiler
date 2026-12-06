@@ -1,6 +1,6 @@
 import ts from 'typescript';
 import { DEPLOYMENT, RENAMED, exportedByModule, inStaticMember, optional, tableDeclares } from './bridging.ts';
-import { categoryModule, conformsToSwift, constantModule, isSubframework, lookupClass, lookupConstant, lookupEnum, lookupFunction, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
+import { categoryModule, conformsToSwift, constantModule, enumModule, functionModule, isSubframework, lookupClass, lookupConstant, lookupEnum, lookupFunction, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import type { Translator } from '../translator.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { isUntyped, spelledType } from '../../semantics/types.ts';
@@ -57,8 +57,12 @@ export class NativeAPI {
 				found = cls.module || m;
 				break;
 			}
-			if (lookupEnum(m, named) || lookupFunction(m, named)) {
-				found = m;
+			if (lookupEnum(m, named)) {
+				found = enumModule(m, named) ?? m;
+				break;
+			}
+			if (lookupFunction(m, named)) {
+				found = functionModule(m, named) ?? m;
 				break;
 			}
 			if (lookupConstant(m, named)) {
@@ -85,8 +89,12 @@ export class NativeAPI {
 				found = { module: cls.module || m, name: RENAMED[name] ?? name, isClass: true };
 				break;
 			}
-			if (lookupEnum(m, name) || lookupFunction(m, name)) {
-				found = { module: m, name: RENAMED[name] ?? name };
+			if (lookupEnum(m, name)) {
+				found = { module: enumModule(m, name) ?? m, name: RENAMED[name] ?? name };
+				break;
+			}
+			if (lookupFunction(m, name)) {
+				found = { module: functionModule(m, name) ?? m, name: RENAMED[name] ?? name };
 				break;
 			}
 			if (lookupConstant(m, name)) {
@@ -169,7 +177,9 @@ export class NativeAPI {
 		const en = enumOfLiteral ? lookupEnum(enumOfLiteral.module, enumOfLiteral.name) : t.flags & ts.TypeFlags.EnumLike || sym!.flags & ts.SymbolFlags.Enum ? lookupEnum(native.module, native.name) : undefined;
 		if (en !== undefined) {
 			this.typeAvailable(en);
-			return en?.swift ? this.qualifyNative(native.module, en.swift) : null;
+			const mod = enumModule(native.module, native.name) ?? native.module;
+			this.uses(mod);
+			return en?.swift ? this.qualifyNative(mod, en.swift) : null;
 		}
 		// Mutable ones stay classes: script mutates them in place.
 		if (native.name === 'NSArray') return '[Any]';
@@ -192,16 +202,18 @@ export class NativeAPI {
 	 */
 	qualifyNative(mod: string | undefined, swift: string): string {
 		if (!mod || this.counterpartModules.has(mod) || swift.startsWith(`${mod}.`)) return swift;
-		if (this.t.isKitType(swift) || this.internalTypes.has(swift)) return `${mod}.${swift}`;
+		const top = swift.split('.')[0];
+		if (this.t.isKitType(top) || this.internalTypes.has(top)) return `${mod}.${swift}`;
 		if (lookupClass(mod, mod)) return swift;
-		// Qualify only when another imported module in this program directly declares a different type of the same Swift name.
+		if (this.t.programDeclares(top)) return `${mod}.${swift}`;
+		// Qualify when another imported module in this program directly declares a different type of the same top-level Swift name.
 		for (const other of new Set([...this.modules, ...this.t.pluginModules])) {
 			if (other === mod) continue;
 			const table = nativeTable(other);
-			if (Object.values(table.classes).some((c) => c.swift === swift && (c.module ?? other) !== mod)) return `${mod}.${swift}`;
-			if (Object.values(table.enums).some((en) => en.swift === swift)) return `${mod}.${swift}`;
-			if (Object.values(table.structs).some((st) => st.swift === swift)) return `${mod}.${swift}`;
-			if (table.typealiases && Object.hasOwn(table.typealiases, swift)) return `${mod}.${swift}`;
+			if (Object.values(table.classes).some((c) => (c.swift === swift || c.swift === top) && (c.module ?? other) !== mod)) return `${mod}.${swift}`;
+			if (Object.values(table.enums).some((en) => en.swift === swift || en.swift === top)) return `${mod}.${swift}`;
+			if (Object.values(table.structs).some((st) => st.swift === swift || st.swift === top)) return `${mod}.${swift}`;
+			if (table.typealiases && (Object.hasOwn(table.typealiases, swift) || Object.hasOwn(table.typealiases, top))) return `${mod}.${swift}`;
 		}
 		return swift;
 	}

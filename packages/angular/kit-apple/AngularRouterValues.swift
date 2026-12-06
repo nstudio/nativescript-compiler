@@ -179,11 +179,20 @@ public final class ActivatedRouteSnapshot {
 
     public var paramMap: ParamMap { ParamMap(params) }
     public var queryParamMap: ParamMap { ParamMap(queryParams) }
-    public var root: ActivatedRouteSnapshot { self }
-    public var parent: ActivatedRouteSnapshot? { nil }
-    public var firstChild: ActivatedRouteSnapshot? { nil }
-    public var children: JSArray<ActivatedRouteSnapshot> { JSArray() }
-    public var pathFromRoot: JSArray<ActivatedRouteSnapshot> { JSArray([self]) }
+    public weak var parent: ActivatedRouteSnapshot? = nil
+    public var firstChild: ActivatedRouteSnapshot? = nil
+    public var root: ActivatedRouteSnapshot {
+        var cur = self
+        while let p = cur.parent { cur = p }
+        return cur
+    }
+    public var children: JSArray<ActivatedRouteSnapshot> { firstChild.map { JSArray([$0]) } ?? JSArray() }
+    public var pathFromRoot: JSArray<ActivatedRouteSnapshot> {
+        var chain: [ActivatedRouteSnapshot] = []
+        var cur: ActivatedRouteSnapshot? = self
+        while let c = cur { chain.insert(c, at: 0); cur = c.parent }
+        return JSArray(chain)
+    }
 }
 
 public final class NavigationStart {

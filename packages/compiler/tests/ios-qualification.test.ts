@@ -5,6 +5,8 @@ import { Translator as SwiftTranslator } from '../src/swift/translator.ts';
 import { createProgram, nodeModules } from '../src/program/program.ts';
 import { collectProperties } from '../src/program/properties.ts';
 import { SourceLines } from '../src/program/source-lines.ts';
+import { scopedImports, usedImports, type ModuleTypes } from '../src/plugins/native-ios.ts';
+import { definedNamesOf } from '../src/semantics/shape-defined-keys.ts';
 
 const modulesDir = nodeModules(import.meta.dirname);
 
@@ -141,4 +143,75 @@ export function make(cb: (x: number) => string) {
 	assert.ok(parts.objects.length >= 2, `expected separate object shape entries, got ${parts.objects.length}`);
 	assert.ok(parts.objects.every((d) => !d.includes('struct FunctionCell_')), 'objects shard must not contain FunctionCell structs');
 	assert.ok(parts.cells.every((d) => d.includes('struct FunctionCell_')), 'cells shard must only contain FunctionCell structs');
+});
+
+test('Java/Android reverse-DNS ambient namespaces map to Any? and jsUndeclared on iOS', () => {
+	const { code } = translateSwift({
+		'widgets-stand-in.ts': `
+declare namespace org {
+  namespace nativescript {
+    namespace widgets {
+      class RemoteViewsManager {}
+      namespace AppWidgetManager {
+        const INSTANCE: { register(name: string, impl: any): void };
+        class WidgetListener {
+          constructor(hooks: any);
+        }
+      }
+    }
+  }
+}
+export interface WidgetHooks {
+  onUpdate?: (mgr: org.nativescript.widgets.RemoteViewsManager) => void;
+}
+export function register(hooks: WidgetHooks): void {
+  hooks.onUpdate?.(null as any);
+  const impl = new org.nativescript.widgets.AppWidgetManager.WidgetListener(hooks);
+  org.nativescript.widgets.AppWidgetManager.INSTANCE.register('p', impl);
+}
+`,
+	});
+	assert.ok(!code.includes('org.nativescript'), `expected Java/Android ambient namespace erased to Any? / jsUndeclared on iOS:\n${code}`);
+	assert.ok(code.includes('jsUndeclared("org")'), `expected value-position org root to emit jsUndeclared:\n${code}`);
+});
+
+test('scopedImports and usedImports handle @preconcurrency import lines', () => {
+	const src = `import Foundation\n@preconcurrency import RevenueCat\n@preconcurrency import UnusedMod\nimport StoreKit\n\nlet p: SubscriptionPeriod.Unit = .month\n`;
+	const used = usedImports(
+		src,
+		new Map([
+			['RevenueCat', new Set(['SubscriptionPeriod'])],
+			['UnusedMod', new Set(['OtherThing'])],
+		]),
+	);
+	assert.ok(!used.includes('UnusedMod'), `expected unused @preconcurrency import to be stripped:\n${used}`);
+	const mods = new Map<string, ModuleTypes>([
+		['RevenueCat', { types: { SubscriptionPeriod: 'class' }, named: new Set(['SubscriptionPeriod']) }],
+		['StoreKit', { types: { SubscriptionPeriod: 'typealias' }, named: new Set() }],
+	]);
+	const scoped = scopedImports(used, mods, 'NativeScriptKit', () => false);
+	assert.ok(scoped.includes('import class RevenueCat.SubscriptionPeriod'), `expected scoped import for @preconcurrency module:\n${scoped}`);
+});
+
+test('definedNamesOf skips non-byName classes (components/services) even when Object.defineProperty uses the same key', () => {
+	const { translator, program } = translateSwift({
+		'plugin.ts': `
+export function patch(obj: any) {
+  Object.defineProperty(obj, 'canvas', { value: 1, writable: true, configurable: true });
+}
+`,
+		'component.ts': `
+export class AmbientCanvas {
+  private canvas: string | null = null;
+  setCanvas(v: string) {
+    this.canvas = v;
+  }
+}
+`,
+	});
+	const sf = program.getSourceFile('/virtual-ios-qual/component.ts')!;
+	const cls = sf.statements.find(ts.isClassDeclaration)!;
+	const baseFacts = translator.shapeFacts();
+	assert.deepEqual(definedNamesOf(cls, translator.states, { ...baseFacts, byName: () => true }), ['canvas']);
+	assert.deepEqual(definedNamesOf(cls, translator.states, { ...baseFacts, byName: () => false }), []);
 });

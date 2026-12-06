@@ -35,6 +35,7 @@ const FLAGS = {
 	'no-source-lines': { type: 'boolean', help: 'generated code names no TypeScript source lines' },
 	'xml-strict': { type: 'boolean', help: "an XML app stops where a site needs core's XML run time" },
 	'whole-kit': { type: 'boolean', help: 'iOS: compile every file of the kit, however little of it the app reaches' },
+	'profile-startup': { type: 'boolean', help: 'instrument startup to log core/module init and first-frame timings (used by ns compile verify)' },
 	help: { type: 'boolean', help: 'print this' },
 } as const satisfies Record<string, { type: 'string' | 'boolean'; help: string }>;
 
@@ -95,6 +96,7 @@ try {
 			sourceLines: !v['no-source-lines'],
 			xmlStrict: v['xml-strict'],
 			wholeKit: v['whole-kit'],
+			profileStartup: v['profile-startup'],
 		},
 		build,
 	);

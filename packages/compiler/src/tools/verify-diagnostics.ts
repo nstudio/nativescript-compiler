@@ -1,0 +1,397 @@
+// Launch/TTI telemetry parsing, regression gating, and self-improving diagnostics/advisories for `ns compile verify`.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { DiffRegion } from './verify-image.ts';
+
+export interface SlowInitEntry {
+	name: string;
+	ms: number;
+}
+
+export interface StartupProfile {
+	coreInitMs: number;
+	appInitMs: number;
+	extractMs: number;
+	totalPreRunMs: number;
+	initCount: number;
+	slowInits: SlowInitEntry[];
+	firstFrameMs?: number;
+}
+
+export interface LaunchRunSample {
+	coldLaunchMs: number;
+	ttiMs: number;
+}
+
+export interface LaunchMetrics {
+	coldLaunchMs: number;
+	ttiMs: number;
+	runs: LaunchRunSample[];
+	startup?: StartupProfile;
+}
+
+export interface PerfThresholds {
+	maxLaunchMs?: number;
+	maxTtiMs?: number;
+	/** Max allowed compiled-over-JS cold launch regression % (when delta also exceeds 150ms). Default 15%. */
+	maxLaunchRegressionPct?: number;
+	/** Max allowed compiled-over-JS TTI regression % (when delta also exceeds 200ms). Default 15%. */
+	maxTtiRegressionPct?: number;
+}
+
+export interface PerfComparison {
+	js: LaunchMetrics;
+	compiled: LaunchMetrics;
+	launchDeltaMs: number;
+	launchDeltaPct: number;
+	ttiDeltaMs: number;
+	ttiDeltaPct: number;
+	regressed: boolean;
+	reasons: string[];
+}
+
+export interface VerifyDiagnostic {
+	kind: 'compiler-auto' | 'compiler-config' | 'user-advisory';
+	severity: 'high' | 'medium' | 'low';
+	title: string;
+	detail: string;
+	estimatedSavingsMs?: number;
+	deferCandidate?: string;
+	file?: string;
+}
+
+export interface ShotReport {
+	screen: string;
+	shot: string;
+	width: number;
+	height: number;
+	differ: number;
+	diffPercent: number;
+	maxChannelDelta: number;
+	bbox: [number, number, number, number] | null;
+	regions: DiffRegion[];
+	diffImage?: string;
+	compareImage?: string;
+}
+
+export interface VerifyReport {
+	platform: 'ios' | 'android';
+	shots: ShotReport[];
+	crashes: string[];
+	performance?: PerfComparison;
+	diagnostics: VerifyDiagnostic[];
+	autoOptimize?: {
+		applied: boolean;
+		rolledBack: boolean;
+		deferredInits: string[];
+		beforeLaunchMs: number;
+		afterLaunchMs: number;
+		beforeTtiMs: number;
+		afterTtiMs: number;
+	};
+}
+
+/** Median of numeric samples, rounded to 1 decimal place. */
+export function median(values: readonly number[]): number {
+	if (!values.length) return 0;
+	const sorted = [...values].sort((a, b) => a - b);
+	const mid = Math.floor(sorted.length / 2);
+	const raw = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+	return Math.round(raw * 10) / 10;
+}
+
+/** Extracts `NS_VERIFY_STARTUP`, `NS_VERIFY_SLOW_INIT`, and `NS_VERIFY_FIRST_FRAME` JSON payloads from iOS unified logs or Android logcat. */
+export function parseStartupLogs(logText: string): StartupProfile | undefined {
+	let startup: StartupProfile | undefined;
+	let firstFrameMs: number | undefined;
+	for (const line of logText.split(/\r?\n/)) {
+		const sm = /NS_VERIFY_STARTUP\s+(\{.*)/.exec(line);
+		if (sm) {
+			try {
+				const parsed = JSON.parse(sm[1]);
+				startup = {
+					coreInitMs: Number(parsed.coreInitMs ?? 0),
+					appInitMs: Number(parsed.appInitMs ?? 0),
+					extractMs: Number(parsed.extractMs ?? 0),
+					totalPreRunMs: Number(parsed.totalPreRunMs ?? 0),
+					initCount: Number(parsed.initCount ?? 0),
+					slowInits: Array.isArray(parsed.slowInits) ? parsed.slowInits.map((x: any) => ({ name: String(x.name ?? ''), ms: Number(x.ms ?? 0) })).filter((x: SlowInitEntry) => x.name) : [],
+				};
+			} catch {
+				// Recover from OSLog 1024-byte truncation (`<…>`) on older profiled builds.
+				const num = (k: string) => Number(new RegExp(`"${k}":([0-9.]+)`).exec(sm[1])?.[1] ?? 0);
+				if (/"coreInitMs":/.test(sm[1])) {
+					const slowInits: SlowInitEntry[] = [];
+					for (const m of sm[1].matchAll(/\{"name":"((?:[^"\\]|\\.)+)","ms":([0-9.]+)\}/g)) {
+						try {
+							slowInits.push({ name: JSON.parse(`"${m[1]}"`), ms: Number(m[2]) });
+						} catch {}
+					}
+					startup = {
+						coreInitMs: num('coreInitMs'),
+						appInitMs: num('appInitMs'),
+						extractMs: num('extractMs'),
+						totalPreRunMs: num('totalPreRunMs'),
+						initCount: num('initCount'),
+						slowInits,
+					};
+				}
+			}
+		}
+		const slow = /NS_VERIFY_SLOW_INIT\s+(\{.*\})/.exec(line);
+		if (slow && startup) {
+			try {
+				const parsed = JSON.parse(slow[1]);
+				if (typeof parsed.name === 'string' && parsed.name) {
+					startup.slowInits.push({ name: parsed.name, ms: Number(parsed.ms ?? 0) });
+				}
+			} catch {}
+		}
+		const fm = /NS_VERIFY_FIRST_FRAME\s+(\{.*\})/.exec(line);
+		if (fm) {
+			try {
+				const parsed = JSON.parse(fm[1]);
+				if (typeof parsed.ms === 'number' && Number.isFinite(parsed.ms)) firstFrameMs = Math.round(parsed.ms * 10) / 10;
+			} catch {}
+		}
+	}
+	if (startup) {
+		startup.slowInits.sort((a, b) => b.ms - a.ms);
+		if (firstFrameMs !== undefined) startup.firstFrameMs = firstFrameMs;
+	}
+	return startup;
+}
+
+/** Compares compiled vs JS cold launch and TTI metrics against absolute budgets and relative regression thresholds. */
+export function comparePerformance(js: LaunchMetrics, compiled: LaunchMetrics, thresholds: PerfThresholds = {}): PerfComparison {
+	const launchDeltaMs = Math.round((compiled.coldLaunchMs - js.coldLaunchMs) * 10) / 10;
+	const launchDeltaPct = js.coldLaunchMs > 0 ? Math.round((launchDeltaMs / js.coldLaunchMs) * 1000) / 10 : 0;
+	const ttiDeltaMs = Math.round((compiled.ttiMs - js.ttiMs) * 10) / 10;
+	const ttiDeltaPct = js.ttiMs > 0 ? Math.round((ttiDeltaMs / js.ttiMs) * 1000) / 10 : 0;
+	const reasons: string[] = [];
+
+	if (thresholds.maxLaunchMs !== undefined && compiled.coldLaunchMs > thresholds.maxLaunchMs) {
+		reasons.push(`compiled cold launch (${compiled.coldLaunchMs}ms) exceeded budget (${thresholds.maxLaunchMs}ms)`);
+	}
+	if (thresholds.maxTtiMs !== undefined && compiled.ttiMs > thresholds.maxTtiMs) {
+		reasons.push(`compiled TTI (${compiled.ttiMs}ms) exceeded budget (${thresholds.maxTtiMs}ms)`);
+	}
+	const maxLaunchReg = thresholds.maxLaunchRegressionPct ?? 15;
+	if (js.coldLaunchMs > 0 && launchDeltaMs > 150 && launchDeltaPct > maxLaunchReg) {
+		reasons.push(`compiled cold launch regressed +${launchDeltaMs}ms (+${launchDeltaPct}%) vs JS baseline (${js.coldLaunchMs}ms -> ${compiled.coldLaunchMs}ms)`);
+	}
+	const maxTtiReg = thresholds.maxTtiRegressionPct ?? 15;
+	if (js.ttiMs > 0 && ttiDeltaMs > 200 && ttiDeltaPct > maxTtiReg) {
+		reasons.push(`compiled TTI regressed +${ttiDeltaMs}ms (+${ttiDeltaPct}%) vs JS baseline (${js.ttiMs}ms -> ${compiled.ttiMs}ms)`);
+	}
+
+	return {
+		js,
+		compiled,
+		launchDeltaMs,
+		launchDeltaPct,
+		ttiDeltaMs,
+		ttiDeltaPct,
+		regressed: reasons.length > 0,
+		reasons,
+	};
+}
+
+const DEFERRABLE_PLUGIN_HINT = /(?:analytics|tracking|sentry|klaviyo|tiktok|branch|revenuecat|purchases|rive|lottie|exoplayer|video|audio|recorder|speech|tts|pdf|chart|webview|fonticon|canvas|calendar|notifications)/i;
+const BOOT_CRITICAL_HINT = /(?:^|\/)(?:main|app|app\.module|app\.routes|app-routing|polyfills|zone|core\/|@nativescript\/core|@angular\/core|@nativescript\/angular)/i;
+const APP_SERVICE_HINT = /(?:service|store|storage|auth|session|state|cache|hydrat|init)/i;
+
+/**
+ * Inspects startup metrics, per-module init timings, and visual diffs to produce prioritized auto-optimizations
+ * (compiler-applied via `ns-compiled.profile.json`) and optional user-code advisories.
+ */
+export function diagnoseVerifyResults(perf: PerfComparison | undefined, shots: readonly ShotReport[]): VerifyDiagnostic[] {
+	const out: VerifyDiagnostic[] = [];
+	const startup = perf?.compiled.startup;
+
+	if (startup) {
+		// 1. Slow plugin/feature module initializers that are strong candidates for post-first-frame deferral.
+		for (const item of startup.slowInits) {
+			if (item.ms < 10) continue;
+			if (!BOOT_CRITICAL_HINT.test(item.name) && DEFERRABLE_PLUGIN_HINT.test(item.name)) {
+				out.push({
+					kind: 'compiler-auto',
+					severity: item.ms >= 50 ? 'high' : 'medium',
+					title: `Defer heavy module initializer: ${item.name} (${item.ms.toFixed(1)}ms)`,
+					detail: `Runs synchronously before first frame. Deferring it to the first main-queue turn via ns-compiled.profile.json (or --auto-optimize) can reclaim ~${Math.round(item.ms)}ms of launch time.`,
+					estimatedSavingsMs: Math.round(item.ms),
+					deferCandidate: item.name,
+					file: item.name,
+				});
+			} else if (!BOOT_CRITICAL_HINT.test(item.name) && APP_SERVICE_HINT.test(item.name) && item.ms >= 15) {
+				out.push({
+					kind: 'user-advisory',
+					severity: item.ms >= 60 ? 'high' : 'medium',
+					title: `Heavy startup work in ${item.name} (${item.ms.toFixed(1)}ms)`,
+					detail: `This module runs synchronously during startup before initial paint. Consider lazily initializing cached state (e.g. ApplicationSettings / JSON.parse) on first read or after first frame.`,
+					estimatedSavingsMs: Math.round(item.ms),
+					file: item.name,
+				});
+			}
+		}
+
+		// 2. High core init time or very high eager module count.
+		if (startup.coreInitMs >= 150) {
+			out.push({
+				kind: 'compiler-config',
+				severity: startup.coreInitMs >= 300 ? 'high' : 'medium',
+				title: `High @nativescript/core startup init (${startup.coreInitMs.toFixed(1)}ms)`,
+				detail: `Ensure --whole-kit is not enabled on iOS and keep unused core modules out of root imports so closed-world dead-code stripping trims unused CoreModules initializers.`,
+				estimatedSavingsMs: Math.round(startup.coreInitMs * 0.3),
+			});
+		}
+
+		if (startup.initCount >= 120 && startup.appInitMs >= 100) {
+			out.push({
+				kind: 'user-advisory',
+				severity: 'medium',
+				title: `${startup.initCount} eager module initializers ran synchronously (${startup.appInitMs.toFixed(1)}ms)`,
+				detail: `Lazy-loading non-initial routes or dynamically importing heavy plugins (e.g. charts, video, PDF, Lottie) reduces eager boot work on both iOS and Android.`,
+				estimatedSavingsMs: Math.round(startup.appInitMs * 0.35),
+			});
+		}
+
+		// 3. First-install Android asset extraction cost.
+		if (startup.extractMs >= 150) {
+			out.push({
+				kind: 'user-advisory',
+				severity: 'low',
+				title: `First-install asset extraction took ${startup.extractMs.toFixed(1)}ms`,
+				detail: `NativeScriptApplication caches extraction across subsequent launches via lastUpdateTime, so only first-run pays this cost. Pruning unused large assets under app/ speeds up first launch.`,
+				estimatedSavingsMs: Math.round(startup.extractMs * 0.5),
+			});
+		}
+
+		// 4. Large post-init gap before TTI (root component / DI / initial render storm).
+		const postInitMs = perf ? perf.compiled.ttiMs - startup.totalPreRunMs : 0;
+		if (perf && perf.ttiDeltaMs > 200 && postInitMs > 400) {
+			out.push({
+				kind: 'user-advisory',
+				severity: 'medium',
+				title: `${Math.round(postInitMs)}ms spent between startup init and settled first screen`,
+				detail: `Check root component constructors, eager APP_INITIALIZER/root DI services, or synchronous storage/CSS work running before the initial route settles.`,
+			});
+		}
+	} else if (perf?.regressed) {
+		out.push({
+			kind: 'compiler-config',
+			severity: 'medium',
+			title: `Startup regression detected without module-level timing trace`,
+			detail: `Rebuild with --profile-startup (enabled automatically when ns compile verify builds the compiled app) to identify the exact slow module initializers and unlock --auto-optimize.`,
+		});
+	}
+
+	// 5. Visual layout-cluster advisories when isolated card/region diffs occur.
+	for (const shot of shots) {
+		if (!shot.differ || !shot.regions.length) continue;
+		const top = shot.regions[0];
+		if (shot.maxChannelDelta < 20 && shot.diffPercent < 15) {
+			out.push({
+				kind: 'user-advisory',
+				severity: 'low',
+				title: `Low-contrast gradient/shimmer delta on ${shot.screen}/${shot.shot} (maxΔ=${shot.maxChannelDelta}, ${shot.diffPercent}% pixels)`,
+				detail: `Subtle pixel delta (${top.width}x${top.height}px at (${top.x}, ${top.y})) typically comes from an ambient animation or shader phase offset rather than a layout bug. Use --channel-tolerance ${Math.min(255, shot.maxChannelDelta)} if expected.`,
+			});
+		} else if (shot.regions.length >= 2 && shot.diffPercent < 15) {
+			out.push({
+				kind: 'compiler-config',
+				severity: 'medium',
+				title: `Localized layout/style mismatch on ${shot.screen}/${shot.shot} (${shot.regions.length} regions, ${shot.diffPercent}% pixels)`,
+				detail: `Largest differing box at (${top.x}, ${top.y}) ${top.width}x${top.height}px (${top.percent}%). Inspect ${shot.compareImage ?? shot.diffImage ?? 'verify output'} — localized horizontal/vertical bands often indicate margin/padding/className application order differences.`,
+			});
+		}
+	}
+
+	return out;
+}
+
+/** Writes or updates `platforms/compiled/ns-compiled.profile.json` with deferred init candidates; returns previous content (or null) for rollback. */
+export function writeOptimizeProfile(appDir: string, platform: 'ios' | 'android', deferInits: string[]): { path: string; previous: string | null } {
+	const profilePath = join(appDir, 'platforms', 'compiled', 'ns-compiled.profile.json');
+	const previous = existsSync(profilePath) ? readFileSync(profilePath, 'utf8') : null;
+	let data: Record<string, any> = {};
+	if (previous) {
+		try {
+			data = JSON.parse(previous);
+		} catch {}
+	}
+	const existing = Array.isArray(data[platform]?.deferInits) ? data[platform].deferInits : [];
+	data[platform] = {
+		...(typeof data[platform] === 'object' && data[platform] ? data[platform] : {}),
+		deferInits: [...new Set([...existing, ...deferInits])],
+		updatedAt: new Date().toISOString(),
+	};
+	mkdirSync(dirname(profilePath), { recursive: true });
+	writeFileSync(profilePath, JSON.stringify(data, null, 2) + '\n');
+	return { path: profilePath, previous };
+}
+
+/** Formats a clear, human-readable verification summary for CLI output. */
+export function formatVerifySummary(report: VerifyReport, outDir: string): string {
+	const lines: string[] = [];
+	lines.push(`\n=== ns compile verify (${report.platform}) ===`);
+
+	if (report.performance) {
+		const p = report.performance;
+		const sign = (n: number) => (n > 0 ? `+${n}` : `${n}`);
+		lines.push('');
+		lines.push('Launch & TTI Metrics (median across runs):');
+		lines.push(`  Cold Launch : JS ${p.js.coldLaunchMs}ms | Compiled ${p.compiled.coldLaunchMs}ms (${sign(p.launchDeltaMs)}ms, ${sign(p.launchDeltaPct)}%)`);
+		lines.push(`  TTI         : JS ${p.js.ttiMs}ms | Compiled ${p.compiled.ttiMs}ms (${sign(p.ttiDeltaMs)}ms, ${sign(p.ttiDeltaPct)}%)`);
+		if (p.compiled.startup) {
+			const s = p.compiled.startup;
+			lines.push(`  Compiled Breakdown : coreInit=${s.coreInitMs}ms, appInit=${s.appInitMs}ms (${s.initCount} modules), extract=${s.extractMs}ms, preRun=${s.totalPreRunMs}ms${s.firstFrameMs !== undefined ? `, firstFrame=${s.firstFrameMs}ms` : ''}`);
+			if (s.slowInits.length) {
+				lines.push('  Slowest Module Initializers:');
+				for (const item of s.slowInits.slice(0, 5)) lines.push(`    - ${item.name}: ${item.ms.toFixed(1)}ms`);
+			}
+		}
+		if (p.reasons.length) {
+			for (const r of p.reasons) lines.push(`  [PERF REGRESSION] ${r}`);
+		}
+	}
+
+	if (report.shots.length) {
+		lines.push('');
+		lines.push('Visual Comparison:');
+		for (const s of report.shots) {
+			const regionSummary = s.regions.length ? `, ${s.regions.length} region(s): ` + s.regions.slice(0, 3).map((r) => `(${r.x},${r.y} ${r.width}x${r.height}px)`).join(', ') : '';
+			lines.push(`  ${s.screen}/${s.shot}: ${s.differ} px (${s.diffPercent}%, maxΔ=${s.maxChannelDelta})${regionSummary}`);
+		}
+	}
+
+	if (report.crashes.length) {
+		lines.push('');
+		lines.push('Crashes:');
+		for (const c of report.crashes) lines.push(`  [CRASH] ${c}`);
+	}
+
+	if (report.autoOptimize) {
+		const a = report.autoOptimize;
+		lines.push('');
+		lines.push(
+			a.rolledBack
+				? `Auto-Optimize: rolled back (${a.deferredInits.length} candidate(s) caused regression/crash)`
+				: `Auto-Optimize: applied (${a.deferredInits.length} deferred init(s)) — Launch ${a.beforeLaunchMs}ms -> ${a.afterLaunchMs}ms, TTI ${a.beforeTtiMs}ms -> ${a.afterTtiMs}ms`,
+		);
+	}
+
+	if (report.diagnostics.length) {
+		lines.push('');
+		lines.push('Diagnostics & Recommendations:');
+		for (const d of report.diagnostics) {
+			const tag = d.kind === 'compiler-auto' ? 'AUTO-FIX' : d.kind === 'compiler-config' ? 'CONFIG' : 'ADVISORY';
+			lines.push(`  [${tag}][${d.severity.toUpperCase()}] ${d.title}`);
+			lines.push(`    ${d.detail}`);
+		}
+	}
+
+	lines.push('');
+	lines.push(`Report & artifacts: ${outDir}`);
+	return lines.join('\n');
+}

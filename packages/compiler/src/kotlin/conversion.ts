@@ -8,7 +8,8 @@ import type { ShapePlan } from '../semantics/shapes.ts';
 import { codeStoreSlot, placeCode } from '../semantics/placement.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { observers } from '../semantics/observers.ts';
-import { abstractField, overAbstractOnly } from '../semantics/classes.ts';
+import { abstractField, overAbstractOnly, programBase } from '../semantics/classes.ts';
+import { isStatic } from '../semantics/throws.ts';
 
 export const conversionMethods = {
 	/** A plain JavaScript object of a known shape: a class with named fields, readable as a dynamic object. */
@@ -148,6 +149,35 @@ export const conversionMethods = {
 		const methods = new Set(cls.members.filter((m) => ts.isMethodDeclaration(m) && m.name && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));
 		const getter = /^is[A-Z]/.test(n) ? n : `get${cap}`;
 		return (methods.has(getter) ? `@get:JvmName("__get_${n}") ` : '') + (settable && methods.has(`set${cap}`) ? `@set:JvmName("__set_${n}") ` : '');
+	},
+
+	/** Resolves `@get:JvmName` / `@set:JvmName` for an accessor, dropping `open ` when no subclass overrides it so `@JvmName` is legal. */
+	accessorJvmMod(this: Translator, cls: ts.ClassLikeDeclaration, n: string, settable: boolean, mod: string): { mod: string; jvm: string } {
+		let nextMod = mod;
+		if (nextMod === 'open ' && !this.library && ts.isClassDeclaration(cls) && cls.name && this.accessorJvmNames(cls, n, settable, '') && ![...this.sourceClasses().entries()].some(([sub, d]) => d !== cls && this.extendsClass(sub, this.className(cls as ts.ClassDeclaration)) && d.members.some((m) => m.name?.getText() === n))) {
+			nextMod = '';
+		}
+		return { mod: nextMod, jvm: this.accessorJvmNames(cls, n, settable, nextMod) };
+	},
+
+	/**
+	 * A method (`getScaleX()`, `setItems(items)`) whose JVM signature clashes with an inherited property (`View.scaleX`, `TabNavigationBase.items`):
+	 * drops `open ` and adds `@JvmName("__fn_<n>")` when no subclass overrides the method.
+	 */
+	methodJvmClash(this: Translator, cls: ts.ClassLikeDeclaration, m: ts.MethodDeclaration, n: string, overridden: boolean, kitRoot: string | null | undefined, baseMod: string): { mod: string; jvm: string } {
+		if (this.library || overridden || baseMod.includes('override') || baseMod.includes('abstract')) return { mod: baseMod, jvm: '' };
+		const accessorProp = /^get[A-Z]/.test(n) && !m.parameters.length ? n[3].toLowerCase() + n.slice(4) : /^set[A-Z]/.test(n) && m.parameters.length === 1 ? n[3].toLowerCase() + n.slice(4) : /^is[A-Z]/.test(n) && !m.parameters.length ? n : null;
+		if (!accessorProp) return { mod: baseMod, jvm: '' };
+		let hasInheritedProp = !!(kitRoot && this.core?.kitMember(kitRoot, accessorProp)?.kind === 'var');
+		if (!hasInheritedProp) {
+			for (let b = programBase(cls, this.checker); b && !hasInheritedProp; b = programBase(b, this.checker)) {
+				hasInheritedProp = b.members.some((bm) => !isStatic(bm) && (ts.isPropertyDeclaration(bm) || ts.isGetAccessorDeclaration(bm) || ts.isSetAccessorDeclaration(bm)) && bm.name?.getText() === accessorProp);
+			}
+		}
+		if (!hasInheritedProp) return { mod: baseMod, jvm: '' };
+		const hasSubOverride = ts.isClassDeclaration(cls) && cls.name && [...this.sourceClasses().entries()].some(([sub, d]) => d !== cls && this.extendsClass(sub, this.className(cls as ts.ClassDeclaration)) && d.members.some((dm) => ts.isMethodDeclaration(dm) && !isStatic(dm) && dm.name?.getText() === n));
+		if (hasSubOverride) return { mod: baseMod, jvm: '' };
+		return { mod: baseMod.replace(/\bopen /, ''), jvm: `@JvmName("__fn_${n}") ` };
 	},
 
 	/**

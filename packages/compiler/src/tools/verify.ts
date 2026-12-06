@@ -1,6 +1,11 @@
-// ns-compiled-verify: a compiled release and its JavaScript release run the same way on one simulator, and compared:
-// a screenshot of each step pixel by pixel, and whether either stopped running.
-//   ns-compiled-verify --js <JavaScript .app> --compiled <compiled .app> [--steps verify.json] [--out <dir>] [--device <udid>] [--tolerance <pixels>]
+// ns-compiled-verify: a compiled release and its JavaScript release run the same way on one simulator/emulator and compared:
+//   - pixel-to-pixel visual diff (channel tolerance, percentage, connected-component regions, diff heatmaps & side-by-side PNGs)
+//   - cold launch and time-to-interactive (TTI) telemetry + per-module startup breakdown
+//   - crash detection + actionable compiler/user-code diagnostics
+//   ns-compiled-verify --js <JS .app|.apk> --compiled <compiled .app|.apk> [--platform ios|android] [--steps verify.json]
+//                      [--out <dir>] [--device <udid|serial>] [--tolerance <pixels>] [--max-diff-percent <pct>]
+//                      [--channel-tolerance <0..255>] [--runs <n>] [--max-launch-ms <ms>] [--max-tti-ms <ms>]
+//                      [--max-launch-regression-pct <pct>] [--max-tti-regression-pct <pct>]
 //
 // Steps (verify.json), as points on the device's screen:
 //   { "screens": [{ "name": "home", "steps": [["shot", "start"], ["tap", 200, 400], ["wait", 1], ["type", "Ada"], ["shot", "typed"]] }] }
@@ -11,24 +16,52 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inflateSync } from 'node:zlib';
 import { xcodegen } from '../targets/ios/xcodegen.ts';
 import { compareVersions } from '../program/order.ts';
+import { compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, type CompareOptions, type DecodedPng, type DiffRegion, type PngDiffResult } from './verify-image.ts';
+import { comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile, type LaunchMetrics, type LaunchRunSample, type PerfComparison, type PerfThresholds, type ShotReport, type StartupProfile, type VerifyDiagnostic, type VerifyReport } from './verify-diagnostics.ts';
+
+export { compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, comparePerformance, diagnoseVerifyResults, formatVerifySummary, median, parseStartupLogs, writeOptimizeProfile };
+export type { CompareOptions, DecodedPng, DiffRegion, PngDiffResult, LaunchMetrics, LaunchRunSample, PerfComparison, PerfThresholds, ShotReport, StartupProfile, VerifyDiagnostic, VerifyReport };
 
 type Step = [string, ...(string | number)[]];
 interface Screen {
 	name: string;
 	steps: Step[];
 }
-interface Shot {
-	screen: string;
-	shot: string;
-	differ: number;
-	bbox: [number, number, number, number] | null;
+
+export interface VerifyOptions {
+	js: string;
+	compiled: string;
+	platform?: 'ios' | 'android';
+	steps?: string;
+	out: string;
+	device?: string;
+	/** Max differing pixel count per shot (default 0 when maxDiffPercent is unset). */
+	tolerance: number;
+	/** Max differing pixel percentage per shot (0..100). Overrides pixel tolerance when provided. */
+	maxDiffPercent?: number;
+	/** Max per-channel RGB delta (0..255) ignored as anti-aliasing/subpixel noise (default 0). */
+	channelTolerance?: number;
+	/** Number of cold-launch + TTI benchmark runs per build (default 2, 0 to skip perf runs). */
+	runs?: number;
+	/** Optional launch/TTI budgets and regression thresholds. */
+	perf?: PerfThresholds;
+	/** When true, returns the structured report without exiting non-zero on perf/visual failure alone. */
+	returnReport?: boolean;
 }
 
 const simctl = (...args: string[]) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const sleep = (s: number) => new Promise((done) => setTimeout(done, s * 1000));
+
+function adbBin(): string {
+	const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? join(homedir(), 'Library', 'Android', 'sdk');
+	const candidate = join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
+	return existsSync(candidate) ? candidate : 'adb';
+}
+
+const adb = (serial: string, ...args: string[]) => execFileSync(adbBin(), ['-s', serial, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const adbRaw = (serial: string, ...args: string[]) => execFileSync(adbBin(), ['-s', serial, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
 
 /** The newest iOS simulator runtime and an iPhone it runs, as a device made for this run. */
 function makeDevice(): string {
@@ -37,6 +70,16 @@ function makeDevice(): string {
 	const phone = runtime?.supportedDeviceTypes.filter((d: any) => d.productFamily === 'iPhone').pop();
 	if (!runtime || !phone) throw new Error('no iOS simulator runtime with an iPhone is installed');
 	return simctl('create', 'ns-compiled-verify', phone.identifier, runtime.identifier).trim();
+}
+
+function findAndroidDevice(): string {
+	const list = execFileSync(adbBin(), ['devices'], { encoding: 'utf8' });
+	const line = list
+		.split(/\r?\n/)
+		.slice(1)
+		.find((l) => /\tdevice\b/.test(l));
+	if (!line) throw new Error('no running Android device or emulator found (start an emulator or pass --device <serial>)');
+	return line.split('\t')[0].trim();
 }
 
 /** XCUITest serving taps and typing on the simulator, built once per version of its sources into the cache. */
@@ -131,107 +174,245 @@ class UIDriver {
 	}
 }
 
-/** A PNG's pixels as RGBA, for the 8-bit RGB and RGBA images the simulator writes. */
-export function decodePng(file: string): { width: number; height: number; rgba: Uint8Array } {
-	const data = readFileSync(file);
-	let at = 8,
-		width = 0,
-		height = 0,
-		type = 0;
-	const idat: Buffer[] = [];
-	while (at < data.length) {
-		const length = data.readUInt32BE(at),
-			kind = data.toString('latin1', at + 4, at + 8),
-			body = data.subarray(at + 8, at + 8 + length);
-		if (kind === 'IHDR') {
-			width = body.readUInt32BE(0);
-			height = body.readUInt32BE(4);
-			type = body[9];
-			if (body[8] !== 8 || (type !== 2 && type !== 6) || body[12] !== 0) throw new Error(`${file}: only 8-bit RGB or RGBA PNGs without interlacing are read`);
-		} else if (kind === 'IDAT') idat.push(body);
-		else if (kind === 'IEND') break;
-		at += 12 + length;
-	}
-	const bpp = type === 6 ? 4 : 3,
-		stride = width * bpp,
-		raw = inflateSync(Buffer.concat(idat)),
-		out = new Uint8Array(width * height * 4);
-	let prev = new Uint8Array(stride);
-	for (let y = 0; y < height; y++) {
-		const filter = raw[y * (stride + 1)],
-			line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)),
-			row = new Uint8Array(stride);
-		for (let x = 0; x < stride; x++) {
-			const a = x >= bpp ? row[x - bpp] : 0,
-				b = prev[x],
-				c = x >= bpp ? prev[x - bpp] : 0;
-			const p = a + b - c,
-				pa = Math.abs(p - a),
-				pb = Math.abs(p - b),
-				pc = Math.abs(p - c);
-			const predicted = filter === 1 ? a : filter === 2 ? b : filter === 3 ? (a + b) >> 1 : filter === 4 ? (pa <= pb && pa <= pc ? a : pb <= pc ? b : c) : 0;
-			row[x] = (line[x] + predicted) & 0xff;
-		}
-		for (let x = 0; x < width; x++) {
-			out.set([row[x * bpp], row[x * bpp + 1], row[x * bpp + 2], bpp === 4 ? row[x * bpp + 3] : 255], (y * width + x) * 4);
-		}
-		prev = row;
-	}
-	return { width, height, rgba: out };
-}
-
-/** How many pixels two screenshots differ in, and the box around them. */
-export function comparePng(a: string, b: string): { differ: number; bbox: [number, number, number, number] | null } {
-	const x = decodePng(a),
-		y = decodePng(b);
-	if (x.width !== y.width || x.height !== y.height) return { differ: x.width * x.height, bbox: [0, 0, x.width, x.height] };
-	let differ = 0,
-		x0 = Infinity,
-		y0 = Infinity,
-		x1 = -1,
-		y1 = -1;
-	// The home indicator's strip at the bottom: iOS shows and hides it on its own, in either app.
-	const rows = x.height - Math.round(x.height * 0.02);
-	for (let i = 0; i < x.width * rows; i++) {
-		const k = i * 4;
-		if (x.rgba[k] === y.rgba[k] && x.rgba[k + 1] === y.rgba[k + 1] && x.rgba[k + 2] === y.rgba[k + 2]) continue;
-		differ++;
-		const px = i % x.width,
-			py = Math.floor(i / x.width);
-		x0 = Math.min(x0, px);
-		y0 = Math.min(y0, py);
-		x1 = Math.max(x1, px);
-		y1 = Math.max(y1, py);
-	}
-	return { differ, bbox: differ ? [x0, y0, x1 + 1, y1 + 1] : null };
-}
-
-/** Whether the app is still running on the device. */
-function running(udid: string, bundle: string): boolean {
+/** Whether the iOS app is still running on the simulator. */
+function runningIos(udid: string, bundle: string): boolean {
 	return simctl('spawn', udid, 'launchctl', 'list').includes(`UIKitApplication:${bundle}`);
 }
 
+/** Whether two consecutive frames are perceptually settled (allowing subtle localized ambient animations like gradient shimmers or cursors). */
+function frameSettled(prev: DecodedPng, now: DecodedPng, ignoreTopFraction: number): boolean {
+	const { result } = compareDecodedPng(prev, now, { channelTolerance: 4, ignoreTopFraction, ignoreBottomFraction: 0.02 });
+	return result.diffPercent <= 0.15 || (result.diffPercent <= 6 && result.maxChannelDelta <= 28);
+}
+
 /** A screenshot once the screen stops changing (an animation finished), or after a few tries. */
-async function settledShot(udid: string, file: string): Promise<void> {
+async function settledShotIos(udid: string, file: string, maxTries = 8, intervalSec = 0.35): Promise<number> {
+	const started = Date.now();
 	let previous: Buffer | null = null;
-	for (let tries = 0; tries < 6; tries++) {
+	let previousImg: DecodedPng | null = null;
+	for (let tries = 0; tries < maxTries; tries++) {
 		simctl('io', udid, 'screenshot', file);
 		const now = readFileSync(file);
-		if (previous && now.equals(previous)) return;
+		if (previous && now.equals(previous)) return Date.now() - started;
+		const img = decodePng(file);
+		if (previousImg && frameSettled(previousImg, img, 0.06)) return Date.now() - started;
 		previous = now;
-		await sleep(0.4);
+		previousImg = img;
+		await sleep(intervalSec);
 	}
+	return Date.now() - started;
+}
+
+/** Captures an Android emulator screenshot to `file` via `adb exec-out screencap -p`. */
+function screenshotAndroid(serial: string, file: string): Buffer {
+	const buf = adbRaw(serial, 'exec-out', 'screencap', '-p');
+	writeFileSync(file, buf);
+	return buf;
+}
+
+async function settledShotAndroid(serial: string, file: string, maxTries = 8, intervalSec = 0.35): Promise<number> {
+	const started = Date.now();
+	let previous: Buffer | null = null;
+	let previousImg: DecodedPng | null = null;
+	for (let tries = 0; tries < maxTries; tries++) {
+		const now = screenshotAndroid(serial, file);
+		if (previous && now.equals(previous)) return Date.now() - started;
+		const img = decodePng(file);
+		if (previousImg && frameSettled(previousImg, img, 0.04)) return Date.now() - started;
+		previous = now;
+		previousImg = img;
+		await sleep(intervalSec);
+	}
+	return Date.now() - started;
 }
 
 const bundleId = (app: string) => execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(app, 'Info.plist')], { encoding: 'utf8' }).trim();
+const executableName = (app: string) => execFileSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Info.plist')], { encoding: 'utf8' }).trim();
 
-async function run(udid: string, driver: UIDriver, app: string, label: string, screens: Screen[], out: string, other: string): Promise<string[]> {
+/** Reads the Android package ID from an APK using `aapt2` (from Android build-tools) or `apkanalyzer`, falling back to `dumpsys` after install. */
+function apkPackageId(apk: string): string | null {
+	const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? join(homedir(), 'Library', 'Android', 'sdk');
+	const bt = join(sdk, 'build-tools');
+	if (existsSync(bt)) {
+		const versions = readdirSync(bt).sort(compareVersions).reverse();
+		for (const v of versions) {
+			const aapt2 = join(bt, v, process.platform === 'win32' ? 'aapt2.exe' : 'aapt2');
+			if (existsSync(aapt2)) {
+				try {
+					const out = execFileSync(aapt2, ['dump', 'badging', apk], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+					const m = /package:\s+name='([^']+)'/.exec(out);
+					if (m) return m[1];
+				} catch {}
+			}
+		}
+	}
+	return null;
+}
+
+/** Measures cold launch (first real content frame past splash) and TTI (settled screen) on iOS Simulator, plus parses `NS_VERIFY_STARTUP` logs. */
+async function measureIosLaunch(udid: string, app: string, runs: number, out: string, label: string): Promise<LaunchMetrics> {
+	const bundle = bundleId(app);
+	const exec = executableName(app);
+	const samples: LaunchRunSample[] = [];
+	let startup: StartupProfile | undefined;
+	const probeFile = join(out, `.probe-${label}.png`);
+	const preFile = join(out, `.pre-${label}.png`);
+
+	for (let r = 0; r < runs; r++) {
+		try {
+			simctl('terminate', udid, bundle);
+		} catch {}
+		await sleep(0.5);
+		simctl('io', udid, 'screenshot', preFile);
+		const baselineBuf = readFileSync(preFile);
+		const baselineImg = decodePng(preFile);
+
+		const t0 = Date.now();
+		simctl('launch', udid, bundle);
+
+		let firstPaintMs = 0;
+		let contentFrameMs = 0;
+		let splashImg: DecodedPng | null = null;
+		let prevBuf: Buffer | null = null;
+		let prevImg: DecodedPng | null = null;
+		let stableCount = 0;
+		let ttiMs = 0;
+		for (let i = 0; i < 30; i++) {
+			simctl('io', udid, 'screenshot', probeFile);
+			const nowBuf = readFileSync(probeFile);
+			const elapsed = Date.now() - t0;
+			const nowImg = decodePng(probeFile);
+			if (!firstPaintMs && !nowBuf.equals(baselineBuf)) {
+				const dBase = compareDecodedPng(baselineImg, nowImg, { channelTolerance: 4, ignoreTopFraction: 0.06, ignoreBottomFraction: 0.02 }).result;
+				if (dBase.diffPercent > 1) {
+					firstPaintMs = elapsed;
+					splashImg = nowImg;
+				}
+			} else if (splashImg && !contentFrameMs) {
+				// Detect transition from static LaunchScreen storyboard to the app's first rendered content frame.
+				const dSplash = compareDecodedPng(splashImg, nowImg, { channelTolerance: 4, ignoreTopFraction: 0.06, ignoreBottomFraction: 0.02 }).result;
+				if (dSplash.diffPercent > 3) contentFrameMs = elapsed;
+			}
+			if (firstPaintMs) {
+				const same = (!!prevBuf && nowBuf.equals(prevBuf)) || (!!prevImg && frameSettled(prevImg, nowImg, 0.06));
+				if (same) {
+					// If we already left the splash screen (or waited >= 2s with no splash change), count as settled.
+					if (contentFrameMs || elapsed >= 2000) {
+						stableCount++;
+						if (stableCount >= 2) {
+							ttiMs = elapsed;
+							break;
+						}
+					}
+				} else {
+					stableCount = 0;
+				}
+			}
+			prevBuf = nowBuf;
+			prevImg = nowImg;
+			await sleep(0.15);
+		}
+		const coldLaunchMs = contentFrameMs || firstPaintMs || Date.now() - t0;
+		if (!ttiMs) ttiMs = Date.now() - t0;
+
+		samples.push({ coldLaunchMs: Math.round(coldLaunchMs), ttiMs: Math.round(Math.max(coldLaunchMs, ttiMs)) });
+	}
+	rmSync(probeFile, { force: true });
+	rmSync(preFile, { force: true });
+	try {
+		simctl('terminate', udid, bundle);
+	} catch {}
+	await sleep(0.35);
+	try {
+		const windowSec = Math.max(45, runs * 20);
+		const logOut = simctl('spawn', udid, 'log', 'show', '--last', `${windowSec}s`, '--predicate', `process == "${exec}" AND eventMessage CONTAINS "NS_VERIFY_"`, '--style', 'compact');
+		const parsed = parseStartupLogs(logOut);
+		if (parsed) startup = parsed;
+	} catch {}
+	return {
+		coldLaunchMs: median(samples.map((s) => s.coldLaunchMs)),
+		ttiMs: median(samples.map((s) => s.ttiMs)),
+		runs: samples,
+		...(startup ? { startup } : {}),
+	};
+}
+
+/** Measures cold launch (`am start -W` `TotalTime`) and TTI (settled screen) on Android, plus parses `NS_VERIFY_STARTUP` logcat. */
+async function measureAndroidLaunch(serial: string, pkg: string, activity: string, runs: number, out: string, label: string): Promise<LaunchMetrics> {
+	const samples: LaunchRunSample[] = [];
+	let startup: StartupProfile | undefined;
+	const probeFile = join(out, `.probe-${label}.png`);
+
+	for (let r = 0; r < runs; r++) {
+		try {
+			adb(serial, 'shell', 'am', 'force-stop', pkg);
+		} catch {}
+		try {
+			adb(serial, 'shell', 'input', 'keyevent', 'KEYCODE_HOME');
+		} catch {}
+		await sleep(0.5);
+		try {
+			adb(serial, 'logcat', '-c');
+		} catch {}
+
+		const t0 = Date.now();
+		const startOut = adb(serial, 'shell', 'am', 'start', '-W', '-n', activity);
+		const totalMatch = /TotalTime:\s*(\d+)/.exec(startOut);
+		const amLaunchMs = totalMatch ? Number(totalMatch[1]) : Date.now() - t0;
+
+		let prevBuf: Buffer | null = null;
+		let prevImg: DecodedPng | null = null;
+		let stableCount = 0;
+		let ttiMs = 0;
+		for (let i = 0; i < 25; i++) {
+			const now = screenshotAndroid(serial, probeFile);
+			const elapsed = Date.now() - t0;
+			const nowImg = decodePng(probeFile);
+			if ((prevBuf && now.equals(prevBuf)) || (prevImg && frameSettled(prevImg, nowImg, 0.04))) {
+				stableCount++;
+				if (stableCount >= 2) {
+					ttiMs = elapsed;
+					break;
+				}
+			} else {
+				stableCount = 0;
+			}
+			prevBuf = now;
+			prevImg = nowImg;
+			await sleep(0.2);
+		}
+		if (!ttiMs) ttiMs = Date.now() - t0;
+
+		try {
+			const logOut = adb(serial, 'logcat', '-d', '-s', 'NSVerify:I');
+			const parsed = parseStartupLogs(logOut);
+			if (parsed) startup = parsed;
+		} catch {}
+
+		samples.push({ coldLaunchMs: Math.round(amLaunchMs), ttiMs: Math.round(Math.max(amLaunchMs, ttiMs)) });
+	}
+	rmSync(probeFile, { force: true });
+	try {
+		adb(serial, 'shell', 'am', 'force-stop', pkg);
+	} catch {}
+	return {
+		coldLaunchMs: median(samples.map((s) => s.coldLaunchMs)),
+		ttiMs: median(samples.map((s) => s.ttiMs)),
+		runs: samples,
+		...(startup ? { startup } : {}),
+	};
+}
+
+async function runIos(udid: string, driver: UIDriver, app: string, label: string, screens: Screen[], out: string, other: string, perfRuns: number): Promise<{ crashes: string[]; metrics?: LaunchMetrics }> {
 	const bundle = bundleId(app);
 	// A build installed over another of the same id keeps the other's files.
 	try {
 		simctl('uninstall', udid, bundle);
 	} catch {}
 	simctl('install', udid, app);
+
+	const metrics = perfRuns > 0 ? await measureIosLaunch(udid, app, perfRuns, out, label) : undefined;
+
 	const crashes: string[] = [];
 	for (const screen of screens) {
 		// An app launched over another in front shows a back link to it in the status bar.
@@ -242,8 +423,6 @@ async function run(udid: string, driver: UIDriver, app: string, label: string, s
 		try {
 			simctl('launch', udid, bundle);
 		} catch {
-			// Another tool can shut the device down (CoreDevice shuts every simulator down at times): boot it and retry
-			// once; a driver it ended is restarted at its next unanswered command.
 			try {
 				simctl('boot', udid);
 			} catch {}
@@ -252,7 +431,7 @@ async function run(udid: string, driver: UIDriver, app: string, label: string, s
 		}
 		await sleep(2);
 		for (const [op, ...args] of screen.steps) {
-			if (op === 'shot') await settledShot(udid, join(out, `${label}-${screen.name}-${args[0]}.png`));
+			if (op === 'shot') await settledShotIos(udid, join(out, `${label}-${screen.name}-${args[0]}.png`));
 			else if (op === 'wait') await sleep(Number(args[0]));
 			else if (op === 'tap') await driver.run({ op: 'tap', x: args[0], y: args[1], duration: args[2] ?? 0 });
 			else if (op === 'taps') await driver.run({ op: 'taps', x: args[0], y: args[1], count: args[2] ?? 2 });
@@ -262,16 +441,90 @@ async function run(udid: string, driver: UIDriver, app: string, label: string, s
 			else if (op === 'openurl') simctl('openurl', udid, String(args[0]));
 			else throw new Error(`${screen.name}: unknown step ${op}`);
 		}
-		if (!running(udid, bundle)) crashes.push(`${label} stopped running during ${screen.name}`);
+		if (!runningIos(udid, bundle)) crashes.push(`${label} stopped running during ${screen.name}`);
 	}
 	try {
 		simctl('terminate', udid, bundle);
 	} catch {}
-	return crashes;
+	return { crashes, metrics };
 }
 
-export async function verify(o: { js: string; compiled: string; steps?: string; out: string; device?: string; tolerance: number }): Promise<boolean> {
-	for (const app of [o.js, o.compiled]) if (!existsSync(join(app, 'Info.plist'))) throw new Error(`${app} is not a built .app`);
+function setAndroidDemoMode(serial: string, enable: boolean): void {
+	try {
+		if (enable) {
+			adb(serial, 'shell', 'settings', 'put', 'global', 'sysui_demo_allowed', '1');
+			adb(serial, 'shell', 'am', 'broadcast', '-a', 'com.android.systemui.demo', '-e', 'command', 'enter');
+			adb(serial, 'shell', 'am', 'broadcast', '-a', 'com.android.systemui.demo', '-e', 'command', 'clock', '-e', 'hhmm', '0941');
+			adb(serial, 'shell', 'am', 'broadcast', '-a', 'com.android.systemui.demo', '-e', 'command', 'battery', '-e', 'level', '100', '-e', 'plugged', 'false');
+			adb(serial, 'shell', 'am', 'broadcast', '-a', 'com.android.systemui.demo', '-e', 'command', 'network', '-e', 'wifi', 'show', '-e', 'level', '4', '-e', 'mobile', 'show', '-e', 'datatype', 'none', '-e', 'level', '4');
+			adb(serial, 'shell', 'am', 'broadcast', '-a', 'com.android.systemui.demo', '-e', 'command', 'notifications', '-e', 'visible', 'false');
+		} else {
+			adb(serial, 'shell', 'am', 'broadcast', '-a', 'com.android.systemui.demo', '-e', 'command', 'exit');
+		}
+	} catch {}
+}
+
+async function runAndroid(serial: string, apk: string, label: string, screens: Screen[], out: string, perfRuns: number): Promise<{ crashes: string[]; metrics?: LaunchMetrics }> {
+	const pkg = apkPackageId(apk);
+	if (!pkg) throw new Error(`${apk}: could not determine Android package ID (ensure Android build-tools with aapt2 is installed)`);
+	try {
+		adb(serial, 'uninstall', pkg);
+	} catch {}
+	adb(serial, 'install', '-r', apk);
+	const resolved = adb(serial, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', pkg).trim().split(/\r?\n/).pop()!.trim();
+	const activity = resolved.includes('/') ? resolved : `${pkg}/com.tns.NativeScriptActivity`;
+
+	const metrics = perfRuns > 0 ? await measureAndroidLaunch(serial, pkg, activity, perfRuns, out, label) : undefined;
+
+	const crashes: string[] = [];
+	for (const screen of screens) {
+		try {
+			adb(serial, 'shell', 'am', 'force-stop', pkg);
+		} catch {}
+		adb(serial, 'shell', 'am', 'start', '-W', '-n', activity);
+		await sleep(2);
+		for (const [op, ...args] of screen.steps) {
+			if (op === 'shot') await settledShotAndroid(serial, join(out, `${label}-${screen.name}-${args[0]}.png`));
+			else if (op === 'wait') await sleep(Number(args[0]));
+			else if (op === 'tap') adb(serial, 'shell', 'input', 'tap', String(args[0]), String(args[1]));
+			else if (op === 'taps') {
+				const count = Number(args[2] ?? 2);
+				for (let k = 0; k < count; k++) {
+					adb(serial, 'shell', 'input', 'tap', String(args[0]), String(args[1]));
+					await sleep(0.08);
+				}
+			} else if (op === 'swipe' || op === 'drag') {
+				const durMs = Math.round(Number(args[4] ?? (op === 'drag' ? 0.5 : 0.2)) * 1000);
+				adb(serial, 'shell', 'input', 'swipe', String(args[0]), String(args[1]), String(args[2]), String(args[3]), String(durMs));
+			} else if (op === 'type') {
+				adb(serial, 'shell', 'input', 'text', String(args[0]).replace(/\s/g, '%s'));
+			} else if (op === 'openurl') {
+				adb(serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', String(args[0]));
+			} else throw new Error(`${screen.name}: unknown step ${op}`);
+		}
+		const pid = (() => {
+			try {
+				return adb(serial, 'shell', 'pidof', pkg).trim();
+			} catch {
+				return '';
+			}
+		})();
+		if (!pid) crashes.push(`${label} stopped running during ${screen.name}`);
+	}
+	try {
+		adb(serial, 'shell', 'am', 'force-stop', pkg);
+	} catch {}
+	return { crashes, metrics };
+}
+
+export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean; report: VerifyReport }> {
+	const platform: 'ios' | 'android' = o.platform ?? (o.compiled.endsWith('.apk') || o.js.endsWith('.apk') ? 'android' : 'ios');
+	if (platform === 'ios') {
+		for (const app of [o.js, o.compiled]) if (!existsSync(join(app, 'Info.plist'))) throw new Error(`${app} is not a built .app`);
+	} else {
+		for (const apk of [o.js, o.compiled]) if (!existsSync(apk)) throw new Error(`${apk} does not exist`);
+	}
+
 	const screens: Screen[] = o.steps
 		? JSON.parse(readFileSync(o.steps, 'utf8')).screens
 		: [
@@ -284,46 +537,100 @@ export async function verify(o: { js: string; compiled: string; steps?: string; 
 				},
 			];
 	mkdirSync(o.out, { recursive: true });
-	const made = !o.device;
-	const udid = o.device ?? makeDevice();
-	const driver = new UIDriver(udid);
-	try {
+	const perfRuns = o.runs ?? 2;
+	let crashes: string[] = [];
+	let jsMetrics: LaunchMetrics | undefined;
+	let compiledMetrics: LaunchMetrics | undefined;
+
+	if (platform === 'ios') {
+		const made = !o.device;
+		const udid = o.device ?? makeDevice();
+		const driver = new UIDriver(udid);
 		try {
-			simctl('boot', udid);
-		} catch {}
-		simctl('bootstatus', udid, '-b');
-		// The clock and the signal would differ between two runs.
-		simctl('status_bar', udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--cellularBars', '4', '--wifiBars', '3');
-		if (screens.some((s) => s.steps.some(([op]) => ['tap', 'taps', 'swipe', 'drag', 'type'].includes(op)))) await driver.start();
-		const crashes = [...(await run(udid, driver, o.js, 'js', screens, o.out, bundleId(o.compiled))), ...(await run(udid, driver, o.compiled, 'compiled', screens, o.out, bundleId(o.js)))];
-		const shots: Shot[] = [];
-		for (const screen of screens) {
-			for (const [op, name] of screen.steps) {
-				if (op !== 'shot') continue;
-				const { differ, bbox } = comparePng(join(o.out, `js-${screen.name}-${name}.png`), join(o.out, `compiled-${screen.name}-${name}.png`));
-				shots.push({ screen: screen.name, shot: String(name), differ, bbox });
-				console.log(`${screen.name} ${name}: ${differ} pixels differ${bbox ? `, bbox (${bbox.join(', ')})` : ''}`);
+			try {
+				simctl('boot', udid);
+			} catch {}
+			simctl('bootstatus', udid, '-b');
+			// The clock and the signal would differ between two runs.
+			simctl('status_bar', udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--cellularBars', '4', '--wifiBars', '3');
+			if (screens.some((s) => s.steps.some(([op]) => ['tap', 'taps', 'swipe', 'drag', 'type'].includes(op)))) await driver.start();
+			const jsRes = await runIos(udid, driver, o.js, 'js', screens, o.out, bundleId(o.compiled), perfRuns);
+			const compRes = await runIos(udid, driver, o.compiled, 'compiled', screens, o.out, bundleId(o.js), perfRuns);
+			crashes = [...jsRes.crashes, ...compRes.crashes];
+			jsMetrics = jsRes.metrics;
+			compiledMetrics = compRes.metrics;
+		} finally {
+			await driver.stop();
+			try {
+				simctl('status_bar', udid, 'clear');
+			} catch {}
+			if (made) {
+				try {
+					simctl('shutdown', udid);
+				} catch {}
+				try {
+					simctl('delete', udid);
+				} catch {}
 			}
 		}
-		for (const c of crashes) console.log(c);
-		writeFileSync(join(o.out, 'report.json'), JSON.stringify({ shots, crashes }, null, 2));
-		const ok = !crashes.length && shots.every((s) => s.differ <= o.tolerance);
-		console.log(ok ? `the compiled release matches its JavaScript release (${shots.length} shots)` : `differences: see the screenshots in ${o.out}`);
-		return ok;
-	} finally {
-		await driver.stop();
+	} else {
+		const serial = o.device ?? findAndroidDevice();
+		setAndroidDemoMode(serial, true);
 		try {
-			simctl('status_bar', udid, 'clear');
-		} catch {}
-		if (made) {
-			try {
-				simctl('shutdown', udid);
-			} catch {}
-			try {
-				simctl('delete', udid);
-			} catch {}
+			const jsRes = await runAndroid(serial, o.js, 'js', screens, o.out, perfRuns);
+			const compRes = await runAndroid(serial, o.compiled, 'compiled', screens, o.out, perfRuns);
+			crashes = [...jsRes.crashes, ...compRes.crashes];
+			jsMetrics = jsRes.metrics;
+			compiledMetrics = compRes.metrics;
+		} finally {
+			setAndroidDemoMode(serial, false);
 		}
 	}
+
+	const compareOpts: CompareOptions = {
+		channelTolerance: o.channelTolerance ?? 0,
+		ignoreTopFraction: platform === 'ios' ? 0.06 : 0.04,
+		ignoreBottomFraction: 0.02,
+	};
+	const shots: ShotReport[] = [];
+	for (const screen of screens) {
+		for (const [op, name] of screen.steps) {
+			if (op !== 'shot') continue;
+			const jsPng = join(o.out, `js-${screen.name}-${name}.png`);
+			const compPng = join(o.out, `compiled-${screen.name}-${name}.png`);
+			const diffPng = join(o.out, `diff-${screen.name}-${name}.png`);
+			const compareImg = join(o.out, `compare-${screen.name}-${name}.png`);
+			const res = compareAndRenderDiff(jsPng, compPng, diffPng, compareImg, compareOpts);
+			shots.push({
+				screen: screen.name,
+				shot: String(name),
+				width: res.width,
+				height: res.height,
+				differ: res.differ,
+				diffPercent: res.diffPercent,
+				maxChannelDelta: res.maxChannelDelta,
+				bbox: res.bbox,
+				regions: res.regions,
+				...(res.differ ? { diffImage: diffPng, compareImage: compareImg } : {}),
+			});
+		}
+	}
+
+	const performance = jsMetrics && compiledMetrics ? comparePerformance(jsMetrics, compiledMetrics, o.perf) : undefined;
+	const diagnostics = diagnoseVerifyResults(performance, shots);
+	const report: VerifyReport = { platform, shots, crashes, ...(performance ? { performance } : {}), diagnostics };
+	writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+	console.log(formatVerifySummary(report, o.out));
+
+	const visualOk = shots.every((s) => (o.maxDiffPercent !== undefined ? s.diffPercent <= o.maxDiffPercent : s.differ <= o.tolerance));
+	const perfOk = !performance?.regressed;
+	const ok = !crashes.length && visualOk && perfOk;
+	console.log(ok ? `PASS: compiled release matches baseline (${shots.length} shots)` : `FAIL: see report and visual diffs in ${o.out}`);
+	return { ok, report };
+}
+
+export async function verify(o: VerifyOptions): Promise<boolean> {
+	return (await verifyWithReport(o)).ok;
 }
 
 // Run as a command (through bin/ns-compiled-verify.js or directly), not when imported.
@@ -334,12 +641,36 @@ if (entry === fileURLToPath(import.meta.url) || entry.endsWith('ns-compiled-veri
 		const k = args.indexOf(name);
 		return k >= 0 ? args[k + 1] : undefined;
 	};
+	const numOpt = (name: string) => {
+		const raw = opt(name);
+		return raw !== undefined ? Number(raw) : undefined;
+	};
 	const js = opt('--js'),
 		compiled = opt('--compiled');
 	if (!js || !compiled) {
-		console.error('ns-compiled-verify --js <JavaScript .app> --compiled <compiled .app> [--steps verify.json] [--out <dir>] [--device <udid>] [--tolerance <pixels>]');
+		console.error(
+			'ns-compiled-verify --js <JS .app|.apk> --compiled <compiled .app|.apk> [--platform ios|android] [--steps verify.json] [--out <dir>] [--device <udid|serial>] [--tolerance <pixels>] [--max-diff-percent <pct>] [--channel-tolerance <0..255>] [--runs <n>] [--max-launch-ms <ms>] [--max-tti-ms <ms>] [--max-launch-regression-pct <pct>] [--max-tti-regression-pct <pct>]',
+		);
 		process.exit(2);
 	}
-	const ok = await verify({ js: resolve(js), compiled: resolve(compiled), steps: opt('--steps'), out: resolve(opt('--out') ?? 'verify-output'), device: opt('--device'), tolerance: Number(opt('--tolerance') ?? 0) });
+	const platformArg = opt('--platform');
+	const ok = await verify({
+		js: resolve(js),
+		compiled: resolve(compiled),
+		platform: platformArg === 'android' || platformArg === 'ios' ? platformArg : undefined,
+		steps: opt('--steps'),
+		out: resolve(opt('--out') ?? 'verify-output'),
+		device: opt('--device'),
+		tolerance: Number(opt('--tolerance') ?? 0),
+		maxDiffPercent: numOpt('--max-diff-percent'),
+		channelTolerance: numOpt('--channel-tolerance'),
+		runs: numOpt('--runs'),
+		perf: {
+			maxLaunchMs: numOpt('--max-launch-ms'),
+			maxTtiMs: numOpt('--max-tti-ms'),
+			maxLaunchRegressionPct: numOpt('--max-launch-regression-pct'),
+			maxTtiRegressionPct: numOpt('--max-tti-regression-pct'),
+		},
+	});
 	process.exit(ok ? 0 : 1);
 }

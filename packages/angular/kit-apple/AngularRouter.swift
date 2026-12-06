@@ -20,12 +20,12 @@ public final class ActivatedRoute {
     let url: [String]
     public static var current = ActivatedRoute(params: [:])
 
-    public init(params: [String: String], outlet: String = Router.primary, url: [String] = [], queryParams: [String: String] = [:], data: [(String, Any?)] = []) {
+    public init(params: [String: String], outlet: String = Router.primary, url: [String] = [], queryParams: [String: String] = [:], data: [(String, Any?)] = [], routeConfig: JSObject? = nil) {
         let record = JSRecord(params)
         let queryRecord = JSRecord(queryParams)
         let dataRecord = JSRecord(data)
         let segs = JSArray(url.map { UrlSegment($0) })
-        snapshot = ActivatedRouteSnapshot(params: record, queryParams: queryRecord, data: dataRecord, url: segs, fragment: nil, outlet: outlet)
+        snapshot = ActivatedRouteSnapshot(params: record, queryParams: queryRecord, data: dataRecord, url: segs, fragment: nil, outlet: outlet, routeConfig: routeConfig)
         self.params = RxBehaviorSubject(record)
         self.queryParams = RxBehaviorSubject(queryRecord)
         self.data = RxBehaviorSubject(dataRecord)
@@ -34,20 +34,39 @@ public final class ActivatedRoute {
         self.fragment = RxBehaviorSubject(nil)
         self.title = RxBehaviorSubject(nil)
         self.outlet = outlet
+        self.routeConfig = routeConfig
         self.url = url
     }
 
-    public var root: ActivatedRoute { self }
-    public var parent: ActivatedRoute? { nil }
-    public var firstChild: ActivatedRoute? { nil }
-    public var children: JSArray<ActivatedRoute> { JSArray() }
-    public var pathFromRoot: JSArray<ActivatedRoute> { JSArray([self]) }
+    public weak var parent: ActivatedRoute? = nil
+    public var firstChild: ActivatedRoute? = nil {
+        didSet { snapshot.firstChild = firstChild?.snapshot }
+    }
+    public var root: ActivatedRoute {
+        var cur = self
+        while let p = cur.parent { cur = p }
+        return cur
+    }
+    public var children: JSArray<ActivatedRoute> { firstChild.map { JSArray([$0]) } ?? JSArray() }
+    public var pathFromRoot: JSArray<ActivatedRoute> {
+        var chain: [ActivatedRoute] = []
+        var cur: ActivatedRoute? = self
+        while let c = cur { chain.insert(c, at: 0); cur = c.parent }
+        return JSArray(chain)
+    }
+    func setChild(_ child: ActivatedRoute?) {
+        firstChild = child
+        child?.parent = self
+        child?.snapshot.parent = snapshot
+    }
 }
 
 public struct Route {
+    let rawPath: String
     let segments: [String]
     let make: () throws -> View
     public init(_ path: String, _ make: @escaping () throws -> View) {
+        rawPath = path
         segments = path.split(separator: "/").map(String.init)
         self.make = make
     }
@@ -56,6 +75,7 @@ public struct Route {
 /// A route of the app's configuration (Angular's `Route`), lazy children and components resolved at compile time.
 public final class RouteConfig {
     nonisolated deinit {}
+    let rawPath: String
     let segments: [String]
     let outlet: String
     let redirectTo: String?
@@ -70,6 +90,7 @@ public final class RouteConfig {
     let data: [(String, Any?)]
 
     public init(_ path: String, outlet: String = Router.primary, redirectTo: String? = nil, full: Bool = false, emptyOutlet: Bool = false, guards: Int? = nil, data: [(String, Any?)] = [], children: [RouteConfig] = [], _ make: (() throws -> View)? = nil) {
+        rawPath = path
         segments = path.split(separator: "/").map(String.init)
         self.outlet = outlet
         self.redirectTo = redirectTo
@@ -144,11 +165,45 @@ public final class Router {
         nonisolated deinit {}
         let owner: Owner
         let route: ActivatedRoute
+        /// Strong reference to the root of `route`'s ActivatedRoute chain so componentless ancestor routes stay alive while `route.parent` is weak.
+        let rootRoute: ActivatedRoute
         /// The routes the page's URL resolved through, and the segments each consumed.
-        let match: Match?
+        var match: Match?
+        /// The `RouteConfig` whose component rendered this entry.
+        let routeConfig: RouteConfig?
+        /// The full matched URL when this entry sits on the active primary chain.
+        var fullUrl: [String]
+        /// A nested primary `<page-router-outlet>` rendered inside this entry's component.
+        var childOutlet: Outlet?
+        /// Child component levels waiting for this entry's component to mount its nested primary outlet.
+        var pendingChildren: [Level] = []
+        /// The full match associated with `pendingChildren`.
+        var pendingMatch: Match?
         /// The routed component, kept for canDeactivate guards.
         var component: AnyObject?
-        init(owner: Owner, route: ActivatedRoute, match: Match?) { self.owner = owner; self.route = route; self.match = match }
+        init(owner: Owner, route: ActivatedRoute, match: Match?, routeConfig: RouteConfig? = nil, fullUrl: [String]? = nil) {
+            self.owner = owner
+            self.route = route
+            self.rootRoute = route.root
+            self.match = match
+            self.routeConfig = routeConfig
+            self.fullUrl = fullUrl ?? route.url
+        }
+        func disposeTree() {
+            if let child = childOutlet {
+                for e in child.entries { e.disposeTree() }
+                child.entries.removeAll()
+                childOutlet = nil
+            }
+            owner.dispose()
+        }
+    }
+
+    private struct Level {
+        let routeConfig: RouteConfig
+        let make: () throws -> View
+        let route: ActivatedRoute
+        let rootRoute: ActivatedRoute
     }
 
     /// A URL resolved through the configuration: the routes, root first, the segments each consumed, the parameters and
@@ -158,6 +213,7 @@ public final class Router {
         var consumed: [[String]]
         var params: [String: String]
         var url: [String]
+        var absoluteRedirect: Bool = false
     }
 
     /// What a route's guards decided.
@@ -171,6 +227,8 @@ public final class Router {
     private var navigations = 0
     /// The components of the pages being built, innermost last.
     private var rendering: [AnyObject?] = []
+    /// The entries currently rendering their component views, innermost last (for binding nested primary outlets).
+    private var activatingEntries: [Entry] = []
 
     private final class Outlet {
         nonisolated deinit {}
@@ -185,7 +243,14 @@ public final class Router {
         var entries: [Entry] = []
         /// The injector of the view holding the outlet, which its routed components inject from.
         let injector: Injector?
-        init(frame: Frame, routes: [RouteConfig], injector: Injector?) { self.frame = frame; self.routes = routes; self.injector = injector }
+        /// Parent entry when this is a nested primary `<page-router-outlet>`.
+        weak var parentEntry: Entry?
+        init(frame: Frame, routes: [RouteConfig], injector: Injector?, parentEntry: Entry? = nil) {
+            self.frame = frame
+            self.routes = routes
+            self.injector = injector
+            self.parentEntry = parentEntry
+        }
     }
     private var outlets: [String: Outlet] = [:]
     /// Navigations to outlets not created yet, applied when they are.
@@ -212,6 +277,18 @@ public final class Router {
         if config.isEmpty {
             flatInjector = Injector.current
             if let (route, params) = resolveFlatRoute(initial) { jsReport { try push(route.make, ActivatedRoute(params: params), into: frame, extras: nil, injector: flatInjector) } }
+            return frame
+        }
+        if name == Router.primary, let parentEntry = activatingEntries.last {
+            let child = Outlet(frame: frame, routes: parentEntry.routeConfig?.children ?? [], injector: Injector.current, parentEntry: parentEntry)
+            parentEntry.childOutlet = child
+            if !parentEntry.pendingChildren.isEmpty {
+                let levels = parentEntry.pendingChildren
+                let match = parentEntry.pendingMatch
+                parentEntry.pendingChildren = []
+                parentEntry.pendingMatch = nil
+                jsReport { try activateLevels(levels, index: 0, in: child, fullMatch: match, extras: JSObject([("animated", false)])) }
+            }
             return frame
         }
         outlets[name] = Outlet(frame: frame, routes: name == Router.primary ? config : Router.routes(in: config, outlet: name), injector: Injector.current)
@@ -326,15 +403,22 @@ public final class Router {
         return navigate([str.hasPrefix("/") ? str : "/" + str], extras)
     }
 
-    /// `back()`: the outlet of the given route, else the one navigated last that can go back, else the topmost frame.
+    /// `back()`: the outlet of the given route, else the deepest nested or last-navigated outlet that can go back, else the topmost frame.
+    private func deepestBackFrame(_ outlet: Outlet?) -> Frame? {
+        guard let outlet else { return nil }
+        if let inner = deepestBackFrame(outlet.entries.last?.childOutlet) { return inner }
+        if let frame = outlet.shown, (try? frame.canGoBack()) == true { return frame }
+        return nil
+    }
+
     public func back(_ options: Any? = nil) {
         jsReport {
-            if let route = (field(options, "relativeTo") as? ActivatedRoute) ?? (field(field(options, "relativeTo"), "_kit") as? ActivatedRoute), let frame = outlets[route.outlet]?.shown, try frame.canGoBack() {
+            if let route = (field(options, "relativeTo") as? ActivatedRoute) ?? (field(field(options, "relativeTo"), "_kit") as? ActivatedRoute), let frame = deepestBackFrame(outlets[route.outlet]) {
                 try frame.goBack()
                 return
             }
             for name in history.reversed() {
-                if let frame = outlets[name]?.shown, try frame.canGoBack() { try frame.goBack(); return }
+                if let frame = deepestBackFrame(outlets[name]) { try frame.goBack(); return }
             }
             _ = try Frame.goBack()
         }
@@ -351,9 +435,10 @@ public final class Router {
     public var url: String { "/" + (current(Router.primary) ?? []).joined(separator: "/") }
 
     public var routerState: JSObject {
-        JSObject([
-            ("snapshot", JSObject([("url", url), ("root", ActivatedRoute.current.snapshot)])),
-            ("root", ActivatedRoute.current),
+        let root = outlets[Router.primary]?.entries.last?.route.root ?? ActivatedRoute.current.root
+        return JSObject([
+            ("snapshot", JSObject([("url", url), ("root", root.snapshot)])),
+            ("root", root),
         ])
     }
 
@@ -384,7 +469,7 @@ public final class Router {
     }
 
     public func canGoBack(_ options: Any? = nil) -> Bool {
-        history.contains { name in (try? outlets[name]?.shown?.canGoBack()) ?? false }
+        history.contains { name in deepestBackFrame(outlets[name]) != nil }
     }
 
     public func canGoBackToPreviousPage() -> Bool {
@@ -396,8 +481,8 @@ public final class Router {
         routes.filter { $0.outlet == outlet } + routes.flatMap { Router.routes(in: $0.children, outlet: outlet) }
     }
 
-    /// The URL an outlet shows: its last page's.
-    private func current(_ name: String) -> [String]? { outlets[name]?.entries.last?.route.url }
+    /// The URL an outlet shows: its last page's full matched URL.
+    private func current(_ name: String) -> [String]? { outlets[name]?.entries.last?.fullUrl }
 
     private func ended(url: String) {
         navigationId += 1
@@ -441,8 +526,9 @@ public final class Router {
         }
         func activate(_ found: Match) {
             guard token == navigations else { return done(.done(.cancelled)) }
-            if current?.route.url == found.url { return done(.done(.already)) }
-            let route = ActivatedRoute(params: found.params, outlet: name, url: found.url, data: found.chain.last?.data ?? [])
+            if current?.fullUrl == found.url { return done(.done(.already)) }
+            let levels = buildLevels(found, outletName: name)
+            let route = levels.last?.route ?? ActivatedRoute(params: found.params, outlet: name, url: found.url, data: found.chain.last?.data ?? [])
             let nextUrl = "/" + found.url.joined(separator: "/")
             // Routes the outlet shows already, with the same segments, are reused: their guards don't run again.
             var reused = 0
@@ -475,17 +561,13 @@ public final class Router {
                 }
                 if let leaving {
                     outlet.entries.removeAll { $0 === leaving }
-                    leaving.owner.dispose()
+                    leaving.disposeTree()
                     return done(.done(.navigated))
                 }
-                guard var frame = outlet.frame, let make = found.chain.last?.make else { return done(.done(.unmatched)) }
-                if found.chain.contains(where: { $0.emptyOutlet }) {
-                    if outlet.inner == nil { outlet.inner = self.emptyOutlet(in: frame) }
-                    if let inner = outlet.inner { frame = inner }
-                }
+                guard outlet.frame != nil, !levels.isEmpty else { return done(.done(.unmatched)) }
                 self.history.removeAll { $0 == name }
                 self.history.append(name)
-                do { try self.push(make, route, into: frame, extras: extras, outlet: outlet, injector: outlet.injector, match: found) } catch { return fail(jsCaught(error)) }
+                do { try self.activateLevels(levels, index: 0, in: outlet, fullMatch: found, extras: extras) } catch { return fail(jsCaught(error)) }
                 done(.done(.navigated))
             }, fail)
         }
@@ -517,32 +599,80 @@ public final class Router {
         group()
     }
 
+    private func buildLevels(_ found: Match, outletName: String) -> [Level] {
+        var routes: [ActivatedRoute] = []
+        var cumUrl: [String] = []
+        for (i, cfg) in found.chain.enumerated() {
+            cumUrl += found.consumed[i]
+            let ar = ActivatedRoute(params: found.params, outlet: outletName, url: cumUrl, data: cfg.data, routeConfig: JSObject([("path", cfg.rawPath)]))
+            if let prev = routes.last { prev.setChild(ar) }
+            routes.append(ar)
+        }
+        var levels: [Level] = []
+        for (i, cfg) in found.chain.enumerated() {
+            if let make = cfg.make {
+                levels.append(Level(routeConfig: cfg, make: make, route: routes[i], rootRoute: routes[0]))
+            }
+        }
+        return levels
+    }
+
+    private func activateLevels(_ levels: [Level], index: Int, in outlet: Outlet, fullMatch: Match?, extras: Any?) throws {
+        guard index < levels.count, var frame = outlet.frame else { return }
+        let level = levels[index]
+        let remaining = Array(levels.dropFirst(index + 1))
+        // Reuse an already-mounted shell component whose routeConfig and URL prefix still match,
+        // updating its ActivatedRoute child pointer and navigating only inside its nested outlet.
+        if !remaining.isEmpty,
+           let existing = outlet.entries.last,
+           existing.routeConfig === level.routeConfig,
+           existing.route.url == level.route.url,
+           let childOutlet = existing.childOutlet {
+            existing.route.setChild(level.route.firstChild)
+            if let fullMatch {
+                existing.match = fullMatch
+                existing.fullUrl = fullMatch.url
+            }
+            try activateLevels(levels, index: index + 1, in: childOutlet, fullMatch: fullMatch, extras: extras)
+            return
+        }
+        if index == 0, let fullMatch, fullMatch.chain.contains(where: { $0.emptyOutlet }) {
+            if outlet.inner == nil { outlet.inner = self.emptyOutlet(in: frame) }
+            if let inner = outlet.inner { frame = inner }
+        }
+        try push(level.make, level.route, into: frame, extras: extras, outlet: outlet, injector: outlet.injector, match: index == 0 ? fullMatch : nil, routeConfig: level.routeConfig, pendingChildren: remaining, pendingMatch: fullMatch)
+    }
+
     /// `PageRouterOutlet.activateOnGoForward` and `loadComponentInPage`: a new page, the component rendered into
     /// it in a scope of its own, and the frame navigated to it. A component that throws leaves the outlet as it was.
-    private func push(_ make: () throws -> View, _ route: ActivatedRoute, into frame: Frame, extras: Any?, outlet: Outlet? = nil, injector: Injector?, match: Match? = nil) throws {
+    private func push(_ make: () throws -> View, _ route: ActivatedRoute, into frame: Frame, extras: Any?, outlet: Outlet? = nil, injector: Injector?, match: Match? = nil, routeConfig: RouteConfig? = nil, pendingChildren: [Level] = [], pendingMatch: Match? = nil) throws {
         let page = try Page()
         page.route = route
         let owner = Owner(parent: nil)
         // Shown before the component renders, as Angular's URL is current by activation: a navigation the
         // component makes while rendering (a tab view filling its outlets) finds this route already there.
-        let entry = Entry(owner: owner, route: route, match: match)
+        let entry = Entry(owner: owner, route: route, match: match, routeConfig: routeConfig, fullUrl: pendingMatch?.url ?? match?.url ?? route.url)
+        entry.pendingChildren = pendingChildren
+        entry.pendingMatch = pendingMatch
         outlet?.entries.append(entry)
         let previousRoute = ActivatedRoute.current
         ActivatedRoute.current = route
         Page.building.append(page)
         rendering.append(nil)
+        activatingEntries.append(entry)
         let pending = Reactivity.pending()
         let view: View
         do {
             defer {
+                activatingEntries.removeLast()
                 Page.building.removeLast()
                 entry.component = rendering.removeLast()
+                ActivatedRoute.current = previousRoute
             }
             view = try owner.run { try EffectOrder.detached { try Injector.runInContext(injector, make) } }
         } catch {
-            owner.dispose()
+            entry.disposeTree()
             outlet?.entries.removeAll { $0 === entry }
-            ActivatedRoute.current = previousRoute
             throw error
         }
         if view !== page { page.content = view }
@@ -556,9 +686,9 @@ public final class Router {
         }
         try page.on(Page.navigatedFromEvent, { [weak self, weak outlet] (data: EventData?) in
             guard jsTruthy(data?[jsKey: "isBackNavigation"]) else { return }
-            guard let self, let outlet else { return owner.dispose() }
+            guard let self, let outlet else { return entry.disposeTree() }
             _ = jsSetTimeout { [weak self, weak outlet] in
-                guard let self, let outlet else { return owner.dispose() }
+                guard let self, let outlet else { return entry.disposeTree() }
                 self.returned(outlet, entry)
             }
         })
@@ -568,7 +698,7 @@ public final class Router {
                 guard let outlet else { return }
                 let cleared = outlet.entries.filter { $0 !== entry }
                 outlet.entries.removeAll { $0 !== entry }
-                for old in cleared { old.owner.dispose() }
+                for old in cleared { old.disposeTree() }
             })
         }
         var navigation: [(String, Any?)] = [
@@ -586,14 +716,25 @@ public final class Router {
     private func returned(_ outlet: Outlet, _ entry: Entry) {
         let at = outlet.entries.firstIndex { $0 === entry }
         guard let at, at > 0, let name = outlets.first(where: { $0.value === outlet })?.key else {
-            entry.owner.dispose()
+            entry.disposeTree()
             if let at {
                 outlet.entries.remove(at: at)
+                if let prev = outlet.entries.last, let parentEntry = outlet.parentEntry {
+                    parentEntry.route.setChild(prev.route)
+                    var cur: Entry? = parentEntry
+                    while let p = cur {
+                        p.fullUrl = prev.fullUrl
+                        cur = outlets.values.first(where: { $0.entries.contains { $0 === p } })?.parentEntry
+                    }
+                    if let rootEntry = outlets[Router.primary]?.entries.last {
+                        rootEntry.fullUrl = prev.fullUrl
+                    }
+                }
                 ended(url: url)
             }
             return
         }
-        show(name, outlet.entries[at - 1].route.url, extras: nil, token: begin(), { [weak self] outcome in
+        show(name, outlet.entries[at - 1].fullUrl, extras: nil, token: begin(), { [weak self] outcome in
             switch outcome {
             case .redirect(let tree): self?.navigateByUrl(tree)
             case .done(.navigated): self?.ended(url: self?.url ?? "/")
@@ -626,7 +767,10 @@ public final class Router {
                 let applies = route.full ? url == route.segments : Array(url.prefix(route.segments.count)) == route.segments
                 guard applies else { continue }
                 let target = redirect.split(separator: "/").map(String.init) + url.dropFirst(route.segments.count)
-                return found + (redirect.hasPrefix("/") ? matches(config, target, outlet: Router.primary) : matches(routes, target, outlet: outlet))
+                if redirect.hasPrefix("/") {
+                    return found + matches(config, target, outlet: Router.primary).map { var m = $0; m.absoluteRedirect = true; return m }
+                }
+                return found + matches(routes, target, outlet: outlet)
             }
             guard url.count >= route.segments.count else { continue }
             var params: [String: String] = [:]
@@ -638,10 +782,17 @@ public final class Router {
             guard matched else { continue }
             let own = Array(url.prefix(route.segments.count))
             let rest = Array(url.dropFirst(route.segments.count))
-            if route.make != nil && rest.isEmpty { found.append(Match(chain: [route], consumed: [own], params: params, url: route.segments.isEmpty ? [] : url)) }
             let children = route.children.filter { $0.outlet == Router.primary }
-            for inner in children.isEmpty ? [] : matches(children, rest, outlet: Router.primary) {
-                found.append(Match(chain: [route] + inner.chain, consumed: [own] + inner.consumed, params: params.merging(inner.params) { $1 }, url: own + inner.url))
+            let innerMatches = children.isEmpty ? [] : matches(children, rest, outlet: Router.primary)
+            for inner in innerMatches {
+                if inner.absoluteRedirect {
+                    found.append(inner)
+                } else {
+                    found.append(Match(chain: [route] + inner.chain, consumed: [own] + inner.consumed, params: params.merging(inner.params) { $1 }, url: own + inner.url))
+                }
+            }
+            if innerMatches.isEmpty && route.make != nil && rest.isEmpty {
+                found.append(Match(chain: [route], consumed: [own], params: params, url: route.segments.isEmpty ? [] : url))
             }
         }
         return found

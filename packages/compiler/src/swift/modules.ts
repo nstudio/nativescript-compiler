@@ -506,7 +506,8 @@ export const modulesMethods = {
 	namespaceMember(this: Translator, e: ts.PropertyAccessExpression): string | null {
 		const recv = this.resolve(e.expression);
 		const d = recv?.valueDeclaration;
-		if (!recv || !(recv.flags & ts.SymbolFlags.ValueModule) || !d || (d.getSourceFile().isDeclarationFile && !d.getSourceFile().fileName.startsWith('/__shims__/'))) return null;
+		const ambient = !!d && ((d.getSourceFile().isDeclarationFile && !d.getSourceFile().fileName.startsWith('/__shims__/')) || !!ts.findAncestor(d, (n) => ts.isModuleDeclaration(n) && hasModifier(n, ts.SyntaxKind.DeclareKeyword)));
+		if (!recv || !(recv.flags & ts.SymbolFlags.ValueModule) || !d || ambient) return null;
 		const member = this.checker.getSymbolAtLocation(e.name);
 		const target = member && member.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(member) : member;
 		const decl = target?.valueDeclaration;

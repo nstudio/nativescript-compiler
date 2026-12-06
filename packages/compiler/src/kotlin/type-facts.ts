@@ -416,4 +416,45 @@ export const typeFactsMethods = {
 		if (this.isTypeParameterName(t) || t === 'Nothing') return `var ${name}: ${optionalType(t)} = null`;
 		return `lateinit var ${name}: ${t}`;
 	},
+
+	/**
+	 * The Kotlin type actually emitted for `e`'s underlying declaration, shape/interface field, or method return
+	 * (accounting for `JSNullish<T>` unwrapping and `Any?`/container-nullability widening), or `null` when it matches `typeOf(e)`.
+	 */
+	emittedTypeOf(this: Translator, e: ts.Expression): string | null {
+		if (this.library) return null;
+		const bare = ts.skipOuterExpressions(e);
+		const nullishInner = this.nullishFieldInner(bare);
+		if (nullishInner) return optionalType(nullishInner);
+		const rawDeclT = this.declaredTypeOf(bare);
+		if (rawDeclT && /^JSNullish<(.+)>$/.test(rawDeclT)) return optionalType(rawDeclT.slice('JSNullish<'.length, -1));
+		const shapeFieldT = ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
+		if (shapeFieldT && !rawDeclT) return shapeFieldT;
+		if (rawDeclT) return rawDeclT;
+		if (ts.isCallExpression(bare)) {
+			const callSig = this.checker.getResolvedSignature(bare)?.getDeclaration();
+			if (callSig && ts.isMethodDeclaration(callSig) && !callSig.getSourceFile().isDeclarationFile && this.returnTypeOf(callSig) === 'Any?') return 'Any?';
+		}
+		return null;
+	},
+
+	/** The emitted value type of a `JSRecord<V>` expression (for `Object.values(arg)`), accounting for nullable record values. */
+	emittedRecordElementType(this: Translator, arg: ts.Expression): string | undefined {
+		const bare = ts.skipOuterExpressions(arg);
+		const argDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
+		const propFieldT = ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
+		const emitted = this.emittedTypeOf(bare);
+		const heldDeclT = argDecl && ts.isVariableDeclaration(argDecl) ? this.heldElements(argDecl, this.typeOf(argDecl.name)) : null;
+		const initEmitted = argDecl && ts.isVariableDeclaration(argDecl) && argDecl.initializer ? this.emittedTypeOf(argDecl.initializer) : null;
+		const initRecT = initEmitted ? /JSRecord<([^>]+)>/.exec(initEmitted)?.[0] : null;
+		const argT =
+			propFieldT ??
+			(emitted && /^JSRecord<.*\?>\??$/.test(emitted) ? emitted : null) ??
+			(initRecT && /^JSRecord<.*\?>$/.test(initRecT) ? initRecT : null) ??
+			(heldDeclT && /^JSRecord<.*\?>\??$/.test(heldDeclT) ? heldDeclT : null) ??
+			emitted ??
+			heldDeclT ??
+			this.typeOf(bare);
+		return /^JSRecord<(.+)>\??$/.exec(argT)?.[1];
+	},
 };

@@ -100,6 +100,10 @@ export interface IosBuild {
 	keepGoing: boolean;
 	/** `--whole-kit`: every file of the kit compiled, however little of it the app reaches. */
 	wholeKit: boolean;
+	/** `--profile-startup`: emit lightweight startup & per-module init timing logs (`NS_VERIFY_STARTUP` / `NS_VERIFY_FIRST_FRAME`). */
+	profileStartup?: boolean;
+	/** Module path substrings whose top-level initializers run on the first main-queue turn after launch. */
+	deferInits?: string[];
 	bundle?: string;
 	/** Build it (`xcodebuild`): for the simulator, or with `device` an archive and .ipa. */
 	build: boolean;
@@ -283,9 +287,39 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			.filter((m) => isWorker(m.file))
 			.map((m) => `        JSWorker.register(${swiftString(translator.workerScripts!.get(m.file.replace(/\\/g, '/'))!)}) { ${m.init ? `${m.initThrows ? 'try ' : ''}${m.init}()` : ''} }\n`)
 			.join('');
-		const activeInits = translated.filter((m) => m.init && !isWorker(m.file));
+		const allActiveInits = translated.filter((m) => m.init && !isWorker(m.file));
+		const deferPatterns = b.deferInits ?? [];
+		const isDeferredInit = (file: string) => {
+			if (!deferPatterns.length) return false;
+			const shown = shownSource(file).replace(/\\/g, '/');
+			const rel = relative(app, file).replace(/\\/g, '/');
+			// Never defer the entry file or framework boot modules.
+			if (/(?:^|\/)(?:main|app)\.(?:[jt]sx?|ios\.ts)$/.test(rel)) return false;
+			return deferPatterns.some((p) => shown.includes(p) || rel.includes(p));
+		};
+		const deferredInits = allActiveInits.filter((m) => isDeferredInit(m.file));
+		const activeInits = allActiveInits.filter((m) => !isDeferredInit(m.file));
 		const anyInitThrows = activeInits.some((m) => m.initThrows);
-		const inits = workerRegs + (activeInits.length ? (anyInitThrows ? `        ${RT.jsReport} {\n${activeInits.map((m) => `            ${m.initThrows ? 'try ' : ''}${m.init}()\n`).join('')}        }\n` : activeInits.map((m) => `        ${m.init}()\n`).join('')) : '');
+		const anyDeferredThrows = deferredInits.some((m) => m.initThrows);
+		const prof = !!b.profileStartup;
+		const initCall = (m: (typeof activeInits)[number], indent: string) =>
+			prof
+				? `${indent}do { let __mt = CFAbsoluteTimeGetCurrent(); ${m.initThrows ? 'try ' : ''}${m.init}(); let __md = (CFAbsoluteTimeGetCurrent() - __mt) * 1000.0; __NSStartupProfiler.appMs += __md; if __md >= 0.5 { __NSStartupProfiler.slow.append((${swiftString(shownSource(m.file))}, __md)) } }\n`
+				: `${indent}${m.initThrows ? 'try ' : ''}${m.init}()\n`;
+		// Schedule deferred initializers and the first-frame startup report BEFORE activeInits run:
+		// on iOS, Application.run() inside the entry module enters UIApplicationMain and never returns,
+		// so anything queued on DispatchQueue.main.async runs on the first main-loop turn after didFinishLaunching.
+		const deferredBlock = deferredInits.length
+			? `        DispatchQueue.main.async {\n${anyDeferredThrows ? `            ${RT.jsReport} {\n${deferredInits.map((m) => `                ${m.initThrows ? 'try ' : ''}${m.init}()\n`).join('')}            }\n` : deferredInits.map((m) => `            ${m.init}()\n`).join('')}        }\n`
+			: '';
+		const profSchedule = prof
+			? `        DispatchQueue.main.async {\n            __NSStartupProfiler.report(initCount: ${activeInits.length})\n        }\n`
+			: '';
+		const inits =
+			workerRegs +
+			deferredBlock +
+			profSchedule +
+			(activeInits.length ? (anyInitThrows ? `        ${RT.jsReport} {\n${activeInits.map((m) => initCall(m, '            ')).join('')}        }\n` : activeInits.map((m) => initCall(m, '        ')).join('')) : '');
 		// The app's CSS as its NativeScript build ships it: the AST core applies.
 		const css = kitAst(sheets);
 		const corePatchRefusal = corePatchRefused(app, nodeModules(app), 'ios');
@@ -320,10 +354,36 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		const frameworkEntry = entryCode?.swift?.({ components: infos, rootView, className: swiftClass, string: swiftString }) ?? {};
 		// Set before the module initializers run: they may make views.
 		const switches = (frameworkEntry.setup ?? '') + uncaughtErrorSwitches(app, 'ios');
+		const profHeader = prof ? `        __NSStartupProfiler.t0 = CFAbsoluteTimeGetCurrent()\n` : '';
+		const profDecl = prof
+			? `@MainActor
+private enum __NSStartupProfiler {
+    static var t0: Double = 0
+    static var coreMs: Double = 0
+    static var appMs: Double = 0
+    static var slow: [(String, Double)] = []
+    static func report(initCount: Int) {
+        let totalMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        NSLog("NS_VERIFY_STARTUP {\\"coreInitMs\\":%.2f,\\"appInitMs\\":%.2f,\\"extractMs\\":0,\\"totalPreRunMs\\":%.2f,\\"initCount\\":%d}", coreMs, appMs, totalMs, initCount)
+        for (name, ms) in slow.sorted(by: { $0.1 > $1.1 }).prefix(15) {
+            let esc = name.replacingOccurrences(of: "\\\\", with: "\\\\\\\\").replacingOccurrences(of: "\\"", with: "\\\\\\"")
+            NSLog("NS_VERIFY_SLOW_INIT {\\"name\\":\\"%@\\",\\"ms\\":%.2f}", esc, ms)
+        }
+        NSLog("NS_VERIFY_FIRST_FRAME {\\"ms\\":%.2f}", totalMs)
+    }
+}
+
+`
+			: '';
 		// Core's modules first, as the app's bundle evaluates @nativescript/core before its own code.
 		const start =
+			profHeader +
 			switches +
-			`        CorePackages.useAppConfig(appPackageJSON)\n        CoreModules.initialize()\n        Reactivity.schedule = .${behaviour.schedule}\n` +
+			`        CorePackages.useAppConfig(appPackageJSON)\n` +
+			(prof ? `        let __spCore0 = CFAbsoluteTimeGetCurrent()\n` : '') +
+			`        CoreModules.initialize()\n` +
+			(prof ? `        __NSStartupProfiler.coreMs = (CFAbsoluteTimeGetCurrent() - __spCore0) * 1000.0\n` : '') +
+			`        Reactivity.schedule = .${behaviour.schedule}\n` +
 			(mounted
 				? // The entry's own statements run the app (`Application.run`), after every module it imports.
 					`${xmlModules}        NativeScriptApplication.prepare(cssAST: appCSS)\n${inits}`
@@ -379,7 +439,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		const closedWorld = coreClosedWorld(join(kit, 'Sources', 'NativeScriptKit'), context.adapter.kit.apple, appSwift + start, overlay ? { dir: overlayDir, ...overlay } : null);
 		say(`core in this app: ${closedWorld.initializers.length} module initializers run, ${b.wholeKit ? 'every file compiled (--whole-kit)' : `${closedWorld.excluded.length} files left out`}`);
 		const entryStart = start.replace('        CoreModules.initialize()\n', `        CoreModules.initializers = [\n${closedWorld.initializers.map((i) => `            ${i},\n`).join('')}        ]\n        CoreModules.initialize()\n`);
-		writeFileSync(join(sourcesDir, '__Entry.swift'), `// Compiled by ns-compiled: the app's entry and its CSS.\nimport NativeScriptKit\n\n@main\nenum ${name}App {\n    static func main() {\n${dispatch ? '        __NativeDispatch.install()\n' : ''}${native.bindings.map((b) => `        ${b.installer}.install()\n`).join('')}${entryStart}    }\n}\n\nlet appCSS = """\n${css.replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}"""\n\n// What core reads as \`~/package.json\`.\nlet appPackageJSON = """\n${appPackageJSON(app).replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}\n"""\n`);
+		writeFileSync(join(sourcesDir, '__Entry.swift'), `// Compiled by ns-compiled: the app's entry and its CSS.\n${prof || deferredInits.length ? 'import Foundation\n' : ''}import NativeScriptKit\n\n${profDecl}@main\nenum ${name}App {\n    static func main() {\n${dispatch ? '        __NativeDispatch.install()\n' : ''}${native.bindings.map((b) => `        ${b.installer}.install()\n`).join('')}${entryStart}    }\n}\n\nlet appCSS = """\n${css.replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}"""\n\n// What core reads as \`~/package.json\`.\nlet appPackageJSON = """\n${appPackageJSON(app).replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}\n"""\n`);
 		say(`${components.length} components and ${modules.length} modules from ${framework} compiled to Swift in ${Date.now() - started} ms → ${relative(process.cwd(), join(out, 'Sources'))}`);
 
 		// 4. The Xcode project. The kit is a static library target rather than its

@@ -499,7 +499,7 @@ export const literalsMethods = {
 		if (ef && et && ef !== et && this.isShapeType(et) && !this.isShapeType(ef) && this.isObjectType(ef)) {
 			const reader = this.protocols.has(et) ? `${et}Object` : et;
 			const q = isNullable(source) ? '?' : '';
-			return (x) => `${x}${q}.let { __a -> JSArray<${et}>(__a.storage.mapTo(ArrayList()) { __e -> ${this.viewOf(reader, '__e')} }) }`;
+			return (x) => `${x}${q}.let { __a -> JSArray<${et}>(__a.storage.mapTo(ArrayList()) { __e -> ${this.protocols.has(et) ? `(__e as? ${et} ?: ${reader}.fromJS(__e))` : this.viewOf(reader, '__e')} }) }`;
 		}
 		return null;
 	},

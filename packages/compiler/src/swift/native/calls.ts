@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { BRIDGED, RENAMED, base, inStaticMember, optional, withErrorOut } from './bridging.ts';
 import { CF_CLASSES, functionParts, optionalType, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
-import { conformsTo, constantModule, lookupClass, lookupConstant, lookupConstructor, lookupEnum, lookupFunction, lookupInit, lookupMember, lookupStruct, type NativeClass, type NativeMethod, type SwiftType } from './sdk.ts';
+import { conformsTo, constantModule, enumModule, lookupClass, lookupConstant, lookupConstructor, lookupEnum, lookupFunction, lookupInit, lookupMember, lookupStruct, type NativeClass, type NativeMethod, type SwiftType } from './sdk.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { appMember } from '../../semantics/ast.ts';
@@ -570,7 +570,11 @@ export const nativeCallsMethods = {
 			const st = lookupStruct(native.module, native.name);
 			if (st) return `${st.swift}.self`;
 			const en = lookupEnum(native.module, native.name);
-			if (en?.swift) return `${this.qualifyNative(native.module, en.swift)}.self`;
+			if (en?.swift) {
+				const enMod = enumModule(native.module, native.name) ?? native.module;
+				this.uses(enMod);
+				return `${this.qualifyNative(enMod, en.swift)}.self`;
+			}
 			if (!sym) return null;
 			throw this.t.error(e, `${native.name} (${this.noCounterpart(native.module, native.name)})`, 'native');
 		}

@@ -271,7 +271,7 @@ export const callsMethods = {
 			}
 			const untypedJavaField = this.library && ts.isPropertyAccessExpression(target) && this.untypedJavaFields().has(this.checker.getSymbolAtLocation(target.name)?.valueDeclaration as ts.Node);
 			const isCoreTarget = ts.isIdentifier(target) && isCoreDeclaration(this.resolve(target)?.declarations?.[0]);
-			const targetUntyped = !this.library && !isCoreTarget && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
+			const targetUntyped = !this.library && !isCoreTarget && !this.narrowing(target) && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
 			const core = untypedJavaField || targetUntyped ? null : (this.core?.call(e) ?? this.native?.call(e));
 			if (core) return core;
 			let bare: ts.Expression = target;
