@@ -350,8 +350,8 @@ export function generateKit(o: KitOptions): KitResult {
 		let body = (translator.interfacesOf(paths.get(f)!) + f.code).trim();
 		if (f.name === 'application.application.ios.swift') {
 			body = body.replace(
-				new RegExp(`if try !jsStrictEquals\\(jsGet\\(view, "isLoaded"\\), false\\) \\{\\s*try Core_application_application\\.registerAccessibleView\\(\\(try ${RT.jsCast}\\(view, View\\.self\\)\\)\\)\\s*\\}`, 'g'),
-				'if let __view = view as? View, try !jsStrictEquals(jsGet(__view, "isLoaded"), false) {\n    try Core_application_application.registerAccessibleView(__view)\n}',
+				new RegExp(`if try !${RT.jsStrictEquals}\\(${RT.jsGet}\\(view, "isLoaded"\\), false\\) \\{\\s*try Core_application_application\\.registerAccessibleView\\(\\(try ${RT.jsCast}\\(view, View\\.self\\)\\)\\)\\s*\\}`, 'g'),
+				`if let __view = view as? View, try !${RT.jsStrictEquals}(${RT.jsGet}(__view, "isLoaded"), false) {\n    try Core_application_application.registerAccessibleView(__view)\n}`,
 			);
 		}
 		const code = withLocations(body);
