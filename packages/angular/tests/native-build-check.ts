@@ -77,6 +77,7 @@ console.log([
 const expectedNg = 'Acme|a,b|page=1&sort=asc&limit=20&filter=x&filter=y|Bearer 123|2|custom-ctx|201:true|400:false|42:2|profile:settings|/dashboard/kids?active=true#top|true:c:hello|Bob:true|3:z';
 
 check('Angular HttpClient, Router, and Forms classes compile and run identically (swift)', () => {
+  buildSwiftRuntime(runtimes, '-Onone');
   const out = join(build, 'swift-ng');
   const modules = translateSwift([ngFile], out);
   writeFileSync(join(out, 'main.swift'), swiftMain(modules));
