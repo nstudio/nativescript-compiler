@@ -6,6 +6,26 @@ public enum AppModules {
     private static var loaders: [String: () throws -> Any?] = [:]
     private static var names: [String] = []
     private static var loaded: [String: Any?] = [:]
+    private static var imports: [String: () throws -> Void] = [:]
+
+    /// A module `await import(…)` reaches: what runs it (and what only it imports) when it is first imported.
+    public static func registerImport(_ file: String, _ run: @escaping () throws -> Void) {
+        imports[file] = run
+    }
+
+    /// `await import(…)` of a module registered so: it runs, once.
+    public static func runImport(_ file: String) {
+        if let run = imports.removeValue(forKey: file) {
+            jsReport { try run() }
+        }
+    }
+
+    /// Runs `file`'s deferred module initializers (if not yet run) and evaluates `value()`.
+    @inline(__always)
+    public static func runImport<T>(_ file: String, _ value: () throws -> T) rethrows -> T {
+        runImport(file)
+        return try value()
+    }
 
     /// A module under each of its names; the first registration of a name wins, as the bundle's does.
     public static func register(_ moduleNames: [String], _ loader: @escaping () throws -> Any?) {

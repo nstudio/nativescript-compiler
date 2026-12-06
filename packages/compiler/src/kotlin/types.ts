@@ -475,18 +475,6 @@ export const typesMethods = {
 		return ts.isElementAccessExpression(e) && isNamed(spelledType(this.typeOf(e.expression)), 'JSArray<Any?>', false) && !this.isAny(e);
 	},
 
-	/** The module `{ a: __import0_a, … }` reads the names of (the build's rewrite of `await import(…)`), or null. */
-	dynamicImport(this: Translator, arg: ts.Expression | undefined): string | null {
-		if (!arg || !ts.isObjectLiteralExpression(arg) || !arg.properties.length) return null;
-		const files = arg.properties.map((p) => {
-			if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.initializer) || !/^__import\d+_/.test(p.initializer.text)) return null;
-			const sym = this.checker.getSymbolAtLocation(p.initializer);
-			const target = sym && sym.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(sym) : sym;
-			return target?.declarations?.[0]?.getSourceFile().fileName ?? null;
-		});
-		return files.every((f) => f && f === files[0]) ? files[0] : null;
-	},
-
 	/** A call of the program's function declared to give its type parameter, which returns undefined or null. */
 	givesNothing(this: Translator, e: ts.Expression): boolean {
 		if (!ts.isCallExpression(e)) return false;

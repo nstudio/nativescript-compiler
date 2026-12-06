@@ -110,19 +110,91 @@ export function importedStylesheets(entry: string, appDir: string, components: r
 	return sheets;
 }
 
-/**
- * The stylesheets as one AST, as their NativeScript build ships them (`css2json-loader`'s
- * rework-css AST without positions): core applies it as it is, `@media` and `@keyframes`
- * included, where core's own runtime parser would drop every at-rule but `@import`.
- */
-export function kitAst(sheets: Stylesheet[]): string {
-	const rules: CssNode[] = [];
-	for (const sheet of sheets) {
-		for (const node of sheet.ast.stylesheet.rules) {
-			if (node.type === 'import') throw new Error(`@import ${(node as { import?: string }).import}: the build leaves it for core to load at run time`);
-			rules.push(node);
+/** Web-only pseudo-elements that NativeScript's selector engine never matches (e.g. Tailwind's `::before`/`::after`/`::backdrop` preflight rules). */
+const WEB_ONLY_PSEUDO = /::(?:before|after|backdrop|placeholder|marker|selection|first-line|first-letter|-webkit-[\w-]+|-moz-[\w-]+)/i;
+
+/** Removes `:not(...)` functional pseudo-classes so positive platform-class checks never misread negations. */
+function stripNegations(selector: string): string {
+	let out = '';
+	for (let i = 0; i < selector.length; ) {
+		if (selector.slice(i, i + 5).toLowerCase() === ':not(') {
+			let depth = 1;
+			i += 5;
+			while (i < selector.length && depth > 0) {
+				if (selector[i] === '(') depth++;
+				else if (selector[i] === ')') depth--;
+				i++;
+			}
+		} else {
+			out += selector[i++];
 		}
 	}
+	return out;
+}
+
+function isDeadSelector(selector: string, platform?: 'ios' | 'android'): boolean {
+	if (WEB_ONLY_PSEUDO.test(selector)) return true;
+	if (!platform) return false;
+	const positive = stripNegations(selector);
+	if (platform === 'ios') return /\.ns-android(?:-\d+)?(?![\w-])/.test(positive);
+	return /\.ns-(?:ios|visionos)(?:-\d+)?(?![\w-])/.test(positive);
+}
+
+function cleanDeclarations(declarations: CssDeclaration[] | undefined): CssDeclaration[] {
+	if (!declarations?.length) return [];
+	const cleaned: CssDeclaration[] = [];
+	for (const d of declarations) {
+		if (d.type !== 'declaration' || !d.property) continue;
+		cleaned.push({ type: 'declaration', property: d.property, value: d.value ?? '' });
+	}
+	return cleaned;
+}
+
+function pruneCssNodes(nodes: CssNode[], platform?: 'ios' | 'android'): CssNode[] {
+	const out: CssNode[] = [];
+	for (const node of nodes) {
+		if (node.type === 'import') throw new Error(`@import ${(node as { import?: string }).import}: the build leaves it for core to load at run time`);
+		if (node.type === 'comment') continue;
+		if (node.type === 'rule') {
+			const rule = node as Extract<CssNode, { type: 'rule' }>;
+			const selectors = (rule.selectors ?? []).filter((s) => !isDeadSelector(s, platform));
+			const declarations = cleanDeclarations(rule.declarations);
+			if (!selectors.length || !declarations.length) continue;
+			out.push({ type: 'rule', selectors, declarations });
+			continue;
+		}
+		if (node.type === 'media') {
+			const media = node as Extract<CssNode, { type: 'media' }>;
+			const inner = pruneCssNodes(media.rules ?? [], platform);
+			if (!inner.length) continue;
+			out.push({ type: 'media', media: media.media, rules: inner });
+			continue;
+		}
+		if (node.type === 'keyframes') {
+			const kf = node as Extract<CssNode, { type: 'keyframes' }>;
+			const keyframes = (kf.keyframes ?? [])
+				.filter((k) => k.type !== 'comment')
+				.map((k) => ({ type: k.type, ...(k.values ? { values: k.values } : {}), ...(k.declarations ? { declarations: cleanDeclarations(k.declarations) } : {}) }));
+			out.push({ type: 'keyframes', name: kf.name, ...(kf.vendor ? { vendor: kf.vendor } : {}), keyframes });
+			continue;
+		}
+		// Preserve any other at-rule verbatim, stripping parser position metadata.
+		const { position: _pos, ...rest } = node as Record<string, unknown>;
+		out.push(rest as CssNode);
+	}
+	return out;
+}
+
+/**
+ * The stylesheets as one pruned AST, as their NativeScript build ships them (`css2json-loader`'s
+ * rework-css AST without positions): core applies it as it is, `@media` and `@keyframes`
+ * included, where core's own runtime parser would drop every at-rule but `@import`.
+ * Losslessly strips comments, web-only pseudo-element selectors (`::before`/`::after`/`::backdrop`),
+ * opposite-platform selectors (`.ns-android` on iOS, `.ns-ios`/`.ns-visionos` on Android), and empty rules.
+ */
+export function kitAst(sheets: Stylesheet[], platform?: 'ios' | 'android'): string {
+	const rules: CssNode[] = [];
+	for (const sheet of sheets) rules.push(...pruneCssNodes(sheet.ast.stylesheet.rules, platform));
 	return JSON.stringify({ type: 'stylesheet', stylesheet: { rules } }) + '\n';
 }
 

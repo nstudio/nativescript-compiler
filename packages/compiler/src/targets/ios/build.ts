@@ -23,6 +23,7 @@ import { NONISOLATED_DEINIT, RT, swiftString, withoutRedundantImplicit } from '.
 import { Translator, type ComponentInfo } from '../../swift/translator.ts';
 import { render } from '../../swift/render.ts';
 import { addInterfaces, translateModules } from '../../swift/app-modules.ts';
+import { importedLazily } from '../../program/module-order.ts';
 import { nativeDispatch, typedReadonly, untypedMembers } from '../../swift/native/dispatch.ts';
 import { nativeTable, type NativeClass, type NativeMethod } from '../../swift/native/sdk.ts';
 import { adapterRuntimeFiles, readKitManifest } from '../../kit/manifest.ts';
@@ -167,6 +168,8 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		);
 		if (writes.length) throw sharedWorkerStateError(writes, app);
 	}
+	// A module only `await import(…)` reaches (and what only it imports) runs when it is imported, not at launch.
+	const lazy = importedLazily(program, allModuleFiles, resolved);
 	const translator = new Translator(checker, infos, sourceFiles, {
 		...context.translation(),
 		pluginFiles,
@@ -190,6 +193,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		pluginModules: native.modules,
 		workerScripts: new Map((b.workers ?? []).map((f) => [f.replace(/\\/g, '/'), relative(app, f).replace(/\\/g, '/')])),
 		resolveAlias: b.aliased ?? null,
+		moduleKey: lazy.size ? (file) => relative(app, file).replace(/\\/g, '/') : undefined,
 		allowUnapplied,
 		errors: b.allErrors ? (allowUnapplied ? [] : [...unapplied]) : null,
 	});
@@ -287,7 +291,22 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			.filter((m) => isWorker(m.file))
 			.map((m) => `        JSWorker.register(${swiftString(translator.workerScripts!.get(m.file.replace(/\\/g, '/'))!)}) { ${m.init ? `${m.initThrows ? 'try ' : ''}${m.init}()` : ''} }\n`)
 			.join('');
-		const allActiveInits = translated.filter((m) => m.init && !isWorker(m.file));
+		const lazyFiles = new Set(lazy.keys());
+		const lazyLoader = (m: (typeof translated)[number]) => `__load_${m.name}`;
+		const lazyLoaders = translated
+			.filter((m) => m.init && lazyFiles.has(m.file))
+			.map((m) => `private var ${lazyLoader(m)}_done = false\nprivate func ${lazyLoader(m)}() ${m.initThrows ? 'throws ' : ''}{\n    if ${lazyLoader(m)}_done { return }\n    ${lazyLoader(m)}_done = true\n    ${m.initThrows ? 'try ' : ''}${m.init}()\n}\n`)
+			.join('\n');
+		const lazyImports = [...lazy]
+			.map(
+				([file, runs]) =>
+					`        AppModules.registerImport(${swiftString(translator.moduleKey!(file))}) { ${translated
+						.filter((m) => m.init && runs.has(m.file))
+						.map((m) => `${m.initThrows ? 'try ' : ''}${lazyLoader(m)}()`)
+						.join('; ')} }\n`,
+			)
+			.join('');
+		const allActiveInits = translated.filter((m) => m.init && !isWorker(m.file) && !lazyFiles.has(m.file));
 		const deferPatterns = b.deferInits ?? [];
 		const isDeferredInit = (file: string) => {
 			if (!deferPatterns.length) return false;
@@ -317,11 +336,12 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			: '';
 		const inits =
 			workerRegs +
+			lazyImports +
 			deferredBlock +
 			profSchedule +
 			(activeInits.length ? (anyInitThrows ? `        ${RT.jsReport} {\n${activeInits.map((m) => initCall(m, '            ')).join('')}        }\n` : activeInits.map((m) => initCall(m, '        ')).join('')) : '');
-		// The app's CSS as its NativeScript build ships it: the AST core applies.
-		const css = kitAst(sheets);
+		// The app's CSS as its NativeScript build ships it: the AST core applies, pruned for iOS.
+		const css = kitAst(sheets, 'ios');
 		const corePatchRefusal = corePatchRefused(app, nodeModules(app), 'ios');
 		if (corePatchRefusal) {
 			console.error(corePatchRefusal);
@@ -436,10 +456,10 @@ private enum __NSStartupProfiler {
 		// The XML-free overlay's files stand in for the shared kit's two in the app's closed world and its kit target.
 		const overlayDir = join(kit, 'Overlays', XML_FREE_OVERLAY);
 		const overlay: KitOverlay | null = xmlRunTimeFree && !b.wholeKit ? JSON.parse(readFileSync(join(overlayDir, OVERLAY_FILE), 'utf8')) : null;
-		const closedWorld = coreClosedWorld(join(kit, 'Sources', 'NativeScriptKit'), context.adapter.kit.apple, appSwift + start, overlay ? { dir: overlayDir, ...overlay } : null);
+		const closedWorld = coreClosedWorld(join(kit, 'Sources', 'NativeScriptKit'), context.adapter.kit.apple, appSwift + lazyLoaders + start, overlay ? { dir: overlayDir, ...overlay } : null);
 		say(`core in this app: ${closedWorld.initializers.length} module initializers run, ${b.wholeKit ? 'every file compiled (--whole-kit)' : `${closedWorld.excluded.length} files left out`}`);
 		const entryStart = start.replace('        CoreModules.initialize()\n', `        CoreModules.initializers = [\n${closedWorld.initializers.map((i) => `            ${i},\n`).join('')}        ]\n        CoreModules.initialize()\n`);
-		writeFileSync(join(sourcesDir, '__Entry.swift'), `// Compiled by ns-compiled: the app's entry and its CSS.\n${prof || deferredInits.length ? 'import Foundation\n' : ''}import NativeScriptKit\n\n${profDecl}@main\nenum ${name}App {\n    static func main() {\n${dispatch ? '        __NativeDispatch.install()\n' : ''}${native.bindings.map((b) => `        ${b.installer}.install()\n`).join('')}${entryStart}    }\n}\n\nlet appCSS = """\n${css.replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}"""\n\n// What core reads as \`~/package.json\`.\nlet appPackageJSON = """\n${appPackageJSON(app).replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}\n"""\n`);
+		writeFileSync(join(sourcesDir, '__Entry.swift'), `// Compiled by ns-compiled: the app's entry and its CSS.\n${prof || deferredInits.length ? 'import Foundation\n' : ''}import NativeScriptKit\n\n${lazyLoaders ? `${lazyLoaders}\n` : ''}${profDecl}@main\nenum ${name}App {\n    static func main() {\n${dispatch ? '        __NativeDispatch.install()\n' : ''}${native.bindings.map((b) => `        ${b.installer}.install()\n`).join('')}${entryStart}    }\n}\n\nlet appCSS = """\n${css.replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}"""\n\n// What core reads as \`~/package.json\`.\nlet appPackageJSON = """\n${appPackageJSON(app).replace(/\\/g, '\\\\').replace(/"""/g, '\\"""')}\n"""\n`);
 		say(`${components.length} components and ${modules.length} modules from ${framework} compiled to Swift in ${Date.now() - started} ms → ${relative(process.cwd(), join(out, 'Sources'))}`);
 
 		// 4. The Xcode project. The kit is a static library target rather than its
