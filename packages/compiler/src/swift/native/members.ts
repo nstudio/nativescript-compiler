@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { DEPLOYMENT, NUMBERS, base, bridge, onlyTested, optional, tested, unboxed } from './bridging.ts';
 import { optionalType, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
-import { lookupClass, lookupEnum, lookupMember, lookupStruct, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
+import { enumModule, lookupClass, lookupEnum, lookupMember, lookupStruct, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isWriteTarget, appMember } from '../../semantics/ast.ts';
@@ -362,7 +362,9 @@ export const nativeMembersMethods = {
 		const en = lookupEnum(native.module, native.name);
 		if (ambientEnum && !en) return null;
 		const c = en?.cases[e.name.text] ?? (e.name.text.length ? en?.cases[e.name.text[0].toLowerCase() + e.name.text.slice(1)] : undefined);
-		const enSwift = en?.swift ? this.qualifyNative(native.module, en.swift) : en?.swift;
+		const enMod = enumModule(native.module, native.name) ?? native.module;
+		this.uses(enMod);
+		const enSwift = en?.swift ? this.qualifyNative(enMod, en.swift) : en?.swift;
 		// An option set's zero member has no Swift case: it is the empty set.
 		if (en && !c && en.kind === 'options' && this.t.checker.getConstantValue(e) === 0) return `${enSwift}([])`;
 		// A C enum Swift imports as constants of no table (`qos_class_t.QOS_CLASS_DEFAULT`) where a number goes: its value, as the runtime gives it.

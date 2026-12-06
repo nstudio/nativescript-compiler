@@ -112,6 +112,28 @@ test('parseStartupLogs extracts iOS and Android NS_VERIFY_STARTUP and NS_VERIFY_
 	assert.equal(parsed.firstFrameMs, 310.5);
 	assert.equal(parsed.slowInits.length, 2);
 	assert.equal(parsed.slowInits[0].name, 'node_modules/@nativescript/rive/index.android.ts');
+
+	// Separate NS_VERIFY_SLOW_INIT lines (avoids iOS OSLog 1024-byte truncation)
+	const splitLog = `
+2026-12-05 19:00:01.000 Df app[1:1] NS_VERIFY_STARTUP {"coreInitMs":84.5,"appInitMs":710.2,"extractMs":0,"totalPreRunMs":1391.9,"initCount":458}
+2026-12-05 19:00:01.001 Df app[1:1] NS_VERIFY_SLOW_INIT {"name":"src/a.ts","ms":12.4}
+2026-12-05 19:00:01.002 Df app[1:1] NS_VERIFY_SLOW_INIT {"name":"src/main.ts","ms":594.1}
+2026-12-05 19:00:01.003 Df app[1:1] NS_VERIFY_FIRST_FRAME {"ms":1391.9}
+`;
+	const splitParsed = parseStartupLogs(splitLog);
+	assert.ok(splitParsed);
+	assert.equal(splitParsed.initCount, 458);
+	assert.equal(splitParsed.slowInits.length, 2);
+	assert.equal(splitParsed.slowInits[0].name, 'src/main.ts');
+	assert.equal(splitParsed.slowInits[0].ms, 594.1);
+
+	// Truncated single-line OSLog fallback recovery
+	const truncLog = `2026-12-05 19:00:20.465 Df app[1:1] NS_VERIFY_STARTUP {"coreInitMs":101.27,"appInitMs":792.86,"extractMs":0,"totalPreRunMs":1591.50,"initCount":458,"slowInits":[{"name":"src/main.ts","ms":672.15},{"name":"pkg/trunc<…>`;
+	const truncParsed = parseStartupLogs(truncLog);
+	assert.ok(truncParsed);
+	assert.equal(truncParsed.coreInitMs, 101.27);
+	assert.equal(truncParsed.slowInits.length, 1);
+	assert.equal(truncParsed.slowInits[0].name, 'src/main.ts');
 });
 
 test('comparePerformance detects budgets and regressions and diagnoseVerifyResults classifies auto-fix vs user advisories', () => {

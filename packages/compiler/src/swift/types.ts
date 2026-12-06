@@ -15,6 +15,29 @@ import { keepsIdentity } from '../semantics/conversion.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
 import { otherPlatformTypings } from '../semantics/platform-globals.ts';
 
+const STRICT_JAVA_ROOTS = new Set(['android', 'androidx', 'java', 'javax', 'kotlin', 'kotlinx']);
+const REVERSE_DNS_JAVA_ROOTS = new Set(['com', 'org', 'net', 'io']);
+
+/** Whether `decl` belongs to an ambient Java/Android reverse-DNS namespace (`declare namespace android/org.nativescript/...`), which exists only on Android. */
+export function isAmbientJavaDeclaration(decl: ts.Declaration | undefined): boolean {
+	if (!decl) return false;
+	let topMod: ts.ModuleDeclaration | undefined;
+	for (let cur: ts.Node | undefined = decl; cur; cur = cur.parent) {
+		if (ts.isModuleDeclaration(cur)) topMod = cur;
+	}
+	if (!topMod || !ts.isIdentifier(topMod.name)) return false;
+	const isAmbient = topMod.getSourceFile().isDeclarationFile || hasModifier(topMod, ts.SyntaxKind.DeclareKeyword);
+	if (!isAmbient) return false;
+	const root = topMod.name.text;
+	if (STRICT_JAVA_ROOTS.has(root)) return true;
+	if (!REVERSE_DNS_JAVA_ROOTS.has(root)) return false;
+	const body = topMod.body;
+	if (!body) return false;
+	if (ts.isModuleDeclaration(body)) return ts.isIdentifier(body.name) && /^[a-z]/.test(body.name.text);
+	if (ts.isModuleBlock(body)) return body.statements.some((s) => ts.isModuleDeclaration(s) && ts.isIdentifier(s.name) && /^[a-z]/.test(s.name.text));
+	return false;
+}
+
 export const typesMethods = {
 	/**
 	 * A plugin's class or interface the build does not declare: one in a file the build leaves out (`TextMetrics` named
@@ -55,7 +78,7 @@ export const typesMethods = {
 		}
 		// A namespace as a value (`{ Accuracy: CoreTypes.Accuracy }`) or an ES module namespace (`typeof import('...')`).
 		const ns = valueModuleKind(t);
-		if (ns) return ns === 'module' ? 'Any?' : `${this.namespacePath(ns)}.Type`;
+		if (ns) return ns === 'module' || isAmbientJavaDeclaration(ns) ? 'Any?' : `${this.namespacePath(ns)}.Type`;
 		// An enum as a value (`typeof AccessibilityRole`): the object JavaScript makes of it.
 		// Not the enum's own name, through which its members are read (`Status.Denied`).
 		const enumObject = t.flags & F.Object && (t.getSymbol()?.flags ?? 0) & ts.SymbolFlags.RegularEnum ? t.getSymbol()!.valueDeclaration : undefined;
@@ -175,8 +198,9 @@ export const typesMethods = {
 		}
 		const native = this.native.type(t);
 		if (native) return native;
-		// An Android class (`android.view.View`) is only ever held, never made, on iOS.
+		// An Android/Java ambient class (`android.view.View`, `org.nativescript.widgets.RemoteViewsManager`) is only ever held, never made, on iOS.
 		if (sym?.declarations?.[0] && otherPlatformTypings(this.ledger).test(sym.declarations[0].getSourceFile().fileName)) return 'Any?';
+		if (sym?.declarations?.length && sym.declarations.every((d) => isAmbientJavaDeclaration(d))) return 'Any?';
 		const index = t.getStringIndexType() ?? t.getNumberIndexType();
 		// Library mode: what a constructor typed `new (): { [k: string]: T }` makes is a plain object, whatever script writes into it.
 		const made = sym?.declarations?.[0];

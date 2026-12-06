@@ -179,15 +179,25 @@ function runningIos(udid: string, bundle: string): boolean {
 	return simctl('spawn', udid, 'launchctl', 'list').includes(`UIKitApplication:${bundle}`);
 }
 
+/** Whether two consecutive frames are perceptually settled (allowing subtle localized ambient animations like gradient shimmers or cursors). */
+function frameSettled(prev: DecodedPng, now: DecodedPng, ignoreTopFraction: number): boolean {
+	const { result } = compareDecodedPng(prev, now, { channelTolerance: 4, ignoreTopFraction, ignoreBottomFraction: 0.02 });
+	return result.diffPercent <= 0.15 || (result.diffPercent <= 6 && result.maxChannelDelta <= 28);
+}
+
 /** A screenshot once the screen stops changing (an animation finished), or after a few tries. */
 async function settledShotIos(udid: string, file: string, maxTries = 8, intervalSec = 0.35): Promise<number> {
 	const started = Date.now();
 	let previous: Buffer | null = null;
+	let previousImg: DecodedPng | null = null;
 	for (let tries = 0; tries < maxTries; tries++) {
 		simctl('io', udid, 'screenshot', file);
 		const now = readFileSync(file);
 		if (previous && now.equals(previous)) return Date.now() - started;
+		const img = decodePng(file);
+		if (previousImg && frameSettled(previousImg, img, 0.06)) return Date.now() - started;
 		previous = now;
+		previousImg = img;
 		await sleep(intervalSec);
 	}
 	return Date.now() - started;
@@ -203,10 +213,14 @@ function screenshotAndroid(serial: string, file: string): Buffer {
 async function settledShotAndroid(serial: string, file: string, maxTries = 8, intervalSec = 0.35): Promise<number> {
 	const started = Date.now();
 	let previous: Buffer | null = null;
+	let previousImg: DecodedPng | null = null;
 	for (let tries = 0; tries < maxTries; tries++) {
 		const now = screenshotAndroid(serial, file);
 		if (previous && now.equals(previous)) return Date.now() - started;
+		const img = decodePng(file);
+		if (previousImg && frameSettled(previousImg, img, 0.04)) return Date.now() - started;
 		previous = now;
+		previousImg = img;
 		await sleep(intervalSec);
 	}
 	return Date.now() - started;
@@ -235,7 +249,7 @@ function apkPackageId(apk: string): string | null {
 	return null;
 }
 
-/** Measures cold launch (first frame change) and TTI (settled screen) on iOS Simulator, plus parses `NS_VERIFY_STARTUP` logs. */
+/** Measures cold launch (first real content frame past splash) and TTI (settled screen) on iOS Simulator, plus parses `NS_VERIFY_STARTUP` logs. */
 async function measureIosLaunch(udid: string, app: string, runs: number, out: string, label: string): Promise<LaunchMetrics> {
 	const bundle = bundleId(app);
 	const exec = executableName(app);
@@ -251,52 +265,69 @@ async function measureIosLaunch(udid: string, app: string, runs: number, out: st
 		await sleep(0.5);
 		simctl('io', udid, 'screenshot', preFile);
 		const baselineBuf = readFileSync(preFile);
+		const baselineImg = decodePng(preFile);
 
 		const t0 = Date.now();
 		simctl('launch', udid, bundle);
 
-		let firstFrameMs = 0;
+		let firstPaintMs = 0;
+		let contentFrameMs = 0;
+		let splashImg: DecodedPng | null = null;
 		let prevBuf: Buffer | null = null;
+		let prevImg: DecodedPng | null = null;
 		let stableCount = 0;
 		let ttiMs = 0;
-		for (let i = 0; i < 40; i++) {
+		for (let i = 0; i < 30; i++) {
 			simctl('io', udid, 'screenshot', probeFile);
-			const now = readFileSync(probeFile);
+			const nowBuf = readFileSync(probeFile);
 			const elapsed = Date.now() - t0;
-			if (!firstFrameMs && !now.equals(baselineBuf)) firstFrameMs = elapsed;
-			if (firstFrameMs) {
-				if (prevBuf && now.equals(prevBuf)) {
-					stableCount++;
-					if (stableCount >= 2) {
-						ttiMs = elapsed;
-						break;
+			const nowImg = decodePng(probeFile);
+			if (!firstPaintMs && !nowBuf.equals(baselineBuf)) {
+				const dBase = compareDecodedPng(baselineImg, nowImg, { channelTolerance: 4, ignoreTopFraction: 0.06, ignoreBottomFraction: 0.02 }).result;
+				if (dBase.diffPercent > 1) {
+					firstPaintMs = elapsed;
+					splashImg = nowImg;
+				}
+			} else if (splashImg && !contentFrameMs) {
+				// Detect transition from static LaunchScreen storyboard to the app's first rendered content frame.
+				const dSplash = compareDecodedPng(splashImg, nowImg, { channelTolerance: 4, ignoreTopFraction: 0.06, ignoreBottomFraction: 0.02 }).result;
+				if (dSplash.diffPercent > 3) contentFrameMs = elapsed;
+			}
+			if (firstPaintMs) {
+				const same = (!!prevBuf && nowBuf.equals(prevBuf)) || (!!prevImg && frameSettled(prevImg, nowImg, 0.06));
+				if (same) {
+					// If we already left the splash screen (or waited >= 2s with no splash change), count as settled.
+					if (contentFrameMs || elapsed >= 2000) {
+						stableCount++;
+						if (stableCount >= 2) {
+							ttiMs = elapsed;
+							break;
+						}
 					}
 				} else {
 					stableCount = 0;
 				}
 			}
-			prevBuf = now;
+			prevBuf = nowBuf;
+			prevImg = nowImg;
 			await sleep(0.15);
 		}
-		if (!firstFrameMs) firstFrameMs = Date.now() - t0;
+		const coldLaunchMs = contentFrameMs || firstPaintMs || Date.now() - t0;
 		if (!ttiMs) ttiMs = Date.now() - t0;
 
-		try {
-			const logOut = simctl('spawn', udid, 'log', 'show', '--last', '20s', '--predicate', `process == "${exec}"`, '--style', 'compact');
-			const parsed = parseStartupLogs(logOut);
-			if (parsed) {
-				startup = parsed;
-				// If the compiled app emitted an exact in-process first-frame timestamp, use it when lower/tighter than polling latency.
-				if (parsed.firstFrameMs !== undefined && parsed.firstFrameMs > 0) firstFrameMs = Math.min(firstFrameMs, parsed.firstFrameMs);
-			}
-		} catch {}
-
-		samples.push({ coldLaunchMs: Math.round(firstFrameMs), ttiMs: Math.round(ttiMs) });
+		samples.push({ coldLaunchMs: Math.round(coldLaunchMs), ttiMs: Math.round(Math.max(coldLaunchMs, ttiMs)) });
 	}
 	rmSync(probeFile, { force: true });
 	rmSync(preFile, { force: true });
 	try {
 		simctl('terminate', udid, bundle);
+	} catch {}
+	await sleep(0.35);
+	try {
+		const windowSec = Math.max(45, runs * 20);
+		const logOut = simctl('spawn', udid, 'log', 'show', '--last', `${windowSec}s`, '--predicate', `process == "${exec}" AND eventMessage CONTAINS "NS_VERIFY_"`, '--style', 'compact');
+		const parsed = parseStartupLogs(logOut);
+		if (parsed) startup = parsed;
 	} catch {}
 	return {
 		coldLaunchMs: median(samples.map((s) => s.coldLaunchMs)),
@@ -330,12 +361,14 @@ async function measureAndroidLaunch(serial: string, pkg: string, activity: strin
 		const amLaunchMs = totalMatch ? Number(totalMatch[1]) : Date.now() - t0;
 
 		let prevBuf: Buffer | null = null;
+		let prevImg: DecodedPng | null = null;
 		let stableCount = 0;
 		let ttiMs = 0;
-		for (let i = 0; i < 30; i++) {
+		for (let i = 0; i < 25; i++) {
 			const now = screenshotAndroid(serial, probeFile);
 			const elapsed = Date.now() - t0;
-			if (prevBuf && now.equals(prevBuf)) {
+			const nowImg = decodePng(probeFile);
+			if ((prevBuf && now.equals(prevBuf)) || (prevImg && frameSettled(prevImg, nowImg, 0.04))) {
 				stableCount++;
 				if (stableCount >= 2) {
 					ttiMs = elapsed;
@@ -345,6 +378,7 @@ async function measureAndroidLaunch(serial: string, pkg: string, activity: strin
 				stableCount = 0;
 			}
 			prevBuf = now;
+			prevImg = nowImg;
 			await sleep(0.2);
 		}
 		if (!ttiMs) ttiMs = Date.now() - t0;
@@ -555,7 +589,7 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 
 	const compareOpts: CompareOptions = {
 		channelTolerance: o.channelTolerance ?? 0,
-		ignoreTopFraction: platform === 'android' ? 0.04 : 0,
+		ignoreTopFraction: platform === 'ios' ? 0.06 : 0.04,
 		ignoreBottomFraction: 0.02,
 	};
 	const shots: ShotReport[] = [];

@@ -10,6 +10,7 @@ import { clashingFunctionObjectTypes, declarationsNamedWith, keptDeclaration, mo
 import { moduleOfDeclaration, nativeTable, swiftTypeNames } from './native/sdk.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isAmbientJavaDeclaration } from './types.ts';
 
 export const namesMethods = {
 	identifier(this: Translator, e: ts.Identifier): string {
@@ -64,8 +65,8 @@ export const namesMethods = {
 			const found = this.library!.counterpart?.(appImport.moduleSpecifier.text, ts.isImportSpecifier(d) ? (d.propertyName ?? d.name).text : ts.isNamespaceImport(d) ? '*' : 'default');
 			if (found) return found;
 		}
-		// Android's API on iOS (`androidx.core.view.ViewCompat` behind a check that the code runs on Android): a value that throws when used.
-		if ((this.library && !libDecl) || (libDecl && /[\\/]types-android[\\/]/.test(libDecl.getSourceFile().fileName))) return `${this.library ? RT.jsMoot : RT.jsUndeclared}(${swiftString(name)})`;
+		// Android's API on iOS (`androidx.core.view.ViewCompat`, ambient `declare namespace org.nativescript...` behind an Android check): a value that throws when used.
+		if ((this.library && !libDecl) || (libDecl && (/[\\/]types-android[\\/]/.test(libDecl.getSourceFile().fileName) || isAmbientJavaDeclaration(libDecl)))) return `${this.library ? RT.jsMoot : RT.jsUndeclared}(${swiftString(name)})`;
 		// A global a module declares itself (`declare let __startCPUProfiler: any`, a plugin's `declare var PluginModule`) is the global object's, set by whatever provides it.
 		// An app's own declarations file too (`declare var __CI__`, which its bundler defines): undefined where nothing sets it.
 		const appAmbient = !this.library && isAppDeclarationFile(libDecl);

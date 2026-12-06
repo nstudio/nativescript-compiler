@@ -31,9 +31,21 @@ class ActivatedRoute(
     val fragment = RxBehaviorSubject<String?>(null)
     val title = RxBehaviorSubject<String?>(null)
     var routeConfig: JSObject? = null
+        set(value) {
+            field = value
+            snapshot.routeConfig = value
+        }
 
     internal var parentRoute: ActivatedRoute? = null
+        set(value) {
+            field = value
+            snapshot.parentSnapshot = value?.snapshot
+        }
     internal var childRoute: ActivatedRoute? = null
+        set(value) {
+            field = value
+            snapshot.childSnapshot = value?.snapshot
+        }
 
     val root: ActivatedRoute
         get() {
@@ -116,7 +128,7 @@ class Router {
     }
 
     /** A URL resolved through the configuration: the routes, root first, the segments each consumed, the parameters and the URL once redirects applied. */
-    private class Match(val chain: List<RouteConfig>, val consumed: List<List<String>>, val params: Map<String, String>, val url: List<String>)
+    private class Match(val chain: List<RouteConfig>, val consumed: List<List<String>>, val params: Map<String, String>, val url: List<String>, val absoluteRedirect: Boolean = false)
 
     /** How an outlet's navigation ended, or where its guards redirect it. */
     private sealed class Outcome {
@@ -694,7 +706,7 @@ class Router {
                 val applies = if (route.full) url == route.segments else url.take(route.segments.size) == route.segments
                 if (!applies) continue
                 val target = redirect.split("/").filter { it.isNotEmpty() } + url.drop(route.segments.size)
-                return found + if (redirect.startsWith("/")) matches(config, target, PRIMARY) else matches(routes, target, outlet)
+                return found + if (redirect.startsWith("/")) matches(config, target, PRIMARY).map { Match(it.chain, it.consumed, it.params, it.url, absoluteRedirect = true) } else matches(routes, target, outlet)
             }
             if (url.size < route.segments.size) continue
             val params = HashMap<String, String>()
@@ -709,7 +721,10 @@ class Router {
             val children = route.children.filter { it.outlet == PRIMARY }
             val childMatches = if (children.isNotEmpty()) matches(children, rest, PRIMARY) else emptyList()
             if (childMatches.isNotEmpty()) {
-                for (inner in childMatches) found.add(Match(listOf(route) + inner.chain, listOf(own) + inner.consumed, params + inner.params, own + inner.url))
+                for (inner in childMatches) {
+                    if (inner.absoluteRedirect) found.add(inner)
+                    else found.add(Match(listOf(route) + inner.chain, listOf(own) + inner.consumed, params + inner.params, own + inner.url))
+                }
             } else if (route.make != null && rest.isEmpty()) {
                 found.add(Match(listOf(route), listOf(own), params, if (route.segments.isEmpty()) emptyList() else url))
             }

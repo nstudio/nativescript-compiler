@@ -791,11 +791,11 @@ export interface ModuleTypes {
  * also over a module another re-exports (RevenueCat's StoreKit), which is why every module of `modules` counts.
  */
 export function scopedImports(text: string, modules: Map<string, ModuleTypes>, kit: string, programDeclares: (name: string) => boolean): string {
-	const imported = [...text.matchAll(/^import (\w+)$/gm)].map((m) => m[1]).filter((m) => modules.has(m));
+	const imported = [...text.matchAll(/^(?:@preconcurrency )?import (\w+)$/gm)].map((m) => m[1]).filter((m) => modules.has(m));
 	if (!imported.length) return text;
 	const words = new Set(
 		text
-			.replace(/^import .*$/gm, '')
+			.replace(/^(?:@preconcurrency )?import .*$/gm, '')
 			.replace(/^\s*\/\/.*$/gm, '')
 			.match(/\b[A-Za-z_]\w*\b/g) ?? [],
 	);
@@ -807,7 +807,7 @@ export function scopedImports(text: string, modules: Map<string, ModuleTypes>, k
 		if (named.length === 1) scoped.push(`import ${modules.get(named[0])!.types[w]} ${named[0]}.${w}`);
 	}
 	if (!scoped.length) return text;
-	const last = [...text.matchAll(/^import .*\n/gm)].pop()!;
+	const last = [...text.matchAll(/^(?:@preconcurrency )?import .*\n/gm)].pop()!;
 	const at = last.index! + last[0].length;
 	return (
 		text.slice(0, at) +
@@ -821,9 +821,9 @@ export function scopedImports(text: string, modules: Map<string, ModuleTypes>, k
 
 /** A Swift file without its imports of the modules in `modules` whose names nothing else in it uses. */
 export function usedImports(text: string, modules: Map<string, Set<string> | null>): string {
-	const body = text.replace(/^import \w+$/gm, '');
+	const body = text.replace(/^(?:@preconcurrency )?import \w+$/gm, '');
 	const words = new Set(body.match(/\b[A-Za-z_]\w*\b/g) ?? []);
-	return text.replace(/^import (\w+)\n/gm, (line, m: string) => {
+	return text.replace(/^(?:@preconcurrency )?import (\w+)\n/gm, (line, m: string) => {
 		if (!modules.has(m)) return line;
 		const names = modules.get(m);
 		return !names || [...names].some((n) => words.has(n)) ? line : '';

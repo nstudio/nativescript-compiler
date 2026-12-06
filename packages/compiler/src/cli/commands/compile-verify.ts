@@ -30,6 +30,19 @@ function findArtifact(dir: string, suffix: string): string | undefined {
 	return match ? join(dir, match) : undefined;
 }
 
+function findJsIosApp(platformsDir: string): string | undefined {
+	const direct = findArtifact(join(platformsDir, 'ios', 'build', 'Release-iphonesimulator'), '.app');
+	if (direct) return direct;
+	const dd = join(platformsDir, 'ios', 'build', 'DerivedData');
+	if (existsSync(dd)) {
+		for (const entry of readdirSync(dd)) {
+			const hit = findArtifact(join(dd, entry, 'Build', 'Products', 'Release-iphonesimulator'), '.app');
+			if (hit) return hit;
+		}
+	}
+	return undefined;
+}
+
 const options = {
 	steps: stringOption({ hasSensitiveValue: true, description: 'Path to verify.json steps file (defaults to <project>/verify.json if present).' }),
 	out: stringOption({ hasSensitiveValue: true, description: 'Output directory for screenshots, heatmaps, and diff/perf report (default: platforms/compiled/verify).' }),
@@ -78,7 +91,7 @@ export const compileVerifyCommand = defineCommand({
 			const code = await runNodeBin(cliEntry, ['build', platform, '--release'], projectData.projectDir);
 			if (code !== 0) return context.fail(`JavaScript release build failed (exit code ${code}).`, { help: false });
 			const jsDir = platform === 'ios' ? join(projectData.platformsDir, 'ios', 'build', 'Release-iphonesimulator') : join(projectData.platformsDir, 'android', 'app', 'build', 'outputs', 'apk', 'release');
-			jsApp = findArtifact(jsDir, artifactSuffix);
+			jsApp = platform === 'ios' ? findJsIosApp(projectData.platformsDir) : findArtifact(jsDir, artifactSuffix);
 			if (!jsApp) return context.fail(`No JavaScript ${artifactSuffix} found in ${jsDir}.`, { help: false });
 		}
 

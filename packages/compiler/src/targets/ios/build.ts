@@ -364,8 +364,11 @@ private enum __NSStartupProfiler {
     static var slow: [(String, Double)] = []
     static func report(initCount: Int) {
         let totalMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-        let top = slow.sorted { $0.1 > $1.1 }.prefix(20).map { "{\\"name\\":\\"" + $0.0.replacingOccurrences(of: "\\\\", with: "\\\\\\\\").replacingOccurrences(of: "\\"", with: "\\\\\\"") + "\\",\\"ms\\":" + String(format: "%.2f", $0.1) + "}" }.joined(separator: ",")
-        NSLog("NS_VERIFY_STARTUP {\\"coreInitMs\\":%.2f,\\"appInitMs\\":%.2f,\\"extractMs\\":0,\\"totalPreRunMs\\":%.2f,\\"initCount\\":%d,\\"slowInits\\":[%@]}", coreMs, appMs, totalMs, initCount, top)
+        NSLog("NS_VERIFY_STARTUP {\\"coreInitMs\\":%.2f,\\"appInitMs\\":%.2f,\\"extractMs\\":0,\\"totalPreRunMs\\":%.2f,\\"initCount\\":%d}", coreMs, appMs, totalMs, initCount)
+        for (name, ms) in slow.sorted(by: { $0.1 > $1.1 }).prefix(15) {
+            let esc = name.replacingOccurrences(of: "\\\\", with: "\\\\\\\\").replacingOccurrences(of: "\\"", with: "\\\\\\"")
+            NSLog("NS_VERIFY_SLOW_INIT {\\"name\\":\\"%@\\",\\"ms\\":%.2f}", esc, ms)
+        }
         NSLog("NS_VERIFY_FIRST_FRAME {\\"ms\\":%.2f}", totalMs)
     }
 }

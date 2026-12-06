@@ -133,7 +133,7 @@ export function definedNamesOf(cls: ts.ClassLikeDeclaration, states: ValueStates
 	const b = states.backend,
 		file = cls.getSourceFile(),
 		defined = definedKeysIn(states);
-	if (b.library || !defined.names.size || file.isDeclarationFile || !facts.descriptors(cls)) return [];
+	if (b.library || !defined.names.size || file.isDeclarationFile || !facts.descriptors(cls) || (ts.isClassDeclaration(cls) && !facts.byName(cls))) return [];
 	if (!b.pluginFiles.has(file.fileName)) return [...definedFieldNames(cls, defined), ...definedAccessorNames(cls, defined)];
 	let root = cls;
 	for (let base = programBase(root, b.checker); base; base = programBase(base, b.checker)) root = base;

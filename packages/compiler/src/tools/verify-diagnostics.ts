@@ -100,12 +100,12 @@ export function median(values: readonly number[]): number {
 	return Math.round(raw * 10) / 10;
 }
 
-/** Extracts `NS_VERIFY_STARTUP` and `NS_VERIFY_FIRST_FRAME` JSON payloads from iOS unified logs or Android logcat. */
+/** Extracts `NS_VERIFY_STARTUP`, `NS_VERIFY_SLOW_INIT`, and `NS_VERIFY_FIRST_FRAME` JSON payloads from iOS unified logs or Android logcat. */
 export function parseStartupLogs(logText: string): StartupProfile | undefined {
 	let startup: StartupProfile | undefined;
 	let firstFrameMs: number | undefined;
 	for (const line of logText.split(/\r?\n/)) {
-		const sm = /NS_VERIFY_STARTUP\s+(\{.*\})/.exec(line);
+		const sm = /NS_VERIFY_STARTUP\s+(\{.*)/.exec(line);
 		if (sm) {
 			try {
 				const parsed = JSON.parse(sm[1]);
@@ -117,6 +117,34 @@ export function parseStartupLogs(logText: string): StartupProfile | undefined {
 					initCount: Number(parsed.initCount ?? 0),
 					slowInits: Array.isArray(parsed.slowInits) ? parsed.slowInits.map((x: any) => ({ name: String(x.name ?? ''), ms: Number(x.ms ?? 0) })).filter((x: SlowInitEntry) => x.name) : [],
 				};
+			} catch {
+				// Recover from OSLog 1024-byte truncation (`<…>`) on older profiled builds.
+				const num = (k: string) => Number(new RegExp(`"${k}":([0-9.]+)`).exec(sm[1])?.[1] ?? 0);
+				if (/"coreInitMs":/.test(sm[1])) {
+					const slowInits: SlowInitEntry[] = [];
+					for (const m of sm[1].matchAll(/\{"name":"((?:[^"\\]|\\.)+)","ms":([0-9.]+)\}/g)) {
+						try {
+							slowInits.push({ name: JSON.parse(`"${m[1]}"`), ms: Number(m[2]) });
+						} catch {}
+					}
+					startup = {
+						coreInitMs: num('coreInitMs'),
+						appInitMs: num('appInitMs'),
+						extractMs: num('extractMs'),
+						totalPreRunMs: num('totalPreRunMs'),
+						initCount: num('initCount'),
+						slowInits,
+					};
+				}
+			}
+		}
+		const slow = /NS_VERIFY_SLOW_INIT\s+(\{.*\})/.exec(line);
+		if (slow && startup) {
+			try {
+				const parsed = JSON.parse(slow[1]);
+				if (typeof parsed.name === 'string' && parsed.name) {
+					startup.slowInits.push({ name: parsed.name, ms: Number(parsed.ms ?? 0) });
+				}
 			} catch {}
 		}
 		const fm = /NS_VERIFY_FIRST_FRAME\s+(\{.*\})/.exec(line);
@@ -127,7 +155,10 @@ export function parseStartupLogs(logText: string): StartupProfile | undefined {
 			} catch {}
 		}
 	}
-	if (startup && firstFrameMs !== undefined) startup.firstFrameMs = firstFrameMs;
+	if (startup) {
+		startup.slowInits.sort((a, b) => b.ms - a.ms);
+		if (firstFrameMs !== undefined) startup.firstFrameMs = firstFrameMs;
+	}
 	return startup;
 }
 
@@ -259,7 +290,14 @@ export function diagnoseVerifyResults(perf: PerfComparison | undefined, shots: r
 	for (const shot of shots) {
 		if (!shot.differ || !shot.regions.length) continue;
 		const top = shot.regions[0];
-		if (shot.regions.length >= 2 && shot.diffPercent < 15) {
+		if (shot.maxChannelDelta < 20 && shot.diffPercent < 15) {
+			out.push({
+				kind: 'user-advisory',
+				severity: 'low',
+				title: `Low-contrast gradient/shimmer delta on ${shot.screen}/${shot.shot} (maxΔ=${shot.maxChannelDelta}, ${shot.diffPercent}% pixels)`,
+				detail: `Subtle pixel delta (${top.width}x${top.height}px at (${top.x}, ${top.y})) typically comes from an ambient animation or shader phase offset rather than a layout bug. Use --channel-tolerance ${Math.min(255, shot.maxChannelDelta)} if expected.`,
+			});
+		} else if (shot.regions.length >= 2 && shot.diffPercent < 15) {
 			out.push({
 				kind: 'compiler-config',
 				severity: 'medium',

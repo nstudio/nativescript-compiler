@@ -246,6 +246,23 @@ export function constantModule(module: string, jsName: string): string | null {
 	return null;
 }
 
+/** The module whose table declares enum `jsName`, as seen from `module`. */
+export function enumModule(module: string, jsName: string): string | null {
+	let fallback: string | null = null;
+	for (const t of allTables(module)) {
+		if (!Object.hasOwn(t.enums, jsName)) continue;
+		if (t.enums[jsName].kind !== 'typedConstants' || t.enums[jsName].raw) return t.module;
+		fallback ??= t.module;
+	}
+	return fallback;
+}
+
+/** The module whose table declares function `jsName`, as seen from `module`. */
+export function functionModule(module: string, jsName: string): string | null {
+	for (const t of allTables(module)) if (Object.hasOwn(t.functions, jsName)) return t.module;
+	return null;
+}
+
 /** Why Swift has no `jsName` of SDK module `module` (Swift's own words where it has them), or null if Swift has it. */
 export function unavailableReason(module: string, jsName: string): string | null {
 	return overlayUnavailable(module)[jsName]?.reason ?? swiftUnavailable(module).reasons[jsName] ?? null;
