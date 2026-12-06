@@ -106,13 +106,21 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				return say(depth, `this.${ident(s.host)}.attach(${s.view})`);
 			case 'ref':
 				return say(depth, `${call(s.call)}.current = ${s.view}`);
-			case 'setAttr':
-				return say(depth, s.name === 'class' ? `${s.view}.className = ${kotlinString(s.value)}` : `${s.view}.kitSet(${kotlinString(s.name)}, ${kotlinString(s.value)})`);
+			case 'setAttr': {
+				const slotArg = s.classSlot ? `, ${kotlinString(s.classSlot)}` : '';
+				return say(depth, s.name === 'class' ? `${s.view}.kitSetClass(${kotlinString(s.value)}${slotArg})` : `${s.view}.kitSet(${kotlinString(s.name)}, ${kotlinString(s.value)})`);
+			}
 			case 'bindAttr': {
-				if (s.mode === 'check') return say(depth, check(s.call, s.name === 'class' ? `${s.view}.className = it` : `${s.view}.kitSet(${kotlinString(s.name)}, it)`));
-				if (s.name === 'class') return say(depth, `Effect { ${RT.jsReport} { ${s.view}.className = ${s.slots ? `${kit('className')}(${call(s.call)})` : call(s.call)} } }`);
+				const slotArg = s.classSlot ? `, ${kotlinString(s.classSlot)}` : '';
+				if (s.mode === 'check') return say(depth, check(s.call, s.name === 'class' ? `${s.view}.kitSetClass(it${slotArg})` : `${s.view}.kitSet(${kotlinString(s.name)}, it)`));
+				if (s.name === 'class') return say(depth, `Effect { ${RT.jsReport} { ${s.view}.kitSetClass(${s.slots ? `${kit('className')}(${call(s.call)})` : call(s.call)}${slotArg}) } }`);
 				return say(depth, `Effect { ${RT.jsReport} { ${s.view}.kitSet(${kotlinString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)}) } }`);
 			}
+			case 'proxyAttr':
+				return say(depth, `${s.region}.kitProxy(${kotlinString(s.name)}, ${kotlinString(s.value)})`);
+			case 'bindProxyAttr':
+				if (s.mode === 'check') return say(depth, check(s.call, `${s.region}.kitProxy(${kotlinString(s.name)}, it)`));
+				return say(depth, `Effect { ${RT.jsReport} { ${s.region}.kitProxy(${kotlinString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)}) } }`);
 			case 'ifPassed':
 				say(depth, `if (this._passed.contains(${kotlinString(s.prop)})) {`);
 				steps(s.steps, depth + 1);
@@ -123,8 +131,10 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				return say(depth, check(s.read, run(s.run)));
 			case 'flushChanges':
 				return say(depth, `${kit('check')}({ ${s.target}._changed.value }) { ${RT.jsReport} { ${s.target}._flushChanges() } }`);
-			case 'checkSet':
-				return say(depth, check(s.call, `${s.view}.kitSet(${kotlinString(s.prop)}, it)`));
+			case 'checkSet': {
+				const slotArg = s.classSlot ? `, ${kotlinString(s.classSlot)}` : '';
+				return say(depth, check(s.call, s.prop === 'class' || s.prop === 'className' ? `${s.view}.kitSetClass(it${slotArg})` : `${s.view}.kitSet(${kotlinString(s.prop)}, it)`));
+			}
 			case 'listen': {
 				const listen = held(`${s.view}.kitOn(${kotlinString(s.event)}) { event -> ${handler(s.call)} }`);
 				const guarded = s.when ? `if (${cond(s.when, true)}) ${listen}` : listen;
@@ -150,13 +160,13 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 			case 'output':
 				return say(depth, held(`${s.component}.${ident(s.field)}.on { value -> ${handler(s.call)} }`));
 			case 'renderInto':
-				return say(depth, `${s.component}.${s.member}(${s.parent}.kitAddRegion())`);
+				return say(depth, `${s.component}.${s.member}(${s.region ?? `${s.parent}.kitAddRegion()`})`);
 			case 'renderView':
 				return say(depth, `val ${s.view} = ${s.component}.${s.member}()`);
 			case 'createView':
 				return say(depth, `val (${s.view}, ${s.update}) = ${s.component}.${s.member}()`);
 			case 'createInto':
-				return say(depth, `val ${s.update} = ${s.component}.${s.member}(${s.parent}.kitAddRegion())`);
+				return say(depth, `val ${s.update} = ${s.component}.${s.member}(${s.region ?? `${s.parent}.kitAddRegion()`})`);
 			case 'childHook':
 				return say(depth, `${s.component}.${s.member}()`);
 			case 'flushEffects':

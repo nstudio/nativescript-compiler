@@ -8,10 +8,44 @@ public final class Region: RegionHost {
     nonisolated deinit {}
     weak var host: RegionHost?
     private var parts: [RegionPart] = []
+    private var proxied: [(String, Any?)] = []
 
     public init(host: RegionHost?) { self.host = host }
 
     public var views: [ViewBase] { parts.flatMap(\.views) }
+
+    /// Layout attributes proxied from a fragment component's host element (`<my-card col="1">`) onto its child views.
+    public func kitProxy(_ name: String, _ value: Any?) {
+        if let idx = proxied.firstIndex(where: { $0.0 == name }) { proxied[idx] = (name, value) }
+        else { proxied.append((name, value)) }
+        for v in views { v.kitSet(name, value) }
+    }
+
+    private func inheritedProxied() -> [(String, Any?)] {
+        var chain: [Region] = []
+        var cur: Region? = self
+        while let r = cur {
+            if !r.proxied.isEmpty { chain.append(r) }
+            cur = r.host as? Region
+        }
+        guard !chain.isEmpty else { return [] }
+        var merged: [(String, Any?)] = []
+        for r in chain.reversed() {
+            for entry in r.proxied {
+                if let idx = merged.firstIndex(where: { $0.0 == entry.0 }) { merged[idx] = entry }
+                else { merged.append(entry) }
+            }
+        }
+        return merged
+    }
+
+    private func applyProxied(to targetViews: [ViewBase]) {
+        let props = inheritedProxied()
+        guard !props.isEmpty else { return }
+        for v in targetViews {
+            for (k, val) in props { v.kitSet(k, val) }
+        }
+    }
 
     /// Set by `Choose` while it renders a branch: the branch's first `attach` replaces the old views.
     var replacing = false
@@ -19,12 +53,14 @@ public final class Region: RegionHost {
     public func set(_ views: [ViewBase]) {
         replacing = false
         parts = views.map { .view($0) }
+        applyProxied(to: views)
         host?.regionChanged(self)
     }
 
     public func set(parts: [RegionPart]) {
         replacing = false
         self.parts = parts
+        applyProxied(to: self.views)
         host?.regionChanged(self)
     }
 
@@ -34,11 +70,15 @@ public final class Region: RegionHost {
         if replacing { parts = [] }
         replacing = false
         parts.append(.view(view))
+        applyProxied(to: [view])
         host?.regionChanged(self)
     }
 
     /// A region nested in a row or branch of this one changed: so did this one.
-    public func regionChanged(_ region: Region) { host?.regionChanged(self) }
+    public func regionChanged(_ region: Region) {
+        if !proxied.isEmpty { applyProxied(to: region.views) }
+        host?.regionChanged(self)
+    }
 }
 
 public enum RegionPart {

@@ -173,13 +173,58 @@ extension ViewBase {
     @discardableResult
     public func kitAddRegion(_ region: Region) -> Region { templateChildren.addRegion(region) }
 
+    /// Layered class sources (`self`, `host`, directives) so parent host classes, component host bindings,
+    /// and directive host `[class]` bindings compose cleanly without clobbering each other.
+    private static let classSlots = NSMapTable<ViewBase, NSMutableDictionary>.weakToStrongObjects()
+
+    public func kitSetClass(_ value: Any?, slot: String = "self") {
+        let flat = jsFlat(value)
+        let text = jsIsNullish(flat) ? "" : jsToString(flat).trimmingCharacters(in: .whitespacesAndNewlines)
+        if slot == "self", ViewBase.classSlots.object(forKey: self) == nil {
+            jsReport { self.className = text }
+            return
+        }
+        let table: NSMutableDictionary
+        if let existing = ViewBase.classSlots.object(forKey: self) {
+            table = existing
+        } else {
+            table = NSMutableDictionary()
+            if slot != "self" {
+                let current = (self.className ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !current.isEmpty { table["self"] = current }
+            }
+            ViewBase.classSlots.setObject(table, forKey: self)
+        }
+        table[slot] = text
+        var ordered: [String] = []
+        if let s = table["self"] as? String, !s.isEmpty { ordered.append(s) }
+        if let h = table["host"] as? String, !h.isEmpty { ordered.append(h) }
+        let otherKeys = (table.allKeys as? [String] ?? []).filter { $0 != "self" && $0 != "host" }.sorted()
+        for k in otherKeys {
+            if let v = table[k] as? String, !v.isEmpty { ordered.append(v) }
+        }
+        var seen = Set<String>()
+        var tokens: [String] = []
+        for part in ordered {
+            for tok in part.split(whereSeparator: \.isWhitespace).map(String.init) {
+                if seen.insert(tok).inserted { tokens.append(tok) }
+            }
+        }
+        jsReport { self.className = tokens.joined(separator: " ") }
+    }
+
     /// An attribute's value, as a renderer sets it: `android:` attributes are for the other platform,
     /// `ios:` ones for this; a dotted name sets the path's last member (`ios.position` sets `ios`'s
     /// `position`, as `set-value` does), making objects along a path that has none.
     public func kitSet(_ name: String, _ value: Any?) {
-        if name.hasPrefix("android:") || name.hasPrefix("android.") { return }
+        let normalized = name.hasPrefix(":") ? String(name.dropFirst()) : name
+        if normalized.hasPrefix("android:") || normalized.hasPrefix("android.") { return }
         let value = jsFlat(value)
-        let key = name.hasPrefix("ios:") ? String(name.dropFirst(4)) : name
+        let key = normalized.hasPrefix("ios:") ? String(normalized.dropFirst(4)) : normalized
+        if key == "class" || key == "className" {
+            kitSetClass(value, slot: "self")
+            return
+        }
         jsReport {
             if key == "style", let obj = value as? JSObject {
                 if let st = self.style {

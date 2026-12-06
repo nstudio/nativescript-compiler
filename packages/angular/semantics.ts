@@ -44,9 +44,20 @@ export function angularCall(e: ts.Node | undefined, name: string, checker: ts.Ty
   return sym?.name === name && !!sym.declarations?.some((d) => CORE_MODULE.test(d.getSourceFile().fileName));
 }
 
+/** Whether `cls` declares NgRx `createEffect(...)` members whose own property names are enumerated at runtime via `Object.getOwnPropertyNames`. */
+function hasEffectMembers(cls: ts.ClassDeclaration): boolean {
+  return cls.members.some((m) =>
+    ts.isPropertyDeclaration(m) &&
+    !!m.initializer &&
+    ts.isCallExpression(m.initializer) &&
+    /\bcreateEffect$/.test(m.initializer.expression.getText()),
+  );
+}
+
 /**
  * How a backend makes an `@Injectable` class. An app's is a service the injector makes, `'based'` when it extends a
- * class (then translated as any class is). A package's is a plain class, as the providers of its tokens are not compiled,
+ * class or exposes runtime-enumerated effect fields (then translated as any class is, with full `JSDynamic` reflection).
+ * A package's is a plain class, as the providers of its tokens are not compiled,
  * unless it names its own injector (`providedIn`): then `'root'`, a plain class the injector also makes, one per class.
  */
 export function injectableRole(cls: ts.ClassDeclaration, pluginFiles: ReadonlySet<string>): 'service' | 'based' | 'root' | undefined {
@@ -59,7 +70,7 @@ export function injectableRole(cls: ts.ClassDeclaration, pluginFiles: ReadonlySe
       : undefined;
     return providedIn && ts.isStringLiteral(providedIn) && ['root', 'platform', 'any'].includes(providedIn.text) ? 'root' : undefined;
   }
-  return cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) ? 'based' : 'service';
+  return cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) || hasEffectMembers(cls) ? 'based' : 'service';
 }
 
 /** A package's non-abstract `@Injectable()` class without `providedIn: 'root'` (e.g. NgRx `Store`, `ReducerManager`, `State`, `ActionsSubject`, `ComponentStore`): still constructed via DI when provided by a module or component. */

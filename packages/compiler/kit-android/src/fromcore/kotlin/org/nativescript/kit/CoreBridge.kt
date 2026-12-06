@@ -177,14 +177,57 @@ fun ViewBase.kitAddRegion(): Region = templateChildren.addRegion(Region(null))
 /** A region made before its container mounts it, with what it already holds. */
 fun ViewBase.kitAddRegion(region: Region): Region = templateChildren.addRegion(region)
 
+private val kitClassSlots = java.util.WeakHashMap<ViewBase, LinkedHashMap<String, String>>()
+
+/**
+ * Layered class sources (`self`, `host`, directives) so parent host classes, component host bindings,
+ * and directive host `[class]` bindings compose cleanly without clobbering each other.
+ */
+fun ViewBase.kitSetClass(given: Any?, slot: String = "self") {
+    val value = jsBox(given)
+    val text = if (jsIsNullish(value)) "" else jsToString(value).trim()
+    val existing = kitClassSlots[this]
+    if (slot == "self" && existing == null) {
+        jsReport { className = text }
+        return
+    }
+    val table = existing ?: LinkedHashMap<String, String>().also {
+        if (slot != "self") {
+            val current = (className ?: "").trim()
+            if (current.isNotEmpty()) it["self"] = current
+        }
+        kitClassSlots[this] = it
+    }
+    table[slot] = text
+    val ordered = ArrayList<String>(table.size)
+    table["self"]?.takeIf { it.isNotEmpty() }?.let { ordered.add(it) }
+    table["host"]?.takeIf { it.isNotEmpty() }?.let { ordered.add(it) }
+    for (k in table.keys.filter { it != "self" && it != "host" }.sorted()) {
+        table[k]?.takeIf { it.isNotEmpty() }?.let { ordered.add(it) }
+    }
+    val seen = HashSet<String>()
+    val tokens = ArrayList<String>()
+    for (part in ordered) {
+        for (tok in part.split(Regex("\\s+"))) {
+            if (tok.isNotEmpty() && seen.add(tok)) tokens.add(tok)
+        }
+    }
+    jsReport { className = tokens.joinToString(" ") }
+}
+
 /**
  * An attribute's value, as a renderer sets it: `ios:` attributes are for the other platform,
  * `android:` ones for this; a dotted name sets the path's last member, making objects along a path that has none.
  */
 fun ViewBase.kitSet(name: String, given: Any?) {
-    if (name.startsWith("ios:") || name.startsWith("ios.")) return
+    val normalized = name.removePrefix(":")
+    if (normalized.startsWith("ios:") || normalized.startsWith("ios.")) return
     val value = jsBox(given)
-    val key = if (name.startsWith("android:")) name.removePrefix("android:") else name
+    val key = if (normalized.startsWith("android:")) normalized.removePrefix("android:") else normalized
+    if (key == "class" || key == "className") {
+        kitSetClass(value, "self")
+        return
+    }
     jsReport {
         // `style="color: red"` / `:style="{ color: 'red' }"`: core's `style` setter takes a string as inline CSS or object entries on `this.style`.
         if (key == "style") {

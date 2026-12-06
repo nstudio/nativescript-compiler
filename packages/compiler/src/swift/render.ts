@@ -119,13 +119,21 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				return say(depth, `self.${ident(s.host)}.attach(${s.view})`);
 			case 'ref':
 				return say(depth, `${call(s.call)}.current = ${s.view}`);
-			case 'setAttr':
-				return say(depth, s.name === 'class' ? `${s.view}.className = ${swiftString(s.value)}` : `${s.view}.kitSet(${swiftString(s.name)}, ${swiftString(s.value)})`);
+			case 'setAttr': {
+				const slotArg = s.classSlot ? `, slot: ${swiftString(s.classSlot)}` : '';
+				return say(depth, s.name === 'class' ? `${s.view}.kitSetClass(${swiftString(s.value)}${slotArg})` : `${s.view}.kitSet(${swiftString(s.name)}, ${swiftString(s.value)})`);
+			}
 			case 'bindAttr': {
-				if (s.mode === 'check') return say(depth, check(s.call, s.name === 'class' ? `${s.view}.className = $0` : `${s.view}.kitSet(${swiftString(s.name)}, $0)`));
-				if (s.name === 'class') return say(depth, `Effect { ${reported(s.call.method, `${s.view}.className = ${s.slots ? `${kit('className')}(${call(s.call)})` : call(s.call)}`)} }`);
+				const slotArg = s.classSlot ? `, slot: ${swiftString(s.classSlot)}` : '';
+				if (s.mode === 'check') return say(depth, check(s.call, s.name === 'class' ? `${s.view}.kitSetClass($0${slotArg})` : `${s.view}.kitSet(${swiftString(s.name)}, $0)`));
+				if (s.name === 'class') return say(depth, `Effect { ${reported(s.call.method, `${s.view}.kitSetClass(${s.slots ? `${kit('className')}(${call(s.call)})` : call(s.call)}${slotArg})`)} }`);
 				return say(depth, `Effect { ${reported(s.call.method, `${s.view}.kitSet(${swiftString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)})`)} }`);
 			}
+			case 'proxyAttr':
+				return say(depth, `${s.region}.kitProxy(${swiftString(s.name)}, ${swiftString(s.value)})`);
+			case 'bindProxyAttr':
+				if (s.mode === 'check') return say(depth, check(s.call, `${s.region}.kitProxy(${swiftString(s.name)}, $0)`));
+				return say(depth, `Effect { ${reported(s.call.method, `${s.region}.kitProxy(${swiftString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)})`)} }`);
 			case 'ifPassed':
 				say(depth, `if self._passed.contains(${swiftString(s.prop)}) {`);
 				steps(s.steps, depth + 1);
@@ -138,8 +146,10 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				return say(depth, `${kit('check')}({ ${call(s.read)} }) { ${throws(s.run.method) ? `let __v = $0; ${run(s.run, '__v')}` : run(s.run)} }`);
 			case 'flushChanges':
 				return say(depth, `${kit('check')}({ ${s.target}._changed.value }) { _ in ${RT.jsReport} { try ${s.target}._flushChanges() } }`);
-			case 'checkSet':
-				return say(depth, check(s.call, `${s.view}.kitSet(${swiftString(s.prop)}, $0)`));
+			case 'checkSet': {
+				const slotArg = s.classSlot ? `, slot: ${swiftString(s.classSlot)}` : '';
+				return say(depth, check(s.call, s.prop === 'class' || s.prop === 'className' ? `${s.view}.kitSetClass($0${slotArg})` : `${s.view}.kitSet(${swiftString(s.prop)}, $0)`));
+			}
 			case 'listen': {
 				const listen = `${s.view}.kitOn(${swiftString(s.event)}) { ${captures}event in ${handler(s.call)} }`;
 				const guarded = s.when ? `if ${cond(s.when, true)} { ${listen} }` : listen;
@@ -165,13 +175,13 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 			case 'output':
 				return say(depth, `${s.component}.${ident(s.field)}.on { ${captures}value in ${handler(s.call)} }`);
 			case 'renderInto':
-				return say(depth, `try ${s.component}.${s.member}(into: ${s.parent}.kitAddRegion())`);
+				return say(depth, `try ${s.component}.${s.member}(into: ${s.region ?? `${s.parent}.kitAddRegion()`})`);
 			case 'renderView':
 				return say(depth, `let ${s.view} = try ${s.component}.${s.member}()`);
 			case 'createView':
 				return say(depth, `let (${s.view}, ${s.update}) = try ${s.component}.${s.member}()`);
 			case 'createInto':
-				return say(depth, `let ${s.update} = try ${s.component}.${s.member}(into: ${s.parent}.kitAddRegion())`);
+				return say(depth, `let ${s.update} = try ${s.component}.${s.member}(into: ${s.region ?? `${s.parent}.kitAddRegion()`})`);
 			case 'childHook':
 				return say(depth, `${s.component}.${s.member}()`);
 			case 'flushEffects':

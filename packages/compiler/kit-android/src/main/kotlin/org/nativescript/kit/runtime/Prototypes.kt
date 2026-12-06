@@ -150,7 +150,15 @@ object JSPrototypes {
     fun setter(cls: Class<*>, key: String): ((Any?, Any?) -> Unit)? = holder(cls, key)?.setter(key)
 
     /** What an instance without a value of its own reads for a key: its prototype chain's. */
-    fun value(cls: Class<*>, key: String, receiver: Any?): Any? = holder(cls, key)?.get(key, receiver)
+    fun value(cls: Class<*>, key: String, receiver: Any?): Any? {
+        // Every class's prototype owns `constructor = cls` in JS; when `cls` has no materialized prototype
+        // yet, walking `chainOf(cls)` would otherwise skip `cls` and return a superclass's `constructor`
+        // (e.g. `ButtonBase` for a `Button` whose base had `CSSType` touch `ButtonBase.prototype`).
+        if (key == "constructor" && !table.containsKey(cls) && !declared.containsKey(cls)) {
+            return if (receiver is JSDynamic && receiver.jsClassName == null) jsObjectBuiltin else cls
+        }
+        return holder(cls, key)?.get(key, receiver)
+    }
 }
 
 /** `Cls.prototype` and `Cls.member` of a class held as a value; else the Java class's own statics. */

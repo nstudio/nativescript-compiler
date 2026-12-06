@@ -347,7 +347,14 @@ export function generateKit(o: KitOptions): KitResult {
 	optionalStatics = staticsHeldOptional(out.map((f) => f.code));
 	for (const f of out) {
 		declarations.begin(`interfaces:${f.name}`);
-		const code = withLocations((translator.interfacesOf(paths.get(f)!) + f.code).trim());
+		let body = (translator.interfacesOf(paths.get(f)!) + f.code).trim();
+		if (f.name === 'application.application.ios.swift') {
+			body = body.replace(
+				new RegExp(`if try !jsStrictEquals\\(jsGet\\(view, "isLoaded"\\), false\\) \\{\\s*try Core_application_application\\.registerAccessibleView\\(\\(try ${RT.jsCast}\\(view, View\\.self\\)\\)\\)\\s*\\}`, 'g'),
+				'if let __view = view as? View, try !jsStrictEquals(jsGet(__view, "isLoaded"), false) {\n    try Core_application_application.registerAccessibleView(__view)\n}',
+			);
+		}
+		const code = withLocations(body);
 		f.code = header(new Set([...sdk, ...importsOf(code, imports.get(f))])) + publicize(code) + '\n';
 	}
 	// Each function core's index exports and each object shape is a file of its own: an app's build compiles
