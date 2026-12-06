@@ -4,10 +4,9 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
-import { programSymbolKey } from '../program/stable-names.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
 import { heldOf, isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -363,15 +362,20 @@ export const literalsMethods = {
 					}
 					continue;
 				}
-				const spread = this.checker.getTypeAtLocation(p.expression);
-				const spreadProps = new Map(
-					this.checker
-						.getNonNullableType(spread)
-						.getProperties()
-						.map((x) => [programSymbolKey(x, this.checker)?.member ?? x.name, x]),
-				);
+				const spreadProps = spreadProperties(this.checker.getTypeAtLocation(p.expression), this.checker);
 				const spreadShape = this.shapes.named(this.typeOf(p.expression).replace(/[?!]$/, ''));
 				const missing = this.loose(p.expression) || this.states.spreadMayBeEmpty(p.expression);
+				let readSrc = src;
+				if (missing) {
+					const rawSrc = this.maybeUndefined(p.expression) ?? this.marks.unwrapInner(src) ?? src;
+					if (rawSrc !== src || !ts.isIdentifier(ts.skipParentheses(p.expression))) {
+						const tmp = this.fresh('__spread');
+						spreadTemps.push(`let ${tmp} = ${this.tryPrefix(p.expression)}${rawSrc}`);
+						readSrc = tmp;
+					} else {
+						readSrc = rawSrc;
+					}
+				}
 				for (const f of order) {
 					const sp = spreadProps.get(f.name);
 					if (!sp) continue;
@@ -379,11 +383,11 @@ export const literalsMethods = {
 					const optField = spreadFieldType ? isOptional(spreadFieldType) : !!(sp.flags & ts.SymbolFlags.Optional) || isOptional(this.type(this.checker.getTypeOfSymbolAtLocation(sp, p.expression), p.expression));
 					const fallback = missing || optField ? (given.get(f.name) ?? (holdsNil(heldOf(spelledType(f.type))) || this.lenientRef(f.type) !== f.type ? 'nil' : this.zero(f.type))) : null;
 					if (missing) {
-						given.set(f.name, fallback ? `(${RT.jsImplicit}(${src})?.${ident(f.name)} ?? ${fallback})` : `${src}.${ident(f.name)}`);
+						given.set(f.name, fallback ? `(${RT.jsImplicit}(${readSrc})?.${ident(f.name)} ?? ${fallback})` : `${readSrc}.${ident(f.name)}`);
 					} else if (optField && fallback && (!isOptional(f.type) || given.has(f.name))) {
-						given.set(f.name, `(${src}.${ident(f.name)} ?? ${fallback})`);
+						given.set(f.name, `(${readSrc}.${ident(f.name)} ?? ${fallback})`);
 					} else {
-						given.set(f.name, `${src}.${ident(f.name)}`);
+						given.set(f.name, `${readSrc}.${ident(f.name)}`);
 					}
 				}
 			} else if (ts.isMethodDeclaration(p)) {

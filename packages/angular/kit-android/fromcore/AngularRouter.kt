@@ -11,14 +11,17 @@ class ActivatedRoute(
     val outlet: String = Router.PRIMARY,
     internal val url: List<String> = emptyList(),
     queryParams: Map<String, String> = emptyMap(),
+    fragment: String? = null,
     data: Map<String, Any?> = emptyMap(),
 ) {
+    internal var queryParamMapData: Map<String, String> = queryParams
+    internal var fragmentValue: String? = fragment
     val snapshot = ActivatedRouteSnapshot(
         params = JSRecord(params.toList()),
         queryParams = JSRecord(queryParams.toList()),
         data = JSRecord(data.toList()),
         url = JSArray(url.map { UrlSegment(it) }.toMutableList()),
-        fragment = null,
+        fragment = fragment,
         outlet = outlet,
     )
 
@@ -28,8 +31,20 @@ class ActivatedRoute(
     val data = RxBehaviorSubject(snapshot.data)
     val paramMap = RxBehaviorSubject(ParamMap(snapshot.params))
     val queryParamMap = RxBehaviorSubject(ParamMap(snapshot.queryParams))
-    val fragment = RxBehaviorSubject<String?>(null)
+    val fragment = RxBehaviorSubject<String?>(fragment)
     val title = RxBehaviorSubject<String?>(null)
+
+    internal fun updateQuery(nextQuery: Map<String, String>, nextFragment: String?) {
+        queryParamMapData = nextQuery
+        fragmentValue = nextFragment
+        val queryRecord = JSRecord(nextQuery.toList())
+        snapshot.queryParams = queryRecord
+        snapshot.fragment = nextFragment
+        queryParams.next(queryRecord)
+        queryParamMap.next(ParamMap(queryRecord))
+        fragment.next(nextFragment)
+        childRoute?.updateQuery(nextQuery, nextFragment)
+    }
     var routeConfig: JSObject? = null
         set(value) {
             field = value
@@ -162,6 +177,8 @@ class Router {
         val steps: List<RouteConfig>,
         val stepIndex: Int,
         val params: Map<String, String>,
+        val queryParams: Map<String, String>,
+        val fragment: String?,
         val url: List<String>,
         val extras: Any?,
         val match: Match,
@@ -216,13 +233,13 @@ class Router {
             if (next != null && next.parentOutlet === parent) {
                 pendingChild = null
                 val nextStep = next.steps[next.stepIndex]
-                val nextRoute = ActivatedRoute(next.params, PRIMARY, urlUpTo(next.match, nextStep), data = nextStep.data.toMap()).also {
+                val nextRoute = ActivatedRoute(next.params, PRIMARY, urlUpTo(next.match, nextStep), queryParams = next.queryParams, fragment = next.fragment, data = nextStep.data.toMap()).also {
                     it.routeConfig = JSObject("path" to nextStep.rawPath)
                 }
                 nextRoute.parentRoute = next.parentRoute
                 next.parentRoute.childRoute = nextRoute
                 if (next.stepIndex + 1 < next.steps.size) {
-                    pendingChild = PendingChild(child, nextRoute, next.steps, next.stepIndex + 1, next.params, next.url, next.extras, next.match)
+                    pendingChild = PendingChild(child, nextRoute, next.steps, next.stepIndex + 1, next.params, next.queryParams, next.fragment, next.url, next.extras, next.match)
                 }
                 val innerExtras = JSObject("animated" to false, "clearHistory" to true)
                 jsReport { push(nextStep.make!!, nextRoute, frame, innerExtras, child, child.injector, next.match, nextStep) }
@@ -261,15 +278,9 @@ class Router {
 
     private fun navigation(commands: List<Any?>, extras: Any?, done: (Boolean) -> Unit, fail: (Any?) -> Unit) {
         if (!jsIsNullish(extras)) lastExtras = extras
-        if (config.isEmpty()) {
-            val path = commands.joinToString("/") { jsToString(it) }
-            val (route, params) = resolveFlatRoute(path) ?: return done(false)
-            val frame = FrameBase.topmost() as? Frame ?: return done(false)
-            push(route.make, ActivatedRoute(params), frame, extras, injector = flatInjector)
-            ended("/" + path.split("/").filter { it.isNotEmpty() }.joinToString("/"))
-            return done(true)
-        }
         val relativeTo = routeOf(field(extras, "relativeTo"))
+        val urlQuery = LinkedHashMap<String, String>()
+        var urlFragment: String? = null
         val targets = ArrayList<Pair<String, List<String>>>()
         val segments = ArrayList<String>()
         var absolute = false
@@ -278,7 +289,10 @@ class Router {
             when {
                 command is String -> {
                     if (i == 0 && command.startsWith("/")) absolute = true
-                    segments += command.split("/").filter { it.isNotEmpty() }
+                    val (pathPart, qPart, fPart) = splitUrlQueryAndFragment(command)
+                    urlQuery.putAll(qPart)
+                    if (fPart != null) urlFragment = fPart
+                    segments += pathPart.split("/").filter { it.isNotEmpty() }
                 }
                 outletsOf != null -> for (key in (outletsOf as? JSDynamic)?.jsKeys ?: emptyList()) {
                     val items = (jsBox(field(outletsOf, key)) as? JSArray<*>)?.storage ?: emptyList<Any?>()
@@ -286,6 +300,16 @@ class Router {
                 }
                 else -> segments.add(jsToString(command))
             }
+        }
+        val currentRoute = relativeTo ?: deepestEntry(outlets[PRIMARY])?.route
+        val (queryParams, fragment) = resolveQueryAndFragment(urlQuery, urlFragment, extras, currentRoute)
+        if (config.isEmpty()) {
+            val path = segments.joinToString("/")
+            val (route, params) = resolveFlatRoute(path) ?: return done(false)
+            val frame = FrameBase.topmost() as? Frame ?: return done(false)
+            push(route.make, ActivatedRoute(params, queryParams = queryParams, fragment = fragment), frame, extras, injector = flatInjector)
+            ended("/" + segments.joinToString("/"))
+            return done(true)
         }
         if (segments.isNotEmpty()) {
             if (absolute || relativeTo == null) {
@@ -329,7 +353,7 @@ class Router {
                         next()
                     }
                 }
-            }, fail)
+            }, fail, queryParams = queryParams, fragment = fragment)
         }
         next()
     }
@@ -437,7 +461,7 @@ class Router {
      * [leaving]: the page the frame went back from, whose URL stays the outlet's until the guards pass; the navigation
      * then shows the page under it instead of a new one.
      */
-    private fun show(name: String, url: List<String>, extras: Any?, token: Int, done: (Outcome) -> Unit, fail: (Any?) -> Unit, leaving: Entry? = null) {
+    private fun show(name: String, url: List<String>, extras: Any?, token: Int, done: (Outcome) -> Unit, fail: (Any?) -> Unit, leaving: Entry? = null, queryParams: Map<String, String> = emptyMap(), fragment: String? = null) {
         val outlet = outlets[name] ?: return done(Outcome.Done(Shown.UNMATCHED))
         val candidates = matches(outlet.routes, url, if (name == PRIMARY) PRIMARY else null).filter { it.chain.lastOrNull()?.make != null }
         val current = leaving ?: deepestEntry(outlet)
@@ -446,8 +470,14 @@ class Router {
 
         fun activate(found: Match) {
             if (token != navigations) return done(Outcome.Done(Shown.CANCELLED))
-            if (current?.route?.url == found.url) return done(Outcome.Done(Shown.ALREADY))
-            val route = ActivatedRoute(found.params, name, found.url, data = found.chain.last().data.toMap()).also {
+            if (leaving == null && current != null && current.route.url == found.url) {
+                if (current.route.queryParamMapData == queryParams && current.route.fragmentValue == fragment) {
+                    return done(Outcome.Done(Shown.ALREADY))
+                }
+                current.route.root.updateQuery(queryParams, fragment)
+                return done(Outcome.Done(Shown.NAVIGATED))
+            }
+            val route = ActivatedRoute(found.params, name, found.url, queryParams = queryParams, fragment = fragment, data = found.chain.last().data.toMap()).also {
                 it.routeConfig = JSObject("path" to found.chain.last().rawPath)
             }
             val nextUrl = "/" + found.url.joinToString("/")
@@ -505,11 +535,11 @@ class Router {
                 if (frame == null || make == null) return@check done(Outcome.Done(Shown.UNMATCHED))
                 val stepIdxInChain = found.chain.indexOfFirst { it === step }
                 val effectiveParent = parentRoute ?: if (stepIdxInChain > 0) {
-                    ActivatedRoute(found.params, name, urlUpTo(found, found.chain[stepIdxInChain - 1]), data = found.chain[stepIdxInChain - 1].data.toMap()).also {
+                    ActivatedRoute(found.params, name, urlUpTo(found, found.chain[stepIdxInChain - 1]), queryParams = queryParams, fragment = fragment, data = found.chain[stepIdxInChain - 1].data.toMap()).also {
                         it.routeConfig = JSObject("path" to found.chain[stepIdxInChain - 1].rawPath)
                     }
                 } else null
-                val stepRoute = if (stepIdx == steps.size - 1 && effectiveParent == null) route else ActivatedRoute(found.params, name, urlUpTo(found, step), data = step.data.toMap()).also {
+                val stepRoute = if (stepIdx == steps.size - 1 && effectiveParent == null) route else ActivatedRoute(found.params, name, urlUpTo(found, step), queryParams = queryParams, fragment = fragment, data = step.data.toMap()).also {
                     it.routeConfig = JSObject("path" to step.rawPath)
                     if (effectiveParent != null) {
                         it.parentRoute = effectiveParent
@@ -519,7 +549,7 @@ class Router {
                 history.remove(name)
                 history.add(name)
                 if (stepIdx + 1 < steps.size) {
-                    pendingChild = PendingChild(curOutlet, stepRoute, steps, stepIdx + 1, found.params, found.url, extras, found)
+                    pendingChild = PendingChild(curOutlet, stepRoute, steps, stepIdx + 1, found.params, queryParams, fragment, found.url, extras, found)
                 }
                 try {
                     push(make, stepRoute, frame, extras, curOutlet, curOutlet.injector, found, step)
@@ -688,12 +718,13 @@ class Router {
             }
             return
         }
-        show(name, outlet.entries[at - 1].route.url, null, begin(), { outcome ->
+        val prev = outlet.entries[at - 1]
+        show(name, prev.route.url, null, begin(), { outcome ->
             when {
                 outcome is Outcome.Redirect -> navigateByUrl(outcome.tree)
                 (outcome as Outcome.Done).shown == Shown.NAVIGATED -> ended(url)
             }
-        }, ::jsReportUncaught, entry)
+        }, ::jsReportUncaught, entry, queryParams = prev.route.queryParamMapData, fragment = prev.route.fragmentValue)
     }
 
     /** Every way a URL resolves through the routes, in the order Angular's router tries them. A redirect that applies ends the search, as in Angular. */
@@ -765,6 +796,56 @@ private fun routeOf(value: Any?): ActivatedRoute? = value as? ActivatedRoute ?: 
 
 /** A key of an options object script passes, null when absent. */
 private fun field(target: Any?, key: String): Any? = if (jsIsNullish(target)) null else jsBox(jsGet(target, key)).let { if (it === JSNull) null else it }
+
+private fun splitUrlQueryAndFragment(raw: String): Triple<String, Map<String, String>, String?> {
+    var path = raw
+    var fragment: String? = null
+    val hashIdx = path.indexOf('#')
+    if (hashIdx >= 0) {
+        fragment = path.substring(hashIdx + 1)
+        path = path.substring(0, hashIdx)
+    }
+    val query = LinkedHashMap<String, String>()
+    val qIdx = path.indexOf('?')
+    if (qIdx >= 0) {
+        val qStr = path.substring(qIdx + 1)
+        path = path.substring(0, qIdx)
+        for (part in qStr.split("&")) {
+            if (part.isEmpty()) continue
+            val eq = part.indexOf('=')
+            if (eq >= 0) {
+                query[jsDecodeURIComponent(part.substring(0, eq))] = jsDecodeURIComponent(part.substring(eq + 1))
+            } else {
+                query[jsDecodeURIComponent(part)] = ""
+            }
+        }
+    }
+    return Triple(path, query, fragment)
+}
+
+private fun resolveQueryAndFragment(urlQuery: Map<String, String>, urlFragment: String?, extras: Any?, current: ActivatedRoute?): Pair<Map<String, String>, String?> {
+    val handling = (field(extras, "queryParamsHandling") as? String) ?: ""
+    val result = LinkedHashMap<String, String>()
+    if (handling == "merge" || handling == "preserve") {
+        current?.queryParamMapData?.let { result.putAll(it) }
+    }
+    if (handling != "preserve") {
+        result.putAll(urlQuery)
+        val raw = field(extras, "queryParams")
+        val flat = jsBox(raw)
+        if (flat != null && flat !== JSNull) {
+            for (k in jsKeysOf(flat)) {
+                val v = jsGetOptional(flat, k)
+                if (jsIsNullish(v)) result.remove(k)
+                else result[k] = jsToString(v)
+            }
+        }
+    }
+    val preserveFragment = jsTruthy(field(extras, "preserveFragment"))
+    val extrasFragment = field(extras, "fragment") as? String
+    val fragment = if (preserveFragment) current?.fragmentValue else (extrasFragment ?: urlFragment)
+    return result to fragment
+}
 
 /** `registerElement(tag, () => Class, meta?)`: compiled templates name each view's class; a meta registers its child hooks. */
 fun registerElement(tag: String, type: Any?, meta: Any? = null) {

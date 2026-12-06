@@ -18,24 +18,40 @@ public final class ActivatedRoute {
     public let outlet: String
     public var routeConfig: JSObject? = nil
     let url: [String]
+    var queryParamDict: [String: String]
+    var fragmentValue: String?
     public static var current = ActivatedRoute(params: [:])
 
-    public init(params: [String: String], outlet: String = Router.primary, url: [String] = [], queryParams: [String: String] = [:], data: [(String, Any?)] = [], routeConfig: JSObject? = nil) {
+    public init(params: [String: String], outlet: String = Router.primary, url: [String] = [], queryParams: [String: String] = [:], fragment: String? = nil, data: [(String, Any?)] = [], routeConfig: JSObject? = nil) {
         let record = JSRecord(params)
         let queryRecord = JSRecord(queryParams)
         let dataRecord = JSRecord(data)
         let segs = JSArray(url.map { UrlSegment($0) })
-        snapshot = ActivatedRouteSnapshot(params: record, queryParams: queryRecord, data: dataRecord, url: segs, fragment: nil, outlet: outlet, routeConfig: routeConfig)
+        snapshot = ActivatedRouteSnapshot(params: record, queryParams: queryRecord, data: dataRecord, url: segs, fragment: fragment, outlet: outlet, routeConfig: routeConfig)
         self.params = RxBehaviorSubject(record)
         self.queryParams = RxBehaviorSubject(queryRecord)
         self.data = RxBehaviorSubject(dataRecord)
         self.paramMap = RxBehaviorSubject(ParamMap(record))
         self.queryParamMap = RxBehaviorSubject(ParamMap(queryRecord))
-        self.fragment = RxBehaviorSubject(nil)
+        self.fragment = RxBehaviorSubject(fragment)
         self.title = RxBehaviorSubject(nil)
         self.outlet = outlet
         self.routeConfig = routeConfig
         self.url = url
+        self.queryParamDict = queryParams
+        self.fragmentValue = fragment
+    }
+
+    func updateQuery(_ nextQuery: [String: String], fragment nextFragment: String?) {
+        queryParamDict = nextQuery
+        fragmentValue = nextFragment
+        let queryRecord = JSRecord(nextQuery)
+        snapshot.queryParams = queryRecord
+        snapshot.fragment = nextFragment
+        queryParams.next(queryRecord)
+        queryParamMap.next(ParamMap(queryRecord))
+        fragment.next(nextFragment)
+        firstChild?.updateQuery(nextQuery, fragment: nextFragment)
     }
 
     public weak var parent: ActivatedRoute? = nil
@@ -318,21 +334,19 @@ public final class Router {
 
     private func navigation(_ commands: [Any], _ extras: Any?, _ done: @escaping (Bool) -> Void, _ fail: @escaping (Any?) -> Void) throws {
         if let extras, !jsIsNullish(extras) { lastExtras = extras }
-        if config.isEmpty {
-            let path = commands.map { jsToString($0) }.joined(separator: "/")
-            guard let (route, params) = resolveFlatRoute(path), let frame = (try? Frame.topmost()) as? Frame else { return done(false) }
-            try push(route.make, ActivatedRoute(params: params), into: frame, extras: extras, injector: flatInjector)
-            ended(url: "/" + path.split(separator: "/").joined(separator: "/"))
-            return done(true)
-        }
         let relativeTo = (field(extras, "relativeTo") as? ActivatedRoute) ?? (field(field(extras, "relativeTo"), "_kit") as? ActivatedRoute)
+        var urlQuery: [String: String] = [:]
+        var urlFragment: String? = nil
         var targets: [(outlet: String, url: [String])] = []
         var segments: [String] = []
         var absolute = false
         for (i, command) in commands.enumerated() {
             if let text = command as? String {
                 if i == 0, text.hasPrefix("/") { absolute = true }
-                segments += text.split(separator: "/").map(String.init)
+                let split = splitUrlQueryAndFragment(text)
+                for (k, v) in split.query { urlQuery[k] = v }
+                if let f = split.fragment { urlFragment = f }
+                segments += split.path.split(separator: "/").map(String.init)
             } else if let outlets = field(command, "outlets") {
                 for key in jsKeysOf(outlets) {
                     let commands = (try? jsItemsOf(field(outlets, key))) ?? []
@@ -342,6 +356,15 @@ public final class Router {
             } else {
                 segments.append(jsToString(command))
             }
+        }
+        let currentRoute = relativeTo ?? outlets[Router.primary]?.entries.last?.route
+        let (queryParams, fragment) = resolveQueryAndFragment(urlQuery: urlQuery, urlFragment: urlFragment, extras: extras, current: currentRoute)
+        if config.isEmpty {
+            let path = segments.joined(separator: "/")
+            guard let (route, params) = resolveFlatRoute(path), let frame = (try? Frame.topmost()) as? Frame else { return done(false) }
+            try push(route.make, ActivatedRoute(params: params, queryParams: queryParams, fragment: fragment), into: frame, extras: extras, injector: flatInjector)
+            ended(url: "/" + segments.joined(separator: "/"))
+            return done(true)
         }
         if !segments.isEmpty {
             if absolute || relativeTo == nil {
@@ -371,7 +394,7 @@ public final class Router {
                 pending[name] = url
                 return next()
             }
-            show(name, url, extras: extras, token: token, { [weak self] outcome in
+            show(name, url, extras: extras, queryParams: queryParams, fragment: fragment, token: token, { [weak self] outcome in
                 switch outcome {
                 case .redirect(let tree):
                     // The first navigation's promise takes the redirect's result, as Angular's does.
@@ -496,7 +519,7 @@ public final class Router {
     /// canActivate of each route it activates, root first. Guards that all return synchronously keep the navigation
     /// synchronous. `leaving`: the page the frame went back from, whose URL stays the outlet's until the guards pass;
     /// the navigation then shows the page under it instead of a new one.
-    private func show(_ name: String, _ url: [String], extras: Any?, token: Int, _ done: @escaping (Outcome) -> Void, _ fail: @escaping (Any?) -> Void, leaving: Entry? = nil) {
+    private func show(_ name: String, _ url: [String], extras: Any?, queryParams: [String: String] = [:], fragment: String? = nil, token: Int, _ done: @escaping (Outcome) -> Void, _ fail: @escaping (Any?) -> Void, leaving: Entry? = nil) {
         guard let outlet = outlets[name] else { return done(.done(.unmatched)) }
         let candidates = matches(outlet.routes, url, outlet: name == Router.primary ? Router.primary : nil).filter { $0.chain.last?.make != nil }
         let current = leaving ?? outlet.entries.last
@@ -526,9 +549,15 @@ public final class Router {
         }
         func activate(_ found: Match) {
             guard token == navigations else { return done(.done(.cancelled)) }
-            if current?.fullUrl == found.url { return done(.done(.already)) }
-            let levels = buildLevels(found, outletName: name)
-            let route = levels.last?.route ?? ActivatedRoute(params: found.params, outlet: name, url: found.url, data: found.chain.last?.data ?? [])
+            if leaving == nil, let cur = current, cur.fullUrl == found.url {
+                if cur.route.queryParamDict == queryParams && cur.route.fragmentValue == fragment {
+                    return done(.done(.already))
+                }
+                cur.rootRoute.updateQuery(queryParams, fragment: fragment)
+                return done(.done(.navigated))
+            }
+            let levels = buildLevels(found, outletName: name, queryParams: queryParams, fragment: fragment)
+            let route = levels.last?.route ?? ActivatedRoute(params: found.params, outlet: name, url: found.url, queryParams: queryParams, fragment: fragment, data: found.chain.last?.data ?? [])
             let nextUrl = "/" + found.url.joined(separator: "/")
             // Routes the outlet shows already, with the same segments, are reused: their guards don't run again.
             var reused = 0
@@ -599,12 +628,12 @@ public final class Router {
         group()
     }
 
-    private func buildLevels(_ found: Match, outletName: String) -> [Level] {
+    private func buildLevels(_ found: Match, outletName: String, queryParams: [String: String], fragment: String?) -> [Level] {
         var routes: [ActivatedRoute] = []
         var cumUrl: [String] = []
         for (i, cfg) in found.chain.enumerated() {
             cumUrl += found.consumed[i]
-            let ar = ActivatedRoute(params: found.params, outlet: outletName, url: cumUrl, data: cfg.data, routeConfig: JSObject([("path", cfg.rawPath)]))
+            let ar = ActivatedRoute(params: found.params, outlet: outletName, url: cumUrl, queryParams: queryParams, fragment: fragment, data: cfg.data, routeConfig: JSObject([("path", cfg.rawPath)]))
             if let prev = routes.last { prev.setChild(ar) }
             routes.append(ar)
         }
@@ -734,7 +763,8 @@ public final class Router {
             }
             return
         }
-        show(name, outlet.entries[at - 1].fullUrl, extras: nil, token: begin(), { [weak self] outcome in
+        let prev = outlet.entries[at - 1]
+        show(name, prev.fullUrl, extras: nil, queryParams: prev.route.queryParamDict, fragment: prev.route.fragmentValue, token: begin(), { [weak self] outcome in
             switch outcome {
             case .redirect(let tree): self?.navigateByUrl(tree)
             case .done(.navigated): self?.ended(url: self?.url ?? "/")
@@ -815,6 +845,54 @@ public final class Router {
 
 /// A key of an options object script passes, nil when absent.
 private func field(_ object: Any?, _ key: String) -> Any? { object == nil ? nil : (try? jsGet(object, key)) ?? nil }
+
+private func splitUrlQueryAndFragment(_ raw: String) -> (path: String, query: [String: String], fragment: String?) {
+    var path = raw
+    var fragment: String? = nil
+    if let hashIdx = path.firstIndex(of: "#") {
+        fragment = String(path[path.index(after: hashIdx)...])
+        path = String(path[..<hashIdx])
+    }
+    var query: [String: String] = [:]
+    if let qIdx = path.firstIndex(of: "?") {
+        let qStr = String(path[path.index(after: qIdx)...])
+        path = String(path[..<qIdx])
+        for part in qStr.split(separator: "&") {
+            let s = String(part)
+            if s.isEmpty { continue }
+            if let eq = s.firstIndex(of: "=") {
+                let k = String(s[..<eq]).removingPercentEncoding ?? String(s[..<eq])
+                let v = String(s[s.index(after: eq)...]).removingPercentEncoding ?? String(s[s.index(after: eq)...])
+                query[k] = v
+            } else {
+                query[s.removingPercentEncoding ?? s] = ""
+            }
+        }
+    }
+    return (path, query, fragment)
+}
+
+private func resolveQueryAndFragment(urlQuery: [String: String], urlFragment: String?, extras: Any?, current: ActivatedRoute?) -> ([String: String], String?) {
+    let handling = (field(extras, "queryParamsHandling") as? String) ?? ""
+    var result: [String: String] = (handling == "merge" || handling == "preserve") ? (current?.queryParamDict ?? [:]) : [:]
+    if handling != "preserve" {
+        for (k, v) in urlQuery { result[k] = v }
+        if let raw = field(extras, "queryParams"), let flat = jsFlat(raw) {
+            for k in jsKeysOf(flat) {
+                let v = (try? jsGet(flat, k)) ?? nil
+                if jsIsNullish(v) {
+                    result.removeValue(forKey: k)
+                } else {
+                    result[k] = jsToString(v)
+                }
+            }
+        }
+    }
+    let preserveFragment = jsTruthy(field(extras, "preserveFragment"))
+    let extrasFragment = field(extras, "fragment") as? String
+    let fragment = preserveFragment ? current?.fragmentValue : (extrasFragment ?? urlFragment)
+    return (result, fragment)
+}
 
 public typealias KitRouter = Router
 public typealias KitActivatedRoute = ActivatedRoute

@@ -666,7 +666,16 @@ export class Translator implements AsyncTranslator {
 				upcast: (target, code) => `${target}.jsNullish(${code}.jsAny)!`,
 				nullishOf: (target, _into, code, isNull) => (isNull ? `${target}(null: ${code})` : `${target}(${code})`),
 				// `castThrows` counts these conversions as throwing (`nullishPlaced`).
-				nullishOfAny: (target, _into, code, entry) => this.marks.tryCode(`${target}(any: ${entry ? (this.marks.afterTry(code) ?? code) : code})`),
+				nullishOfAny: (target, into, code, entry) => {
+					const inner = ['String', 'Double', 'Bool'].includes(into) ? null : this.fromAnyChecked('$0', into, true);
+					const bareCode = entry ? (this.marks.afterTry(code) ?? code) : code;
+					if (!inner || inner.code === `try ${RT.jsChecked}($0, ${into}.self)` || inner.code === '$0') {
+						return this.marks.tryCode(`${target}(any: ${bareCode})`);
+					}
+					const throws = inner.mark?.op === 'try' || /\btry\s/.test(inner.code) || (entry && this.marks.afterTry(code) !== null);
+					const made = `${target}(any: ${bareCode}, { ${inner.code} })`;
+					return throws ? this.marks.tryCode(made) : made;
+				},
 				// Spelled whole where it may bind the callee's type parameter: `.null` gives Swift nothing to infer it from.
 				empty: (isNull, target) => `${target ?? ''}${isNull ? '.null' : '.undefined'}`,
 				nulled: (code) => {

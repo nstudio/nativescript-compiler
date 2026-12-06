@@ -360,3 +360,42 @@ export function builtinConstructorSlot(e: ts.Identifier, checker: ts.TypeChecker
 	const untyped = (!!context && isUntypedContext(context)) || (ts.isBinaryExpression(p) && [ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(p.operatorToken.kind));
 	return untyped ? { singleton: `js${e.text}Constructor` } : {};
 }
+
+/**
+ * Whether `n` names a parameter of a `[prop.setNative](value: T)` method whose body casts `value` to `any`
+ * (`<any>value` / `value as any`) without accessing typed members of `T` directly (e.g. a plugin typing `value`
+ * as a native handle while `Property` passes a JS wrapper object whose `.ios` / `.android` holds that handle).
+ */
+export function untypedSetNativeParam(n: ts.Node, checker: ts.TypeChecker): boolean {
+	const p = ts.isParameter(n)
+		? n
+		: ts.isIdentifier(n)
+			? ts.isParameter(n.parent) && n.parent.name === n
+				? n.parent
+				: checker.getSymbolAtLocation(n)?.valueDeclaration
+			: undefined;
+	if (!p || !ts.isParameter(p) || !ts.isIdentifier(p.name) || !ts.isMethodDeclaration(p.parent) || !p.parent.body) return false;
+	const name = p.parent.name;
+	if (!ts.isComputedPropertyName(name) || !ts.isPropertyAccessExpression(name.expression) || name.expression.name.text !== 'setNative') return false;
+	const paramSym = checker.getSymbolAtLocation(p.name);
+	if (!paramSym) return false;
+	let castToAny = false;
+	let typedAccess = false;
+	const visit = (node: ts.Node): void => {
+		if (typedAccess) return;
+		if (ts.isIdentifier(node) && node !== p.name && checker.getSymbolAtLocation(node) === paramSym) {
+			const outer = ts.walkUpParenthesizedExpressions(node.parent);
+			if ((ts.isAsExpression(outer) || ts.isTypeAssertionExpression(outer)) && outer.type.kind === ts.SyntaxKind.AnyKeyword) {
+				castToAny = true;
+				return;
+			}
+			if (ts.isPropertyAccessExpression(outer) && outer.expression === node) {
+				typedAccess = true;
+				return;
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(p.parent.body);
+	return castToAny && !typedAccess;
+}

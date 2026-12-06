@@ -366,3 +366,71 @@ export function compareAndRenderDiff(aFile: string, bFile: string, diffOut?: str
 	}
 	return result;
 }
+
+export interface BlankScreenAnalysis {
+	/** Percentage (0..100) of sampled content pixels matching the dominant uniform color. */
+	uniformPercent: number;
+	/** Dominant RGB color of the content area. */
+	dominantRgb: [number, number, number];
+	/** True when the content area is nearly solid/blank (>= 96% one color). */
+	isBlank: boolean;
+}
+
+/** Detects blank/solid screens (e.g. accidental white or black screen after broken navigation). */
+export function analyzeBlankScreen(img: DecodedPng, options: { ignoreTopFraction?: number; ignoreBottomFraction?: number; blankThresholdPct?: number } = {}): BlankScreenAnalysis {
+	const ignoreTop = Math.max(0, options.ignoreTopFraction ?? 0.06);
+	const ignoreBottom = Math.max(0, options.ignoreBottomFraction ?? 0.04);
+	const threshold = options.blankThresholdPct ?? 96;
+	const yMin = Math.round(img.height * ignoreTop);
+	const yMax = Math.max(yMin + 1, img.height - Math.round(img.height * ignoreBottom));
+	const step = Math.max(1, Math.floor(Math.min(img.width, yMax - yMin) / 120));
+
+	// Quantize to 5-bit buckets (step 8) to find the dominant background color quickly.
+	const buckets = new Map<number, { count: number; rSum: number; gSum: number; bSum: number }>();
+	let sampled = 0;
+	for (let y = yMin; y < yMax; y += step) {
+		const row = y * img.width;
+		for (let x = 0; x < img.width; x += step) {
+			const k = (row + x) * 4;
+			const r = img.rgba[k],
+				g = img.rgba[k + 1],
+				b = img.rgba[k + 2];
+			const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+			const entry = buckets.get(key);
+			if (entry) {
+				entry.count++;
+				entry.rSum += r;
+				entry.gSum += g;
+				entry.bSum += b;
+			} else {
+				buckets.set(key, { count: 1, rSum: r, gSum: g, bSum: b });
+			}
+			sampled++;
+		}
+	}
+	let best = { count: 0, rSum: 0, gSum: 0, bSum: 0 };
+	for (const entry of buckets.values()) {
+		if (entry.count > best.count) best = entry;
+	}
+	const domR = best.count ? Math.round(best.rSum / best.count) : 0;
+	const domG = best.count ? Math.round(best.gSum / best.count) : 0;
+	const domB = best.count ? Math.round(best.bSum / best.count) : 0;
+
+	// Count all sampled pixels within ±10 per channel of the dominant color.
+	let matching = 0;
+	for (let y = yMin; y < yMax; y += step) {
+		const row = y * img.width;
+		for (let x = 0; x < img.width; x += step) {
+			const k = (row + x) * 4;
+			if (Math.abs(img.rgba[k] - domR) <= 10 && Math.abs(img.rgba[k + 1] - domG) <= 10 && Math.abs(img.rgba[k + 2] - domB) <= 10) {
+				matching++;
+			}
+		}
+	}
+	const uniformPercent = Number(((matching / Math.max(1, sampled)) * 100).toFixed(2));
+	return {
+		uniformPercent,
+		dominantRgb: [domR, domG, domB],
+		isBlank: uniformPercent >= threshold,
+	};
+}

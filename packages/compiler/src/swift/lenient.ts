@@ -66,7 +66,7 @@ export const lenientMethods = {
 	 */
 	loose(this: Translator, x: ts.Expression): boolean {
 		if (this.checkedNodes.has(x)) return false;
-		if (!this.lenient) return this.lenientValue(x) || this.nullObjectSignalRead(x) || this.looseObjectRead(x) || (ts.isCallExpression(x.parent) && x.parent.expression === x && this.lenientAppOptional(x)) || this.unsetGroupReceiver(x);
+		if (!this.lenient) return this.lenientValue(x) || this.nullObjectSignalRead(x) || this.looseObjectRead(x) || (ts.isCallExpression(x.parent) && x.parent.expression === x && this.lenientAppOptional(x)) || this.unsetGroupReceiver(x) || this.native.optionalRead(x);
 		// A name that is no value read: a member's name after its dot, a declaration's own name, a label.
 		if (ts.isIdentifier(x)) {
 			const p = x.parent;
@@ -97,8 +97,8 @@ export const lenientMethods = {
 			return false;
 		}
 		if (this.nullableRef(t) !== t) return true;
-		if (['Double', 'String', 'Bool', 'Any?', 'Void', 'Never'].includes(t) || isOptional(t)) return false;
 		if (this.native.optionalRead(x)) return true;
+		if (['Double', 'String', 'Bool', 'Any?', 'Void', 'Never'].includes(t) || isOptional(t)) return false;
 		// A value of another type Swift holds optional: a variable that may be undefined, an element read past the end, a native collection maybe nil.
 		if (ts.isElementAccessExpression(x)) return /^JSArray</.test(this.typeOf(x.expression).replace(/[?!]$/, ''));
 		const sym = ts.isIdentifier(x) ? this.resolve(x) : undefined;

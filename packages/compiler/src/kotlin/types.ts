@@ -4,7 +4,7 @@ import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
 import { SPELLING, spell, destructuringSource, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments } from '../semantics/lang.ts';
+import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -348,7 +348,7 @@ export const typesMethods = {
 			if (isKit(spelledType(held), 'JSArray')) return held;
 		}
 		if (isArguments(n, this.checker)) return 'JSArray<Any?>';
-		if (this.isAugmentedLibMember(n)) return 'Any?';
+		if (this.isAugmentedLibMember(n) || (this.lenient && untypedSetNativeParam(n, this.checker))) return 'Any?';
 		const evolving = evolvingArrayRead(n, this.checker);
 		if (evolving) return this.typeOf(evolving.name);
 		const evolvingDecl = ts.isVariableDeclaration(n) ? n : (ts.isIdentifier(n) || ts.isArrayLiteralExpression(n)) && n.parent && ts.isVariableDeclaration(n.parent) && (n.parent.name === n || n.parent.initializer === n) ? n.parent : undefined;

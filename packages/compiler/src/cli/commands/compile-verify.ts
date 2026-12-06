@@ -60,6 +60,7 @@ const options = {
 	autoOptimize: booleanOption({ description: 'Automatically apply safe compiler startup optimizations (deferring slow non-boot initializers), recompile, re-verify, and roll back if anything regresses.' }),
 	keepData: booleanOption({ description: 'Preserve existing app data/Keychain session across JS & compiled installs (skip uninstall).' }),
 	noLayoutDiff: booleanOption({ description: 'Skip native layout-tree snapshot & diff capture alongside screenshots.' }),
+	explore: stringOption({ description: 'Auto-discover and tap up to N visible controls/cards per screen (e.g. --explore 4) to catch blank screens, crashes, and stuck flows.' }),
 	allowCoreMismatch: booleanOption({ description: 'Warn instead of failing when @nativescript/core differs from the kit version.' }),
 };
 
@@ -137,6 +138,7 @@ export const compileVerifyCommand = defineCommand({
 			if (context.options.maxTtiRegressionPct !== undefined) args.push('--max-tti-regression-pct', context.options.maxTtiRegressionPct);
 			if (context.options.keepData) args.push('--keep-data');
 			if (context.options.noLayoutDiff) args.push('--no-layout-diff');
+			if (context.options.explore !== undefined) args.push('--explore', String(context.options.explore || '4'));
 			return args;
 		};
 

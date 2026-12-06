@@ -115,10 +115,10 @@ class DefaultUrlSerializer {
 
 class ActivatedRouteSnapshot(
     val params: JSRecord<String> = JSRecord(),
-    val queryParams: JSRecord<String> = JSRecord(),
+    var queryParams: JSRecord<String> = JSRecord(),
     val data: JSRecord<Any?> = JSRecord(),
     val url: JSArray<UrlSegment> = JSArray(),
-    val fragment: String? = null,
+    var fragment: String? = null,
     val outlet: String = "primary",
     var routeConfig: JSObject? = null,
 ) {

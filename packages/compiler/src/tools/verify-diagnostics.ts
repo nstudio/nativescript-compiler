@@ -52,13 +52,37 @@ export interface PerfComparison {
 }
 
 export interface VerifyDiagnostic {
-	kind: 'compiler-auto' | 'compiler-config' | 'user-advisory';
+	kind: 'compiler-auto' | 'compiler-config' | 'user-advisory' | 'bug';
 	severity: 'high' | 'medium' | 'low';
 	title: string;
 	detail: string;
 	estimatedSavingsMs?: number;
 	deferCandidate?: string;
 	file?: string;
+}
+
+export interface RuntimeFault {
+	category: 'swiftui' | 'crash' | 'js-error' | 'native-error';
+	severity: 'critical' | 'warning';
+	screen: string;
+	message: string;
+	count: number;
+}
+
+export interface BlankScreenInfo {
+	jsUniformPct: number;
+	compiledUniformPct: number;
+	compiledBlank: boolean;
+	layoutCollapsed: boolean;
+}
+
+export interface StuckTransition {
+	screen: string;
+	fromShot: string;
+	toShot: string;
+	action: string;
+	jsChangePct: number;
+	compiledChangePct: number;
 }
 
 export interface ShotReport {
@@ -74,12 +98,15 @@ export interface ShotReport {
 	diffImage?: string;
 	compareImage?: string;
 	layout?: LayoutDiffSummary;
+	blankScreen?: BlankScreenInfo;
 }
 
 export interface VerifyReport {
 	platform: 'ios' | 'android';
 	shots: ShotReport[];
 	crashes: string[];
+	runtimeFaults?: RuntimeFault[];
+	stuckTransitions?: StuckTransition[];
 	performance?: PerfComparison;
 	diagnostics: VerifyDiagnostic[];
 	autoOptimize?: {
@@ -203,13 +230,92 @@ const DEFERRABLE_PLUGIN_HINT = /(?:analytics|tracking|sentry|klaviyo|tiktok|bran
 const BOOT_CRITICAL_HINT = /(?:^|\/)(?:main|app|app\.module|app\.routes|app-routing|polyfills|zone|core\/|@nativescript\/core|@angular\/core|@nativescript\/angular)/i;
 const APP_SERVICE_HINT = /(?:service|store|storage|auth|session|state|cache|hydrat|init)/i;
 
+const RUNTIME_FAULT_RULES: Array<{ pattern: RegExp; category: RuntimeFault['category']; severity: RuntimeFault['severity'] }> = [
+	{ pattern: /\[com\.apple\.runtime-issues:SwiftUI\]\s*(.+)/, category: 'swiftui', severity: 'critical' },
+	{ pattern: /Swift runtime failure:\s*(.+)/, category: 'crash', severity: 'critical' },
+	{ pattern: /Fatal error:\s*(.+)/, category: 'crash', severity: 'critical' },
+	{ pattern: /FATAL EXCEPTION:\s*(.+)/, category: 'crash', severity: 'critical' },
+	{ pattern: /(?:Unhandled error|Uncaught(?:\s+\w*Error)?|JSException):\s*(.+)/, category: 'js-error', severity: 'critical' },
+	{ pattern: /\b((?:TypeError|ReferenceError|RangeError|SyntaxError):\s*.+)/, category: 'js-error', severity: 'critical' },
+	{ pattern: /\b((?:NullPointerException|ClassCastException|IllegalStateException|NoSuchMethodError):\s*.+)/, category: 'native-error', severity: 'critical' },
+];
+
+/** Extracts and deduplicates runtime faults (SwiftUI dynamic-property faults, crashes, uncaught JS/native errors) from device logs. */
+export function parseRuntimeFaults(logText: string, screen: string): RuntimeFault[] {
+	const byKey = new Map<string, RuntimeFault>();
+	for (const rawLine of logText.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		for (const rule of RUNTIME_FAULT_RULES) {
+			const m = rule.pattern.exec(line);
+			if (!m) continue;
+			const msg = (m[1] ?? line).trim().slice(0, 240);
+			const key = `${rule.category}\u0000${msg}`;
+			const existing = byKey.get(key);
+			if (existing) existing.count++;
+			else byKey.set(key, { category: rule.category, severity: rule.severity, screen, message: msg, count: 1 });
+			break;
+		}
+	}
+	return [...byKey.values()];
+}
+
+/** Returns compiled runtime faults that did not occur in the JS baseline on the same screen. */
+export function diffRuntimeFaults(jsFaults: readonly RuntimeFault[], compiledFaults: readonly RuntimeFault[]): RuntimeFault[] {
+	const baseline = new Set(jsFaults.map((f) => `${f.screen}\u0000${f.category}\u0000${f.message}`));
+	return compiledFaults.filter((f) => !baseline.has(`${f.screen}\u0000${f.category}\u0000${f.message}`));
+}
+
 /**
- * Inspects startup metrics, per-module init timings, and visual diffs to produce prioritized auto-optimizations
- * (compiler-applied via `ns-compiled.profile.json`) and optional user-code advisories.
+ * Inspects startup metrics, per-module init timings, visual diffs, blank screens, stuck transitions, and runtime faults
+ * to produce prioritized bug diagnostics, auto-optimizations, and optional user-code advisories.
  */
-export function diagnoseVerifyResults(perf: PerfComparison | undefined, shots: readonly ShotReport[]): VerifyDiagnostic[] {
+export function diagnoseVerifyResults(
+	perf: PerfComparison | undefined,
+	shots: readonly ShotReport[],
+	runtimeFaults: readonly RuntimeFault[] = [],
+	stuckTransitions: readonly StuckTransition[] = [],
+): VerifyDiagnostic[] {
 	const out: VerifyDiagnostic[] = [];
 	const startup = perf?.compiled.startup;
+
+	// 0. Critical correctness defects: blank screens, stuck transitions, compiled-only runtime faults.
+	for (const shot of shots) {
+		if (shot.blankScreen?.compiledBlank) {
+			out.push({
+				kind: 'bug',
+				severity: 'high',
+				title: `Blank/uniform screen detected on ${shot.screen}/${shot.shot} (compiled ${shot.blankScreen.compiledUniformPct}% uniform vs JS ${shot.blankScreen.jsUniformPct}%)`,
+				detail: `Compiled build rendered an empty/solid screen while JS rendered real UI. Check navigation route parameters/queryParams, missing component registrations, or an uncaught error during component init/render.`,
+			});
+		} else if (shot.blankScreen?.layoutCollapsed && shot.layout) {
+			out.push({
+				kind: 'bug',
+				severity: 'high',
+				title: `Layout tree collapsed on ${shot.screen}/${shot.shot} (compiled ${shot.layout.compiledNodes} nodes vs JS ${shot.layout.jsNodes} nodes)`,
+				detail: `Compiled build is missing most of the visible view hierarchy shown in JS. Inspect ${shot.compareImage ?? shot.diffImage ?? 'verify output'} and check route activation, @if/ForEach bindings, or thrown errors.`,
+			});
+		}
+	}
+	for (const st of stuckTransitions) {
+		out.push({
+			kind: 'bug',
+			severity: 'high',
+			title: `Unresponsive interaction / stuck screen on ${st.screen} (${st.fromShot} -> ${st.toShot} after ${st.action})`,
+			detail: `JS screen changed ${st.jsChangePct}% after ${st.action}, while Compiled changed only ${st.compiledChangePct}%. Check tap handler binding, hit-testing/z-order, modal/overlay dismissal, or router navigation.`,
+		});
+	}
+	for (const fault of runtimeFaults) {
+		const isSwiftUiState = fault.category === 'swiftui' && /Accessing State.*without being installed on a View/i.test(fault.message);
+		out.push({
+			kind: 'bug',
+			severity: fault.severity === 'critical' ? 'high' : 'medium',
+			title: `Compiled runtime fault [${fault.category}] on ${fault.screen}${fault.count > 1 ? ` (x${fault.count})` : ''}: ${fault.message.slice(0, 120)}`,
+			detail: isSwiftUiState
+				? `SwiftUI @State/DynamicProperty failed to install on a View. Ensure SWIFT_REFLECTION_METADATA_LEVEL is NOT 'none' for targets compiling SwiftUI views (App_Resources/iOS/src, SwiftUI plugins, widgets).`
+				: `Occurred in Compiled build but not in JS baseline during ${fault.screen}: ${fault.message}`,
+		});
+	}
 
 	if (startup) {
 		// 1. Slow plugin/feature module initializers that are strong candidates for post-first-frame deferral.
@@ -410,6 +516,22 @@ export function formatVerifySummary(report: VerifyReport, outDir: string): strin
 		for (const c of report.crashes) lines.push(`  [CRASH] ${c}`);
 	}
 
+	if (report.stuckTransitions?.length) {
+		lines.push('');
+		lines.push('Unresponsive / Stuck Transitions:');
+		for (const st of report.stuckTransitions) {
+			lines.push(`  [STUCK] ${st.screen} (${st.fromShot} -> ${st.toShot}) after ${st.action}: JS Δ=${st.jsChangePct}%, Compiled Δ=${st.compiledChangePct}%`);
+		}
+	}
+
+	if (report.runtimeFaults?.length) {
+		lines.push('');
+		lines.push('Compiled-Only Runtime Faults:');
+		for (const f of report.runtimeFaults) {
+			lines.push(`  [${f.category.toUpperCase()}] ${f.screen}${f.count > 1 ? ` (x${f.count})` : ''}: ${f.message}`);
+		}
+	}
+
 	if (report.autoOptimize) {
 		const a = report.autoOptimize;
 		lines.push('');
@@ -424,7 +546,7 @@ export function formatVerifySummary(report: VerifyReport, outDir: string): strin
 		lines.push('');
 		lines.push('Diagnostics & Recommendations:');
 		for (const d of report.diagnostics) {
-			const tag = d.kind === 'compiler-auto' ? 'AUTO-FIX' : d.kind === 'compiler-config' ? 'CONFIG' : 'ADVISORY';
+			const tag = d.kind === 'bug' ? 'BUG' : d.kind === 'compiler-auto' ? 'AUTO-FIX' : d.kind === 'compiler-config' ? 'CONFIG' : 'ADVISORY';
 			lines.push(`  [${tag}][${d.severity.toUpperCase()}] ${d.title}`);
 			lines.push(`    ${d.detail}`);
 		}

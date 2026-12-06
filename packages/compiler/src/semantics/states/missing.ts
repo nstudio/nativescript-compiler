@@ -111,8 +111,9 @@ export const missingMethods = {
 		const c = this.checker,
 			t = c.getTypeAtLocation(e);
 		if (c.getNonNullableType(t) !== t) return true;
-		if (!this.backend.lenient && !this.backend.lenientApp) return false;
 		while (ts.isParenthesizedExpression(e)) e = e.expression;
+		if (ts.isElementAccessExpression(e)) return true;
+		if (!this.backend.lenient && !this.backend.lenientApp) return false;
 		const d = (ts.isPropertyAccessExpression(e) ? c.getSymbolAtLocation(e.name) : ts.isIdentifier(e) ? c.getSymbolAtLocation(e) : undefined)?.valueDeclaration;
 		return !!d && (ts.isPropertySignature(d) || ts.isPropertyDeclaration(d) || ts.isParameter(d)) && !!d.questionToken;
 	},

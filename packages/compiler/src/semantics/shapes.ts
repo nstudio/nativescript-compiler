@@ -7,6 +7,7 @@ import { programBase } from './classes.ts';
 import { assignsClassFields } from './class-plan.ts';
 import { definedNamesOf } from './shape-defined-keys.ts';
 import { implementedOptionalMembers } from './shape-instance-keys.ts';
+import { programSymbolKey } from '../program/stable-names.ts';
 export { accessorDefinable, declaredFieldOf, definedKeysOf, restrictsField, definedFieldOf, readByKey, definedKeysIn, definedNamesOf, definedFieldNames, definesDuringConstruction, assignsArrayIntoObject, literalOverArray } from './shape-defined-keys.ts';
 export type { DefinedKeys } from './shape-defined-keys.ts';
 export { implementedOptionalMembers, instanceKeysOf, replaceableMethod, expandoRootsOf, definesRunTimeKey, classesGivenUndeclaredMembers, membersOverTypeParameter } from './shape-instance-keys.ts';
@@ -1063,4 +1064,14 @@ export function spreadElementNeedsMap(from: string, to: string, isShape: (name: 
 	if (from === to) return false;
 	if ((mapUntyped || !isUntyped(spelledType(to))) && isUntyped(spelledType(from))) return true;
 	return !isUntyped(spelledType(to)) && isShape(to.replace(/\?$/, '')) && isShape(from.replace(/\?$/, ''));
+}
+
+/** Own properties of a spread expression's non-nullable type, keyed by emitted member name. */
+export function spreadProperties(spread: ts.Type, checker: ts.TypeChecker): Map<string, ts.Symbol> {
+	return new Map(
+		checker
+			.getNonNullableType(spread)
+			.getProperties()
+			.map((x) => [programSymbolKey(x, checker)?.member ?? x.name, x]),
+	);
 }

@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { cast, destructuringSource, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted, wellKnownMember } from '../semantics/lang.ts';
-import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { structural, type Structural, type StructuralFacts } from '../semantics/conversion.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
@@ -335,34 +335,31 @@ export const literalsMethods = {
 					}
 					continue;
 				}
-				const spread = this.checker.getTypeAtLocation(p.expression);
-				const fields = new Set(
-					this.checker
-						.getNonNullableType(spread)
-						.getProperties()
-						.map((x) => programSymbolKey(x, this.checker)?.member ?? x.name),
-				);
+				const spreadProps = spreadProperties(this.checker.getTypeAtLocation(p.expression), this.checker);
 				const missing = this.states.spreadMayBeEmpty(p.expression);
 				const isErrorSrc = this.typeOf(p.expression).replace(/\?$/, '') === 'JSError';
+				const rawSrc = missing ? (this.maybeUndefined(p.expression) ?? (this.isAsserted(src) ? this.unasserted(src) : src)) : src;
 				// A nullable expression or `.optional` getter on `JSNullish<T>` cannot be smart-cast across repeated field reads;
 				// bind it to a local temp once (unwrapped when non-missing) so every field reads cleanly.
-				const srcNullable = this.typeOf(p.expression).endsWith('?') || src.endsWith('.optional');
-				let readSrc = src;
+				const srcNullable = rawSrc !== src || this.typeOf(p.expression).endsWith('?') || rawSrc.endsWith('.optional');
+				let readSrc = rawSrc;
 				if (srcNullable && !isErrorSrc) {
 					const tmp = this.fresh('__spread');
-					spreadTemps.push(missing ? `val ${tmp} = ${src}` : `val ${tmp} = (${src}) ?: ${RT.jsObjectRequired}()`);
+					spreadTemps.push(missing ? `val ${tmp} = ${rawSrc}` : `val ${tmp} = (${rawSrc}) ?: ${RT.jsObjectRequired}()`);
 					readSrc = tmp;
 				}
 				for (const f of order) {
-					if (!fields.has(f.name)) continue;
+					const sp = spreadProps.get(f.name);
+					if (!sp) continue;
 					if (isErrorSrc && !['name', 'message', 'stack', 'cause'].includes(f.name)) {
 						given.set(f.name, this.fromAnyCode(`${RT.jsGet}(${src}, ${kotlinString(f.name)})`, f.type, true));
 						continue;
 					}
 					const prev = missing ? (given.get(f.name) ?? 'null') : null;
 					const srcFieldT = !this.library ? this.shapeOrInterfaceFieldType(p.expression, f.name) : undefined;
+					const optField = srcFieldT ? isNullable(srcFieldT) : !!(sp.flags & ts.SymbolFlags.Optional) && isNullable(f.type);
 					const readField = (raw: string) => (srcFieldT && srcFieldT === optionalType(f.type) && !isNullable(f.type) ? this.undefinedAs(raw, f.type) : raw);
-					given.set(f.name, prev === null ? readField(`${readSrc}.${ident(f.name)}`) : prev === 'null' && !f.type.endsWith('?') ? readField(`(${readSrc} ?: ${RT.jsObjectRequired}()).${ident(f.name)}`) : prev === 'null' ? `(${readSrc})?.${ident(f.name)}` : `((${readSrc})?.${ident(f.name)} ?: ${prev})`);
+					given.set(f.name, prev !== null ? (prev === 'null' && !f.type.endsWith('?') ? readField(`(${readSrc} ?: ${RT.jsObjectRequired}()).${ident(f.name)}`) : prev === 'null' ? `(${readSrc})?.${ident(f.name)}` : `((${readSrc})?.${ident(f.name)} ?: ${prev})`) : optField && given.has(f.name) ? `(${readSrc}.${ident(f.name)} ?: ${given.get(f.name)})` : readField(`${readSrc}.${ident(f.name)}`));
 				}
 			} else if (ts.isMethodDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();
@@ -388,7 +385,14 @@ export const literalsMethods = {
 		const declared = order.map((f) => f.name).filter((n) => inOrder.includes(n));
 		// A spread of a typed object copies its keys in the order that object holds them, known when it runs.
 		const spreads = e.properties.filter(ts.isSpreadAssignment).filter((p) => !this.isAny(p.expression) && this.pure(p.expression));
-		const parts = e.properties.map((p) => (ts.isSpreadAssignment(p) ? `((${this.expr(p.expression)}) as? JSDynamic)?.jsKeys ?: listOf()` : `listOf(${p.name ? kotlinString(literalKey(p.name, this.checker) ?? p.name.getText()) : ''})`));
+		const spreadKeyExpr = (x: ts.Expression) => {
+			if (!this.states.spreadMayBeEmpty(x)) return this.expr(x);
+			const maybe = this.maybeUndefined(x);
+			if (maybe) return maybe;
+			const code = this.expr(x);
+			return this.isAsserted(code) ? this.unasserted(code) : code;
+		};
+		const parts = e.properties.map((p) => (ts.isSpreadAssignment(p) ? `((${spreadKeyExpr(p.expression)}) as? JSDynamic)?.jsKeys ?: listOf()` : `listOf(${p.name ? kotlinString(literalKey(p.name, this.checker) ?? p.name.getText()) : ''})`));
 		const reorder = spreads.length ? `jsOrder = ${RT.jsLiteralKeyOrder}(listOf(${parts.join(', ')}), listOf(${order.map((f) => kotlinString(f.name)).join(', ')}))` : inOrder.join() !== declared.join() ? `jsOrder = listOf(${inOrder.map(kotlinString).join(', ')})` : '';
 		const args = order.flatMap((f) => {
 			const a = (f as ShapeField).accessor;
