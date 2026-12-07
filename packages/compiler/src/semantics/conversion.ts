@@ -199,12 +199,39 @@ export interface StructuralFacts {
  * backends' other arms decide). Containers here are Kotlin's and Swift's `JSArray`, `JSRecord`, `JSMap` and
  * `JSPromise`.
  */
-export type Structural = { step: 'same' | 'upcast' | 'copy' | 'untyped' | 'view' } | { step: 'elements'; container: 'array' | 'record' | 'map' | 'promise'; element: Structural };
+export type Structural =
+	| { step: 'same' | 'upcast' | 'copy' | 'fromAny' | 'toRecord' | 'untyped' | 'view' }
+	| { step: 'nullish'; inner: Structural }
+	| { step: 'tuple'; elements: Structural[] }
+	| { step: 'elements'; container: 'array' | 'record' | 'map' | 'promise'; element: Structural };
 
 const CONTAINERS: Partial<Record<NativeKind, 'array' | 'record' | 'map' | 'promise'>> = { array: 'array', record: 'record', map: 'map', promise: 'promise' };
+const DEEP_RECORD_KINDS: ReadonlySet<NativeKind> = new Set(['array', 'record', 'map', 'set', 'promise', 'nullish', 'tuple', 'function', 'value']);
+
+/** Whether a `Record<string, V>` read from an untyped JSON/JS object needs recursive element conversion rather than shallow wrapping. */
+export function needsDeepRecordRead(value: NativeType, isShape: (name: string) => boolean): boolean {
+	if (isUntyped(value)) return false;
+	if (DEEP_RECORD_KINDS.has(value.kind)) return true;
+	return value.kind === 'object' && isShape(value.name);
+}
 
 export function structural(from: NativeType, to: NativeType, facts: StructuralFacts): Structural | null {
 	if (from.name === to.name) return { step: 'same' };
+	if (isUntyped(from) && !isUntyped(to)) return { step: 'fromAny' };
+	if (from.kind === 'nullish' && to.kind === 'nullish' && from.args.length === 1 && to.args.length === 1) {
+		const inner = structural(from.args[0], to.args[0], facts);
+		if (!inner) return null;
+		return inner.step === 'same' ? inner : { step: 'nullish', inner };
+	}
+	if (from.kind === 'tuple' && to.kind === 'tuple' && from.args.length === to.args.length && from.args.length > 0) {
+		const elements: Structural[] = [];
+		for (let i = 0; i < from.args.length; i++) {
+			const el = structural(from.args[i], to.args[i], facts);
+			if (!el) return null;
+			elements.push(el);
+		}
+		return elements.every((e) => e.step === 'same') ? { step: 'same' } : { step: 'tuple', elements };
+	}
 	const container = CONTAINERS[from.kind];
 	if (container && from.kind === to.kind && from.args.length === to.args.length && from.args.length) {
 		if (container === 'array' && isUntyped(to.args[0]) && !isUntyped(from.args[0])) return { step: 'untyped' };
@@ -216,6 +243,7 @@ export function structural(from: NativeType, to: NativeType, facts: StructuralFa
 		if (container === 'array' && (element.step === 'upcast' || element.step === 'untyped' || element.step === 'view')) return { step: 'view' };
 		return element.step === 'same' ? element : { step: 'elements', container, element };
 	}
+	if (from.kind === 'object' && facts.shape(from.name) && to.kind === 'record' && to.args.length === 1) return { step: 'toRecord' };
 	if (from.kind !== 'object' || to.kind !== 'object' || from.optional !== to.optional) return null;
 	if (facts.extends(from.name, to.name)) return { step: 'upcast' };
 	return facts.shape(from.name) && facts.shape(to.name) ? { step: 'copy' } : null;

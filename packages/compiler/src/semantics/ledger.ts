@@ -100,12 +100,6 @@ export interface Ledger {
 	 */
 	readonly undefinedResultsWidened: boolean;
 	/**
-	 * A declaration's empty state is decided before any read of it (lenient code's parameter property typed with a `null`
-	 * TypeScript drops is optional). Kotlin decides it as it emits the declaration (`nullableDecls`): a read typed earlier
-	 * reads it present (case 444).
-	 */
-	readonly nullabilityBeforeEmission: boolean;
-	/**
 	 * A literal of a recursive tuple alias (`type Link = [number, Link | null]`) is held as a native tuple of its first
 	 * level, the cycle met a level down; Kotlin meets it at once and holds an untyped array. Both declare the binding an
 	 * untyped array: only the literal's own held type differs (case 1388).
@@ -240,7 +234,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	appClassValuesUntyped: 'platform',
 	tuplesBeyondThree: 'platform',
 	undefinedResultsWidened: 'gap',
-	nullabilityBeforeEmission: 'gap',
 	recursiveTupleLiteralLevels: 'gap',
 	lenientByTranslatedFile: 'gap',
 	wholeCharacterStrings: 'platform',
@@ -279,7 +272,6 @@ export const SWIFT_LEDGER: Ledger = {
 	appClassValuesUntyped: false,
 	tuplesBeyondThree: true,
 	undefinedResultsWidened: true,
-	nullabilityBeforeEmission: true,
 	recursiveTupleLiteralLevels: true,
 	lenientByTranslatedFile: true,
 	wholeCharacterStrings: true,
@@ -318,7 +310,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	appClassValuesUntyped: true,
 	tuplesBeyondThree: false,
 	undefinedResultsWidened: false,
-	nullabilityBeforeEmission: false,
 	recursiveTupleLiteralLevels: false,
 	lenientByTranslatedFile: false,
 	wholeCharacterStrings: false,

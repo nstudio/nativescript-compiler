@@ -94,3 +94,65 @@ export function moduleThreads(o: ThreadingInput): Map<string, ModuleThread> {
 	if (failures.length) throw new Error(`Threading:\n  ${[...new Set(failures)].join('\n  ')}`);
 	return threads;
 }
+
+/**
+ * JVM parameter descriptors representing caller-owned mutable containers, buffers, streams,
+ * or drawing/out-parameter objects whose mutations the native caller reads immediately when
+ * a `void` callback returns (e.g., OkHttp/Socket.IO request headers, `Canvas` drawing, `Bundle`
+ * state saving, `OutputStream` / `ByteBuffer` writes).
+ */
+export const ANDROID_MUTABLE_CALLBACK_PARAMS: ReadonlySet<string> = new Set([
+	'Ljava/util/Map;',
+	'Ljava/util/List;',
+	'Ljava/util/Set;',
+	'Ljava/util/Collection;',
+	'Ljava/nio/Buffer;',
+	'Ljava/nio/ByteBuffer;',
+	'Ljava/io/OutputStream;',
+	'Ljava/io/Writer;',
+	'Ljava/lang/StringBuilder;',
+	'Ljava/lang/StringBuffer;',
+	'Ljava/lang/Appendable;',
+	'Landroid/graphics/Canvas;',
+	'Landroid/graphics/Rect;',
+	'Landroid/graphics/RectF;',
+	'Landroid/graphics/Matrix;',
+	'Landroid/graphics/Outline;',
+	'Landroid/graphics/Region;',
+	'Landroid/os/Bundle;',
+	'Landroid/os/PersistableBundle;',
+	'Landroid/view/Menu;',
+	'Landroid/view/ContextMenu;',
+	'Landroid/text/Editable;',
+]);
+
+/** Swift/ObjC parameter types that cannot safely outlive the callback call or carry caller-owned mutations. */
+const IOS_MUTABLE_CALLBACK_PARAM_RE = /\b(Unsafe\w*|inout|NSMutable(?:Dictionary|Array|Data|String|AttributedString|Set|OrderedSet|URLRequest|IndexSet)|CGContext)\b/;
+
+/**
+ * Unified native callback threading policy for both Android (Java overrides) and iOS (ObjC/Swift
+ * delegates & blocks): determines whether an off-thread native entry must await the script realm
+ * synchronously (`true`) instead of posting asynchronously (`false`).
+ *
+ * A callback awaits synchronously when:
+ * - it returns a value (`ret !== 'V'` on Android, `ret !== 'Void'` on iOS), OR
+ * - any parameter is caller-owned mutable state (Java arrays/varargs or mutable containers/buffers/out-params;
+ *   Swift unsafe pointers, `inout`, mutable Foundation/CoreGraphics out-params, or non-escaping closures).
+ *
+ * Fire-and-forget executors (`java/lang/Runnable`) and void notifications carrying only immutable/handle
+ * parameters post asynchronously so blocking `thread.join()` from the script thread cannot deadlock.
+ */
+export function callbackNeedsSync(
+	platform: 'android' | 'ios',
+	ret: string,
+	params: readonly string[],
+	options?: { owner?: string; escaping?: readonly number[] },
+): boolean {
+	if (platform === 'android') {
+		if (ret !== 'V') return true;
+		if (options?.owner === 'java/lang/Runnable') return false;
+		return params.some((p) => p.startsWith('[') || ANDROID_MUTABLE_CALLBACK_PARAMS.has(p));
+	}
+	if (ret !== 'Void') return true;
+	return params.some((p, k) => IOS_MUTABLE_CALLBACK_PARAM_RE.test(p) || (/->/.test(p) && !/[?!]\s*$/.test(p) && !/@escaping/.test(p) && !options?.escaping?.includes(k)));
+}

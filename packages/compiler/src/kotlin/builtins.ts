@@ -228,8 +228,10 @@ export const builtinMethods = {
 				const code = this.ignoringThisArg(e, target, () => `${t}.${name}(${this.fn(f, slot)})`);
 				// A type-guard filter or find (`(s): s is Circle => …`): its elements as the guard narrows them.
 				const own = this.typeOf(e);
-				if (name === 'filter' && /^JSArray<\w+>$/.test(own) && own !== `JSArray<${element}>`) return cast(code, own);
-				if (name === 'find' && /^\w+\??$/.test(own) && own.replace(/\?$/, '') !== element.replace(/\?$/, '') && !['Unit', 'Nothing'].includes(own.replace(/\?$/, '')) && !isUntyped(spelledType(own)) && !isKit(spelledType(element), 'JSNullish')) return `(${code} as ${own.endsWith('?') ? own : own + '?'})`;
+				if (name === 'filter' && /^JSArray<\w+>$/.test(own) && own !== `JSArray<${element}>`) return !this.library && isUntyped(spelledType(element)) ? this.fromAny(code, own) : cast(code, own);
+				if (name === 'find' && /^\w+\??$/.test(own) && own.replace(/\?$/, '') !== element.replace(/\?$/, '') && !['Unit', 'Nothing'].includes(own.replace(/\?$/, '')) && !isUntyped(spelledType(own)) && !isKit(spelledType(element), 'JSNullish')) {
+					return !this.library && isUntyped(spelledType(element)) ? this.fromAny(code, optionalType(own)) : `(${code} as ${own.endsWith('?') ? own : own + '?'})`;
+				}
 				return code;
 			}
 			case 'sort':

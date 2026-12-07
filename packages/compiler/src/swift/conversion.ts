@@ -476,13 +476,68 @@ export const conversionMethods = {
 		if (view) return viewOptional ? this.marks.unwrappedIf(view, !(isOptional(to) || to.endsWith('!'))) : view;
 		if (st?.step === 'elements' && st.element.step !== 'upcast') {
 			observers.keep?.('swift', 'elements', from, to, this.currentFile, !!this.library);
-			const each = (x: string) => `JSArray<${arrayTo}>(${x}.storage.map { (__e: ${arrayFrom}) -> ${arrayTo} in ${this.convert('__e', arrayFrom!, arrayTo!)} })`;
-			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${each('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : each(`(${code})`);
+			const elem = isUntyped(spelledType(arrayFrom!)) ? this.presentFromAny('__e', arrayTo!) : this.convert('__e', arrayFrom!, arrayTo!);
+			const th = /\btry\b/.test(elem);
+			const each = (x: string) => `${th ? 'try ' : ''}JSArray<${arrayTo}>(${th ? 'try ' : ''}${x}.storage.map { (__e: ${arrayFrom}) ${th ? 'throws ' : ''}-> ${arrayTo} in ${elem} })`;
+			const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${each('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : each(`(${code})`);
+			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
 		}
-		// An array of object shapes where an array of records is wanted (`items.map(x => ({ ... }))` -> `Record<string, unknown>[]`).
-		if (!this.library && arrayFrom && arrayTo && this.isObjectShape(arrayFrom.replace(/[?!]$/, '')) && /^JSRecord<.+>$/.test(arrayTo)) {
-			const rec = (x: string) => `JSArray<${arrayTo}>(${x}.storage.map { ${this.fromAny('$0', arrayTo)} })`;
-			return viewOptional ? this.marks.unwrappedIf(`(${code}).map { ${rec('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : rec(`(${code})`);
+		// An object of a known shape where a dictionary is wanted (`Item` -> `JSRecord<Any?>`).
+		if (!this.library && !arrayFrom && /^JSRecord<(.+)>[?!]?$/.test(to) && this.isObjectShape(from.replace(/[?!]$/, ''))) {
+			const vt = /^JSRecord<(.+)>[?!]?$/.exec(to)![1];
+			const fBare = from.replace(/[?!]$/, '');
+			const elem = this.presentFromAny('__s[jsKey: __k]', vt);
+			const th = /\btry\b/.test(elem);
+			const build = (x: string) => `{ (__s: ${fBare}) ${th ? 'throws ' : ''}-> JSRecord<${vt}> in JSRecord<${vt}>(${th ? 'try ' : ''}__s.jsKeys.map { __k in (__k, ${elem}) }) }(${x})`;
+			const optF = isOptional(from) || from.endsWith('!');
+			const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : `${th ? 'try ' : ''}${build(code)}`;
+			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+		}
+		// Recursive structural conversion for records, maps, and JSNullish containers (`JSRecord<Any?>` -> `JSRecord<Item>`, `JSNullish<A>` -> `JSNullish<B>`, etc.).
+		if (!this.library) {
+			const stAll = structural(parseNativeType(from), parseNativeType(to), this.structuralFacts());
+			if (stAll && ((stAll.step === 'elements' && (stAll.container === 'record' || stAll.container === 'map')) || stAll.step === 'nullish')) {
+				const optF = isOptional(from) || from.endsWith('!');
+				const optT = isOptional(to) || to.endsWith('!');
+				const fBare = from.replace(/[?!]$/, ''),
+					tBare = to.replace(/[?!]$/, '');
+				if (stAll.step === 'elements' && stAll.container === 'record') {
+					const ef = /^JSRecord<(.+)>$/.exec(fBare)?.[1],
+						et = /^JSRecord<(.+)>$/.exec(tBare)?.[1];
+					if (ef && et) {
+						const rawVal = isUntyped(spelledType(ef)) ? '__r.object[__k]' : `(__r.object[__k] as! ${ef})`;
+						const elem = isUntyped(spelledType(ef)) ? this.presentFromAny(rawVal, et) : this.convert(rawVal, ef, et);
+						const th = /\btry\b/.test(elem);
+						const build = (x: string) => `{ (__r: ${fBare}) ${th ? 'throws ' : ''}-> ${tBare} in JSRecord<${et}>(${th ? 'try ' : ''}__r.object.jsKeys.map { __k in (__k, ${elem}) }) }(${x})`;
+						const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !optT) : `${th ? 'try ' : ''}${build(code)}`;
+						return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+					}
+				}
+				if (stAll.step === 'elements' && stAll.container === 'map') {
+					const fm = /^JSMap<(.+)>$/.exec(fBare)?.[1],
+						tm = /^JSMap<(.+)>$/.exec(tBare)?.[1];
+					const fp = fm ? splitTopLevel(fm) : [],
+						tp = tm ? splitTopLevel(tm) : [];
+					if (fp.length === 2 && tp.length === 2) {
+						const elem = isUntyped(spelledType(fp[1])) ? this.presentFromAny('__v', tp[1]) : this.convert('__v', fp[1], tp[1]);
+						const th = /\btry\b/.test(elem);
+						const build = (x: string) => `{ (__m: ${fBare}) ${th ? 'throws ' : ''}-> ${tBare} in JSMap<${tp[0]}, ${tp[1]}>(${th ? 'try ' : ''}__m.map { (__k, __v) in (__k, ${elem}) }) }(${x})`;
+						const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !optT) : `${th ? 'try ' : ''}${build(code)}`;
+						return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+					}
+				}
+				if (stAll.step === 'nullish') {
+					const ef = /^JSNullish<(.+)>$/.exec(fBare)?.[1],
+						et = /^JSNullish<(.+)>$/.exec(tBare)?.[1];
+					if (ef && et) {
+						const elem = isUntyped(spelledType(ef)) ? this.presentFromAny('$0', et) : this.convert(`($0 as! ${ef})`, ef, et);
+						const th = /\btry\b/.test(elem);
+						const build = (x: string) => `${th ? 'try ' : ''}JSNullish<${et}>(any: ${x}.jsAny, { ${elem} })`;
+						const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !optT) : build(code);
+						return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+					}
+				}
+			}
 		}
 		// Tuple-to-tuple conversion (`(String, Any?)?` -> `(Any?, Double)`).
 		const tupFrom = /^\((.+)\)([?!]?)$/.exec(from);

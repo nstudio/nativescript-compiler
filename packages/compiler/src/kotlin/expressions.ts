@@ -133,6 +133,8 @@ export const expressionsMethods = {
 			else if (!this.library && ts.isIdentifier(e.right) && e.right.text === 'undefined' && ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && e.parent.right === e) t = 'Nothing?';
 			// Library mode: a target declared nullable (`let match: RegExpExecArray` set from `exec`) holds what may be missing.
 			if (this.library && this.isObjectType(t) && this.declaredTypeOf(e.left) === optionalType(t) && this.nullTolerant(e)) t = optionalType(t);
+			// Library mode: an assignment into a non-null primitive (`x = elem = opened`) narrows a nullable RHS to the target's primitive type.
+			if (this.library && ['String', 'Double', 'Boolean'].includes(target) && t === optionalType(target) && !isNullable(this.declaredTypeOf(e.left) ?? this.typeOf(e.left))) t = target;
 			// `(map[k] = [])`: TypeScript types the empty literal `never[]`; it is made as the target's array, the one stored.
 			if (ts.isArrayLiteralExpression(last) && !last.elements.length && t === 'JSArray<Any?>' && isKit(spelledType(target), 'JSArray')) t = target;
 			// `(entry = [new Map(), new Set()])`: a tuple literal whose empty elements take their types from the target's tuple.

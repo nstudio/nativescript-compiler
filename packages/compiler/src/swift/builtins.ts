@@ -377,11 +377,17 @@ export const builtinMethods = {
 				};
 				// A type-guard filter (`(s): s is UIWindowScene => …`): its elements as the guard narrows them.
 				const narrowed = name === 'filter' ? /^JSArray<(\w+)>$/.exec(this.typeOf(e))?.[1] : undefined;
-				// The guard passed each element, so each is of its class.
-				if (narrowed && narrowed !== el && (/^\w+\??$/.test(el) || (!this.library && isUntyped(spelledType(el))))) return `JSArray<${narrowed}>(${this.ignoringThisArg(e, target, call)}.storage.compactMap { $0 as? ${narrowed} })`;
-				if (name === 'find' && /^\w+$/.test(el)) {
+				// The guard passed each element, so each is of its class (or structural view when read from an untyped array).
+				if (narrowed && narrowed !== el && (/^\w+\??$/.test(el) || (!this.library && isUntyped(spelledType(el))))) {
+					const filtered = this.ignoringThisArg(e, target, call);
+					return !this.library && isUntyped(spelledType(el)) ? this.arrayOf(filtered, narrowed) : `JSArray<${narrowed}>(${filtered}.storage.compactMap { $0 as? ${narrowed} })`;
+				}
+				if (name === 'find' && (/^\w+$/.test(el) || (!this.library && isUntyped(spelledType(el))))) {
 					const found = this.typeOf(e).replace(/[?!]$/, '');
-					if (/^\w+$/.test(found) && found !== el && found !== 'Any') return `(${this.ignoringThisArg(e, target, call)}.flatMap { $0 as? ${found} })`;
+					if (/^\w+$/.test(found) && found !== el && found !== 'Any') {
+						const hit = this.ignoringThisArg(e, target, call);
+						return !this.library && isUntyped(spelledType(el)) ? this.fromAny(hit, `${found}?`) : `(${hit}.flatMap { $0 as? ${found} })`;
+					}
 				}
 				if ((name === 'find' || name === 'findLast') && isUntyped(spelledType(el)) && !q) return this.marks.orNil(this.ignoringThisArg(e, target, call));
 				if ((name === 'find' || name === 'findLast') && !isUntyped(spelledType(el)) && this.states.elementNilIsUndefined(target)) return `(${this.ignoringThisArg(e, target, call)} ?? nil)`;

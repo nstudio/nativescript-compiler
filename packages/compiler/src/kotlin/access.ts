@@ -264,7 +264,7 @@ export const accessMethods = {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			// Library mode: a member an untyped object may lack, as script reads it (its type's undefined).
-			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : isCompared(e) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
+			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.nullOk.has(e) || isCompared(e) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
 		}
 		if (byKey(this, e)) {
 			const read = base.endsWith('?') ? `${this.expr(target)}?.get(${kotlinString(name)})` : `${this.expr(target)}[${kotlinString(name)}]`;

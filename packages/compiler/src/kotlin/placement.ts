@@ -34,7 +34,9 @@ export const placementMethods = {
 		const names = f.params.map((_, k) => this.marks.pureCode(`__n${k}`));
 		const call = `__f(${f.params.map((p, k) => this.fromAny(names[k], p)).join(', ')})`;
 		const adapter = `{ ${names.map((n) => `${n}: Any?`).join(', ')}${names.length ? ' ' : ''}-> ${f.ret === 'Unit' ? `${call}; Unit` : `${RT.jsBox}(${call})`} }`;
-		return `${this.expr(e)}.let { __f -> ${adapter} }`;
+		const code = this.expr(e);
+		const nullable = /^\(.*\)\?$/.test(from) || code.startsWith(`${RT.jsUnlessNullish}(`);
+		return `${code}${nullable ? '?' : ''}.let { __f -> ${adapter} }`;
 	},
 
 	/** The inner Kotlin type of a `JSNullish<T>` property read (`T` as the class field declared it, before expression-level element widening). */
@@ -343,6 +345,8 @@ export const placementMethods = {
 			if (ts.isConditionalExpression(bare) && target === optionalType(source)) {
 				return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, target))} else ${branch(this.coerce(bare.whenFalse, target))})`;
 			}
+			const maybe = this.maybeUndefined(e);
+			if (maybe) return source.replace(/\?$/, '') === target.replace(/\?$/, '') ? maybe : this.convert(maybe, optionalType(source), target);
 			if ((ts.isIdentifier(bare) || ts.isPropertyAccessExpression(bare)) && target === optionalType(source) && this.declaredTypeOf(bare) === target) {
 				this.nullOk.add(bare);
 				try {
@@ -351,8 +355,6 @@ export const placementMethods = {
 					this.nullOk.delete(bare);
 				}
 			}
-			const maybe = this.maybeUndefined(e);
-			if (maybe) return source.replace(/\?$/, '') === target.replace(/\?$/, '') ? maybe : this.convert(maybe, optionalType(source), target);
 		}
 		if (isUntyped(spelledType(target))) {
 			const box = this.boxStep(source);
@@ -446,7 +448,8 @@ export const placementMethods = {
 				const names = shapeFn.params.map((_, k) => this.marks.pureCode(`__u${k}`));
 				const call = `__f(${shapeFn.params.map((t, k) => (isUntyped(spelledType(t)) ? names[k] : this.fromAnyCode(names[k], t, true))).join(', ')})`;
 				const wrapped = `{ ${names.map((n) => `${n}: Any?`).join(', ')} -> ${shapeFn.ret === 'Unit' ? `${call}; null` : call} }`;
-				return /^\(.*\)\?$/.test(source) ? `${this.expr(e)}?.let { __f -> ${wrapped} }` : `kotlin.run { val __f = ${this.expr(e)}; ${wrapped} }`;
+				const code = this.expr(e);
+				return /^\(.*\)\?$/.test(source) || code.startsWith(`${RT.jsUnlessNullish}(`) ? `${code}?.let { __f -> ${wrapped} }` : `kotlin.run { val __f = ${code}; ${wrapped} }`;
 			}
 			if (ts.isConditionalExpression(bare) && ([bare.whenTrue, bare.whenFalse].some((x) => x.kind === ts.SyntaxKind.NullKeyword) || this.states.nullBranches(bare) || (this.library && [bare.whenTrue, bare.whenFalse].some(takesThis)))) {
 				return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, 'Any?'))} else ${branch(this.coerce(bare.whenFalse, 'Any?'))})`;
@@ -528,7 +531,9 @@ export const placementMethods = {
 				const names = g!.params.map((_, k) => this.marks.pureCode(`__a${k}`));
 				const call = `__f(${RT.jsArrayOf}<Any?>(${names.map((n, k) => (g!.params[k] === 'Unit' ? `${RT.jsBox}(${n})` : n)).join(', ')}) as ${f!.params[0]})`;
 				const value = this.functionValue(e);
-				return `${value.includes('::') ? `(${value})` : value}.let { __f -> { ${g!.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${g!.ret === 'Unit' ? call : this.convert(call, f!.ret, g!.ret)} } }`;
+				const fnNull = /^\(.*\)\?$/.test(source) || value.startsWith(`${RT.jsUnlessNullish}(`);
+				const out = `${value.includes('::') ? `(${value})` : value}${fnNull ? '?' : ''}.let { __f -> { ${g!.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${g!.ret === 'Unit' ? call : this.convert(call, f!.ret, g!.ret)} } }`;
+				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : out;
 			}
 			// A declared function where one of fewer parameters is wanted: called by name, so the rest take their defaults.
 			const decl = f && g && f.params.length > g.params.length && ts.isIdentifier(e) ? this.resolve(e)?.declarations?.find((d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d) && !!d.body) : undefined;
@@ -578,17 +583,23 @@ export const placementMethods = {
 				const param = sig && !ts.isJSDocSignature(sig) ? sig.parameters[outer!.arguments.indexOf(e)] : undefined;
 				const optional = !!member && (ts.isPropertySignature(member) || ts.isPropertyDeclaration(member)) && !!member.questionToken && (/\)\?$/.test(target) || !!param?.questionToken || !!param?.initializer);
 				// The function as it is now, equal to its other adaptations and to itself (a listener added and later removed).
+				const fnNull = fn.includes('?.let ') || fn.startsWith(`${RT.jsUnlessNullish}(`);
 				if (g.params.length <= 4 && keepsIdentity('function', e)) {
 					const held = adapter.replace(`${fn.includes('::') ? `(${fn})` : fn}${unwrap}(`, '__f(');
 					const adapt = `${adaptOf(g.params.length)}<${[...g.params, g.ret].join(', ')}>(__f) ${held}`;
-					if (/\)\?$/.test(source) || unwrap || optional || fn.includes('?.let ')) {
-						const value = fn.includes('?.let ') ? fn : this.expr(e);
+					if (/\)\?$/.test(source) || unwrap || optional || fnNull) {
+						const value = fnNull ? fn : this.expr(e);
 						if (/\)\?$/.test(target)) return `${value}?.let { __f -> ${adapt} }`;
 						return this.isAsserted(value) ? `${value}.let { __f -> ${adapt} }` : this.asserted(`${value}?.let { __f -> ${adapt} }`);
 					}
 					return `${fn.includes('::') ? `(${fn})` : fn}.let { __f -> ${adapt} }`;
 				}
-				return /\)\?$/.test(source) || optional ? `${this.expr(e)}?.let { __f -> ${adapter.replace(fn.includes('::') ? `(${fn})` : fn, '__f')} }` : adapter;
+				if (/\)\?$/.test(source) || optional || fnNull) {
+					const value = fnNull ? fn : this.expr(e);
+					const out = `${value}?.let { __f -> ${adapter.replace(fn.includes('::') ? `(${fn})` : fn, '__f')} }`;
+					return /\)\?$/.test(target) ? out : this.asserted(out);
+				}
+				return adapter;
 			}
 		}
 		const arrSrc = /^JSArray<Any\?>\??$/.test(source) ? source : (this.declaredTypeOf(bare) ?? '');
@@ -623,20 +634,28 @@ export const placementMethods = {
 			if (!this.library && f && g && f.ret === 'Unit' && isNullable(g.ret) && f.params.length <= g.params.length && f.params.every((p, k) => this.convert('x', g.params[k], p) === 'x')) {
 				const names = g.params.map((_, k) => this.marks.pureCode(`__a${k}`));
 				const fn = this.functionValue(e);
+				const fnNull = /^\(.*\)\?$/.test(source) || fn.startsWith(`${RT.jsUnlessNullish}(`);
 				const body = `${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.slice(0, f.params.length).join(', ')}); null`;
 				const held = g.params.length <= 4 && keepsIdentity('function', e) ? `${adaptOf(g.params.length)}<${[...g.params, g.ret].join(', ')}>(__f) { ${body} }` : `{ ${body} }`;
-				return `${fn.includes('::') ? `(${fn})` : fn}.let { __f -> ${held} }`;
+				const out = `${fn.includes('::') ? `(${fn})` : fn}${fnNull ? '?' : ''}.let { __f -> ${held} }`;
+				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : out;
 			}
 		}
 		if (isFunctionType(source) && isFunctionType(target.replace(/^\((.*)\)\?$/, '$1')) && / -> Unit$/.test(target.replace(/^\((.*)\)\?$/, '$1')) && !/ -> Unit$/.test(source)) {
 			// A function value whose result a void slot ignores.
 			const params = functionTypeParts(source)!.params;
 			const names = params.map((_, k) => this.marks.pureCode(`__a${k}`));
+			const fn = this.functionValue(e);
+			const fnNull = /^\(.*\)\?$/.test(source) || fn.startsWith(`${RT.jsUnlessNullish}(`);
 			if (params.length <= 4 && keepsIdentity('function', e)) {
-				const fn = this.functionValue(e);
-				return `${fn.includes('::') ? `(${fn})` : fn}.let { __f -> ${adaptOf(params.length)}<${[...params, 'Unit'].join(', ')}>(__f) { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
+				const out = `${fn.includes('::') ? `(${fn})` : fn}${fnNull ? '?' : ''}.let { __f -> ${adaptOf(params.length)}<${[...params, 'Unit'].join(', ')}>(__f) { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
+				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : out;
 			}
-			return `{ ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${this.functionValue(e)}(${names.join(', ')}) }`;
+			if (fnNull) {
+				const out = `${fn}?.let { __f -> { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
+				return /\)\?$/.test(target) ? out : this.asserted(out);
+			}
+			return `{ ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${fn}(${names.join(', ')}) }`;
 		}
 		if (target === 'Boolean' && source !== 'Boolean' && source !== 'Nothing') return `${RT.jsTruthy}(${this.expr(e)})`;
 		// Core's common code typing a value by its platform's subclass (`picker: TimePicker` given a `TimePickerBase`): cast, as TypeScript checks it structurally.
@@ -675,8 +694,9 @@ export const placementMethods = {
 		// which script lets through: cast, failing where it is no such instance.
 		if (this.generatedKit && sb !== tb && this.core?.has(sb) && this.core.has(tb) && this.core.kitExtends?.(tb, sb)) return cast(this.functionValue(e), target);
 		const head = (t: string) => /^(JS(?:Promise|Array|Map|Set|Generator|Iterator|WeakRef))</.exec(t)?.[1];
+		const structuralHead = (t: string) => /^(JS(?:Promise|Array|Record|Map|Nullish)|Pair|Triple)</.exec(t)?.[1];
 		const elementSource = isNullable(this.declaredTypeOf(e) ?? '') ? optionalType(source) : source;
-		const elements = !this.library && head(sb) && head(sb) === head(tb) ? this.elementwise(elementSource, target) : null;
+		const elements = !this.library && structuralHead(sb) && structuralHead(sb) === structuralHead(tb) ? this.elementwise(elementSource, target) : null;
 		if (elements) {
 			// An array literal is made of the slot's element type already.
 			const code = this.functionValue(e),

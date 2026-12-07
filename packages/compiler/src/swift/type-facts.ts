@@ -59,46 +59,11 @@ export const typeFactsMethods = {
 	 * holds undefined apart from any `T` (`private pending: boolean | undefined`); so does a variable it initializes.
 	 */
 	declaredUndefined(this: Translator, n: ts.Node): boolean {
-		const named = ts.isPropertyAccessExpression(n) ? n.name : ts.isPropertyDeclaration(n) || ts.isVariableDeclaration(n) || ts.isParameter(n) ? n.name : n;
-		if (!ts.isIdentifier(named) && !ts.isPrivateIdentifier(named)) return false;
-		const sym = this.checker.getSymbolAtLocation(named);
-		// A getter declared to give undefined (`get namespace(): string | undefined`).
-		const getter = sym?.declarations?.find(ts.isGetAccessorDeclaration);
-		if (getter && ts.isPropertyAccessExpression(n)) return this.mayReturnUndefined(getter);
-		const d = sym?.valueDeclaration;
-		if (!d || !(ts.isPropertyDeclaration(d) || ts.isVariableDeclaration(d) || ts.isParameter(d))) return false;
-		if (d.type && ts.isUnionTypeNode(d.type) && d.type.types.some((x) => x.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword))) return true;
-		// Lenient code testing a variable it read untyped against undefined or null (`let result: string = cache[key];
-		// if (result === undefined)`): the test means what it says only where the variable can hold undefined.
-		if (this.lenient && ts.isVariableDeclaration(d) && d.initializer && this.isAny(d.initializer) && this.comparedWithNullish(d)) return true;
-		if (d.type) return false;
-		if (!ts.isVariableDeclaration(d) || !d.initializer || d.initializer === n) return false;
-		let init: ts.Expression = d.initializer;
-		while (ts.isParenthesizedExpression(init)) init = init.expression;
-		return (ts.isPropertyAccessExpression(init) || ts.isIdentifier(init)) && this.declaredUndefined(init);
+		return this.states.declaredUndefined(n, (e) => this.isAny(e), (g) => this.mayReturnUndefined(g));
 	},
 	/** Whether code in the variable's scope compares it with undefined or null (`===`, `!==`, `==`, `!=`). */
 	comparedWithNullish(this: Translator, d: ts.VariableDeclaration): boolean {
-		let found = this.nullishTested.get(d);
-		if (found !== undefined) return found;
-		found = false;
-		const sym = ts.isIdentifier(d.name) ? this.checker.getSymbolAtLocation(d.name) : undefined;
-		const scope = ts.findAncestor(d, (x) => ts.isFunctionLike(x) || ts.isSourceFile(x));
-		const K = ts.SyntaxKind;
-		const visit = (x: ts.Node): void => {
-			if (found) return;
-			if (ts.isBinaryExpression(x) && [K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken].includes(x.operatorToken.kind)) {
-				const holds = (e: ts.Expression) => ts.isIdentifier(e) && this.checker.getSymbolAtLocation(e) === sym;
-				if ((holds(x.left) && isNullish(x.right)) || (holds(x.right) && isNullish(x.left))) {
-					found = true;
-					return;
-				}
-			}
-			ts.forEachChild(x, visit);
-		};
-		if (sym && scope) visit(scope);
-		this.nullishTested.set(d, found);
-		return found;
+		return this.states.comparedWithNullish(d);
 	},
 	/**
 	 * Lenient code: a setter testing what script gives it (`set style(value: Style) { if (typeof value === 'string') … }`):
