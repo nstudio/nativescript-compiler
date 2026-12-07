@@ -343,7 +343,7 @@ export const placementMethods = {
 			if (ts.isConditionalExpression(bare) && target === optionalType(source)) {
 				return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, target))} else ${branch(this.coerce(bare.whenFalse, target))})`;
 			}
-			if ((ts.isIdentifier(bare) || ts.isPropertyAccessExpression(bare)) && this.declaredTypeOf(bare) === target) {
+			if ((ts.isIdentifier(bare) || ts.isPropertyAccessExpression(bare)) && target === optionalType(source) && this.declaredTypeOf(bare) === target) {
 				this.nullOk.add(bare);
 				try {
 					return this.expr(bare);
