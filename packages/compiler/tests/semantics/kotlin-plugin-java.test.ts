@@ -272,3 +272,66 @@ export function make() {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test('widened Java override parameters still cast to narrower nullable targets in library mode', { skip }, () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ns-plugin-widened-'));
+	try {
+		const filesJava: Record<string, string> = {
+			'com/example/ui/BaseActivity.java': 'package com.example.ui; public class BaseActivity {}',
+			'com/example/ui/SubActivity.java': 'package com.example.ui; public class SubActivity extends BaseActivity {}',
+			'com/example/ui/Lifecycle.java': 'package com.example.ui; public interface Lifecycle { void onCreated(BaseActivity activity); }',
+		};
+		for (const [file, text] of Object.entries(filesJava)) {
+			mkdirSync(dirname(join(dir, 'java', file)), { recursive: true });
+			writeFileSync(join(dir, 'java', file), text);
+		}
+		const built = spawnSync('javac', ['-d', join(dir, 'classes'), ...Object.keys(filesJava).map((f) => join(dir, 'java', f))], { encoding: 'utf8' });
+		assert.equal(built.status, 0, built.stderr);
+		assert.equal(spawnSync('jar', ['cf', join(dir, 'ui.jar'), '-C', join(dir, 'classes'), '.']).status, 0);
+
+		const dts = join(dir, 'ui.d.ts');
+		writeFileSync(
+			dts,
+			`declare module com {
+  export module example {
+    export module ui {
+      export class BaseActivity {}
+      export class SubActivity extends com.example.ui.BaseActivity {}
+      export class Lifecycle { onCreated(activity: com.example.ui.BaseActivity): void; }
+    }
+  }
+}\n`,
+		);
+		const file = join(dir, 'lifecycle.android.ts');
+		writeFileSync(
+			file,
+			`@NativeClass()
+export class Callbacks extends com.example.ui.Lifecycle {
+  current!: com.example.ui.SubActivity;
+  onCreated(activity: com.example.ui.SubActivity) {
+    this.current = activity;
+    this.handle(activity);
+  }
+  handle(activity: com.example.ui.SubActivity) {}
+}\n`,
+		);
+		const { checker, program, files } = createProgram([file, dts], new Map(), 'android', modulesDir);
+		const translator = new Translator(checker, new Map(), files, {
+			lenient: true,
+			library: { identities: new Set(), counterpart: () => null, moduleName: () => 'Core_lifecycle' },
+			appModule: 'org.example.app',
+			native: (t) => {
+				const api = new AndroidNativeAPI(t, androidClassPath(null, { archives: [join(dir, 'ui.jar')], dependencies: [] }));
+				api.pluginTypings.add(dts);
+				return api;
+			},
+		});
+		const code = translateKotlinModules(translator, program, [file])
+			.map((m) => m.code)
+			.join('\n');
+		assert.match(code, /this\.current = \(\(activity as com\.example\.ui\.BaseActivity\) as com\.example\.ui\.SubActivity\?\)/, `widened override parameter must cast on nullable field assignment:\n${code}`);
+		assert.match(code, /this\.handle\(\(\(activity as com\.example\.ui\.BaseActivity\) as com\.example\.ui\.SubActivity\?\)\)/, `widened override parameter must cast on nullable argument:\n${code}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
