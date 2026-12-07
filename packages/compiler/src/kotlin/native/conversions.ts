@@ -79,8 +79,10 @@ export const nativeConversionsMethods = {
 		const literal = numericLiteral(inner);
 		if (literal !== null && (NUMERIC.has(desc) || desc === 'C')) return primitiveLiteral(literal, desc);
 		const found = this.raw(inner);
-		// Library mode: a Java parameter of an object nobody declares non-null takes null, as Java code does.
-		const takesNull = this.t.library && desc.startsWith('L') && !nonNullParam;
+		const typeVarName = signature && typeVar ? /^T(\w+);$/.exec(signature)?.[1] : undefined;
+		const nonNullTypeVar = !!typeVarName && !typeVar!(typeVarName).endsWith('?');
+		// Library, plugin, and lenient code: a Java parameter of an object nobody declares non-null takes null, as Java code does.
+		const takesNull = (this.t.library || this.t.pluginFiles.has(inner.getSourceFile().fileName) || this.t.lenient || this.t.lenientApp) && desc.startsWith('L') && !nonNullParam && !nonNullTypeVar;
 		const raw = found && { ...found, code: found.nullable && !nullableParam && !takesNull ? this.t.asserted(found.code) : found.code };
 		if (raw) {
 			if (raw.desc === desc) return raw.code;
@@ -118,7 +120,6 @@ export const nativeConversionsMethods = {
 		const k = this.kind(inner);
 		// Library mode: a read the translator holds untyped (checks narrowed it to nothing) where Java takes a class.
 		if (t.library && k.kind !== 'any' && isUntyped(spelledType(t.typeOf(inner))) && desc.startsWith('L') && desc !== 'Ljava/lang/Object;') return cast(t.expr(inner), `${this.kotlinType(desc, 'Any?')}${nonNullParam ? '' : '?'}`);
-		const typeVarName = signature && typeVar ? /^T(\w+);$/.exec(signature)?.[1] : undefined;
 		if (k.kind === 'any' && typeVarName && !isUntyped(spelledType(typeVar!(typeVarName)))) {
 			const tv = typeVar!(typeVarName);
 			return cast(t.expr(inner), tv.endsWith('?') ? tv : `${tv.replace(/\?$/, '')}`);
@@ -183,8 +184,10 @@ export const nativeConversionsMethods = {
 		const el = desc.slice(1);
 		const prim = ARRAY_OF[el];
 		if (ts.isArrayLiteralExpression(e) && !e.elements.some(ts.isSpreadElement)) {
-			const items = e.elements.map((x) => this.toJava(x, el)).join(', ');
-			return prim ? `${prim}ArrayOf(${items})` : `arrayOf<${this.kotlinType(el, 'Any?')}>(${items})`;
+			const items = e.elements.map((x) => this.toJava(x, el, false, nonNull)).join(', ');
+			if (prim) return `${prim}ArrayOf(${items})`;
+			const elKt = this.kotlinType(el, 'Any?');
+			return `arrayOf<${nonNull || elKt.endsWith('?') ? elKt : `${elKt}?`}>(${items})`;
 		}
 		const k = this.kind(e);
 		// An untyped array where Java takes an array: converted element by element at run time, as the runtime marshals it.

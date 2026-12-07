@@ -37,3 +37,16 @@ test('a Java class jsNew constructs keeps its constructors, a nested one by its 
 test('a constructor the code calls statically, or a class jsNew names unqualified (the kit\'s own), adds no rule', () => {
 	assert.equal(rulesOf('val e = com.github.mikephil.charting.data.PieEntry(1f)\nval o = jsNew(ctor, 1.0)\nval t = jsNew(CustomTransition::class.java)'), '');
 });
+
+test('ktfmt-wrapped jsNew class references and JSJavaPackage lookups keep their classes', () => {
+	const rules = rulesOf(`
+		val ts = jsNew(
+			com.example.media.DefaultTrackSelector::class
+				.java,
+			ctx,
+		)
+		val pkg = JSJavaPackage("androidx.core.view")
+	`);
+	assert.match(rules, /-keepclassmembers class com\.example\.media\.DefaultTrackSelector \{\n {4}<init>\(\.\.\.\);\n\}/);
+	assert.match(rules, /-keep class androidx\.core\.view\.\* \{ \*; \}/);
+});

@@ -170,7 +170,7 @@ export const accessMethods = {
 			return `${RT.jsRecordOrNull}<${value}>(${this.expr(target)}${e.questionDotToken || this.typeOf(target).endsWith('?') ? '?' : ''}.groups)`;
 		}
 		const isCoreTarget = ts.isIdentifier(target) && isCoreDeclaration(this.resolve(target)?.declarations?.[0]);
-		const targetDeclaredUntyped = !this.library && !isCoreTarget && !this.narrowing(target) && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
+		const targetDeclaredUntyped = !this.library && !isCoreTarget && !this.narrowing(target) && (['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));
 		const method = e.questionDotToken && !isWriteTarget(e) && !targetDeclaredUntyped ? this.native?.methodValue?.(e) : null;
 		if (method) return method;
 		const coreEarly = e.questionDotToken && !this.untypedThis.has(target) && !targetDeclaredUntyped ? this.core?.property(e) : null;
@@ -259,7 +259,7 @@ export const accessMethods = {
 		}
 		if (name === 'length' && (base.startsWith('Pair<') || base.startsWith('Triple<'))) return base.startsWith('Pair<') ? '2.0' : '3.0';
 		const staticOwn = this.staticOwnRead(e);
-		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && !this.narrowing(target) && (this.declaredTypeOf(target) === 'Any?' || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
+		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && !this.narrowing(target) && (['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
 		if (targetUntyped && !staticOwn) {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
@@ -562,9 +562,10 @@ export const accessMethods = {
 			const z = this.zero(vt);
 			const optional = q || (e.flags & ts.NodeFlags.OptionalChain && this.typeOf(e.expression).endsWith('?'));
 			const read = optional ? `${target}?.get(${this.str(key)})` : `${target}[${this.str(key)}]`;
-			// An untyped record value narrowed where it is read (`Array.isArray(headers[key])`, `typeof event.button === 'number'`).
-			const heldRecT = this.emittedTypeOf(e.expression);
-			if (!optional && (/^JSRecord<Any\?>\??$/.test(t) || /^JSRecord<Any\?>\??$/.test(heldRecT ?? '')) && !isUntyped(spelledType(vt))) return this.fromAnyCode(read, vt, true);
+			// An untyped record value narrowed where it is read (`Array.isArray(headers[key])`, `typeof event.button === 'number'`),
+			// or a shape/interface field whose Kotlin record element type was erased to `Any?` (`EntityState<T>.entities`).
+			const heldRecT = (ts.isPropertyAccessExpression(e.expression) ? this.shapeOrInterfaceFieldType(e.expression.expression, e.expression.name.text) : undefined) ?? this.emittedTypeOf(e.expression);
+			if ((/^JSRecord<Any\?>\??$/.test(t) || /^JSRecord<Any\?>\??$/.test(heldRecT ?? '')) && !isUntyped(spelledType(vt))) return this.fromAnyCode(read, optional ? optionalType(vt) : vt, true);
 			if (!this.library && !this.lenient && ['String', 'Double', 'Boolean'].includes(vt) && !optional && convertedRead(e)) return this.undefinedAs(read, vt);
 			return vt.endsWith('?') || optional ? read : z && z !== 'null' ? `(${read} ?: ${z})` : this.asserted(read);
 		}

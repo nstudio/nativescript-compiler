@@ -346,18 +346,21 @@ private val listTemplateKey = jsSymbol("NativeScriptKit:listTemplate")
 fun <Item> ListView.bind(items: () -> JSArray<Item>?, templates: List<String> = listOf("default"), selector: ((Item, Double) -> String)? = null, render: ((String, ListRow<Item>) -> View)? = null): Unit =
     kitBindItems<Item>(items, templates, selector, render)
 
+private val EMPTY_LIST_ITEMS = JSArray<Any?>()
+
+@Suppress("UNCHECKED_CAST")
 fun jsListItems(value: Any?): JSArray<Any?> {
-    if (value == null || value === JSNull) return JSArray()
-    if (value is JSArray<*>) return JSArray(value.storage.toMutableList())
+    if (value == null || value === JSNull) return EMPTY_LIST_ITEMS
+    if (value is JSArray<*>) return value as JSArray<Any?>
     val arr = jsGet(value, "_array")
-    if (arr is JSArray<*>) return JSArray(arr.storage.toMutableList())
+    if (arr is JSArray<*>) return arr as JSArray<Any?>
     val len = jsToNumber(jsGet(value, "length"))
     if (!len.isNaN() && len > 0.0) {
         val out = ArrayList<Any?>(len.toInt())
         for (i in 0 until len.toInt()) out.add(jsCallMethod(value, "getItem", i.toDouble()))
         return JSArray(out)
     }
-    return JSArray()
+    return EMPTY_LIST_ITEMS
 }
 
 /** Any view taking core's item templates as ListView does (`itemTemplates`, `itemLoading`, `items`): a plugin's Pager. */
@@ -369,7 +372,7 @@ fun <Item> ViewBase.kitBindItems(items: () -> JSArray<Item>?, templates: List<St
         loading = { data -> jsToNumber(jsGet(data, "index")).let { index -> if (index < 0 || index.toInt() >= current.size) null else current[index.toInt()] to index } },
     )
     val list = java.lang.ref.WeakReference(this)
-    listItems({ items() ?: JSArray() }) { elements ->
+    listOptionalItems(items) { elements ->
         current = elements
         list.get()?.kitSet("items", JSArray<Any?>(elements.map { it as Any? }))
     }

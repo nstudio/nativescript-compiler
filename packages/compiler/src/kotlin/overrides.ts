@@ -183,8 +183,9 @@ export const overridesMethods = {
 		if (isUntyped(spelledType(from))) return this.fromAny(code, to);
 		if (!this.library && from === 'JSPromise<Unit>' && /^JSPromise<(.+)>$/.test(to) && to !== from) return this.fromAny(code, to);
 		if (to === optionalType(from)) return code;
-		// An array of one element type where another is declared (`string[]` given as `any[]`): convert structural elements, else share the array.
+		// An array of one element type where another is declared (`string[]` given as `any[]`): convert untyped or structural elements, else share the array.
 		if (/^JSArray<.*>$/.test(from.replace(/\?$/, '')) && /^JSArray<.*>$/.test(to.replace(/\?$/, '')) && from.replace(/\?$/, '') !== to.replace(/\?$/, '')) {
+			if (!this.library && from.replace(/\?$/, '') === 'JSArray<Any?>') return this.fromAny(code, to);
 			const el = !this.library ? this.elementwise(from, to) : null;
 			return el ? el(code) : this.unchecked(to, code);
 		}

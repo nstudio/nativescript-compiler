@@ -18,7 +18,9 @@ export const optionalChainsMethods = {
 				const code = this.expr(e);
 				if (this.isAsserted(code)) return this.unasserted(code);
 			}
-			const rightMaybe = this.maybeUndefined(e.right);
+			const rightBare = ts.skipParentheses(e.right);
+			const rightDecl = ts.isIdentifier(rightBare) && !this.narrowing(rightBare) ? this.declaredTypeOf(rightBare) : null;
+			const rightMaybe = this.maybeUndefined(e.right) ?? (rightDecl === optionalType(this.typeOf(e)) ? ident((rightBare as ts.Identifier).text) : null);
 			if (rightMaybe) return `(${this.coerce(e.left, optionalType(this.typeOf(e)))} ?: ${rightMaybe})`;
 		}
 		// A kit method whose Kotlin signature returns nullable (`ViewBase.getViewById`: `ViewBase?`) though core's typings say present.

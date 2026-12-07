@@ -76,11 +76,11 @@ function parameterProperties(cls: ts.ClassLikeDeclaration): { ctor: ts.Construct
 	return { ctor, paramProps: (ctor?.parameters ?? []).filter((p) => ts.canHaveModifiers(p) && !!ts.getModifiers(p)?.some((m) => PARAMETER_PROPERTY.has(m.kind))) };
 }
 
-/** Whether evaluating `e` may use `this` (or `super`): outside a function it makes, or in an arrow function it calls at once. */
+/** Whether evaluating `e` may use `this` (or `super`): outside a function it makes, or in an arrow function called or passed to a call during initialization. */
 function runsWithThis(e: ts.Node): boolean {
 	const visit = (n: ts.Node): boolean => {
 		if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) return true;
-		if ((ts.isFunctionLike(n) || ts.isClassLike(n)) && !(ts.isArrowFunction(n) && isCalledAtOnce(n))) return false;
+		if ((ts.isFunctionLike(n) || ts.isClassLike(n)) && !(ts.isArrowFunction(n) && isInCallDuringInit(n, e))) return false;
 		return !!ts.forEachChild(n, visit);
 	};
 	return visit(e);
@@ -91,6 +91,15 @@ function isCalledAtOnce(fn: ts.Node): boolean {
 	let x: ts.Node = fn;
 	while (ts.isParenthesizedExpression(x.parent)) x = x.parent;
 	return ts.isCallExpression(x.parent) && x.parent.expression === x;
+}
+
+/** An arrow function called or passed to a call/`new` while evaluating `root` (`createEffect(() => this.x)`). */
+function isInCallDuringInit(fn: ts.Node, root: ts.Node): boolean {
+	for (let x: ts.Node | undefined = fn.parent; x && x !== root.parent; x = x.parent) {
+		if (ts.isCallExpression(x) || ts.isNewExpression(x)) return true;
+		if (ts.isFunctionLike(x) || ts.isClassLike(x)) return false;
+	}
+	return false;
 }
 
 /** The instance fields whose initializers may use `this`, in order. */

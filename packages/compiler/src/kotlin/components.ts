@@ -143,8 +143,9 @@ export const componentMethods = {
 				// A field without an initializer is a field like any other where the framework declares props otherwise.
 				if (!m.initializer && plainFields && !this.props.has(name)) {
 					const jvm = this.accessorJvmNames(cls, name, true, '');
-					// One the class tests for (a view kept from its `loaded` event): missing until then, unwrapped where it is read.
-					if (this.isObjectType(t) && !isNullable(t) && !isFunctionType(t) && this.memberTruthTested(cls, name)) {
+					// One the class tests for (a view kept from its `loaded` event), or any uninitialized object field in a non-strict app:
+					// missing until assigned (and may be assigned null from observables/stores), unwrapped where it is read.
+					if (this.isObjectType(t) && !isNullable(t) && !isFunctionType(t) && (this.memberTruthTested(cls, name) || (this.lenientApp && !this.library))) {
 						const sym = this.checker.getSymbolAtLocation(m.name);
 						if (sym) this.nullableDecls.add(sym);
 						lines.push(`    ${jvm}var ${ident(name)}: ${optionalType(t)} = null`);

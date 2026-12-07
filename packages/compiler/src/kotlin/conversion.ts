@@ -482,18 +482,20 @@ export const conversionMethods = {
 			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
 		}
 		const record = unbox.composite === 'record' ? /^JSRecord<(.*)>(\??)$/.exec(type) : null;
-		// App code: of objects it types as its own classes, which a package's copies (`{ ...entity }`) are not: each read as one.
+		// App code: of objects it types as its own classes, nested records, or arrays, which JSON.parse or a package's copies (`{ ...entity }`) are not: each read as one.
 		const entry = record?.[1].replace(/\?$/, '');
-		if (record && !this.library && entry && this.isShapeType(entry)) {
+		if (record && !this.library && entry && (this.isShapeType(entry) || /^JS(?:Record|Array)</.test(entry))) {
 			const read = (x: string) => `${RT.jsRecordOf}(${x}) { ${this.fromAny('it', record[1])} }`;
 			if (!record[2]) return read(code);
 			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
 		}
 		if (record) return `${record[2] ? RT.jsRecordOrNull : RT.jsRecord}<${record[1]}>(${code})`;
-		const pair = /^(Pair|Triple)<(.*)>$/.exec(type);
+		const pair = /^(Pair|Triple)<(.*)>(\??)$/.exec(type);
 		if (pair) {
 			const parts = splitTopLevel(pair[2]);
-			return `kotlin.run { val __a = ${code}; ${pair[1]}(${parts.map((t, k) => this.fromAny(`${RT.jsField}(__a, "${k}")`, t)).join(', ')}) }`;
+			const read = (x: string) => `kotlin.run { val __a = ${x}; ${pair[1]}(${parts.map((t, k) => this.fromAny(`${RT.jsField}(__a, "${k}")`, t)).join(', ')}) }`;
+			if (!pair[3]) return read(code);
+			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
 		}
 		const base = type.replace(/\?$/, '');
 		if (this.isShapeType(base)) {

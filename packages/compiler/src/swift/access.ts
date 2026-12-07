@@ -519,6 +519,7 @@ export const accessMethods = {
 			const chainLink = ts.isOptionalChain(e) && ts.isOptionalChain(e.parent) && 'expression' in e.parent && (e.parent as ts.PropertyAccessExpression | ts.ElementAccessExpression | ts.CallExpression).expression === e && !!(e.parent as ts.PropertyAccessExpression | ts.ElementAccessExpression | ts.CallExpression).questionDotToken;
 			const optRecv =
 				this.typeOf(e.expression).endsWith('?') ||
+				(!!e.questionDotToken && (this.optionalResult(e.expression) || (ts.isIdentifier(e.expression) && this.declaredOptional(e.expression)) || (this.declaredTypeOf(e.expression)?.endsWith('?') ?? false))) ||
 				(ts.isOptionalChain(e) && !!e.questionDotToken && ts.isElementAccessExpression(e.expression) && ts.isOptionalChain(e.expression) && isKit(spelledType(this.typeOf(e.expression.expression).replace(/\?$/, '')), 'JSRecord'));
 			const chained = this.lenient && ts.isOptionalChain(e) && this.loose(e.expression) && !optRecv;
 			const keyCode = this.str(key);

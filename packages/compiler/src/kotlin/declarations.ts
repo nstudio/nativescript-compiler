@@ -216,18 +216,23 @@ export const declarationsMethods = {
 				const value = `${RT.jsExpandoGet}(${this.expr(read.expression)}, ${kotlinString(read.name.text)})`;
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${t === 'String' ? `${RT.jsStringOrNull}(${value})` : `(${value} as? ${t})`}`;
 			}
-			// A plugin's copy of a value declared nullable (`const side = this.mShowingSide`), or a core/native value kept nullable for this binding (`const styleScope = currentPage._styleScope` or `currentPage['_styleScope']`): nullable as well.
-			const coreNullableProp = !this.library && !!d.initializer && (ts.isPropertyAccessExpression(d.initializer) || ts.isElementAccessExpression(d.initializer)) && !!this.core?.isNullableProperty?.(d.initializer);
-			const nullableFallback =
-				!!d.initializer &&
-				ts.isBinaryExpression(d.initializer) &&
-				[ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(d.initializer.operatorToken.kind) &&
-				(() => {
-					const r = ts.skipOuterExpressions(d.initializer.right);
-					const rd = ts.isCallExpression(r) ? this.checker.getResolvedSignature(r)?.getDeclaration() : undefined;
-					return isNullable(this.declaredTypeOf(r) ?? '') || (!!rd && !ts.isJSDocSignature(rd) && !rd.getSourceFile().isDeclarationFile && isNullable(this.returnTypeOf(rd as ts.SignatureDeclaration)));
-				})();
-			if (d.initializer && !lowered && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && ((this.pluginFiles.has(d.getSourceFile().fileName) && (isNullable(this.declaredTypeOf(d.initializer) ?? '') || coreNullableProp || nullableFallback)) || (!this.library && this.states.nilKept(d.initializer)))) {
+			// A plugin's copy of a value declared nullable (`const side = this.mShowingSide`), a ternary/fallback with a nullable branch,
+			// or a core/native value kept nullable for this binding (`const styleScope = currentPage._styleScope` or `currentPage['_styleScope']`): nullable as well.
+			const isNullableInit = (x: ts.Expression): boolean => {
+				const b = ts.skipParentheses(x);
+				if (b.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(b) && b.text === 'undefined')) return true;
+				if (ts.isConditionalExpression(b)) return isNullableInit(b.whenTrue) || isNullableInit(b.whenFalse);
+				if (ts.isBinaryExpression(b) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(b.operatorToken.kind)) return isNullableInit(b.right);
+				if (ts.isBinaryExpression(b) && b.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return isNullableInit(b.left) || isNullableInit(b.right);
+				if (!this.library && (ts.isPropertyAccessExpression(b) || ts.isElementAccessExpression(b)) && !!this.core?.isNullableProperty?.(b)) return true;
+				if (isNullable(this.declaredTypeOf(b) ?? '')) return true;
+				if (ts.isCallExpression(b)) {
+					const rd = this.checker.getResolvedSignature(b)?.getDeclaration();
+					if (rd && !ts.isJSDocSignature(rd) && !rd.getSourceFile().isDeclarationFile && isNullable(this.returnTypeOf(rd as ts.SignatureDeclaration))) return true;
+				}
+				return false;
+			};
+			if (d.initializer && !lowered && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && (((this.pluginFiles.has(d.getSourceFile().fileName) || this.lenient || this.lenientApp) && isNullableInit(d.initializer)) || (!this.library && this.states.nilKept(d.initializer)))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer, d, optionalType(t))}`;

@@ -66,6 +66,13 @@ export const nativeSubclassesMethods = {
 							if (!target.params[k] || !ts.isIdentifier(p.name)) return '';
 							const own = names[k];
 							if (t.typeOf(p.name) === paramTypes[k] && this.fromJava(own, target.params[k]) === own && !(target.m.nullableParams?.[k] && !paramTypes[k].endsWith('?'))) return '';
+							// A Java `@Nullable` override parameter (`onCreate(@Nullable Bundle savedInstanceState)`) in lenient/plugin code:
+							// keep Kotlin's nullable parameter directly instead of unwrapping it with `?: jsObjectRequired()`.
+							if (target.m.nullableParams?.[k] && paramTypes[k] === optionalType(t.typeOf(p.name)) && (t.library || t.inPluginFile(fn) || t.lenient || t.lenientApp)) {
+								const sym = t.checker.getSymbolAtLocation(p.name);
+								if (sym) t.nullableDecls.add(sym);
+								return '';
+							}
 							const tsType = t.typeOf(p.name);
 							const unwrapped = target.m.nullableParams?.[k] && !tsType.endsWith('?') && !isUntyped(spelledType(tsType)) ? this.t.asserted(own) : own;
 							const desc = target.params[k];
@@ -424,6 +431,24 @@ ${indent}}`;
 				lines.push(`    ${a.set ? 'var' : 'val'} ${ident(n)}: ${type}`);
 				lines.push(a.get ? `        get() ${t.functionBody(a.get, type, '        ')}` : '        get() = null');
 				if (a.set) lines.push(`        set(${ident((a.set.parameters[0].name as ts.Identifier).text)}) ${t.functionBody(a.set, 'Unit', '        ')}`);
+			}
+			// Expose TS accessors (`get view()`) to dynamic reads (`jsGet(holder, "view")`) while keeping Java fields/methods/expandos.
+			if (accessors.size) {
+				supers.push('JSDynamic');
+				const keys = [...accessors.keys()];
+				lines.push(`    override val jsKeys: List<String> get() = listOf(${keys.map(kotlinString).join(', ')})`);
+				lines.push(`    override val jsClassName: String? get() = ${kotlinString(cls.name!.text)}`);
+				lines.push('    override fun jsGet(key: String): Any? = when (key) {');
+				for (const [n, a] of accessors) if (a.get) lines.push(`        ${kotlinString(n)} -> this.${ident(n)}`);
+				lines.push(`        else -> ${RT.jsJavaGet}(this, key)`, '    }');
+				lines.push('    override fun jsSet(key: String, value: Any?) {', '        when (key) {');
+				for (const [n, a] of accessors)
+					if (a.set) {
+						const type = a.get ? t.returnTypeOf(a.get) : optionalType(t.typeOf(a.set.parameters[0].name));
+						lines.push(`            ${kotlinString(n)} -> this.${ident(n)} = ${t.fromAnyCode('value', type, true)}`);
+					}
+				lines.push(`            else -> ${RT.jsJavaSet}(this, key, value)`, '        }', '    }');
+				lines.push('    override fun jsHasMember(key: String): Boolean = key in jsKeys');
 			}
 			const provided = new Set<string>();
 			for (const m of cls.members) {

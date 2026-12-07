@@ -173,9 +173,29 @@ export const functionsMethods = {
 				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${nt} = if (${given}.jsAny == null) JSNullish.of(${this.stored(p.initializer, p, nt.slice('JSNullish<'.length, -1))}) else ${given}`);
 			} else if (p.initializer && !this.templateParams && (closure || !this.constantDefault(p))) {
 				const t = this.typeOf(p.name);
-				// Library mode: NaN is how a number slot carries undefined (`return index` of an unset `index?: number`), which the default fills in for.
-				const value = this.library && t === 'Double' ? `${given}.let { if (it == null || it.isNaN()) ${this.stored(p.initializer, p, t)} else it }` : `${given} ?: ${this.patternDefault(p.initializer, p, t) ?? this.stored(p.initializer, p, t)}`;
-				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${t} = ${value}`);
+				const init = p.initializer;
+				const untypedDefault =
+					!this.library &&
+					ts.isIdentifier(p.name) &&
+					!isUntyped(spelledType(t)) &&
+					!isNullable(t) &&
+					!ts.isObjectLiteralExpression(init) &&
+					!ts.isArrayLiteralExpression(init) &&
+					(this.isAny(init) || ((ts.isElementAccessExpression(init) || ts.isPropertyAccessExpression(init)) && (this.isAny(init.expression) || /^JSRecord</.test(this.typeOf(init.expression).replace(/\?$/, '')))));
+				if (untypedDefault) {
+					const opt = optionalType(t);
+					const sym = this.checker.getSymbolAtLocation(p.name);
+					if (sym) {
+						this.undefinedVars.set(sym, opt);
+						this.nullableDecls.add(sym);
+					}
+					const read = this.isAny(init) ? this.fromAny(this.expr(init), opt) : this.stored(init, p, opt);
+					push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${opt} = ${given} ?: ${read}`);
+				} else {
+					// Library mode: NaN is how a number slot carries undefined (`return index` of an unset `index?: number`), which the default fills in for.
+					const value = this.library && t === 'Double' ? `${given}.let { if (it == null || it.isNaN()) ${this.stored(p.initializer, p, t)} else it }` : `${given} ?: ${this.patternDefault(p.initializer, p, t) ?? this.stored(p.initializer, p, t)}`;
+					push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${t} = ${value}`);
+				}
 			} else if (this.voidParam(p) && (fn as ts.FunctionLikeDeclaration).body && refersTo((fn as ts.FunctionLikeDeclaration).body!, this.checker.getSymbolAtLocation(p.name), this.checker)) {
 				// Typed Kotlin passes `Unit` for a void value (a `JSPromise<Unit>`'s callback), which untyped code reads as undefined.
 				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: Any? = ${RT.jsBox}(${given})`);

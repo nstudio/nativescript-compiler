@@ -366,6 +366,21 @@ fun <Item> listItems(read: () -> JSArray<Item>, apply: (List<Item>) -> Unit) {
     }
 }
 
+/** Optional-array variant of [listItems]: preserves `null` and underlying [JSArray] reference identity so unchanged lists never reload. */
+fun <Item> listOptionalItems(read: () -> JSArray<Item>?, apply: (List<Item>) -> Unit) {
+    var given: Any? = null
+    var applied: List<Item>? = null
+    Effect {
+        val items = try { read() } catch (e: Throwable) { jsReportUncaught(jsCaught(e)); return@Effect }
+        val elements = items?.elements?.toList() ?: emptyList()
+        val previous = applied
+        if (previous != null && jsSameValue(items, given) && previous.size == elements.size && previous.indices.all { jsSameValue(previous[it], elements[it]) }) return@Effect
+        given = items
+        applied = elements
+        untrack { apply(elements) }
+    }
+}
+
 /**
  * A sectioned list's sections and their rows, read in an effect: snapshots both the outer sections and every
  * section's rows so in-place mutations of a section's row array are detected.

@@ -157,8 +157,8 @@ export const literalsMethods = {
 			});
 			return this.construction(entries.length ? `${name}(listOf(${entries.join(', ')}))` : `${name}()`, name);
 		}
-		// Library mode and generated kit: core's own EventData, holding what the literal adds beyond its fields.
-		if (name === 'EventData' && (this.library || this.generatedKit)) return `EventData.fromJS(${this.dynamicObject(e)})`;
+		// Library mode and generated kit: core's own EventData, holding what the literal adds beyond its fields (only when it carries `eventName` or a spread, not an unrelated `{ value }` payload).
+		if (name === 'EventData' && (this.library || this.generatedKit) && e.properties.some((p) => ts.isSpreadAssignment(p) || (!!p.name && (literalKey(p.name, this.checker) ?? p.name.getText()) === 'eventName'))) return `EventData.fromJS(${this.dynamicObject(e)})`;
 		if (isUntyped(spelledType(name)) || name === 'Any' || name === 'Nothing' || name === 'JSObject' || name === 'EventData') return this.dynamicObject(e);
 		if (isTypeParameterType(type, this.checker)) return this.fromAnyCode(this.dynamicObject(e), name);
 		// The generated kit: an object of an interface core declares (`TraceErrorHandler`), which core holds untyped and calls by name.
