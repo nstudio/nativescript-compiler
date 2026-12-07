@@ -10,7 +10,7 @@ import { droppedProtocolMemberNames, implementedInterfaces, initializedNull, mem
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprScriptName, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
+import { classExprScriptName, isUnboundPrototypeMethod, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -84,7 +84,10 @@ export const classDeclMethods = {
 		}
 		// A namespace's class is declared in its object, by its own name.
 		const name = explicitName ?? (ts.isModuleBlock(cls.parent) ? ident(cls.name!.text) : this.className(cls));
-		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service') return this.framework.hooks.serviceClass(this, cls, name);
+		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service') {
+			this.registerPrototypeMethods(cls, name);
+			return this.framework.hooks.serviceClass(this, cls, name);
+		}
 		if (ts.isClassDeclaration(cls) && !this.library && this.collectionAlias(cls)) {
 			this.indent = '    ';
 			const statics = cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && isStatic(m) && !!m.body).map((m) => '    ' + this.func(m, ident(m.name.getText())));
@@ -292,20 +295,37 @@ export const classDeclMethods = {
 	},
 
 	prototypeMethodsCode(this: Translator, k: ClassParts): void {
-		const { cls, name } = k;
-		if (this.library || !this.staticInits || !ts.isClassDeclaration(cls) || !this.facts.prototypeClasses().has(cls) || cls.typeParameters?.length) return;
+		if (!ts.isClassDeclaration(k.cls)) return;
+		this.registerPrototypeMethods(k.cls, k.name, k.plugin, k.layout.inherited, k.kitRoot);
+	},
+
+	registerPrototypeMethods(this: Translator, cls: ts.ClassDeclaration, name: string, plugin = false, inherited: ReadonlySet<string> | null = null, kitRoot: string | null = null): void {
+		if (this.library || !this.staticInits || !this.facts.prototypeClasses().has(cls) || cls.typeParameters?.length) return;
 		const owner = name.replace(/<.*$/, '');
 		for (const { method: m, key } of prototypeMethodList(cls, {
-			skip: (m, key) => m.parameters.some((p) => p.dotDotDotToken || (ts.isIdentifier(p.name) && p.name.text === 'this')) || this.readsArguments(m) || (k.plugin && !k.layout.inherited.has(key) && !(k.kitRoot && this.core?.kitMember(k.kitRoot, key)) && !this.facts.isNamed(key)),
+			skip: (m, key) => m.parameters.some((p) => p.dotDotDotToken || (ts.isIdentifier(p.name) && p.name.text === 'this')) || this.readsArguments(m) || (plugin && !inherited?.has(key) && !(kitRoot && this.core?.kitMember(kitRoot, key)) && !this.facts.isNamed(key)),
 		})) {
-			const kit = k.kitRoot ? this.core?.kitMember(k.kitRoot, key) : null;
+			const kit = kitRoot ? this.core?.kitMember(kitRoot, key) : null;
 			const kitParams = kit?.kind === 'func' && !kit.static && kit.params ? splitTopLevel(kit.params).map((p) => p.split(':').slice(1).join(':').trim().replace(/\s*=.*$/, '')) : null;
 			const root = this.rootMethod(m);
 			const sigParams = kitParams ?? root.parameters.map((p) => this.paramType(p));
 			const args = sigParams.map((pt, idx) => this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${idx})`), pt, true));
 			const call = `__o.${this.methodIdent(key)}(${args.join(', ')})`;
 			const body = this.returnTypeOf(root) === 'Unit' ? `${call}; null` : call;
-			this.staticInits.push(`    JSPrototypes.of(${owner}::class.java).defineProperty(${kotlinString(key)}, JSPropertyDescriptor(value = JSMethod(${sigParams.length}) { __this, __a -> val __o = ${RT.jsBox}(__this) as? ${owner} ?: throw JSException(JSTypeError("Illegal invocation")); ${body} }, hasValue = true, enumerable = false, writable = true, configurable = true))`);
+			if (isUnboundPrototypeMethod(m)) {
+				const ret = this.returnTypeOf(m);
+				const ps = this.params(m, false);
+				const uArgs = m.parameters.map((p, idx) => this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${idx})`), this.paramType(p), true));
+				const prev = this.indent;
+				this.indent = '        ';
+				const uBody = this.functionBody(m, ret, '        ');
+				this.indent = prev;
+				const invoke = `__unbound(${uArgs.join(', ')})`;
+				const uRet = ret === 'Unit' ? `${invoke}; null` : invoke;
+				this.staticInits.push(`    JSPrototypes.of(${owner}::class.java).defineProperty(${kotlinString(key)}, JSPropertyDescriptor(value = JSMethod(${sigParams.length}) { __this, __a -> val __o = ${RT.jsBox}(__this) as? ${owner}; if (__o != null) { ${body} } else { fun __unbound(${ps})${ret === 'Unit' ? '' : `: ${ret}`} ${uBody}; ${uRet} } }, hasValue = true, enumerable = false, writable = true, configurable = true))`);
+			} else {
+				this.staticInits.push(`    JSPrototypes.of(${owner}::class.java).defineProperty(${kotlinString(key)}, JSPropertyDescriptor(value = JSMethod(${sigParams.length}) { __this, __a -> val __o = ${RT.jsBox}(__this) as? ${owner} ?: throw JSException(JSTypeError("Illegal invocation")); ${body} }, hasValue = true, enumerable = false, writable = true, configurable = true))`);
+			}
 		}
 	},
 

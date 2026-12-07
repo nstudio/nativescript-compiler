@@ -88,6 +88,7 @@ test('field initializers run before parameter properties where fields are define
 		class E { y = (() => this.x + 1)(); constructor(public x: number) {} }
 		class F { a = 1; b = this.a; }
 		class G { y = this.x + 1; z: number; constructor(public x: number, public k: number) { this.z = 1; } }
+		class H { y = run(() => this.x); z = () => this.x; constructor(public x: number) {} }
 	`);
 	const defined = classPlanOf(cls('A'), checker, noSymbols, false);
 	assert.equal(defined.paramPropsFirst, false);
@@ -96,6 +97,7 @@ test('field initializers run before parameter properties where fields are define
 	assert.equal(assigned.paramPropsFirst, true);
 	assert.deepEqual(assigned.initializersAfterParamProps.map((m) => m.name.getText()), ['y']);
 	assert.deepEqual(classPlanOf(cls('B'), checker, noSymbols, true).initializersAfterParamProps.map((m) => m.name.getText()), ['g']);
+	assert.deepEqual(classPlanOf(cls('H'), checker, noSymbols, true).initializersAfterParamProps.map((m) => m.name.getText()), ['y']);
 	assert.deepEqual(parameterPropertiesReadEarly(cls('A'), false, checker).map((p) => p.name.getText()), ['x']);
 	assert.deepEqual(parameterPropertiesReadEarly(cls('A'), true, checker), []);
 	assert.deepEqual(parameterPropertiesReadEarly(cls('C'), false, checker), []);

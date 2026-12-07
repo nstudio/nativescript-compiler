@@ -14,7 +14,7 @@ import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { optionalContext } from '../semantics/spelled.ts';
 import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
-import { optionalInterfaceDelete } from '../semantics/classes.ts';
+import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete } from '../semantics/classes.ts';
 import { isStatic } from '../semantics/throws.ts';
 
 /** A string, number or boolean's null as JavaScript converts it: 0, "null", false. */
@@ -169,7 +169,9 @@ export const expressionsMethods = {
 		if (e.kind === ts.SyntaxKind.NullKeyword) return this.marks.pureCode(this.isAny(e) && !optionalContext(this, e) ? 'jsNull' : 'null');
 		if (e.kind === ts.SyntaxKind.ThisKeyword) {
 			// App mode: a function expression called plainly, as module code (strict) calls it, has no `this`.
-			if (!this.library && !this.thisAlias && ts.findAncestor(e.parent, (n) => ts.isFunctionLike(n) && !ts.isArrowFunction(n))?.kind === ts.SyntaxKind.FunctionExpression) {
+			const owner = enclosingThisFunction(e);
+			if (!this.library && !this.thisAlias && owner?.kind === ts.SyntaxKind.FunctionExpression) {
+				if (isInstanceFieldFunctionExpr(owner)) return this.marks.pureCode('this');
 				this.refuseStoredThis(e);
 				return this.marks.pureCode('null');
 			}
@@ -267,7 +269,7 @@ export const expressionsMethods = {
 			// the object is read as the asserted interface's, by its keys.
 			const [fromName, toName] = [from.replace(/\?$/, ''), to.replace(/\?$/, '')];
 			const fieldClass = (n: string) => (this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), n) && !this.protocols.has(n)) || !!this.shapes.named(n);
-			if (!this.library && fromName !== toName && toName !== 'Any' && !this.core?.has(toName) && fieldClass(fromName) && this.facts.hasInterface(this, this.interfaces, (d, s) => this.topName(d, s), toName) && !this.protocols.has(toName)) {
+			if (!this.library && fromName !== toName && toName !== 'Any' && !this.core?.has(toName) && fieldClass(fromName) && fieldClass(toName)) {
 				return from.endsWith('?') ? `${this.expr(e.expression)}?.let { ${this.viewOf(toName, 'it')} }` : this.viewOf(toName, this.expr(e.expression));
 			}
 			// An array asserted to a fixed-length tuple (`args as [A, B]`): extract elements instead of `jsAs<Pair<...>>`.

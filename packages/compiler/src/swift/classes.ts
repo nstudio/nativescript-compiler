@@ -11,7 +11,7 @@ import { withoutDefault, isWriteTarget } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isNativePropertyDecorator } from '../program/patterns.ts';
-import { baseMethod, programBase, prototypeDecorated, prototypeMethodList, sourceParamDecorators, superReadByKey } from '../semantics/classes.ts';
+import { baseMethod, isUnboundPrototypeMethod, programBase, prototypeDecorated, prototypeMethodList, sourceParamDecorators, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const classesMethods = {
@@ -341,20 +341,6 @@ export const classesMethods = {
 		const inherited = plugin ? this.classPlan(cls).inherited : null;
 		const kitRoot = this.kitRootOf(cls);
 		const entries: string[] = [];
-		const usesThisOrSuper = (node: ts.Node): boolean => {
-			let found = false;
-			const visit = (n: ts.Node): void => {
-				if (found) return;
-				if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) {
-					found = true;
-					return;
-				}
-				if (n !== node && (ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isClassLike(n))) return;
-				ts.forEachChild(n, visit);
-			};
-			visit(node);
-			return found;
-		};
 		for (const { method: m, key } of prototypeMethodList(cls, {
 			skip: (m, key) => isAsync(m) || m.parameters.some((p) => p.dotDotDotToken) || this.readsArguments(m) || (plugin && !inherited!.has(key) && !(kitRoot && this.core.kitMember(kitRoot, key)) && !this.facts.isNamed(key)),
 		})) {
@@ -365,7 +351,7 @@ export const classesMethods = {
 			if (!methodThrows && kitRoot && this.core.kitMember(kitRoot, key)?.throws) methodThrows = true;
 			const call = this.marks.tryIf(methodThrows, `__o.${ident(key)}(${args.join(', ')})`);
 			const body = sig.ret === 'Void' ? `${call}; return nil` : `return ${this.convert(call, sig.ret, 'Any?')}`;
-			if (m.body && !m.asteriskToken && !usesThisOrSuper(m.body)) {
+			if (isUnboundPrototypeMethod(m)) {
 				const ownSig = this.signatureOf(m);
 				const ownThrows = this.throwsInfo.fn(m);
 				const unboundParams = this.params(m, false);

@@ -679,7 +679,9 @@ export function reflectedMemberRules(roots: string[]): string {
 	const names = new Set<string>();
 	const declared = new Set<string>();
 	const constructed = new Set<string>();
-	const construction = new RegExp(`\\b${RT.jsNew}\\(\\s*(?:_root_ide_package_\\.)?([a-z_]\\w*(?:\\.\\w+)+)::class\\.java\\b`, 'g');
+	const packages = new Set<string>();
+	const construction = new RegExp(`\\b${RT.jsNew}\\(\\s*(?:_root_ide_package_\\s*\\.\\s*)?([a-z_]\\w*(?:\\s*\\.\\s*\\w+)+)\\s*::class\\s*\\.\\s*java\\b`, 'g');
+	const javaPkg = /\bJSJavaPackage\(\s*"([a-z_]\w*(?:\.[a-z_]\w*)*)"\s*\)/g;
 	const args = '\\((?:[^()"]|\\((?:[^()"]|\\([^()]*\\))*\\))*?,\\s*"([A-Za-z_$][\\w$]*)"';
 	const access = new RegExp(`\\bjs(?:CallMethod|CallMethodIfPresent|Get|GetOptional|Set|Field|JavaGet|JavaSet|HasKey|NativePropertyGet|NativePropertySet)${args}`, 'g');
 	const declaredAccess = new RegExp(`\\b${RT.jsCallDeclared}${args}`, 'g');
@@ -692,7 +694,8 @@ export function reflectedMemberRules(roots: string[]): string {
 				const text = readFileSync(join(dir, entry.name), 'utf8');
 				for (const m of text.matchAll(access)) names.add(m[1]);
 				for (const m of text.matchAll(declaredAccess)) declared.add(m[1]);
-				for (const m of text.matchAll(construction)) constructed.add(m[1]);
+				for (const m of text.matchAll(construction)) constructed.add(m[1].replace(/\s+/g, ''));
+				for (const m of text.matchAll(javaPkg)) packages.add(m[1]);
 			}
 		}
 	};
@@ -702,14 +705,18 @@ export function reflectedMemberRules(roots: string[]): string {
 		// A nested class (`View.MeasureSpec`) is `$`-joined in a rule: the segments after the first capitalized one.
 		.map((c) => `-keepclassmembers class ${c.replace(/(?<=\.[A-Z]\w*(?:\.[A-Z]\w*)*)\.(?=[A-Z])/g, '$')} {\n    <init>(...);\n}\n`)
 		.join('');
-	if (!names.size && !declared.size) return constructors;
+	const dynamicPackages = [...packages]
+		.sort()
+		.map((p) => `-keep class ${p}.* { *; }\n`)
+		.join('');
+	if (!names.size && !declared.size) return constructors + dynamicPackages;
 	return `-keepclassmembers class * {\n${[...names]
 		.sort()
 		.map((n) => `    public *** ${n}(...);\n    public *** ${n};\n    static *** ${n};\n`)
 		.join('')}${[...declared]
 		.sort()
 		.map((n) => `    *** ${n}(...);\n`)
-		.join('')}}\n${constructors}`;
+		.join('')}}\n${constructors}${dynamicPackages}`;
 }
 
 /**

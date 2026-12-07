@@ -213,6 +213,8 @@ export const classMethodsMethods = {
 					const ret = this.returnTypeOf(m);
 					const pNames = m.parameters.filter((p) => !isThisParameter(p)).map((p, idx) => this.baseParamNames.get(p) ?? (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${idx}`));
 					lines.push(`    ${mods}fun ${keyed.member}(${this.params(m, false, mods.includes('override'))})${ret === 'Unit' ? '' : `: ${ret}`} = ${dynMember}(${pNames.join(', ')})`);
+				} else if (k.plugin && !this.library && !kitSym && !root && keyed.member.endsWith('_getDefault') && !m.parameters.length && !mods.includes('open') && !mods.includes('override')) {
+					lines.push(`    fun ${keyed.member}(): Any? ${this.functionBody(m, 'Any?', '    ')}`);
 				} else {
 					lines.push('    ' + this.func(m, keyed.member, mods));
 				}

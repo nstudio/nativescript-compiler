@@ -368,15 +368,24 @@ class Injector(providers: Any? = null, private val parent: Injector? = null) {
         }
 
         private fun instantiateClass(cls: Class<*>): Any? {
-            try {
-                val companionField = cls.getDeclaredField("Companion")
-                val companion = companionField.get(null)
-                // A package's service keeps `shared` as its own static: its root instance is the kit's `jsShared`.
+            val sharedMethod = try {
+                val companion = cls.getDeclaredField("Companion").get(null)
                 val methods = companion.javaClass.methods.filter { it.parameterCount == 0 }
-                val sharedMethod = methods.firstOrNull { it.name == "getJsShared" } ?: methods.firstOrNull { it.name == "getShared" }
-                if (sharedMethod != null) return sharedMethod.invoke(companion)
-            } catch (_: Throwable) {}
-            return try { construct(cls) } catch (_: Throwable) { null }
+                val m = methods.firstOrNull { it.name == "getJsShared" } ?: methods.firstOrNull { it.name == "getShared" }
+                if (m != null) companion to m else null
+            } catch (_: Throwable) { null }
+            if (sharedMethod != null) {
+                return try {
+                    sharedMethod.second.invoke(sharedMethod.first)
+                } catch (e: java.lang.reflect.InvocationTargetException) {
+                    jsReportUncaught(jsCaught(e.targetException))
+                    null
+                } catch (t: Throwable) {
+                    jsReportUncaught(jsCaught(t))
+                    null
+                }
+            }
+            return try { construct(cls) } catch (t: Throwable) { jsReportUncaught(jsCaught(t)); null }
         }
 
         /** A new instance, as a child injector's `useClass` provider makes one of its own. */

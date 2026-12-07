@@ -1,7 +1,7 @@
 // A class's place in its hierarchy, as the checker gives it: its program base, the constructor it runs, what it inherits.
 import ts from 'typescript';
 import { ERRORS, errorClassName, isLibGlobal } from './globals.ts';
-import { isStatic } from './throws.ts';
+import { isAsync, isStatic } from './throws.ts';
 import { hasModifier, implementationOf, isLibDeclaration, isWriteTarget } from './ast.ts';
 import { literalKey, optionalBodilessMethod } from './lang.ts';
 import type { StateBackend } from './states/value-states.ts';
@@ -751,6 +751,37 @@ export function prototypeMethodList(cls: ts.ClassDeclaration, options: { skip: (
 		out.push({ method: m, key });
 	}
 	return out;
+}
+
+/** Whether `m` can run on a non-instance receiver (e.g. `Cls.prototype.m(...)`) because it is sync, non-generator, and uses neither `this` nor `super`. */
+export function isUnboundPrototypeMethod(m: ts.MethodDeclaration): boolean {
+	return !!m.body && !m.asteriskToken && !isAsync(m) && !usesThisOrSuper(m.body);
+}
+
+/** The nearest enclosing non-arrow function-like declaration of `e` (which binds `this`). */
+export function enclosingThisFunction(e: ts.Node): ts.FunctionLikeDeclaration | undefined {
+	return ts.findAncestor(e.parent, (n): n is ts.FunctionLikeDeclaration => ts.isFunctionLike(n) && !ts.isArrowFunction(n));
+}
+
+/** Whether `owner` is a `function () { … }` assigned directly to an instance property of a class (`f = function () { return this.x; }`). */
+export function isInstanceFieldFunctionExpr(owner: ts.Node | undefined): boolean {
+	return !!owner && ts.isFunctionExpression(owner) && ts.isPropertyDeclaration(owner.parent) && ts.isClassLike(owner.parent.parent) && !isStatic(owner.parent);
+}
+
+/** Whether `node` references its own lexical `this` or `super` (ignoring nested functions/classes with their own binding). */
+export function usesThisOrSuper(node: ts.Node): boolean {
+	let found = false;
+	const visit = (n: ts.Node): void => {
+		if (found) return;
+		if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) {
+			found = true;
+			return;
+		}
+		if (n !== node && (ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isClassLike(n))) return;
+		ts.forEachChild(n, visit);
+	};
+	visit(node);
+	return found;
 }
 
 export { isMemoizeDecorator, isMemoizeDecoratorFn } from '../program/patterns.ts';

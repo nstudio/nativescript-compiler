@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { propertyKeyCode, templateSubstitution } from '../semantics/apis/operators.ts';
 import { awaitedCell, conditionCell, nullishField, type ConditionCell } from '../semantics/placement.ts';
 import { assignmentValue, functionParts, hasTopLevelArrow, ident, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
-import { optionalInterfaceDelete } from '../semantics/classes.ts';
+import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete } from '../semantics/classes.ts';
 import type { Translator } from './translator.ts';
 import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr, templateParts, isSelf } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
@@ -208,8 +208,8 @@ export const expressionsMethods = {
 		if (e.kind === ts.SyntaxKind.NullKeyword) return this.isAny(e) && !optionalContext(this, e) ? 'jsNull' : 'nil';
 		if (e.kind === ts.SyntaxKind.ThisKeyword) {
 			// App mode: a function expression's own `this`, which no receiver binds where Swift calls it as a closure: undefined, as a module's plain call gives it.
-			const owner = ts.findAncestor(e.parent, (n) => ts.isFunctionLike(n) && !ts.isArrowFunction(n));
-			if (!this.library && owner && ts.isFunctionExpression(owner) && !ts.isPropertyAssignment(owner.parent) && this.isAny(e)) return 'nil';
+			const owner = enclosingThisFunction(e);
+			if (!this.library && owner && ts.isFunctionExpression(owner) && !ts.isPropertyAssignment(owner.parent) && !isInstanceFieldFunctionExpr(owner) && this.isAny(e)) return 'nil';
 			this.refuseStoredThis(e);
 			return 'self';
 		}
@@ -301,7 +301,7 @@ export const expressionsMethods = {
 			if (from !== to && from.replace(/[?!]$/, '') !== to.replace(/[?!]$/, '') && this.isObjectRef(e) && (this.isObjectRef(e.expression) || /^\(?any [A-Z]/.test(from))) {
 				// An object of another shape asserted to an interface (`cur as ICalEvent`): the interface's class read from it.
 				const target = this.checker.getTypeAtLocation(e).getSymbol();
-				const shaped = !!target && !!(target.flags & ts.SymbolFlags.Interface) && !(target.flags & ts.SymbolFlags.Class) && !to.endsWith('?') && /^[A-Z]\w*$/.test(to) && !target.declarations?.some((d) => d.getSourceFile().isDeclarationFile);
+				const shaped = (!!target && !!(target.flags & ts.SymbolFlags.Interface) && !(target.flags & ts.SymbolFlags.Class) && !to.endsWith('?') && /^[A-Z]\w*$/.test(to) && !target.declarations?.some((d) => d.getSourceFile().isDeclarationFile)) || (!to.endsWith('?') && !!this.shapes.named(to));
 				if (shaped) {
 					// An object Swift holds as another literal's or interface's final class is never one of `to`'s.
 					const held = this.heldSpelling(e.expression).replace(/[?!]$/, '');

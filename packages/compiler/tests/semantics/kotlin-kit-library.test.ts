@@ -253,3 +253,26 @@ test('library mode keeps Java package and class value reads instead of emitting 
 	assert.match(kotlin, /androidx\.appcompat\.widget\.AppCompatTextView::class\.java/);
 	assert.doesNotMatch(kotlin, /jsGet\(androidx,/);
 });
+
+test('object literals typed `{ value }` without eventName are kept as plain JSObjects instead of EventData.fromJS under generatedKit', () => {
+	const files: Record<string, string> = {
+		'/app/main.ts': `
+			function send(payload: { value: string }): any { return payload; }
+			function notify(ev: { eventName: string; object: any }): any { return ev; }
+			export function run(text: string, target: any) {
+				return [send({ value: text }), notify({ eventName: 'tap', object: target })];
+			}
+		`,
+	};
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: false, noEmit: true };
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (Object.hasOwn(files, name) ? ts.createSourceFile(name, files[name], version, true) : readLib(name, version));
+	const program = ts.createProgram(Object.keys(files), options, host);
+	const compiled = program.getSourceFiles().filter((f) => Object.hasOwn(files, f.fileName));
+	const coreObj = new Proxy({ has: (name: string) => name === 'EventData', kitExtends: () => false, viewable: () => false } as Record<string, unknown>, { get: (o, k) => (typeof k === 'string' && k in o ? o[k] : () => null) });
+	const translator = new KotlinTranslator(program.getTypeChecker(), new Map(), compiled, { core: () => coreObj as never });
+	const kotlin = compiled.map((f) => translator.module(f).code).join('\n');
+	assert.match(kotlin, /send\(jsObjectOf\("value" to text\)\)/);
+	assert.match(kotlin, /notify\(EventData\.fromJS\(jsObjectOf\("eventName" to "tap", "object" to target\)\)\)/);
+});

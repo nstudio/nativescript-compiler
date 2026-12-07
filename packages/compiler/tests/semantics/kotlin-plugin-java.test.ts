@@ -227,3 +227,48 @@ test('untyped argument to a Kotlin Function1<-Param;Unit;> setter casts to ((Par
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test('void Java overrides taking array/varargs parameters await the realm thread while plain void notifications post later', { skip }, () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ns-plugin-guard-'));
+	try {
+		const filesJava: Record<string, string> = {
+			'com/example/io/Listener.java': 'package com.example.io; public interface Listener { void call(Object... args); }',
+			'com/example/io/Sink.java': 'package com.example.io; public interface Sink { void onData(byte[] buf, int len); void onDone(String tag); }',
+		};
+		for (const [file, text] of Object.entries(filesJava)) {
+			mkdirSync(dirname(join(dir, 'java', file)), { recursive: true });
+			writeFileSync(join(dir, 'java', file), text);
+		}
+		const built = spawnSync('javac', ['-d', join(dir, 'classes'), ...Object.keys(filesJava).map((f) => join(dir, 'java', f))], { encoding: 'utf8' });
+		assert.equal(built.status, 0, built.stderr);
+		assert.equal(spawnSync('jar', ['cf', join(dir, 'io.jar'), '-C', join(dir, 'classes'), '.']).status, 0);
+
+		const plugin = join(dir, 'plugin');
+		mkdirSync(plugin, { recursive: true });
+		const file = join(plugin, 'index.android.ts');
+		writeFileSync(
+			file,
+			`declare const com: any;
+export function make() {
+  const l = new com.example.io.Listener({ call(args: any) { console.log(args); } });
+  const s = new com.example.io.Sink({ onData(buf: any, len: any) { console.log(len); }, onDone(tag: any) { console.log(tag); } });
+  return [l, s];
+}\n`,
+		);
+		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const { checker, program, files } = createProgram([file], new Map(), 'android', modulesDir, sources);
+		const translator = new Translator(checker, new Map(), files, {
+			pluginFiles: [file],
+			appModule: 'org.example.app',
+			native: (t) => new AndroidNativeAPI(t, androidClassPath(null, { archives: [join(dir, 'io.jar')], dependencies: [] })),
+		});
+		const code = translateKotlinModules(translator, program, [file])
+			.map((m) => m.code)
+			.join('\n');
+		assert.match(code, /return it\.await \{ this\.call\(args\) \}/, `varargs void listener must await so caller mutations complete before return:\n${code}`);
+		assert.match(code, /return it\.await \{ this\.onData\(buf, len\) \}/, `array-buffer void callback must await before caller reuses buffer:\n${code}`);
+		assert.match(code, /return it\.later \{ this\.onDone\(tag\) \}/, `non-array void notification should still post later:\n${code}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

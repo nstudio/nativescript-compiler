@@ -340,6 +340,17 @@ export const placementMethods = {
 			return inner(code);
 		}
 		if (target.endsWith('?') && !isUntyped(spelledType(target)) && (!source.endsWith('?') || (this.library && isNullable(target) && !isNullable(source)))) {
+			if (ts.isConditionalExpression(bare) && target === optionalType(source)) {
+				return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, target))} else ${branch(this.coerce(bare.whenFalse, target))})`;
+			}
+			if ((ts.isIdentifier(bare) || ts.isPropertyAccessExpression(bare)) && this.declaredTypeOf(bare) === target) {
+				this.nullOk.add(bare);
+				try {
+					return this.expr(bare);
+				} finally {
+					this.nullOk.delete(bare);
+				}
+			}
 			const maybe = this.maybeUndefined(e);
 			if (maybe) return source.replace(/\?$/, '') === target.replace(/\?$/, '') ? maybe : this.convert(maybe, optionalType(source), target);
 		}
@@ -580,7 +591,8 @@ export const placementMethods = {
 				return /\)\?$/.test(source) || optional ? `${this.expr(e)}?.let { __f -> ${adapter.replace(fn.includes('::') ? `(${fn})` : fn, '__f')} }` : adapter;
 			}
 		}
-		if (/^JSArray<.*>$/.test(source) && /^JSArray<.*>\??$/.test(target) && source !== target.replace(/\?$/, '') && source === 'JSArray<Any?>') {
+		const arrSrc = /^JSArray<Any\?>\??$/.test(source) ? source : (this.declaredTypeOf(bare) ?? '');
+		if (/^JSArray<Any\?>\??$/.test(arrSrc) && /^JSArray<.*>\??$/.test(target) && arrSrc.replace(/\?$/, '') !== target.replace(/\?$/, '')) {
 			// `[]` is made at its contextual element type already.
 			const literal = ts.skipOuterExpressions(e);
 			const code = this.expr(e);
@@ -654,6 +666,7 @@ export const placementMethods = {
 			return this.convert(this.expr(e), source, target);
 		}
 		if ((this.lenient || this.lenientApp || this.inPluginFile(e)) && sb !== tb && this.sourceClassNames().has(sb) && this.sourceClassNames().has(tb)) return this.classCast(this.functionValue(e), source, target);
+		if (sb !== tb && this.sourceClassNames().has(tb) && ['Double', 'String', 'Boolean'].includes(sb)) return isNullable(target) ? `((${this.functionValue(e)} as Any?) as? ${tb})` : this.fromAny(this.functionValue(e), target);
 		// Library/plugin/app mode: one Java class where script declares another (`getActivity()`'s FragmentActivity for an AppCompatActivity, `Throwable` for `Exception`, `Exception` for `FacebookException`): cast, as script trusts it.
 		if (sb !== tb && (/^[a-z]\w*(\.\w+)+$/.test(sb) || sb === 'Throwable' || sb === 'Exception') && (/^[a-z]\w*(\.\w+)+$/.test(tb) || tb === 'Throwable' || tb === 'Exception')) return cast(this.functionValue(e), target);
 		// A Java collection where Java's wildcard (`Map<String, ?>`) or `List<T>` is declared mutable: the declared one, unchecked.

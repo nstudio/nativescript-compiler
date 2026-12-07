@@ -447,6 +447,7 @@ const KOTLIN_ONLY = [
 	'jsIsFinite',
 	'jsJavaArgument',
 	'jsJavaGet',
+	'jsJavaSet',
 	'jsJavaResult',
 	'jsLess',
 	'jsLessOrEqual',

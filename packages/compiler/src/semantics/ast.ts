@@ -324,7 +324,7 @@ export function refersToThis(e: ts.Node): boolean {
 			found = true;
 			return;
 		}
-		if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isClassLike(n)) return;
+		if (ts.isFunctionDeclaration(n) || (ts.isFunctionExpression(n) && !(n === e && ts.isPropertyDeclaration(n.parent) && ts.isClassLike(n.parent.parent))) || ts.isMethodDeclaration(n) || ts.isClassLike(n)) return;
 		ts.forEachChild(n, visit);
 	};
 	visit(e);

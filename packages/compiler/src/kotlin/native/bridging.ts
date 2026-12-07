@@ -251,11 +251,14 @@ export function topLevelTypes(sig: string): string[] {
 /**
  * The first statement of an override Java may call from any thread: from a thread other than its
  * realm's, the call is made again there, posted for a method returning nothing, awaited for one
- * returning a value.
+ * returning a value or taking a Java array (a caller-owned buffer or varargs array whose contents
+ * or elements — like `OutputStream.write(byte[])` or `Emitter.Listener.call(Object...)` — may be
+ * reused or read by the caller as soon as the callback returns).
  */
 export function enteredGuard(name: string, params: string[], target: Callable, indent: string): string {
 	const args = params.join(', ');
-	return `${indent}    ${RT.jsElsewhere}(__realm)?.let { return it.${target.ret === 'V' ? 'later' : 'await'} { this.${ident(name)}(${args}) } }`;
+	const sync = target.ret !== 'V' || target.params.some((p) => p.startsWith('['));
+	return `${indent}    ${RT.jsElsewhere}(__realm)?.let { return it.${sync ? 'await' : 'later'} { this.${ident(name)}(${args}) } }`;
 }
 
 /**
