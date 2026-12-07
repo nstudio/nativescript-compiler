@@ -124,6 +124,7 @@ export class ValueStates {
 	/** A non-strict app's variables given only a null result (`nullResult`) or a value: their empty value is null. The backends note them as they declare them. */
 	readonly nullVars = new Set<ts.Symbol>();
 	readonly libraryNullVars = new Map<ts.VariableDeclaration, { only: boolean } | null>();
+	readonly nullishTested = new WeakMap<ts.VariableDeclaration, boolean>();
 	lenientNullFieldSet?: Set<ts.PropertyDeclaration>;
 	nullishSlotSet?: NullishSlots;
 	nullishHeldSet = new Set<ts.Declaration>();

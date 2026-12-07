@@ -86,7 +86,7 @@ export const typeFactsMethods = {
 			!this.states.looseDeclaration(inheritedRootField) &&
 			!this.states.lenientNullField(inheritedRootField) &&
 			!this.deferredNullableField(inheritedRootField, t);
-		if (!inheritedNonNull && (this.nullableDecls.has(sym) || deferredField || pluginUninitField || overriddenPluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
+		if (!inheritedNonNull && (this.nullableDecls.has(sym) || deferredField || pluginUninitField || overriddenPluginUninitField || pluginUninitClassExprField || this.states.looseDeclaration(decl) || this.states.lenientNullField(decl) || (this.lenient && ['String', 'Double', 'Boolean'].includes(t) && this.states.declaredUndefined(decl, (e) => this.isAny(e))) || (ts.isPropertyAccessExpression(e) && (['String', 'Double', 'Boolean'].includes(t) || this.states.unsetMember(decl)) && this.states.shapeFieldOptional(sym))) && !isUntyped(spelledType(t))) t = optionalType(t);
 		if (this.holdingNull(t, e)) t = t.replace(/>$/, '?>');
 		if (this.overUntypedField(decl)) return 'Any?';
 		const sig = this.heldSignal(e);

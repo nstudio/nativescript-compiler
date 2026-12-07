@@ -221,7 +221,10 @@ export const overridesMethods = {
 		const shape = to.replace(/\?$/, '');
 		if (from.replace(/\?$/, '') !== shape && this.isShapeType(shape)) return this.fromAny(code, to);
 		const gh = (x: string) => /^(\w+)<.+>\??$/.exec(x)?.[1];
-		if (gh(from) && gh(from) === gh(to) && from.replace(/\?$/, '') !== shape) return this.unchecked(to, code);
+		if (gh(from) && gh(from) === gh(to) && from.replace(/\?$/, '') !== shape) {
+			const el = !this.library ? this.elementwise(from, to) : null;
+			return el ? el(code) : this.unchecked(to, code);
+		}
 		if (this.isObjectType(from) && this.isObjectType(to) && from.replace(/\?$/, '') !== to.replace(/\?$/, '')) return this.classCast(code, from, to);
 		return code;
 	},

@@ -175,13 +175,9 @@ export const functionsMethods = {
 				const t = this.typeOf(p.name);
 				const init = p.initializer;
 				const untypedDefault =
-					!this.library &&
-					ts.isIdentifier(p.name) &&
 					!isUntyped(spelledType(t)) &&
 					!isNullable(t) &&
-					!ts.isObjectLiteralExpression(init) &&
-					!ts.isArrayLiteralExpression(init) &&
-					(this.isAny(init) || ((ts.isElementAccessExpression(init) || ts.isPropertyAccessExpression(init)) && (this.isAny(init.expression) || /^JSRecord</.test(this.typeOf(init.expression).replace(/\?$/, '')))));
+					this.states.untypedDefaultInit(p, (e) => this.isAny(e), (e) => /^JSRecord</.test(this.typeOf(e).replace(/\?$/, '')));
 				if (untypedDefault) {
 					const opt = optionalType(t);
 					const sym = this.checker.getSymbolAtLocation(p.name);

@@ -480,23 +480,90 @@ export const literalsMethods = {
 	elementwise(this: Translator, source: string, target: string): ((code: string) => string) | null {
 		const facts: StructuralFacts = { shape: (n) => this.isShapeType(n), extends: (a, b) => this.extendsClass(a, b) };
 		const st = structural(parseNativeType(source), parseNativeType(target), facts);
-		const element = (s: Structural, from: string, to: string): ((x: string) => string) | null => {
+		const step = (s: Structural, from: string, to: string): ((x: string) => string) | null => {
 			const f = from.replace(/\?$/, ''),
 				t = to.replace(/\?$/, ''),
 				nullable = isNullable(from);
+			if (s.step === 'same' || s.step === 'upcast') return (x) => (nullable && !isNullable(to) ? this.asserted(x) : x);
+			if (s.step === 'fromAny') return (x) => this.fromAny(x, to);
 			if (s.step === 'copy') {
 				const reader = this.protocols.has(t) ? `${t}Object` : t;
 				return (x) => (nullable ? `${x}?.let { ${reader}.fromJS(it) }` : `${reader}.fromJS(${x})`);
 			}
-			if (s.step !== 'elements' || (s.container !== 'array' && s.container !== 'promise')) return null;
-			const ef = /^JS(?:Array|Promise)<(.+)>$/.exec(f)?.[1],
-				et = /^JS(?:Array|Promise)<(.+)>$/.exec(t)?.[1];
-			const each = ef && et ? element(s.element, ef, et) : null;
-			if (!each) return null;
-			if (s.container === 'promise') return (x) => `${x}${nullable ? '?' : ''}.then { __v: ${ef} -> ${each('__v')} }`;
-			return (x) => `${x}${nullable ? '?' : ''}.let { __a -> JSArray<${et}>(__a.storage.map { __e -> ${each('__e')} }) }`;
+			if (s.step === 'toRecord') {
+				const vt = /^JSRecord<(.+)>$/.exec(t)?.[1];
+				if (!vt) return null;
+				const build = (v: string) => `JSRecord<${vt}>(${v}.jsKeys.map { __k -> Pair(__k, ${this.fromAny(`${v}.jsGet(__k)`, vt)}) })`;
+				return (x) => (nullable ? `${x}?.let { __s -> ${build('__s')} }` : `${x}.let { __s -> ${build('__s')} }`);
+			}
+			if (s.step === 'nullish') {
+				const ef = /^JSNullish<(.+)>$/.exec(f)?.[1],
+					et = /^JSNullish<(.+)>$/.exec(t)?.[1];
+				const each = ef && et ? step(s.inner, ef, et) : null;
+				if (!each) return null;
+				const inner = s.inner.step === 'fromAny' ? this.fromAny('it', et!) : each(`(it as ${ef})`);
+				return (x) => (nullable ? `${x}?.let { __n -> JSNullish.ofAny(__n.jsAny) { ${inner} } }` : `JSNullish.ofAny(${x}.jsAny) { ${inner} }`);
+			}
+			if (s.step === 'tuple') {
+				const fm = /^(Pair|Triple)<(.+)>$/.exec(f),
+					tm = /^(Pair|Triple)<(.+)>$/.exec(t);
+				if (!fm || !tm || fm[1] !== tm[1]) return null;
+				const fp = splitTopLevel(fm[2]),
+					tp = splitTopLevel(tm[2]);
+				if (fp.length !== s.elements.length || tp.length !== s.elements.length) return null;
+				const fns = s.elements.map((es, k) => step(es, fp[k], tp[k]));
+				if (fns.some((fn) => !fn)) return null;
+				const parts = fm[1] === 'Triple' ? ['first', 'second', 'third'] : ['first', 'second'];
+				const built = `${tm[1]}(${parts.map((m, k) => fns[k]!(`__t.${m}`)).join(', ')})`;
+				return (x) => {
+					const out = nullable ? `${x}?.let { __t -> ${built} }` : `${x}.let { __t -> ${built} }`;
+					return nullable && !isNullable(to) ? this.asserted(out) : out;
+				};
+			}
+			if (s.step !== 'elements') return null;
+			if (s.container === 'promise') {
+				const ef = /^JSPromise<(.+)>$/.exec(f)?.[1],
+					et = /^JSPromise<(.+)>$/.exec(t)?.[1];
+				const each = ef && et ? step(s.element, ef, et) : null;
+				return each ? (x) => `${x}${nullable ? '?' : ''}.then { __v: ${ef} -> ${each('__v')} }` : null;
+			}
+			if (s.container === 'array') {
+				const ef = /^JSArray<(.+)>$/.exec(f)?.[1],
+					et = /^JSArray<(.+)>$/.exec(t)?.[1];
+				const each = ef && et ? step(s.element, ef, et) : null;
+				if (!each) return null;
+				return (x) => {
+					const out = `${x}${nullable ? '?' : ''}.let { __a -> JSArray<${et}>(__a.storage.map { __e -> ${each('__e')} }) }`;
+					return nullable && !isNullable(to) ? this.asserted(out) : out;
+				};
+			}
+			if (s.container === 'record') {
+				const ef = /^JSRecord<(.+)>$/.exec(f)?.[1],
+					et = /^JSRecord<(.+)>$/.exec(t)?.[1];
+				const each = ef && et ? step(s.element, ef, et) : null;
+				if (!each) return null;
+				const rawRead = isUntyped(spelledType(ef!)) ? '__r.obj[__k]' : `(__r.obj[__k] as ${ef})`;
+				return (x) => {
+					const out = `${x}${nullable ? '?' : ''}.let { __r -> JSRecord<${et}>(__r.jsKeys.map { __k -> Pair(__k, ${each(rawRead)}) }) }`;
+					return nullable && !isNullable(to) ? this.asserted(out) : out;
+				};
+			}
+			if (s.container === 'map') {
+				const fm = /^JSMap<(.+)>$/.exec(f)?.[1],
+					tm = /^JSMap<(.+)>$/.exec(t)?.[1];
+				const fp = fm ? splitTopLevel(fm) : [],
+					tp = tm ? splitTopLevel(tm) : [];
+				if (fp.length !== 2 || tp.length !== 2) return null;
+				const each = step(s.element, fp[1], tp[1]);
+				if (!each) return null;
+				return (x) => {
+					const out = `${x}${nullable ? '?' : ''}.let { __m -> JSMap<${tp[0]}, ${tp[1]}>().also { __out -> __m.forEach { __v, __k -> __out.set(__k, ${each('__v')}) } } }`;
+					return nullable && !isNullable(to) ? this.asserted(out) : out;
+				};
+			}
+			return null;
 		};
-		const mapped = st?.step === 'elements' ? element(st, source, target) : null;
+		const mapped = st && (st.step === 'elements' || st.step === 'nullish' || st.step === 'tuple') ? step(st, source, target) : null;
 		if (mapped) return mapped;
 		const ef = /^JSArray<(\w+)>\??$/.exec(source)?.[1];
 		const et = /^JSArray<(\w+)>\??$/.exec(target)?.[1];

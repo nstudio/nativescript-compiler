@@ -891,9 +891,11 @@ export const placementMethods = {
 			return `${RT.jsNumberFromString}(${this.expr(e)})`;
 		}
 		if (!this.library && /^JS(Map|Set)<.+>[?!]?$/.test(target) && this.classNamed(source.replace(/[?!]$/, '')) && !/^JS(Map|Set)</.test(source.replace(/[?!]$/, ''))) return this.fromAnyCode(this.expr(e), target);
-		if (!this.library && /^JSArray<.+>[?!]?$/.test(source) && /^JSArray<.+>[?!]?$/.test(target) && ['elements', 'view'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) return this.convert(this.expr(e), source, target);
-		if (!this.library && /^JSArray<(.+)>[?!]?$/.test(source) && /^JSArray<JSRecord<.+>>[?!]?$/.test(target) && this.isObjectShape(source.replace(/^JSArray<(.*)>[?!]?$/, '$1').replace(/[?!]$/, ''))) {
-			return this.convert(this.expr(e), source, target);
+		if (!this.library && /^JS(?:Array|Record|Map|Nullish)<.+>[?!]?$/.test(source) && /^JS(?:Array|Record|Map|Nullish)<.+>[?!]?$/.test(target) && ['elements', 'view', 'nullish'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) {
+			const maybe = this.maybeUndefined(e);
+			const sym = ts.isIdentifier(bare) ? this.resolve(bare) : undefined;
+			const heldOpt = !!maybe || isOptional(this.declaredTypeOf(e) ?? '') || (!!sym && this.undefinedVars.has(sym)) || this.states.heldType(e).rep === 'undefined';
+			return this.convert(maybe ?? this.expr(e), heldOpt ? optionalType(source) : source, target);
 		}
 		// A non-strict app's value that may be missing (a native read typed `T | null`) where one is declared: unwrapped where used.
 		if (this.lenientApp && !isUntyped(spelledType(target)) && !isOptional(target) && !target.endsWith('!') && source === optionalType(target) && !isFunctionType(target)) return this.marks.unwrappedCode(this.expr(e));

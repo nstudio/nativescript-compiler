@@ -229,6 +229,69 @@ export const lenientMethods = {
 		const given = awaited ? this.lenientGiven(d) : nothingGiven(d, this.checker);
 		return given.null && !given.missing && !given.unknown;
 	},
+
+	/**
+	 * Pre-emission declaration nullability for lenient code: a field, variable, or parameter declared
+	 * `T | undefined` or `T | null` (which TypeScript's checker collapses to `T` without strictNullChecks)
+	 * holds undefined/null apart from any `T`, as does an unannotated variable initialized from one.
+	 */
+	declaredUndefined(this: ValueStates, n: ts.Node, isAny?: (e: ts.Expression) => boolean, getterUndefined?: (g: ts.GetAccessorDeclaration) => boolean): boolean {
+		const named = ts.isPropertyAccessExpression(n) ? n.name : ts.isPropertyDeclaration(n) || ts.isVariableDeclaration(n) || ts.isParameter(n) ? n.name : n;
+		if (!ts.isIdentifier(named) && !ts.isPrivateIdentifier(named)) return false;
+		const sym = this.checker.getSymbolAtLocation(named);
+		const getter = sym?.declarations?.find(ts.isGetAccessorDeclaration);
+		if (getter && ts.isPropertyAccessExpression(n) && getterUndefined) return getterUndefined(getter);
+		const d = sym?.valueDeclaration;
+		if (!d || !(ts.isPropertyDeclaration(d) || ts.isVariableDeclaration(d) || ts.isParameter(d))) return false;
+		if (d.type && ts.isUnionTypeNode(d.type) && d.type.types.some((x) => x.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword))) return true;
+		// Lenient code testing a variable it read untyped against undefined or null (`let result: string = cache[key];
+		// if (result === undefined)`): the test means what it says only where the variable can hold undefined.
+		if (this.backend.lenient && ts.isVariableDeclaration(d) && d.initializer && isAny?.(d.initializer) && this.comparedWithNullish(d)) return true;
+		if (d.type) return false;
+		if (!ts.isVariableDeclaration(d) || !d.initializer || d.initializer === n) return false;
+		let init: ts.Expression = d.initializer;
+		while (ts.isParenthesizedExpression(init)) init = init.expression;
+		return (ts.isPropertyAccessExpression(init) || ts.isIdentifier(init)) && this.declaredUndefined(init, isAny, getterUndefined);
+	},
+
+	/** Whether code in a variable's enclosing scope compares it with `undefined` or `null`. */
+	comparedWithNullish(this: ValueStates, d: ts.VariableDeclaration): boolean {
+		let found = this.nullishTested.get(d);
+		if (found !== undefined) return found;
+		found = false;
+		const sym = ts.isIdentifier(d.name) ? this.checker.getSymbolAtLocation(d.name) : undefined;
+		const scope = ts.findAncestor(d, (x) => ts.isFunctionLike(x) || ts.isSourceFile(x));
+		const K = ts.SyntaxKind;
+		const isNullishLit = (e: ts.Expression): boolean => {
+			e = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
+			return e.kind === K.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined');
+		};
+		const visit = (x: ts.Node): void => {
+			if (found) return;
+			if (ts.isBinaryExpression(x) && [K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken].includes(x.operatorToken.kind)) {
+				const holds = (e: ts.Expression) => ts.isIdentifier(e) && this.checker.getSymbolAtLocation(e) === sym;
+				if ((holds(x.left) && isNullishLit(x.right)) || (holds(x.right) && isNullishLit(x.left))) {
+					found = true;
+					return;
+				}
+			}
+			ts.forEachChild(x, visit);
+		};
+		if (sym && scope) visit(scope);
+		this.nullishTested.set(d, found);
+		return found;
+	},
+
+	/**
+	 * Whether a non-library parameter's default initializer reads from an untyped expression or record index
+	 * (`oldMode = this.modes[side]`) that may evaluate to `undefined` at runtime (excluding object/array literals).
+	 */
+	untypedDefaultInit(this: ValueStates, p: ts.ParameterDeclaration, isAny: (e: ts.Expression) => boolean, isRecord: (e: ts.Expression) => boolean): boolean {
+		const init = p.initializer;
+		if (this.backend.library || !init || !ts.isIdentifier(p.name)) return false;
+		if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init)) return false;
+		return isAny(init) || ((ts.isElementAccessExpression(init) || ts.isPropertyAccessExpression(init)) && (isAny(init.expression) || isRecord(init.expression)));
+	},
 };
 
 export type LenientMethods = typeof lenientMethods;

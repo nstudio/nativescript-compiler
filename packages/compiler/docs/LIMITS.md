@@ -148,7 +148,6 @@ cases that show it.
 | `errorSubclassKeyOrder` | no | yes | An Error subclass's fields listed (Object.keys, JSON) in declaration order, before what the constructor adds; Swift does not yet. |
 | `pluginsWrittenStrict` | yes | no | A plugin compiled from source is strict code where its files are written strict (`writtenStrict`; the others are the config's `lenientFiles`). |
 | `undefinedResultsWidened` | yes | no | A function that may give undefined has an optional result (Swift's `mayReturnUndefined`, which reads no narrowing: a lenient function's `if (cached) return cached` of a record's entry counts). |
-| `nullabilityBeforeEmission` | yes | no | A declaration's empty state is decided before any read of it (lenient code's parameter property typed with a `null` TypeScript drops is optional). |
 | `recursiveTupleLiteralLevels` | yes | no | A literal of a recursive tuple alias (`type Link = [number, Link \| null]`) is held as a native tuple of its first level, the cycle met a level down; Kotlin meets it at once and holds an untyped array. |
 | `lenientByTranslatedFile` | yes | no | Leniency is that of the file being translated (`lenientFiles`): a question about another file's node, asked while a strict file is translated, is answered as strict code. |
 | `finallyJumps` | no | yes | Control may leave a finally block (`return` or `throw` in it), and a try whose finally throws may `break`, `continue` or `return`. |

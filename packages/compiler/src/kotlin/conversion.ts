@@ -6,6 +6,7 @@ import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
 import { WELL_KNOWN_SYMBOL_KEYS, holdsNil, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, resultShapeNamed } from '../semantics/shapes.ts';
 import type { ShapePlan } from '../semantics/shapes.ts';
 import { codeStoreSlot, placeCode } from '../semantics/placement.ts';
+import { needsDeepRecordRead } from '../semantics/conversion.ts';
 import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { observers } from '../semantics/observers.ts';
 import { abstractField, overAbstractOnly, programBase } from '../semantics/classes.ts';
@@ -482,9 +483,8 @@ export const conversionMethods = {
 			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
 		}
 		const record = unbox.composite === 'record' ? /^JSRecord<(.*)>(\??)$/.exec(type) : null;
-		// App code: of objects it types as its own classes, nested records, or arrays, which JSON.parse or a package's copies (`{ ...entity }`) are not: each read as one.
-		const entry = record?.[1].replace(/\?$/, '');
-		if (record && !this.library && entry && (this.isShapeType(entry) || /^JS(?:Record|Array)</.test(entry))) {
+		// App code: of values whose typed representation transforms raw JSON/JS objects (shapes, nested containers, tuples, nullish, dates, functions).
+		if (record && !this.library && needsDeepRecordRead(parseNativeType(record[1]), (n) => this.isShapeType(n))) {
 			const read = (x: string) => `${RT.jsRecordOf}(${x}) { ${this.fromAny('it', record[1])} }`;
 			if (!record[2]) return read(code);
 			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;

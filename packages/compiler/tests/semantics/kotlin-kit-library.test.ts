@@ -276,3 +276,58 @@ test('object literals typed `{ value }` without eventName are kept as plain JSOb
 	assert.match(kotlin, /send\(jsObjectOf\("value" to text\)\)/);
 	assert.match(kotlin, /notify\(EventData\.fromJS\(jsObjectOf\("eventName" to "tap", "object" to target\)\)\)/);
 });
+
+test('optional function members read off untyped options objects in library mode wrap jsFunctionN in jsUnlessNullish', () => {
+	const kotlin = kitKotlin({
+		[MAIN]: `
+			export interface PropertyOptions {
+				valueChanged?: (target: any, oldValue: any, newValue: any) => void;
+				equalityComparer?: (a: any, b: any) => boolean;
+			}
+			export class Prop {
+				constructor(options: PropertyOptions) {
+					let valueChanged = options.valueChanged;
+					let equalityComparer = options.equalityComparer;
+					const reset = (next: PropertyOptions) => {
+						valueChanged = next.valueChanged;
+					};
+					if (valueChanged) {
+						valueChanged(this, 1, 2);
+					}
+					if (equalityComparer) {
+						equalityComparer(1, 2);
+					}
+					reset(options);
+				}
+			}
+		`,
+	});
+	assert.match(kotlin, /var valueChanged: \(\(Any\?, Any\?, Any\?\) -> Unit\)\? = jsUnlessNullish\(jsGet\(options, "valueChanged"\)\) \{ jsFunction3<Any\?, Any\?, Any\?, Unit>\(it\) \}/);
+	assert.match(kotlin, /valueChanged = jsUnlessNullish\(jsGet\(next, "valueChanged"\)\) \{ jsFunction3<Any\?, Any\?, Any\?, Unit>\(it\) \}/);
+	assert.match(kotlin, /val equalityComparer: \(\(Any\?, Any\?\) -> Boolean\)\? = jsUnlessNullish\(jsGet\(options, "equalityComparer"\)\) \{ jsFunction2<Any\?, Any\?, Boolean>\(it\) \}/);
+});
+
+test('adapting a nullable function read off an untyped object uses safe ?.let before jsAdapt', () => {
+	const files: Record<string, string> = {
+		[MAIN]: `
+			interface EventData { eventName: string; }
+			function off(name: string, cb?: (data: EventData) => void) { return cb; }
+			export function detach(map: Map<number, { init: () => void; [k: string]: any }>, tag: number) {
+				const listeners = map.get(tag);
+				if (listeners) {
+					off('init', listeners.init);
+				}
+			}
+		`,
+	};
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: false, noEmit: true };
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (Object.hasOwn(files, name) ? ts.createSourceFile(name, files[name], version, true) : readLib(name, version));
+	const program = ts.createProgram(Object.keys(files), options, host);
+	const compiled = program.getSourceFiles().filter((f) => Object.hasOwn(files, f.fileName));
+	const translator = new KotlinTranslator(program.getTypeChecker(), new Map(), compiled, { pluginFiles: new Set([MAIN]) });
+	const kotlin = compiled.map((f) => translator.module(f).code).join('\n');
+	assert.doesNotMatch(kotlin, /jsUnlessNullish\([^)]*\)\s*\{[^}]*\}\.let\s*\{/);
+	assert.match(kotlin, /jsUnlessNullish\(jsGet\(listeners, "init"\)\)\s*\{\s*jsFunction0<Unit>\(it\)\s*\}\?\.let\s*\{\s*__f\s*->\s*jsAdapt1</);
+});

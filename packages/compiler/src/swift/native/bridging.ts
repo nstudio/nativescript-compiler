@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { nativeTable, type SwiftType } from './sdk.ts';
 import type { SwiftMarks } from '../marks.ts';
 import { RT, THROWING_CODE } from '../syntax.ts';
+import { callbackNeedsSync } from '../../semantics/threading.ts';
 
 /** A buffer, a view of one, or an untyped value that may be either. */
 export const BUFFER_SOURCE = /^(JSArrayBuffer|JSDataView|JSArrayBufferView|JS(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64|BigInt64|BigUint64)Array|Any)\??$/;
@@ -205,11 +206,10 @@ export function unwrapAs(marks: SwiftMarks, optionalCode: string, tsType: string
 
 /**
  * Whether a native callback of this result and these parameters, entered from another thread, is
- * posted to the main thread rather than awaited: one returning nothing, unless a pointer or a
- * non-escaping block among its arguments lives only as long as the call.
+ * posted to the main thread rather than awaited (see `callbackNeedsSync`).
  */
 export function posted(ret: string, params: string[], escaping?: number[]): boolean {
-	return ret === 'Void' && !params.some((p, k) => /\bUnsafe/.test(p) || (/->/.test(p) && !/[?!]\s*$/.test(p) && !/@escaping/.test(p) && !escaping?.includes(k)));
+	return !callbackNeedsSync('ios', ret, params, { escaping });
 }
 
 /** A parameter's label and name, the name alone where it is the label. */

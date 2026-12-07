@@ -4,6 +4,7 @@ import ts from 'typescript';
 import type { JavaClass, JavaMember } from './classfiles.ts';
 import { ident, numberLiteral, RT } from '../syntax.ts';
 import { BUFFER_TYPES } from '../../semantics/globals.ts';
+import { callbackNeedsSync } from '../../semantics/threading.ts';
 
 /**
  * A Kotlin file of the app's: where `hides` (`hidesKitAndroid`) and it names a class of package `android`, it imports the
@@ -250,14 +251,14 @@ export function topLevelTypes(sig: string): string[] {
 
 /**
  * The first statement of an override Java may call from any thread: from a thread other than its
- * realm's, the call is made again there, posted for a method returning nothing, awaited for one
- * returning a value or taking a Java array (a caller-owned buffer or varargs array whose contents
- * or elements — like `OutputStream.write(byte[])` or `Emitter.Listener.call(Object...)` — may be
- * reused or read by the caller as soon as the callback returns).
+ * realm's, the call is made again there — posted asynchronously (`later`) for fire-and-forget void
+ * notifications, or awaited synchronously (`await`) per `callbackNeedsSync` whenever the method
+ * returns a value or receives a caller-owned mutable parameter (array/varargs, Map/List, buffer,
+ * Canvas, Bundle, etc.).
  */
 export function enteredGuard(name: string, params: string[], target: Callable, indent: string): string {
 	const args = params.join(', ');
-	const sync = target.ret !== 'V' || target.params.some((p) => p.startsWith('['));
+	const sync = callbackNeedsSync('android', target.ret, target.params, { owner: target.m.owner });
 	return `${indent}    ${RT.jsElsewhere}(__realm)?.let { return it.${sync ? 'await' : 'later'} { this.${ident(name)}(${args}) } }`;
 }
 

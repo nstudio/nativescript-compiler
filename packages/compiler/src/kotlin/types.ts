@@ -444,7 +444,13 @@ export const typesMethods = {
 		const explicitAsNever = ts.isExpression(n) && ts.isAsExpression(ts.skipOuterExpressions(n, ts.OuterExpressionKinds.Parentheses));
 		if (t === 'Nothing' && ((!explicitAsNever && (this.lenient || this.lenientApp)) || (ts.isIdentifier(n) && !!parameterDeclOf(n, this.checker)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)))) return 'Any?';
 		if (this.holdingNull(t, n)) return t.replace(/>$/, '?>');
-		if (['String', 'Double', 'Boolean'].includes(t) && isGivenNullSignalValue(n, (id) => this.resolve(id), (read) => ts.isCallExpression(read) && !read.arguments.length && /^Signal<.*\?>$/.test(this.typeOf(read.expression)))) return `${t}?`;
+		if (
+			['String', 'Double', 'Boolean'].includes(t) &&
+			((this.lenient && this.states.declaredUndefined(n, (e) => this.isAny(e))) ||
+				this.states.lenientNullField(n) ||
+				isGivenNullSignalValue(n, (id) => this.resolve(id), (read) => ts.isCallExpression(read) && !read.arguments.length && /^Signal<.*\?>$/.test(this.typeOf(read.expression))))
+		)
+			return `${t}?`;
 		if (/^JSArray<String>\??$/.test(t) && this.unsetGroups(n)) return t.replace('JSArray<String>', 'JSArray<String?>');
 		if (t === 'String' && ts.isIdentifier(n) && this.unset.element(n)) return 'String?';
 		if (!t.includes('.')) return t;

@@ -73,7 +73,7 @@ export const argumentsMethods = {
 		// So does one the compiled function declares nullable (`toString(settings: …[] | null)`), whatever the checker strips.
 		else if (this.library && appDeclared && !isNullable(pt) && this.isObjectType(pt) && !['String', 'Double', 'Boolean'].includes(pt) && decl && ts.isParameter(decl) && ts.isIdentifier(decl.name) && !decl.questionToken && !decl.initializer && ts.isFunctionDeclaration(decl.parent) && !decl.getSourceFile().isDeclarationFile && isNullable(this.paramType(decl)) && ts.isCallExpression(e) && (ts.isIdentifier(e.expression) || (ts.isPropertyAccessExpression(e.expression) && !!this.namespaceMember(e.expression)))) pt = optionalType(pt);
 		const constantDefault = !!decl && ts.isParameter(decl) && this.constantDefault(decl) && appDeclared && !this.templateParams;
-		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ['String', 'Double', 'Boolean'].includes(pt) && this.states.undefinedParameter(decl)) pt = optionalType(pt);
+		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ['String', 'Double', 'Boolean'].includes(pt) && (this.states.undefinedParameter(decl) || (this.lenient && appDeclared && this.states.declaredUndefined(decl)))) pt = optionalType(pt);
 		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer) && appDeclared && !constantDefault) pt = optionalType(pt);
 		if (pt === 'Nothing') pt = 'Any?';
 		return argumentSlot(this.placement, pt, decl, at, { constantDefault, packaged: packageParam });
