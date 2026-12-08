@@ -103,7 +103,7 @@ function test262(entries: string[]): string {
   const extracted = new Set<string>(existsSync(stamp) ? JSON.parse(readFileSync(stamp, 'utf8')) : []);
   const missing = entries.filter((e) => !extracted.has(e));
   if (missing.length) {
-    const r = spawnSync('tar', ['-xzf', tarball, '-C', cache, ...missing.map((e) => `test262-${COMMIT}/test/${e}`)], { encoding: 'utf8' });
+    const r = spawnSync('tar', ['-xzf', tarball, '-C', cache, ...(process.platform === 'linux' ? ['--wildcards'] : []), ...missing.map((e) => `test262-${COMMIT}/test/${e}`)], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`tests.txt names what test262 ${COMMIT.slice(0, 10)} does not have:\n${r.stderr}`);
     writeFileSync(stamp, JSON.stringify([...extracted, ...missing].sort()));
   }

@@ -175,11 +175,12 @@ export const prototypeCallsMethods = {
 		// A rest parameter (`(...args) => …`) takes the rest of the arguments, as an array.
 		const signature = (decl && (ts.isMethodDeclaration(decl) || ts.isFunctionDeclaration(decl)) && decl.body ? this.checker.getSignatureFromDeclaration(decl) : undefined) ?? this.checker.getSignaturesOfType(this.checker.getNonNullableType(this.checker.getTypeAtLocation(target)), ts.SignatureKind.Call)[0];
 		const restAt = signature?.getParameters().findIndex((p) => !!p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken) ?? -1;
+		const fnExpr = own && held !== target ? held : target;
 		if (method === 'apply') {
 			if (rest.length && !ts.isArrayLiteralExpression(rest[0])) {
 				// A list known only when it runs (`arguments`, a rest array): each parameter its element, undefined past its end.
 				const list = this.fresh('__list');
-				const f = isOptional(type) || type.endsWith('!') ? this.marks.unwrappedCode(this.expr(target)) : this.expr(target);
+				const f = isOptional(type) || type.endsWith('!') ? this.marks.unwrappedCode(this.expr(fnExpr)) : this.expr(fnExpr);
 				const call = `${f}(${fn.params.map((p, k) => (k === restAt ? this.presentFromAny(`JSArray<Any?>(Array(${list}.storage.dropFirst(${k})))`, p.replace(/^@escaping /, '')) : this.presentFromAny(`${RT.jsArg}(${list}.storage, ${k})`, p.replace(/^@escaping /, ''), true))).join(', ')})`;
 				return this.convert(`{ (${list}: JSArray<Any?>) throws -> ${fn.result} in try ${call} }(${this.coerce(rest[0], 'JSArray<Any?>')})`, fn.result, this.typeOf(e));
 			}
@@ -189,7 +190,7 @@ export const prototypeCallsMethods = {
 		if (restAt < 0 && items.length > fn.params.length && !items.slice(fn.params.length).every((x) => this.pure(x))) throw this.error(items[fn.params.length], 'an extra argument that has side effects');
 		const param = (k: number) => fn.params[k].replace(/^@escaping /, '');
 		const given = restAt >= 0 && restAt < fn.params.length && method !== 'bind' ? fn.params.map((_, k) => (k === restAt ? this.packed(items.slice(k), param(k).replace(/[?!]$/, '')) : items[k] ? this.coerce(items[k], param(k)) : 'nil')) : items.slice(0, fn.params.length).map((x, k) => this.coerce(x, param(k)));
-		const f = viaPrototype ? viaPrototype : optional && !e.questionDotToken && !ts.isOptionalChain(e) ? this.marks.unwrappedCode(this.expr(target)) : this.expr(target);
+		const f = viaPrototype ? viaPrototype : optional && !e.questionDotToken && !ts.isOptionalChain(e) ? this.marks.unwrappedCode(this.expr(fnExpr)) : this.expr(fnExpr);
 		if (method !== 'bind') {
 			// A parameter left out is undefined: NaN where lenient code holds a number, the type's zero where it holds another value.
 			const missing = fn.params.slice(given.length).map((p) => (p === 'Void' || p === '()' ? '()' : isOptional(p) || isUntyped(spelledType(p)) ? 'nil' : p === 'Double' ? '.nan' : (this.zero(p.replace(/^@escaping /, '')) ?? 'nil')));

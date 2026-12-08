@@ -24,7 +24,7 @@ NativeScript is particularly well positioned to address both challenges because 
 
 - **Whole-program semantic analysis with explicit runtime guardrails:** Building on established compiler and sound-typing techniques, a shared semantic front (`packages/compiler/src/semantics/`) analyzes value representations, `null`/`undefined` distinctions, and object shapes across both backends. Rather than relying solely on TypeScript annotations as runtime guarantees, the compiler combines semantic analysis, targeted runtime checks, representation-aware conversions, and native support libraries to preserve JavaScript behavior. Fundamental limitations, intentional exclusions (such as `Proxy`), and outstanding implementation gaps are explicitly documented in [LIMITS.md](packages/compiler/docs/LIMITS.md).
 
-- **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across approximately 1,000 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests, and type-violation fuzzing.
+- **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across over 1,090 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests, real-world library idioms, and type-violation fuzzing.
 
 See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-why-swift-and-kotlin-source) for a deeper comparison with related AOT compilers.
 
@@ -175,10 +175,10 @@ Measured in alternating 5-round A/B runs (`ns compile` vs `--release --no-compil
 | **`nav-round-trip`** | 16.0 ms | 24.9 ms | 1.56× | 84.3 ms | **85.6 ms** | **parity** |
 | **`json-parse` / `json-stringify`** | 3.8 / 1.9 ms | 12.9 / 11.4 ms | 3.4× / 5.9× | 3.4 / 1.3 ms | 6.1 / 11.1 ms | 1.8× / 8.9× |
 
-**Recent runtime & compiler optimizations:**
+**Recent runtime & compiler optimizations (host `tests/perf/run.ts`, 24/24 workloads passing on Swift & Kotlin):**
 - **iOS UI hot paths (`-Osize -wmo`, 5-level `View`/`Label`/`Style` `Property.set`):** `views-500-build-sim` **87.53 ms → 40.25 ms** (**2.17× faster**, −54.0%), `relayout-200-sim` **25.85 ms → 13.81 ms** (**1.87× faster**, −46.6%).
-- **Swift `JSON.stringify` (`-Osize` direct `JSJSONFastSerializable` + UTF-8 buffer):** **24.8 ms → 4.65 ms** (**5.3× faster**; **2.6× faster** than V8 JIT on the `json-stringify` benchmark).
-- **Kotlin `number[]` hot loops & fused pipelines:** unboxed `DoubleArray` fast paths + zero-allocation fused `.map().filter().reduce()` (`matmul` **2.20 ms**, **1.04×** vs V8 JIT).
+- **Swift compute & JSON (`-Osize -wmo` vs Node `--jitless`):** `class-methods` **0.85 ms vs 84.9 ms** (**100× faster**), `nbody` **8.21 ms vs 127 ms** (**15.5× faster**), `num-sort` **63.7 ms vs 262 ms** (**4.1× faster**), `object-literal` **10.8 ms vs 44.0 ms** (**4.1× faster**), and `JSON.stringify` (`JSJSONFastSerializable` + UTF-8 buffer) **24.8 ms → 4.81 ms** (**5.2× faster**).
+- **Kotlin compute, pipelines & JSON (JVM C2 vs Node JIT):** `class-methods` **0.84 ms vs 5.96 ms** (**7.1× faster**), `nbody` **2.75 ms vs 9.72 ms** (**3.5× faster**), `obj-map-filter-reduce` **1.25 ms vs 2.52 ms** (**2.0× faster**), `map-number` **3.79 ms vs 8.03 ms** (**2.1× faster**), and `json-stringify` **11.1 ms → 7.40 ms**.
 
 **Where compiled wins today:** dropping the JavaScript engine cuts package size dramatically (**2.5 MB vs 94.5 MB** universal Android APK; **29.9 MB vs 55.9 MB** iOS `.app`), cuts memory roughly in half on iOS and by **61%** under load on Android (80 MB flat vs 205 MB), speeds up cold launch on both platforms, and — because iOS forbids JIT — runs the full iOS compute suite **1.5× faster overall** (up to **99× faster** on typed class methods and **13× faster** on `nbody`, with **0.00%** list jank). On Android, UI benchmarks (`list-open`, `views-500-to-frame`, `nav-round-trip`) are at parity or faster.
 
@@ -191,16 +191,18 @@ Measured in alternating 5-round A/B runs (`ns compile` vs `--release --no-compil
 
 The compiler is continuously verified against **Node.js (V8) as the semantic oracle** across typed TypeScript programs, JavaScript edge cases (`wtfjs`), and the official `tc39/test262` conformance suite:
 
-### 1. Differential Node Parity (Typed TypeScript — 1,013 Cases)
+### 1. Differential Node Parity (Typed TypeScript — 1,093 Cases)
 
 Every case runs under Node.js and as a compiled native binary (Swift on macOS, Kotlin on JVM), comparing stdout, stderr, and exit status:
 
 | Suite | Swift (iOS) | Kotlin (Android) |
 | --- | ---: | ---: |
-| **Runnable cases matching Node** | **955 / 959 (99.6%)** *(44 declared refusals, 4 known failures)* | **904 / 906 (99.8%)** *(39 declared refusals, 2 known failures)* |
+| **Runnable cases matching Node** | **1,023 / 1,042 (98.2%)** *(42 declared refusals, 4 known failures)* | **975 / 985 (99.0%)** *(38 declared refusals, 2 known failures)* |
 | **wtfjs edge cases (61 applicable)** | **54 / 54 runnable match Node** *(0 failures, 7 refused)* | **54 / 54 runnable match Node** *(0 failures, 7 refused)* |
-| **Shared-front decision parity** | **9,823,600** decisions across 48 cases — **0** answered differently | *(same)* |
-| **Architecture & layering gates** | **308** modules, **0** cycles · **75 / 75** semantics tests · **85 / 85** expression-parser checks | *(same)* |
+| **Real-world library corpus (6 suites)** | **6 / 6 pass** *(reactive streams, schema, store, binary, AST, Intl)* | **6 / 6 pass** *(same)* |
+| **Worker & runtime concurrency** | **36 / 36 worker checks pass** | **40 / 40 worker checks pass** |
+| **Shared-front decision parity** | **11,408,275** decisions across 48 cases — **0** answered differently *(PR CI gated)* | *(same)* |
+| **Architecture & layering gates** | **317** modules, **0** cycles · **138 / 138** semantics tests · **85 / 85** expression-parser checks | *(same)* |
 
 *(2 of Swift's 4 remaining known failures are inherent UTF-16 lone-surrogate limits of Swift `String`; full details in [tests/README.md](packages/compiler/tests/README.md#the-suite-today) and [WTFJS.md](packages/compiler/tests/diff/WTFJS.md).)*
 
