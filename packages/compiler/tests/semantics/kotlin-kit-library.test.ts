@@ -331,3 +331,51 @@ test('adapting a nullable function read off an untyped object uses safe ?.let be
 	assert.doesNotMatch(kotlin, /jsUnlessNullish\([^)]*\)\s*\{[^}]*\}\.let\s*\{/);
 	assert.match(kotlin, /jsUnlessNullish\(jsGet\(listeners, "init"\)\)\s*\{\s*jsFunction0<Unit>\(it\)\s*\}\?\.let\s*\{\s*__f\s*->\s*jsAdapt1</);
 });
+
+test('a library-mode object literal holding functions returning leniently nullable native SDK objects preserves nullable return types in the shape without jsObjectRequired', () => {
+	const typings = '/types-android/android.d.ts';
+	const files: Record<string, string> = {
+		[typings]: `
+			declare namespace android.graphics {
+				class Rect {}
+			}
+		`,
+		'/core/helper.ts': `
+			let current: android.graphics.Rect = null as any;
+			export function getCurrentRect(): android.graphics.Rect {
+				return current;
+			}
+		`,
+		[MAIN]: `
+			import { getCurrentRect } from './helper';
+			export const android = {
+				getCurrentRect,
+			};
+		`,
+	};
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, useDefineForClassFields: false, module: ts.ModuleKind.ESNext, strict: false, experimentalDecorators: true, noEmit: true };
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	const exists = host.fileExists.bind(host);
+	const read = host.readFile.bind(host);
+	const dirExists = host.directoryExists?.bind(host);
+	host.getSourceFile = (name, version) => (Object.hasOwn(files, name) ? ts.createSourceFile(name, files[name], version, true) : readLib(name, version));
+	host.fileExists = (name) => Object.hasOwn(files, name) || exists(name);
+	host.readFile = (name) => (Object.hasOwn(files, name) ? files[name] : read(name));
+	host.directoryExists = (dir) => Object.keys(files).some((f) => f.startsWith(dir + '/')) || !!dirExists?.(dir);
+	const program = ts.createProgram(Object.keys(files), options, host);
+	const checker = program.getTypeChecker();
+	const compiled = program.getSourceFiles().filter((f) => Object.hasOwn(files, f.fileName) && !f.isDeclarationFile);
+	const native = rectBinding(typings);
+	const translator = new KotlinTranslator(checker, new Map(), compiled, {
+		pluginFiles: compiled.map((f) => f.fileName),
+		properties: collectProperties(checker, compiled),
+		lenient: true,
+		native: () => native,
+		library: { identities: new Set(), counterpart: () => null, moduleName: (file) => (file.endsWith('helper.ts') ? 'Core_helper' : 'Core_main') },
+	});
+	const mainCode = translator.module(program.getSourceFile(MAIN)!).code;
+	const shapesCode = translator.shapesCode();
+	assert.match(shapesCode, /var getCurrentRect: \(\) -> android\.graphics\.Rect\?/);
+	assert.doesNotMatch(mainCode, /jsObjectRequired/);
+});

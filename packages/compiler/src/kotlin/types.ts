@@ -242,7 +242,15 @@ export const typesMethods = {
 			});
 			// A generic signature held as a value (`assertEqual<T>` of a module object): its type parameters are whatever script passes.
 			const sd = s.getDeclaration() as ts.Declaration | undefined;
-			const mapped = eraseSignatureTypeParams(s, `(${params.join(', ')}) -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(s.getReturnType(), where)) : this.widenedResultType(sd, this.type(s.getReturnType(), where))}`);
+			const rawRet = this.type(s.getReturnType(), where);
+			const sigRet = sd && this.states.nullish().held.has(sd)
+				? 'Any?'
+				: sd && this.states.nullishHeld(sd)
+					? nullishType(rawRet)
+					: this.library && sd && ts.isFunctionLike(sd) && !sd.getSourceFile().isDeclarationFile && !ts.isArrowFunction(sd) && !ts.isFunctionExpression(sd) && this.native?.type(s.getReturnType())
+						? this.lenientRef(this.widenedResultType(sd, rawRet))
+						: this.widenedResultType(sd, rawRet);
+			const mapped = eraseSignatureTypeParams(s, `(${params.join(', ')}) -> ${sigRet}`);
 			if (/^JSArray</.test(functionTypeParts(mapped)?.params.at(-1) ?? '')) {
 				const kind = !!sd && ts.isFunctionLike(sd) && !!sd.parameters.at(-1)?.dotDotDotToken ? 'rest' : 'array';
 				const seen = this.restFunctionTypes.get(mapped);

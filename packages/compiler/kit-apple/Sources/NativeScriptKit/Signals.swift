@@ -366,7 +366,7 @@ public func listOptionalItems<Items: Sequence>(_ read: @escaping () throws -> It
     Effect {
         let items: Items?
         do { items = try read() } catch { jsReportUncaught(jsCaught(error)); return }
-        let elements = items.map(Array.init) ?? []
+        let elements = items.map { Array($0) } ?? []
         if let previous = applied, jsSameValue(items as Any?, given), previous.count == elements.count,
            zip(previous, elements).allSatisfy({ jsSameValue($0 as Any?, $1 as Any?) }) { return }
         given = items
