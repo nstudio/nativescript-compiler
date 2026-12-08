@@ -173,6 +173,17 @@ export class SourceLines {
 		return code.replace(MARKER, '');
 	}
 
+	/** Replaces numeric marker indices with stable file:line pairs so cache keys stay invariant to global marker numbering across builds. */
+	stableText(code: string, swift = false): string {
+		const formatName = swift && this.swiftName ? this.swiftName : this.name;
+		return code.replace(MARKER, (m, id) => {
+			if (id === '-') return m;
+			const idx = Number(id);
+			const at = this.locations[idx];
+			return at ? `/*@ns:${formatName(at.file)}:${at.line}${this.counted.has(idx) ? 'c' : ''}*/` : m;
+		});
+	}
+
 	private align(sf: ts.SourceFile, origin: string) {
 		let a = this.aligned.get(sf.fileName);
 		if (a) return a;

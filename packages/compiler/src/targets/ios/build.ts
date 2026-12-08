@@ -35,6 +35,7 @@ import { coreNativeModules, coreNativeProject, installedCore, loadCoreNativeTabl
 import { TRACEABLE_SWIFT_FLAGS } from './retrace.ts';
 import { archive, automaticSigningSettings, findProfile, signingSettings, type ExportMethod } from './signing.ts';
 import { mirror, writeIfChanged } from '../../driver/mirror.ts';
+import { computeModuleCacheKey, hashText, readCompilerVersion, TranslationCache } from '../../driver/translation-cache.ts';
 import { KIT_APPLE, PACKAGE } from '../../driver/paths.ts';
 import { compiledEnv } from '../../program/env.ts';
 import { programClassName } from '../../semantics/top-names.ts';
@@ -199,6 +200,9 @@ export async function writeIos(b: IosBuild): Promise<void> {
 	});
 	const located = (code: string) => (sourceLines ? sourceLines.swift(withoutRedundantImplicit(code)) : withoutRedundantImplicit(code));
 
+	const compilerVersion = readCompilerVersion(PACKAGE);
+	const translationCache = TranslationCache.load(join(out, '.ns-translation-cache.json'), compilerVersion, 'ios');
+	const finalSourcesDir = join(out, 'Sources');
 	// Written to a scratch folder and mirrored into the project: Xcode recompiles a file whose mtime changed.
 	const sourcesDir = mkdtempSync(join(tmpdir(), 'ns-compiled-sources-'));
 	try {
@@ -248,12 +252,13 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		// File names differ in more than case: a module `app.tsx` beside a component `App` would overwrite it on a case-insensitive disk.
 		// A file named main.swift is Swift's top-level code, which the entry's `@main` rules out.
 		const taken = new Set([...components.map((c) => c.name.toLowerCase()), 'main']);
+		const pendingModules: { fileName: string; headerText: string; rawCode: string }[] = [];
 		for (const m of translated) {
 			if (!m.code.trim()) continue;
 			let file = m.name;
 			while (taken.has(file.toLowerCase())) file += '_module';
 			taken.add(file.toLowerCase());
-			writeFileSync(join(sourcesDir, file + '.swift'), header(m.file) + located(m.code));
+			pendingModules.push({ fileName: file + '.swift', headerText: header(m.file), rawCode: m.code });
 		}
 		const extInterfaces = SourceLines.strip(translator.interfacesOutside(new Set(translated.map((m) => m.file))).trim());
 		const { objects: rawObjectDecls, cells: rawCellDecls } = translator.shapesParts(true);
@@ -438,12 +443,48 @@ private enum __NSStartupProfiler {
 			for (const [n, t] of Object.entries(kitManifest.types)) if (!n.includes('.') && (t.alias || ['class', 'struct', 'enum', 'protocol'].includes(t.kind))) kinds[n] = t.alias ? 'typealias' : (t.kind as 'class');
 			moduleTypes.set('NativeScriptKit', { types: kinds, named: new Set(Object.keys(kinds)) });
 		}
+		const sdkImportBlock = sdkModules.map((m) => `import ${m}\n`).join('');
+		const finalizeSwiftImports = (text: string) => scopedImports(usedImports(text.replace(SDK_IMPORTS, sdkImportBlock), pluginNames), moduleTypes, 'NativeScriptKit', (n) => translator.programDeclares(n));
 		for (const f of readdirSync(sourcesDir).sort()) {
 			const p = join(sourcesDir, f);
 			const text = readFileSync(p, 'utf8');
-			const out = scopedImports(usedImports(text.replace(SDK_IMPORTS, sdkModules.map((m) => `import ${m}\n`).join('')), pluginNames), moduleTypes, 'NativeScriptKit', (n) => translator.programDeclares(n));
-			if (out !== text) writeFileSync(p, out);
+			const outText = finalizeSwiftImports(text);
+			if (outText !== text) writeFileSync(p, outText);
 		}
+		const shadowedTypes = [...new Set([...moduleTypes.values()].flatMap((m) => [...m.named]))]
+			.filter((n) => translator.programDeclares(n))
+			.sort();
+		const iosCacheFingerprint = hashText(JSON.stringify({ lines: !!sourceLines, sdk: sdkModules, plugins: [...pluginNames.keys()].sort(), native: native.modules, shadowed: shadowedTypes }));
+		const activeCacheKeys = new Set<string>();
+		for (const mod of pendingModules) {
+			const finalFile = join(finalSourcesDir, mod.fileName);
+			activeCacheKeys.add(mod.fileName);
+			const stableCode = sourceLines ? sourceLines.stableText(mod.rawCode, true) : mod.rawCode;
+			const cacheKey = computeModuleCacheKey({
+				compilerVersion,
+				target: 'ios',
+				optionsFingerprint: iosCacheFingerprint,
+				sourcePath: mod.fileName,
+				sourceText: `${mod.headerText}\0${stableCode}`,
+			});
+			const hit = translationCache.lookup(mod.fileName, cacheKey, { expectedOutputPath: finalFile });
+			if (hit) {
+				writeFileSync(join(sourcesDir, mod.fileName), readFileSync(finalFile, 'utf8'));
+			} else {
+				const emitted = finalizeSwiftImports(mod.headerText + located(mod.rawCode));
+				writeFileSync(join(sourcesDir, mod.fileName), emitted);
+				translationCache.record({
+					sourcePath: mod.fileName,
+					outputPath: finalFile,
+					key: cacheKey,
+					codeHash: hashText(emitted),
+					emittedLines: emitted.split('\n').length,
+				});
+			}
+		}
+		translationCache.prune(activeCacheKeys);
+		const cacheStats = translationCache.stats();
+		if (cacheStats.hits > 0) say(`translation cache: ${cacheStats.hits}/${cacheStats.hits + cacheStats.misses} Swift files reused`);
 		// A kit type an imported SDK module also declares (`Progress`): the app's module resolves the name to the kit's.
 		const clashes = translator.native.kitClashes(translator.kitTypes());
 		if (clashes.length) writeFileSync(join(sourcesDir, '__KitNames.swift'), `// Compiled by ns-compiled: the kit's types whose names the SDK also declares.\nimport NativeScriptKit\n\n${clashes.map((n) => `typealias ${n} = NativeScriptKit.${n}\n`).join('')}`);
@@ -507,6 +548,7 @@ private enum __NSStartupProfiler {
 		const adapterExcluded = adapterSwift ? excludedIn(adapterSwift) : [];
 		if (overlay) say(`XML run time: the kit's XML-free overlay in place of ${overlay.replaces.join(', ')}`);
 		mirror(sourcesDir, join(out, 'Sources'));
+		translationCache.save();
 		// The kit's warnings are core's, checked by the kit's own build (tests/kit-build.sh, --whole-kit); in an app's build they are noise.
 		const kitWarnings: Record<string, string> = b.wholeKit ? {} : { SWIFT_SUPPRESS_WARNINGS: 'YES', GCC_WARN_INHIBIT_ALL_WARNINGS: 'YES' };
 		const coreNative = coreNativeProject(core ?? '', new Set([...kitImports(kitSources, excluded, coreModules), ...(adapterSwift ? kitImports(adapterSwift, adapterExcluded, coreModules) : []), ...native.appImports]), out);

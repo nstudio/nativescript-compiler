@@ -10,6 +10,11 @@ const VERSION = '0.64';
 const SHA256 = '5b3d5286fd2defcc7dc8e28c21ddf156cc6b2d8682bdcd929ce4333e7a6201f2';
 const JAR = cacheDir('ktfmt', `ktfmt-${VERSION}-with-dependencies.jar`);
 
+/** Cache fingerprint for the active Kotlin formatter configuration. */
+export function ktfmtFingerprint(): string {
+	return existsSync(JAR) ? `ktfmt-${VERSION}` : 'none';
+}
+
 /** The pinned ktfmt jar; with `fetch`, fetched from Maven Central into the compiler's cache the first time. Null where there is none. */
 function ktfmtJar(fetch: boolean): string | null {
 	if (!existsSync(JAR)) {

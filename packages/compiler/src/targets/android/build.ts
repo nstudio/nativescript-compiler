@@ -24,7 +24,8 @@ import type { PluginSource } from '../../plugins/source.ts';
 import type { Reach } from '../../program/reach.ts';
 import type { Properties } from '../../program/properties.ts';
 import { SourceLines } from '../../program/source-lines.ts';
-import { formatKotlin } from '../../kotlin/ktfmt.ts';
+import { formatKotlin, ktfmtFingerprint } from '../../kotlin/ktfmt.ts';
+import { computeModuleCacheKey, hashText, readCompilerVersion, TranslationCache } from '../../driver/translation-cache.ts';
 import { moduleThreads, THREAD_ANNOTATIONS } from '../../semantics/threading.ts';
 import { androidManifest, copyAndroidAppFiles, copyAndroidFonts, pluginManifests } from './resources.ts';
 import { appResourcesDir, uncaughtErrorSwitches } from '../resources.ts';
@@ -235,8 +236,10 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		const used = [...new Set(code.match(/\b(?:android|androidx|java|javax|com|org|kotlin|io)_\w+/g) ?? [])].filter((a) => kitAliases!.has(a));
 		return used.length ? code.replace('import org.nativescript.kit.*\n', `import org.nativescript.kit.*\n${used.map((a) => `import ${kitAliases!.get(a)} as ${a}\n`).join('')}`) : code;
 	};
+	const compilerVersion = readCompilerVersion(PACKAGE);
+	const translationCache = TranslationCache.load(join(b.out, '.ns-translation-cache.json'), compilerVersion, 'android');
 	// Written once formatted, in one ktfmt run where a ktfmt jar is already present (a build never fetches one); the
-	// source-line markers stay through formatting.
+	// source-line markers stay through formatting. Unchanged files reuse their formatted output and line ranges from cache.
 	const pending: { file: string; code: string }[] = [];
 	const write = (file: string, text: string) => {
 		const annotations = THREAD_ANNOTATIONS.filter((a) => new RegExp(`@${a}\\b`).test(text))
@@ -246,15 +249,51 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		pending.push({ file, code: withKitAliases(code) });
 	};
 	const flush = () => {
-		const formatted = formatKotlin(pending.map((p) => p.code));
+		const hiddenKit = (translator.native as AndroidNativeAPI).hidesKitAndroid();
+		const optionsFingerprint = `lines=${!!b.lines}|hideKit=${hiddenKit}|fmt=${ktfmtFingerprint()}`;
+		const activeCacheKeys = new Set<string>();
+		const misses: { item: (typeof pending)[number]; cacheKey: string; finalFile: string }[] = [];
+		for (const p of pending) {
+			const fileName = basename(p.file);
+			const finalFile = join(sources, fileName);
+			activeCacheKeys.add(fileName);
+			const stableCode = b.lines ? b.lines.stableText(p.code) : SourceLines.strip(p.code);
+			const cacheKey = computeModuleCacheKey({
+				compilerVersion,
+				target: 'android',
+				optionsFingerprint,
+				sourcePath: fileName,
+				sourceText: stableCode,
+			});
+			const hit = translationCache.lookup(fileName, cacheKey, { expectedOutputPath: finalFile });
+			if (hit && (!b.lines || hit.lineRanges !== undefined)) {
+				writeFileSync(p.file, readFileSync(finalFile, 'utf8'));
+				if (b.lines && hit.lineRanges?.length) table[fileName] = hit.lineRanges;
+			} else {
+				misses.push({ item: p, cacheKey, finalFile });
+			}
+		}
+		const formatted = misses.length ? formatKotlin(misses.map((m) => m.item.code)) : [];
 		// ktfmt leaves a file it cannot format, and every file where there is no jar, as written. The kit import goes in
 		// after formatting, which drops an import nothing names.
-		pending.forEach((p, k) => written(p.file, hideKitAndroid(formatted[k]), formatted[k] !== p.code));
+		misses.forEach(({ item: p, cacheKey, finalFile }, k) => {
+			const result = written(p.file, hideKitAndroid(formatted[k]), formatted[k] !== p.code);
+			translationCache.record({
+				sourcePath: basename(p.file),
+				outputPath: finalFile,
+				key: cacheKey,
+				codeHash: hashText(result.code),
+				emittedLines: result.lines,
+				lineRanges: b.lines ? result.ranges : undefined,
+			});
+		});
+		translationCache.prune(activeCacheKeys);
 	};
-	const written = (file: string, code: string, formatted: boolean) => {
+	const written = (file: string, code: string, formatted: boolean): { code: string; lines: number; ranges: [number, string, number][] } => {
 		if (!b.lines) {
-			writeFileSync(file, SourceLines.strip(code));
-			return;
+			const stripped = SourceLines.strip(code);
+			writeFileSync(file, stripped);
+			return { code: stripped, lines: stripped.split('\n').length, ranges: [] };
 		}
 		const located = b.lines.kotlin(code, formatted);
 		writeFileSync(file, located.code);
@@ -264,6 +303,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 			if (at ? !last || last[1] !== sourceName(b.app, at.file, b.context.adapter) || last[2] !== at.line : last && last[2] !== 0) ranges.push([i + 1, at ? sourceName(b.app, at.file, b.context.adapter) : '', at?.line ?? 0]);
 		});
 		if (ranges.length) table[basename(file)] = ranges;
+		return { code: located.code, lines: located.lines.length, ranges };
 	};
 	const hideKitAndroid = (code: string) => withKitAndroidHidden(code, (translator.native as AndroidNativeAPI).hidesKitAndroid());
 	const header = (from: string, template?: string) => `${headerLine(sourceName(b.app, from, b.context.adapter), template && (dirname(template) === dirname(from) ? basename(template) : sourceName(b.app, template, b.context.adapter)))}\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n`;
@@ -428,6 +468,8 @@ val appCSS = ${kotlinString(b.cssAST ?? '{"type":"stylesheet","stylesheet":{"rul
 ${lazyLoaders ? '\n' + lazyLoaders : ''}`),
 	);
 
+	const cacheStats = translationCache.stats();
+	if (cacheStats.hits > 0) say(`translation cache: ${cacheStats.hits}/${cacheStats.hits + cacheStats.misses} Kotlin files reused`);
 	say(`${b.components.length} components and ${b.modules.length} modules from ${b.framework} compiled to Kotlin in ${Date.now() - started} ms → ${relative(process.cwd(), sources)}`);
 
 	// The Gradle project: this app module, and the kit as a library module.
@@ -642,6 +684,7 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 `,
 	);
 	mirror(stagingSrc, join(b.out, 'src'));
+	translationCache.save();
 	// The app's members are reached by name through reflection, as the kit's are.
 	const appProguard = [join(appResources, 'proguard-rules.pro'), join(appResources, 'src', 'main', 'proguard-rules.pro')].find((p) => existsSync(p));
 	const extraProguard = appProguard ? `\n${readFileSync(appProguard, 'utf8')}\n` : '';
