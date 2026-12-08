@@ -135,11 +135,23 @@ export const classMethodsMethods = {
 			const sameKitParams = !!kitParams && kitParams.length === ownParams.length && kitParams.every((t, i) => t === ownParams[i]);
 			const overridesKit = sameKitParams && kitSym!.type === ownRet && (!ownThrows || !!kitSym!.throws);
 			const methodName = sameKitParams && !overridesKit ? `${keyed.member}_${ident(k.name)}` : keyed.member;
-			lines.push('    ' + this.memberFunc(m, methodName, baseSym || overridesKit ? 'override ' : ''));
+			const usesJsSymbolMethod = !isStatic(m) && (this.library || k.kitRoot || k.expando || this.inheritsSymbolPlain(k));
+			const nonVirtualImpl = usesJsSymbolMethod && !m.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(m) && !m.typeParameters?.length;
+			const implName = nonVirtualImpl ? `${methodName}__impl` : methodName;
+			if (nonVirtualImpl) {
+				lines.push('    ' + this.memberFunc(m, implName, 'private '));
+				const sig = this.emittedSignature(m);
+				const mThrows = this.throwsInfo.fn(m);
+				const fwdParams = sig.params.map((p, idx) => `_ __a${idx}: ${p.type}`).join(', ');
+				const fwdArgs = sig.params.map((_, idx) => `__a${idx}`).join(', ');
+				lines.push(`    ${baseSym || overridesKit ? 'override ' : ''}func ${methodName}(${fwdParams})${mThrows ? ' throws' : ''}${sig.ret === 'Void' ? '' : ` -> ${sig.ret}`} { ${sig.ret === 'Void' ? '' : 'return '}${mThrows ? 'try ' : ''}self.${implName}(${fwdArgs}) }`);
+			} else {
+				lines.push('    ' + this.memberFunc(m, methodName, baseSym || overridesKit ? 'override ' : ''));
+			}
 			if (!isStatic(m)) {
 				const rawKey = keyed.fixed && keyed.of && this.throwsInfo.expr(keyed.of) ? `(try? ${keyed.key})` : keyed.key;
 				const key = keyed.fixed || !keyed.of ? rawKey : this.storedSymbolKey(k, keyed.of, keyed.key);
-				const entry: SymbolMethod = { key, method: methodName, owner: ident(k.name), params: ownParams, unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: ownRet, throws: ownThrows };
+				const entry: SymbolMethod = { key, method: implName, owner: ident(k.name), params: ownParams, unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: ownRet, throws: ownThrows };
 				if (this.library || k.kitRoot || k.expando || this.inheritsSymbolPlain(k)) symbolMethods.push(entry);
 				else if (!m.typeParameters?.length && !m.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(m)) k.symbolMethods.push(entry);
 			}

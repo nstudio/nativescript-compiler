@@ -268,7 +268,7 @@ export const classFieldsMethods = {
 			const vt = unset ? optionalType(t) : t;
 			this.declare(n, { kind: 'var', type: unset && this.lenient ? this.lenientRef(t) : vt });
 			const site = this.readSite(k, m, n);
-			lines.push(`    var ${ident(n)}: ${unset && this.lenient ? this.lenientRef(t) : vt} {`, `        get { ${this.reportedRead(this.fromAnyCodeValue(`${RT.jsExpandoGet}(self, ${site ?? swiftString(n)})`, vt, true), this.getterSlot(vt))} }`, `        set { ${RT.jsExpandoSet}(self, ${swiftString(n)}, ${this.convert('newValue', vt, 'Any?')}) }`, '    }');
+			lines.push(`    var ${ident(n)}: ${unset && this.lenient ? this.lenientRef(t) : vt} {`, `        get { ${this.reportedRead(this.fromAnyCodeValue(`${RT.jsExpandoGet}(self, ${site ?? swiftString(n)})`, vt, true), this.getterSlot(vt))} }`, `        set { ${RT.jsExpandoSet}(self, ${site ?? swiftString(n)}, ${this.convert('newValue', vt, 'Any?')}) }`, '    }');
 			if (m.initializer) {
 				this.indent = '        ';
 				fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);
