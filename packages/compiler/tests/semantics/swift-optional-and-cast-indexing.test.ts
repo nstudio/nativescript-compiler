@@ -46,3 +46,18 @@ test('Swift computed indexing on an asserted parameter does not force-unwrap a n
 	assert.doesNotMatch(swift, /\)\!\[jsKey:/, `must not force-unwrap non-optional asserted Box receiver:\n${swift}`);
 	assert.match(swift, /\[jsKey: KEY\]/, `expected jsKey subscript access:\n${swift}`);
 });
+
+test('Swift .call() on a method asserted to a narrower arity invokes the method itself matching its own padded signature', () => {
+	const swift = swiftOf(`
+		class Painter {
+			fillText(text: string, x: number, y: number, maxWidth?: number): void {
+				console.log(text, x, y, maxWidth);
+			}
+		}
+		export function draw(ctx: Painter, text: string, x: number, y: number): void {
+			(ctx.fillText as (text: string, x: number, y: number) => void).call(ctx, text, x, y);
+		}
+	`);
+	assert.doesNotMatch(swift, /adapting\(.*fillText\)/, `must not wrap fillText in a narrower-arity adapting closure:\n${swift}`);
+	assert.match(swift, /FunctionCell_String_Double_Double_DoubleOpt_to_Void[\s\S]*\.f\(text, x, y, nil\)/, `expected 4-param fillText closure matching padded args:\n${swift}`);
+});
