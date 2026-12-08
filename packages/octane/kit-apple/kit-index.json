@@ -1,14 +1,7 @@
 {
 	"version": 1,
-	"core": "9.2.0-next.4",
+	"core": "9.2.0-next.6",
 	"types": {
-		"JSFunctionObject": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"typedCell": [{"kind":"var","type":"Any?"}]
-			}
-		},
 		"OctaneRoot": {
 			"kind": "class",
 			"origin": "runtime",
@@ -24,7 +17,6 @@
 		}
 	},
 	"globals": {
-		"jsExpandoSet": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"object","type":"JSExpando"},{"label":"_","name":"site","type":"JSReadSite"},{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}],
 		"jsExternalStore": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"site","type":"String"},{"label":"subscribe","name":"subscribe","type":"Any?"},{"label":"snapshot","name":"snapshot","type":"() throws -> T"}],"origin":"runtime"}],
 		"octaneClassName": [{"kind":"func","static":true,"type":"String","params":[{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}],
 		"octaneItems": [{"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"JSArray<T>"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"JSArray<T>?"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"[T]"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[T]","params":[{"label":"_","name":"items","type":"[T]?"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"[Any]","params":[{"label":"_","name":"items","type":"Any?"}],"origin":"runtime"}],

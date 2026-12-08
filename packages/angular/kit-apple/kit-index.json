@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"core": "9.2.0-next.4",
+	"core": "9.2.0-next.6",
 	"types": {
 		"ActivatedRoute": {
 			"kind": "class",
@@ -406,13 +406,6 @@
 				"runInContext": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"injector","type":"Any?"},{"label":"_","name":"fn","type":"() throws -> T"}]}],
 				"shared": [{"kind":"var","static":true,"type":"Injector"}],
 				"standalone": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"type","type":"Any.Type"},{"label":"_","name":"imports","type":"Any?"},{"label":"_","name":"make","type":"() throws -> T"}]}]
-			}
-		},
-		"JSFunctionObject": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {
-				"typedCell": [{"kind":"var","type":"Any?"}]
 			}
 		},
 		"JSInjectableType": {
@@ -885,7 +878,6 @@
 		"importProvidersFrom": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"modules","type":"Any?..."}],"origin":"runtime"}],
 		"isPlatformBrowser": [{"kind":"func","static":true,"type":"Bool","params":[{"label":"_","name":"platformId","type":"Any?"}],"origin":"runtime"}],
 		"isPlatformServer": [{"kind":"func","static":true,"type":"Bool","params":[{"label":"_","name":"platformId","type":"Any?"}],"origin":"runtime"}],
-		"jsExpandoSet": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"object","type":"JSExpando"},{"label":"_","name":"site","type":"JSReadSite"},{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}],
 		"kitGenerateNativeScriptView": [{"kind":"func","static":true,"type":"JSObject","params":[{"label":"_","name":"component","type":"Any?"},{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
 		"makeEnvironmentProviders": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"providers","type":"Any?"}],"origin":"runtime"}],
 		"map": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T, Double) throws -> R"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T) throws -> R"}],"origin":"runtime"}],
