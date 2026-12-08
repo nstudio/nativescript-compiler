@@ -35,7 +35,7 @@ export const placementMethods = {
 		const call = `__f(${f.params.map((p, k) => this.fromAny(names[k], p)).join(', ')})`;
 		const adapter = `{ ${names.map((n) => `${n}: Any?`).join(', ')}${names.length ? ' ' : ''}-> ${f.ret === 'Unit' ? `${call}; Unit` : `${RT.jsBox}(${call})`} }`;
 		const code = this.expr(e);
-		const nullable = /^\(.*\)\?$/.test(from) || code.startsWith(`${RT.jsUnlessNullish}(`);
+		const nullable = /^\(.*\)\?$/.test(from) || this.marks.isNullableCode(code);
 		return `${code}${nullable ? '?' : ''}.let { __f -> ${adapter} }`;
 	},
 
@@ -449,7 +449,7 @@ export const placementMethods = {
 				const call = `__f(${shapeFn.params.map((t, k) => (isUntyped(spelledType(t)) ? names[k] : this.fromAnyCode(names[k], t, true))).join(', ')})`;
 				const wrapped = `{ ${names.map((n) => `${n}: Any?`).join(', ')} -> ${shapeFn.ret === 'Unit' ? `${call}; null` : call} }`;
 				const code = this.expr(e);
-				return /^\(.*\)\?$/.test(source) || code.startsWith(`${RT.jsUnlessNullish}(`) ? `${code}?.let { __f -> ${wrapped} }` : `kotlin.run { val __f = ${code}; ${wrapped} }`;
+				return /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(code) ? this.marks.nullableCode(`${code}?.let { __f -> ${wrapped} }`) : `kotlin.run { val __f = ${code}; ${wrapped} }`;
 			}
 			if (ts.isConditionalExpression(bare) && ([bare.whenTrue, bare.whenFalse].some((x) => x.kind === ts.SyntaxKind.NullKeyword) || this.states.nullBranches(bare) || (this.library && [bare.whenTrue, bare.whenFalse].some(takesThis)))) {
 				return `(if (${this.cond(bare.condition)}) ${branch(this.coerce(bare.whenTrue, 'Any?'))} else ${branch(this.coerce(bare.whenFalse, 'Any?'))})`;
@@ -531,9 +531,9 @@ export const placementMethods = {
 				const names = g!.params.map((_, k) => this.marks.pureCode(`__a${k}`));
 				const call = `__f(${RT.jsArrayOf}<Any?>(${names.map((n, k) => (g!.params[k] === 'Unit' ? `${RT.jsBox}(${n})` : n)).join(', ')}) as ${f!.params[0]})`;
 				const value = this.functionValue(e);
-				const fnNull = /^\(.*\)\?$/.test(source) || value.startsWith(`${RT.jsUnlessNullish}(`);
+				const fnNull = /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(value);
 				const out = `${value.includes('::') ? `(${value})` : value}${fnNull ? '?' : ''}.let { __f -> { ${g!.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${g!.ret === 'Unit' ? call : this.convert(call, f!.ret, g!.ret)} } }`;
-				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : out;
+				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : fnNull ? this.marks.nullableCode(out) : out;
 			}
 			// A declared function where one of fewer parameters is wanted: called by name, so the rest take their defaults.
 			const decl = f && g && f.params.length > g.params.length && ts.isIdentifier(e) ? this.resolve(e)?.declarations?.find((d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d) && !!d.body) : undefined;
@@ -583,13 +583,13 @@ export const placementMethods = {
 				const param = sig && !ts.isJSDocSignature(sig) ? sig.parameters[outer!.arguments.indexOf(e)] : undefined;
 				const optional = !!member && (ts.isPropertySignature(member) || ts.isPropertyDeclaration(member)) && !!member.questionToken && (/\)\?$/.test(target) || !!param?.questionToken || !!param?.initializer);
 				// The function as it is now, equal to its other adaptations and to itself (a listener added and later removed).
-				const fnNull = fn.includes('?.let ') || fn.startsWith(`${RT.jsUnlessNullish}(`);
+				const fnNull = this.marks.isNullableCode(fn);
 				if (g.params.length <= 4 && keepsIdentity('function', e)) {
 					const held = adapter.replace(`${fn.includes('::') ? `(${fn})` : fn}${unwrap}(`, '__f(');
 					const adapt = `${adaptOf(g.params.length)}<${[...g.params, g.ret].join(', ')}>(__f) ${held}`;
 					if (/\)\?$/.test(source) || unwrap || optional || fnNull) {
 						const value = fnNull ? fn : this.expr(e);
-						if (/\)\?$/.test(target)) return `${value}?.let { __f -> ${adapt} }`;
+						if (/\)\?$/.test(target)) return this.marks.nullableCode(`${value}?.let { __f -> ${adapt} }`);
 						return this.isAsserted(value) ? `${value}.let { __f -> ${adapt} }` : this.asserted(`${value}?.let { __f -> ${adapt} }`);
 					}
 					return `${fn.includes('::') ? `(${fn})` : fn}.let { __f -> ${adapt} }`;
@@ -597,7 +597,7 @@ export const placementMethods = {
 				if (/\)\?$/.test(source) || optional || fnNull) {
 					const value = fnNull ? fn : this.expr(e);
 					const out = `${value}?.let { __f -> ${adapter.replace(fn.includes('::') ? `(${fn})` : fn, '__f')} }`;
-					return /\)\?$/.test(target) ? out : this.asserted(out);
+					return /\)\?$/.test(target) ? this.marks.nullableCode(out) : this.asserted(out);
 				}
 				return adapter;
 			}
@@ -634,11 +634,11 @@ export const placementMethods = {
 			if (!this.library && f && g && f.ret === 'Unit' && isNullable(g.ret) && f.params.length <= g.params.length && f.params.every((p, k) => this.convert('x', g.params[k], p) === 'x')) {
 				const names = g.params.map((_, k) => this.marks.pureCode(`__a${k}`));
 				const fn = this.functionValue(e);
-				const fnNull = /^\(.*\)\?$/.test(source) || fn.startsWith(`${RT.jsUnlessNullish}(`);
+				const fnNull = /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(fn);
 				const body = `${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.slice(0, f.params.length).join(', ')}); null`;
 				const held = g.params.length <= 4 && keepsIdentity('function', e) ? `${adaptOf(g.params.length)}<${[...g.params, g.ret].join(', ')}>(__f) { ${body} }` : `{ ${body} }`;
 				const out = `${fn.includes('::') ? `(${fn})` : fn}${fnNull ? '?' : ''}.let { __f -> ${held} }`;
-				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : out;
+				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : fnNull ? this.marks.nullableCode(out) : out;
 			}
 		}
 		if (isFunctionType(source) && isFunctionType(target.replace(/^\((.*)\)\?$/, '$1')) && / -> Unit$/.test(target.replace(/^\((.*)\)\?$/, '$1')) && !/ -> Unit$/.test(source)) {
@@ -646,14 +646,14 @@ export const placementMethods = {
 			const params = functionTypeParts(source)!.params;
 			const names = params.map((_, k) => this.marks.pureCode(`__a${k}`));
 			const fn = this.functionValue(e);
-			const fnNull = /^\(.*\)\?$/.test(source) || fn.startsWith(`${RT.jsUnlessNullish}(`);
+			const fnNull = /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(fn);
 			if (params.length <= 4 && keepsIdentity('function', e)) {
 				const out = `${fn.includes('::') ? `(${fn})` : fn}${fnNull ? '?' : ''}.let { __f -> ${adaptOf(params.length)}<${[...params, 'Unit'].join(', ')}>(__f) { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
-				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : out;
+				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : fnNull ? this.marks.nullableCode(out) : out;
 			}
 			if (fnNull) {
 				const out = `${fn}?.let { __f -> { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
-				return /\)\?$/.test(target) ? out : this.asserted(out);
+				return /\)\?$/.test(target) ? this.marks.nullableCode(out) : this.asserted(out);
 			}
 			return `{ ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${fn}(${names.join(', ')}) }`;
 		}

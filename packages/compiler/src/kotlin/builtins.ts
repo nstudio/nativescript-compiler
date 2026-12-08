@@ -422,7 +422,7 @@ export const builtinMethods = {
 			case 'charCodeAt':
 				return `${RT.jsCharCodeAt}(${t}, ${first ? n(0) : '0.0'})`;
 			case 'codePointAt':
-				return `${RT.jsCodePointAt}(${t}, ${first ? n(0) : '0.0'})`;
+				return this.marks.nullableCode(`${RT.jsCodePointAt}(${t}, ${first ? n(0) : '0.0'})`);
 			case 'at':
 				return `${RT.jsStringAt}(${t}, ${n(0)})`;
 			case 'repeat':
@@ -545,7 +545,7 @@ export const builtinMethods = {
 			case 'toExponential':
 				return `${RT.jsToExponential}(${t}${a[0] ? `, ${a[0]}` : ''})`;
 			case 'toString': {
-				const num = this.typeOf(target) === 'Double?' || t.startsWith(`${RT.jsCodePointAt}(`) ? `(${t} ?: Double.NaN)` : t;
+				const num = this.typeOf(target) === 'Double?' || this.marks.isNullableCode(t) ? `(${t} ?: Double.NaN)` : t;
 				return a[0] ? `${RT.jsNumberToString}(${num}, ${a[0]})` : `${RT.js}(${num})`;
 			}
 			case 'valueOf':

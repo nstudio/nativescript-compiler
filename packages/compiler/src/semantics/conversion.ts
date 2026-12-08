@@ -33,6 +33,8 @@ export interface Value {
 	throws: boolean;
 	/** Evaluating it twice is the same as once: a name, `this`, a literal, a translator temp. */
 	pure: boolean;
+	/** Whether the emitted native expression may evaluate to null/nil even when its TS type omits nullish. */
+	nullable?: boolean;
 	mark?: Mark;
 }
 
@@ -66,7 +68,11 @@ export type Mark =
 	/** Swift's `target = value` (`_` for a value discarded); `targetThrows`: evaluating the target can throw, so a `try` for the value cannot go after the `=`. */
 	| { op: 'assign'; target: string; value: Value; targetThrows: boolean }
 	/** A Swift statement that is its own block (`if c { … }`, `do { … }`), its `try`s inside it. */
-	| { op: 'block' };
+	| { op: 'block' }
+	/** Identity-preserving wrapper (`jsIdentity(x)`). */
+	| { op: 'identity' }
+	/** Nullish-guard wrapper (`jsUnlessNullish(x) { … }`). */
+	| { op: 'unlessNullish' };
 
 /** What one cell does to the value. */
 export type Step = 'identity' | 'implicit' | 'type' | 'box' | 'nulled' | 'jsAny' | 'nullishOf' | 'nullishOfNull' | 'nullishOfAny' | 'optional' | 'unwrapNullish' | 'undefinedAs' | 'nullAs' | 'zero' | 'libraryDefault' | 'typeError' | 'readTypeError' | 'truthiness' | 'oneEmpty' | 'checked' | 'narrowed' | 'lenient' | 'converted' | 'refuse';

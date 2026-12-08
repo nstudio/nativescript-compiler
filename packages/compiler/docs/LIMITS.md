@@ -166,7 +166,6 @@ cases that show it.
 | `throwingStaticsInOrder` | yes | no | A static field's initializer that may throw runs where JavaScript defines its class (`staticInModuleOrder`): a Swift static's initializer cannot throw. |
 | `untypedCastsStrictOnly` | yes | no | An untyped value asserted to an object type (`assertedUntyped`) is checked by a cast only in strict code, and only for an object reference whose class's or shape's checked conversion can fail (Swift's `untypedCastChecks`). |
 | `expandoDeclaredOnly` | yes | no | Which members are read and written by name as script's own additions to an object (`isExpando`) is answered by each backend. |
-| `staticTypeofConditions` | yes | no | An `if` whose condition the program decides keeps only its live branch, and each backend decides it. |
 | `modeCasesOneBackend` | yes | no | Library-mode cases (mode line `@lenient`: code compiled as core is for the kit) and plugin cases (`@plugin`) written against one kit first, which the other backend's translation does not match Node in yet, each for its own reason. |
 <!-- /generated -->
 

@@ -185,15 +185,6 @@ export interface Ledger {
 	 */
 	readonly expandoDeclaredOnly: boolean;
 	/**
-	 * An `if` whose condition the program decides keeps only its live branch, and each backend decides it. Both take
-	 * the build's constant values (`reach.constant`), boolean literals, `!`, `&&` and `||`. With it (Swift's
-	 * `staticTypeof`), also two string literals compared, an `instanceof` of a value always of that class, a comparison
-	 * with null of a value never nullish, and a `typeof` test of a known type. Without it (Kotlin's `staticTruth`), a
-	 * `typeof` test of a constant type, and a number or boolean compared with null or undefined. One rule needs one
-	 * decider in the front.
-	 */
-	readonly staticTypeofConditions: boolean;
-	/**
 	 * Library-mode cases (mode line `@lenient`: code compiled as core is for the kit) and plugin cases (`@plugin`) written
 	 * against one kit first, which the other backend's translation does not match Node in yet, each for its own reason.
 	 * The cases naming this entry list them; a case takes its `-both` mode line when it passes on both.
@@ -235,7 +226,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	throwingStaticsInOrder: 'gap',
 	untypedCastsStrictOnly: 'gap',
 	expandoDeclaredOnly: 'gap',
-	staticTypeofConditions: 'gap',
 	modeCasesOneBackend: 'gap',
 };
 
@@ -271,7 +261,6 @@ export const SWIFT_LEDGER: Ledger = {
 	throwingStaticsInOrder: true,
 	untypedCastsStrictOnly: true,
 	expandoDeclaredOnly: true,
-	staticTypeofConditions: true,
 	modeCasesOneBackend: true,
 };
 
@@ -307,7 +296,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	throwingStaticsInOrder: false,
 	untypedCastsStrictOnly: false,
 	expandoDeclaredOnly: false,
-	staticTypeofConditions: false,
 	modeCasesOneBackend: false,
 };
 
