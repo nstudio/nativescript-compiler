@@ -69,7 +69,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const { sources, entry, entryText, appDir, platform } = app;
       const packages: Packages = app.packageDir ? (pkg) => app.packageDir!(pkg) : app.nodeModules;
       // The Angular components of plugins the app imports (`<package>/angular`), compiled from their source with the app's.
-      const libraries = angularLibraries(sources, packages, app.plugins, app.replacedPackages);
+      const libraries = angularLibraries(sources, packages, app.plugins, app.replacedPackages, platform);
       sources.push(...libraries);
       const selectors = new Map<string, string>();
       const selectorCandidates = new Map<string, { name: string; file: string }[]>();

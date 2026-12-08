@@ -341,6 +341,22 @@ function extractSourcesContent(dir: string, checkout: string, name: string, vers
 		if (files.length) collected.push({ js, map, raw, files });
 	}
 	if (!collected.length) return null;
+	// Require at least one package entry file (index.ios.js / index.android.js / index.js / pkg.main) to have embedded sources,
+	// so partial source maps (e.g. only an `angular/` sub-entry) do not mask a missing main-entry fetch.
+	const pkgMain = (() => {
+		try {
+			const m = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).main;
+			return typeof m === 'string' ? m.replace(/^\.\//, '').replace(/\.m?js$/, '') : 'index';
+		} catch {
+			return 'index';
+		}
+	})();
+	const entryBases = new Set([pkgMain, 'index']);
+	const hasMainEntry = collected.some((entry) => {
+		const rel = relative(dir, entry.js).replace(/\\/g, '/').replace(/\.(ios|android)?\.m?js$/, '');
+		return entryBases.has(rel);
+	});
+	if (!hasMainEntry) return null;
 	// Verify every source map against its installed JS before trusting its embedded sourcesContent.
 	for (const entry of collected) verifyMap(name, entry.js, app, version);
 	const hasher = createHash('sha1');

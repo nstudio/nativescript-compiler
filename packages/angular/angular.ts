@@ -1793,16 +1793,20 @@ function compileOneComponent(path: string, written: string, text: string, target
     for (const a of directive) if (!['ngFor', 'ngForOf', 'ngForTrackBy'].includes(a.name)) throw new Error(`${path}: *ngFor's ${a.name} is not supported in a release build yet`);
     const item = t.variables.find((v) => (v.value || '$implicit') === '$implicit')?.name ?? `$item${loops.length}`;
     const index = t.variables.find((v) => v.value === 'index')?.name ?? `$i${loops.length}`;
+    // NgForOf renders no rows for null, which an async pipe gives before its first value.
+    const source = code(ngForOf!.value, loops);
+    const items = expr(source === sourceOf(ngForOf!.value) ? source : `(${source}) ?? []`, loops);
+    const count = `this.${items}(${args(loops)}).length`;
     const names: Record<string, string> = {};
     for (const v of t.variables) {
       if (v.name === item || v.name === index) continue;
       if (v.value === 'even') names[v.name] = `(${index} % 2 === 0)`;
       else if (v.value === 'odd') names[v.name] = `(${index} % 2 !== 0)`;
+      else if (v.value === 'first') names[v.name] = `(${index} === 0)`;
+      else if (v.value === 'last') names[v.name] = `(${index} === ${count} - 1)`;
+      else if (v.value === 'count') names[v.name] = count;
       else throw new Error(`${path}: *ngFor's ${v.value} is not supported in a release build yet`);
     }
-    // NgForOf renders no rows for null, which an async pipe gives before its first value.
-    const source = code(ngForOf!.value, loops);
-    const items = expr(source === sourceOf(ngForOf!.value) ? source : `(${source}) ?? []`, loops);
     const loop: Loop = { item, index, param: `${item} = this.${items}(${args(loops)})[0], ${index} = 0`, names };
     const inner = [...loops, loop];
     // NgForOf keeps rows by identity, or by what its trackBy function returns for (index, item).
@@ -2423,6 +2427,19 @@ export interface DirectiveDecl {
 
 const LIFECYCLE_HOOK = /^ng(OnInit|OnChanges|AfterViewInit|OnDestroy|DoCheck|AfterContentInit|AfterContentChecked|AfterViewChecked)$/;
 
+/** Evaluates a compile-time string literal or string-literal concatenation (`'a' + 'b'`). */
+function staticString(e: ts.Expression | undefined): string | undefined {
+  if (!e) return undefined;
+  if (ts.isParenthesizedExpression(e)) return staticString(e.expression);
+  if (ts.isStringLiteralLike(e)) return e.text;
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const l = staticString(e.left);
+    const r = staticString(e.right);
+    return l !== undefined && r !== undefined ? l + r : undefined;
+  }
+  return undefined;
+}
+
 /** The `@Directive` classes of the app's files; `exportedOnly`: those the files export, the rest left out rather than refused. */
 export function angularDirectives(files: string[], read: (file: string) => string, exportedOnly = false): DirectiveDecl[] {
   const out: DirectiveDecl[] = [];
@@ -2439,15 +2456,17 @@ export function angularDirectives(files: string[], read: (file: string) => strin
       if (meta && !ts.isObjectLiteralExpression(meta)) throw new Error(`${where} needs a selector`);
       const get = (k: string) => (meta && ts.isObjectLiteralExpression(meta) ? meta.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === k)?.initializer : undefined);
       const selector = get('selector');
-      if (selector && !ts.isStringLiteralLike(selector)) throw new Error(`${where} needs a string selector in a release build`);
+      const selectorText = staticString(selector);
+      if (selector && selectorText === undefined) throw new Error(`${where} needs a string selector in a release build`);
       if (!(ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
         if (exportedOnly) continue;
         throw new Error(`${where} is not exported`);
       }
       const exportAsRaw = get('exportAs');
-      const exportAs = exportAsRaw && ts.isStringLiteralLike(exportAsRaw) ? exportAsRaw.text.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+      const exportAsText = staticString(exportAsRaw);
+      const exportAs = exportAsText !== undefined ? exportAsText.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
       const typeParams = (st.typeParameters ?? []).filter((tp) => !tp.default).length;
-      const d: DirectiveDecl = { className: st.name.text, file, selector: selector && ts.isStringLiteralLike(selector) ? selector.text : '', inputs: new Map(), listeners: [], bindings: [], attributes: [], create: false, hooks: new Set(), structural: false, signals: new Set(), members: st.members.flatMap((m) => (m.name && ts.isIdentifier(m.name) ? [m.name.text] : [])), ...(exportAs?.length ? { exportAs } : {}), ...(typeParams ? { typeParams } : {}) };
+      const d: DirectiveDecl = { className: st.name.text, file, selector: selectorText ?? '', inputs: new Map(), listeners: [], bindings: [], attributes: [], create: false, hooks: new Set(), structural: false, signals: new Set(), members: st.members.flatMap((m) => (m.name && ts.isIdentifier(m.name) ? [m.name.text] : [])), ...(exportAs?.length ? { exportAs } : {}), ...(typeParams ? { typeParams } : {}) };
       /** What a class of the directive (it, or a `@Directive` base) declares to Angular's compiler, into `d`. */
       const absorb = (st: ts.ClassDeclaration, where: string, sf: ts.SourceFile) => {
         const meta = decorator(st, 'Directive')?.arguments[0];
@@ -2968,23 +2987,39 @@ export function declarablesIn(path: string, text: string, app = false): { classe
   if (!/@(Pipe|NgModule)\b/.test(text) && !hasImportArrays) return { classes, modules };
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const unwrap = (e: ts.Expression): ts.Expression => (ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isParenthesizedExpression(e) ? unwrap(e.expression) : e);
-  for (const st of sf.statements) {
-    if (ts.isVariableStatement(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
-      for (const d of st.declarationList.declarations) {
-        if (!ts.isIdentifier(d.name) || !d.initializer) continue;
-        const arr = unwrap(d.initializer);
-        if (!ts.isArrayLiteralExpression(arr) || !arr.elements.length) continue;
-        const names: string[] = [];
-        let ok = true;
-        for (const el of arr.elements) {
-          if (ts.isIdentifier(el)) names.push(el.text);
-          else if (ts.isSpreadElement(el) && ts.isIdentifier(el.expression)) names.push(el.expression.text);
-          else { ok = false; break; }
-        }
-        if (ok && names.length) modules.set(d.name.text, names);
-      }
-      continue;
+  const readArrayNames = (arr: ts.ArrayLiteralExpression): string[] | null => {
+    const names: string[] = [];
+    for (const el of arr.elements) {
+      if (ts.isIdentifier(el)) names.push(el.text);
+      else if (ts.isSpreadElement(el) && ts.isIdentifier(el.expression)) names.push(el.expression.text);
+      else return null;
     }
+    return names;
+  };
+  // Collect file-local `const X = [...]` arrays so `@NgModule({ imports: [...MODULES], declarations: [...COMPONENTS] })`
+  // expands them cleanly without colliding on common local names (`MODULES`, `COMPONENTS`) across files.
+  const localArrays = new Map<string, string[]>();
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st)) continue;
+    const exported = (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    for (const d of st.declarationList.declarations) {
+      if (!ts.isIdentifier(d.name) || !d.initializer) continue;
+      const arr = unwrap(d.initializer);
+      if (!ts.isArrayLiteralExpression(arr) || !arr.elements.length) continue;
+      const names = readArrayNames(arr);
+      if (!names || !names.length) continue;
+      localArrays.set(d.name.text, names);
+      if (exported) modules.set(d.name.text, names);
+    }
+  }
+  const expandLocal = (names: string[], seen = new Set<string>()): string[] =>
+    names.flatMap((n) => {
+      if (seen.has(n) || !localArrays.has(n)) return [n];
+      seen.add(n);
+      return expandLocal(localArrays.get(n)!, seen);
+    });
+  for (const [k, v] of modules) modules.set(k, expandLocal(v));
+  for (const st of sf.statements) {
     if (!ts.isClassDeclaration(st) || !st.name) continue;
     if (decorator(st, 'Pipe')) classes.push(st.name.text);
     const meta = decorator(st, 'NgModule')?.arguments[0];
@@ -2994,8 +3029,9 @@ export function declarablesIn(path: string, text: string, app = false): { classe
         const key = ts.isPropertyAssignment(p) ? p.name.getText() : p.getText();
         if (!['declarations', 'imports', 'exports', 'providers', 'bootstrap', 'schemas', 'id', 'jit', 'entryComponents'].includes(key)) throw new Error(`${path}: the NgModule ${st.name.text}'s ${key} ${PLURAL_FIELDS.has(key) ? 'are' : 'is'} not supported in a release build yet`);
       }
-      modules.set(st.name.text, meta.properties.flatMap((p) => (ts.isPropertyAssignment(p) && ['declarations', 'imports', 'exports'].includes(p.name.getText()) && ts.isArrayLiteralExpression(p.initializer)
-        ? p.initializer.elements.flatMap((e) => ts.isIdentifier(e) ? [e.text] : ts.isSpreadElement(e) && ts.isIdentifier(e.expression) ? [e.expression.text] : []) : [])));
+      const raw = meta.properties.flatMap((p) => (ts.isPropertyAssignment(p) && ['declarations', 'imports', 'exports'].includes(p.name.getText()) && ts.isArrayLiteralExpression(p.initializer)
+        ? p.initializer.elements.flatMap((e) => ts.isIdentifier(e) ? [e.text] : ts.isSpreadElement(e) && ts.isIdentifier(e.expression) ? [e.expression.text] : []) : []));
+      modules.set(st.name.text, expandLocal(raw));
     }
   }
   return { classes, modules };
@@ -3539,6 +3575,7 @@ function routerOptions(file: string, call: ts.CallExpression): void {
     if (!ts.isObjectLiteralExpression(options)) throw new Error(`${at}: the router's options (${options.getText()}) are not supported in a release build yet`);
     for (const p of options.properties) {
       const key = p.name?.getText() ?? p.getText();
+      if (key === 'paramsInheritanceStrategy' && ts.isPropertyAssignment(p) && ts.isStringLiteral(p.initializer) && p.initializer.text === 'emptyOnly') continue;
       if (!['enableTracing', 'useHash', 'preloadingStrategy', 'scrollPositionRestoration', 'anchorScrolling', 'scrollOffset'].includes(key)) throw new Error(`${at}: the router option ${key} is not supported in a release build yet`);
     }
     return;
@@ -3726,6 +3763,53 @@ export function angularRouteTree(entry: string, read: (file: string) => string, 
     }
     return null;
   };
+  /** Resolves a route array expression (an inline array literal, or a local/imported identifier). */
+  const arrayExpr = (file: string, expr: ts.Expression): { file: string; array: ts.ArrayLiteralExpression } | null => {
+    if (ts.isArrayLiteralExpression(expr)) return { file, array: expr };
+    if (ts.isIdentifier(expr)) return arrayNamed(file, expr.text);
+    return null;
+  };
+  /** Follows an `@NgModule` class (and its imported routing modules) to `forRoot(routes)` or `forChild(routes)`. */
+  const ngModuleRoutes = (file: string, className: string, callKind: 'forRoot' | 'forChild', visited = new Set<string>()): { file: string; array: ts.ArrayLiteralExpression } | null => {
+    const key = `${file}#${className}#${callKind}`;
+    if (visited.has(key)) return null;
+    visited.add(key);
+    const sf = parse(file);
+    for (const st of sf.statements) {
+      if (ts.isClassDeclaration(st) && st.name?.text === className) {
+        const decs = ts.canHaveDecorators(st) ? ts.getDecorators(st) : undefined;
+        for (const dec of decs ?? []) {
+          if (!ts.isCallExpression(dec.expression) || dec.expression.expression.getText() !== 'NgModule') continue;
+          const arg = dec.expression.arguments[0];
+          if (!arg || !ts.isObjectLiteralExpression(arg)) continue;
+          const imp = arg.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'imports')?.initializer;
+          if (!imp || !ts.isArrayLiteralExpression(imp)) continue;
+          for (const el of imp.elements) {
+            if (ts.isCallExpression(el) && new RegExp(`(^|\\.)${callKind}$`).test(el.expression.getText()) && el.arguments[0]) {
+              if (callKind === 'forRoot') routerOptions(file, el);
+              const arr = arrayExpr(file, el.arguments[0]);
+              if (arr) return arr;
+            }
+          }
+          for (const el of imp.elements) {
+            if (ts.isIdentifier(el)) {
+              const nested = ngModuleRoutes(file, el.text, callKind, visited);
+              if (nested) return nested;
+            }
+          }
+        }
+        return null;
+      }
+      if ((ts.isImportDeclaration(st) || ts.isExportDeclaration(st)) && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
+        const bindings = ts.isImportDeclaration(st) ? st.importClause?.namedBindings : st.exportClause;
+        if (!bindings || ts.isNamespaceImport(bindings) || ts.isNamespaceExport(bindings)) continue;
+        const el = (bindings.elements as ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>).find((e) => e.name.text === className);
+        const target = el ? fileOf(file, st.moduleSpecifier.text) : undefined;
+        if (target) return ngModuleRoutes(target, (el!.propertyName ?? el!.name).text, callKind, visited);
+      }
+    }
+    return null;
+  };
   /** `() => import('./x').then((m) => m.Name)`: the file and the name. */
   const lazy = (file: string, e: ts.Expression): { file: string; name: string } => {
     const body = ts.isArrowFunction(e) && !ts.isBlock(e.body) ? e.body : undefined;
@@ -3791,8 +3875,8 @@ export function angularRouteTree(entry: string, read: (file: string) => string, 
       const loadChildren = get('loadChildren');
       if (loadChildren) {
         const { file: target, name } = lazy(file, loadChildren);
-        const found = arrayNamed(target, name);
-        if (!found) throw new Error(`${target}: no route array ${name}`);
+        const found = arrayNamed(target, name) ?? ngModuleRoutes(target, name, 'forChild');
+        if (!found) throw new Error(`${target}: no route array or routing module ${name}`);
         node.children = [...(node.children ?? []), ...routesOf(found.file, found.array, node)];
       }
       return node;
@@ -3800,18 +3884,24 @@ export function angularRouteTree(entry: string, read: (file: string) => string, 
   };
   const sf = parse(entry);
   let found: { file: string; array: ts.ArrayLiteralExpression } | null = null;
+  let bootstrapModule: string | null = null;
   let hasFileRouter = false;
   const visit = (n: ts.Node) => {
     if (found) return;
-    if (ts.isCallExpression(n) && /(^|\.)(provideNativeScriptRouter|provideRouter|forRoot)$/.test(n.expression.getText()) && n.arguments[0] && ts.isIdentifier(n.arguments[0])) {
+    if (ts.isCallExpression(n) && /(^|\.)(provideNativeScriptRouter|provideRouter|forRoot)$/.test(n.expression.getText()) && n.arguments[0]) {
       routerOptions(entry, n);
-      found = arrayNamed(entry, n.arguments[0].text);
+      found = arrayExpr(entry, n.arguments[0]);
+    } else if (ts.isCallExpression(n) && /(^|\.)bootstrapModule$/.test(n.expression.getText()) && n.arguments[0] && ts.isIdentifier(n.arguments[0])) {
+      bootstrapModule = n.arguments[0].text;
     } else if (ts.isCallExpression(n) && /(^|\.)provideFileRouter$/.test(n.expression.getText())) {
       hasFileRouter = true;
     }
     ts.forEachChild(n, visit);
   };
   visit(sf);
+  if (!found && bootstrapModule) {
+    found = ngModuleRoutes(entry, bootstrapModule, 'forRoot');
+  }
   if (!found && hasFileRouter) {
     return fileRouterTree(dirname(entry), read);
   }
