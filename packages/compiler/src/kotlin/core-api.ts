@@ -63,8 +63,9 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			if (ts.isOptionalChain(x) || !ts.isPropertyAccessExpression(access)) return false;
 			const owner = this.ownerOf(access.expression, access.name);
 			const m = owner && kitMember(this.index, owner.name, this.kitName(owner.name, access.name.text));
-			if (!m || m.kind !== (ts.isCallExpression(x) ? 'func' : 'var')) return false;
-			const k = m.type.trim();
+			const fn = m && ts.isCallExpression(x) && m.kind === 'var' ? functionTypeParts(m.type.trim().replace(/^\((.*)\)\?$/, '$1')) : null;
+			if (!m || (!fn && m.kind !== (ts.isCallExpression(x) ? 'func' : 'var'))) return false;
+			const k = (fn ? fn.ret : m.type).trim();
 			return k.endsWith('?') && (!isUntyped(spelledType(k)) || !isUntyped(spelledType(this.t.typeOf(x)))) && !functionTypeParts(k.replace(/^\((.*)\)\?$/, '$1'));
 		} catch (e) {
 			rethrowUnlessRefused(e);
@@ -524,7 +525,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		}
 		// A function held in a field the kit declares nullable (`CssAnimationProperty.register`): present where it is called.
 		const callee = held && /\)\?$/.test(m.type.trim()) ? `(${recv}.${name} ?: ${RT.jsNotAFunction}(${kotlinString(e.expression.getText().replace(/\s+/g, ''))}))` : `${recv}.${name}`;
-		return this.fromKit(`${callee}(${args.join(', ')})`, m.type, t.typeOf(e), keepsNullable(e) || t.states.nilKept(e) || t.nullOk.has(e));
+		return this.fromKit(`${callee}(${args.join(', ')})`, held ? held.ret : m.type, t.typeOf(e), keepsNullable(e) || t.states.nilKept(e) || t.nullOk.has(e));
 	}
 
 	construct(e: ts.NewExpression): string | null {

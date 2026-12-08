@@ -400,7 +400,8 @@ export const declarationsMethods = {
 					return;
 				}
 				const restType = ts.isIdentifier(el.name) ? this.typeOf(el.name) : held;
-				lines.push(this.bindTo(el.name, isKit(spelledType(held), 'JSArray') ? this.convert(`${value}.slice(${k}.0)`, held, restType) : `${value}.slice(${k}.0)`, '', mutable));
+				const sliced = isKit(spelledType(held), 'JSArray') ? this.convert(`${value}.slice(${k}.0)`, held, restType) : this.convert(`JSArray(ArrayList(${RT.jsIteratorOf}(${value}).jsCollect())).slice(${k}.0)`, 'JSArray<Any?>', restType);
+				lines.push(this.bindTo(el.name, sliced, '', mutable));
 				return;
 			}
 			let read: string;
@@ -436,7 +437,7 @@ export const declarationsMethods = {
 			else if (meets === 'element') read = `(if (${k}.0 < ${value}.length) ${value}[${k}] else ${this.coerce(el.initializer!, t)})`;
 			else {
 				// An array pattern past the array's end binds undefined.
-				read = count && held === 'JSArray<Any?>' && !isUntyped(spelledType(t)) ? this.fromAny(`${value}.element(${k}.0)`, optionalType(t)) : `${value}.element(${k}.0)`;
+				read = (count || !!el.initializer) && held === 'JSArray<Any?>' && !isUntyped(spelledType(t)) ? this.fromAny(`${value}.element(${k}.0)`, optionalType(t)) : `${value}.element(${k}.0)`;
 				if (this.matchGroupBinding(el) && ts.isIdentifier(el.name)) {
 					const sym = this.resolve(el.name);
 					if (sym) this.undefinedVars.set(sym, 'String?');

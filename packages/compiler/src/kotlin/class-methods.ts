@@ -38,7 +38,7 @@ export const classMethodsMethods = {
 					}
 					continue;
 				}
-				throw this.error(m.name, 'a computed method name');
+				throw this.error(m.name, 'a computed method name', 'computed-member');
 			}
 			const method = `__setNative_${property}`;
 			let baseSetter: ts.MethodDeclaration | undefined;
@@ -91,7 +91,7 @@ export const classMethodsMethods = {
 			} else lines.push('    ' + this.func(m, keyed.member, memberOpen));
 			return;
 		}
-		if (keyed) throw this.error(m.name, 'a method named by this symbol');
+		if (keyed) throw this.error(m.name, 'a method named by this symbol', 'computed-member');
 		const n = literalKey(m.name, this.checker) ?? m.name.getText();
 		const overriddenBySubclass = this.subclassMethods(cls).has(n);
 		if (plugin && !this.library && !inherited.has(n) && !overriddenBySubclass && n !== 'toJSON' && n !== 'valueOf' && n !== 'toString' && !(kitRoot && this.core?.kitMember(kitRoot, n)) && !this.facts.isNamed(n)) return;

@@ -165,7 +165,7 @@ export const argumentsMethods = {
 					break;
 				}
 				const spread = k === list.length - 1 ? this.spreadArgs(a, k, params, restAt, appDeclared, slot, restArray) : null;
-				if (!spread) throw this.error(a, 'a spread argument');
+				if (!spread) throw this.error(a, 'a spread argument', 'spread-argument');
 				out.push(...spread);
 				covered = k + spread.length;
 				break;

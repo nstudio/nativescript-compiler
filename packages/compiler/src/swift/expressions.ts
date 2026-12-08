@@ -435,7 +435,7 @@ export const expressionsMethods = {
 		// A class whose instances are plain objects of any keys (`class { [key: string]: string }`), held as a value.
 		if (ts.isClassExpression(e) && this.library && !e.heritageClauses?.length && e.members.every(ts.isIndexSignatureDeclaration)) return 'JSConstructor { _ in JSObject() }';
 		if (ts.isTypeOfExpression(e)) return this.typeofExpr(e);
-		if (ts.isAwaitExpression(e)) throw this.error(e, 'await outside a statement of an async function');
+		if (ts.isAwaitExpression(e)) throw this.error(e, 'await outside a statement of an async function', 'await-position');
 		if (ts.isDeleteExpression(e)) {
 			const target = e.expression;
 			if (ts.isElementAccessExpression(target) && isKit(spelledType(this.typeOf(target.expression)), 'JSRecord')) return `${this.expr(target.expression)}.delete(${this.str(target.argumentExpression)})`;

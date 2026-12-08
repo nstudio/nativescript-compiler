@@ -212,7 +212,7 @@ export const classDeclMethods = {
 			if (ts.isIdentifier(d.expression) && this.library?.identities?.has(d.expression.text)) continue;
 			if (this.library && ts.isSourceFile(k.cls.parent)) continue;
 			// A decorator the framework reads is its compiler's: a compiled build reads what it declares from the components.
-			if (!this.keptDecorator(d)) throw this.error(d, `the class decorator ${d.expression.getText()}`);
+			if (!this.keptDecorator(d)) throw this.error(d, `the class decorator ${d.expression.getText()}`, 'decorator');
 		}
 	},
 

@@ -79,8 +79,12 @@ function shown(x: unknown, depth = 0): string {
 	if (typeof x === 'function') return 'fn';
 	if (isNode(x)) return nodeKey(x);
 	if (isSymbol(x)) return `symbol ${x.name}@${x.valueDeclaration ? nodeKey(x.valueDeclaration) : x.declarations?.[0] ? nodeKey(x.declarations[0]) : '-'}`;
-	// Two instantiations of one generic (`string[]`, `number[]`) are two types.
-	if (isType(x)) return `type ${x.flags} ${(x as ts.Type & { checker: ts.TypeChecker }).checker.typeToString(x)}`;
+	// Two instantiations of one generic (`string[]`, `number[]`) are two types; a `this` type parameter is keyed by its constraint (`Set` vs `Map`).
+	if (isType(x)) {
+		const checker = (x as ts.Type & { checker: ts.TypeChecker }).checker;
+		const thisConstraint = (x as ts.TypeParameter & { isThisType?: boolean }).isThisType ? x.getConstraint() : undefined;
+		return `type ${x.flags} ${checker.typeToString(x)}${thisConstraint ? `:${checker.typeToString(thisConstraint)}` : ''}`;
+	}
 	if (depth > 3) return '…';
 	if (x instanceof Set)
 		return `{${[...x]
@@ -186,7 +190,8 @@ function wrap(group: string, name: string, fn: (...args: unknown[]) => unknown, 
 		for (const input of frame.inputs) charge(input);
 		// A callback argument is the caller's code: what the answer reads of it is the caller's, not the front's.
 		if (args.some((a) => typeof a === 'function')) return answer;
-		const shownArgs = args.filter((a) => !isNode(a) && !isSymbol(a)).map((a) => shown(a));
+		const anchorIdx = args.findIndex((a) => isNode(a) || isSymbol(a));
+		const shownArgs = args.filter((_, i) => i !== anchorIdx).map((a) => shown(a));
 		// An object argument shown only by its class (a flow slot) leaves the question unknown: two calls would merge.
 		if (shownArgs.some((a) => a.includes('instance '))) return answer;
 		const question = `${group}.${name}(${shownArgs.join(', ')})`;

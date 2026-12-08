@@ -184,7 +184,7 @@ export const argumentsMethods = {
 				const hasRest = this.checker.isTupleType(st) && ((st as ts.TypeReference).target as ts.TupleType).hasRestElement;
 				// A rest parameter of a tuple type is an array in Swift where its reads are typed as a tuple.
 				const restParam = ts.isIdentifier(a.expression) && this.resolve(a.expression)?.valueDeclaration;
-				if (restParam && ts.isParameter(restParam) && restParam.dotDotDotToken && this.typeOf(a.expression).startsWith('(') && !functionParts(this.typeOf(a.expression))) throw this.error(a, 'a spread argument');
+				if (restParam && ts.isParameter(restParam) && restParam.dotDotDotToken && this.typeOf(a.expression).startsWith('(') && !functionParts(this.typeOf(a.expression))) throw this.error(a, 'a spread argument', 'spread-argument');
 				if (k === list.length - 1 && ts.isIdentifier(a.expression) && restAt >= 0 && appDeclared) {
 					const arr = this.coerce(a.expression, 'JSArray<Any?>');
 					for (let i = 0; k + i < restAt; i++) {
@@ -196,7 +196,7 @@ export const argumentsMethods = {
 					break;
 				}
 				const tuple = k === list.length - 1 && ts.isIdentifier(a.expression) && this.checker.isTupleType(st) && !hasRest ? this.checker.getTypeArguments(st as ts.TypeReference) : null;
-				if (!tuple || k + tuple.length > params.length || restAt >= 0) throw this.error(a, 'a spread argument');
+				if (!tuple || k + tuple.length > params.length || restAt >= 0) throw this.error(a, 'a spread argument', 'spread-argument');
 				const held = this.typeOf(a.expression);
 				const code = this.expr(a.expression);
 				const calleeParams = !appDeclared && ts.isCallExpression(e) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.params : undefined;

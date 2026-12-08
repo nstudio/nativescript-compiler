@@ -554,7 +554,7 @@ export class Translator implements AsyncTranslator {
 			readHeld: (e) => this.readHeld(e),
 			erasedFieldRead: (e) => this.rawErasedField(e),
 			untypedRead: (code, target) => this.fromAnyCode(code, target, this.lenient),
-			untypedRoot: (e, code) => (!this.library && (this.isShapeType(this.typeOf(e).replace(/\?$/, '')) || functionValueCall(e, (n) => this.resolve(n)) || typedButHeldUntyped(this.checker, e, this.typeOf(e))) && untypedContext(this.checker, e) && !code.startsWith(`${RT.jsIdentity}(`) ? `${RT.jsIdentity}(${code})` : code),
+			untypedRoot: (e, code) => (!this.library && (this.isShapeType(this.typeOf(e).replace(/\?$/, '')) || functionValueCall(e, (n) => this.resolve(n)) || typedButHeldUntyped(this.checker, e, this.typeOf(e))) && untypedContext(this.checker, e) && !this.marks.isOp(code, 'identity') ? this.marks.marked(`${RT.jsIdentity}(${code})`, { op: 'identity' }) : code),
 			cells: {
 				jsAny: (name) => `${name}.jsAny`,
 				present: (name, key) => `${name}.present(${kotlinString(key)})`,

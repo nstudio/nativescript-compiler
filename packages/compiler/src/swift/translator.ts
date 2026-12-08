@@ -706,7 +706,7 @@ export class Translator implements AsyncTranslator {
 				const sub = substitutedExpr(this.subst, e, true);
 				return sub ? this.convert(sub.code, this.typeOf(sub.bare), target) : null;
 			},
-			untypedRoot: (e, code) => (!this.library && (this.isObjectShape(this.typeOf(e).replace(/[?!]$/, '')) || functionValueCall(e, (n) => this.resolve(n)) || typedButHeldUntyped(this.checker, e, this.typeOf(e))) && untypedContext(this.checker, e) && !code.startsWith(`${RT.jsIdentity}(`) ? `${RT.jsIdentity}(${code})` : code),
+			untypedRoot: (e, code) => (!this.library && (this.isObjectShape(this.typeOf(e).replace(/[?!]$/, '')) || functionValueCall(e, (n) => this.resolve(n)) || typedButHeldUntyped(this.checker, e, this.typeOf(e))) && untypedContext(this.checker, e) && !this.marks.isOp(code, 'identity') ? this.marks.marked(`${RT.jsIdentity}(${code})`, { op: 'identity' }) : code),
 			after: (e, target) => {
 				this.checkFieldsMet(e, target);
 				this.checkAnyArgument(e, target);

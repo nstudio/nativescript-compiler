@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { kitAst, type CssNode, type Stylesheet } from '../../src/css/css.ts';
+import { collectDefines } from '../../src/css/defines.ts';
 
 const sheet = (rules: CssNode[]): Stylesheet => ({
 	file: '/app/app.css',
@@ -110,4 +111,27 @@ test('kitAst preserves @keyframes (stripping comments) and rejects @import', () 
 	assert.deepEqual(out.stylesheet.rules[0].keyframes[0].declarations, [{ type: 'declaration', property: 'opacity', value: '0' }]);
 
 	assert.throws(() => kitAst([sheet([{ type: 'import', import: '"./extra.css"' }])]), /@import/);
+});
+
+test('collectDefines preserves Vite/webpack boolean, number, null, undefined, and nested object defines while skipping global aliases', () => {
+	const defines = collectDefines({
+		__COMMONJS__: false,
+		__UI_USE_XML_PARSER__: true,
+		__BUILD_NUM__: 42,
+		__NULL_FLAG__: null,
+		'process.env.TEST_ENV': undefined,
+		'process.env.NODE_ENV': '"production"',
+		process: 'global.process',
+		__CFG__: { feature: true, name: '"demo"' },
+	});
+	assert.deepEqual(defines, {
+		__COMMONJS__: 'false',
+		__UI_USE_XML_PARSER__: 'true',
+		__BUILD_NUM__: '42',
+		__NULL_FLAG__: 'null',
+		'process.env.TEST_ENV': 'undefined',
+		'process.env.NODE_ENV': '"production"',
+		'__CFG__.feature': 'true',
+		'__CFG__.name': '"demo"',
+	});
 });

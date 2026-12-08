@@ -17,7 +17,7 @@ export const checkedMethods = {
 		if (fn) return `${fn}${optional ? 'OrNull' : ''}(${code})`;
 		const element = /^JSArray<(\w+)>$/.exec(t)?.[1];
 		if (!element || !checked[element] || !to.element?.foreign || to.element.typeObserved) return null;
-		return optional ? `${RT.jsUnlessNullish}(${code}) { __v -> ${RT.jsCheckedArray}(__v) { ${checked[element]}(it) } }` : `${RT.jsCheckedArray}(${code}) { ${checked[element]}(it) }`;
+		return optional ? this.marks.nullableCode(`${RT.jsUnlessNullish}(${code}) { __v -> ${RT.jsCheckedArray}(__v) { ${checked[element]}(it) } }`) : `${RT.jsCheckedArray}(${code}) { ${checked[element]}(it) }`;
 	},
 
 	/** A held read its own type test narrows (`ValueStates.narrowedRead`), read as that type through its checked convert. */

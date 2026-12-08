@@ -559,7 +559,7 @@ export const callsMethods = {
 		}
 		if (ts.isElementAccessExpression(callee) || ts.isCallExpression(callee)) {
 			const calleeCode = this.expr(callee);
-			const nullableCallee = isNullable(this.typeOf(callee)) || calleeCode.startsWith(`${RT.jsUnlessNullish}(`);
+			const nullableCallee = isNullable(this.typeOf(callee)) || this.marks.isNullableCode(calleeCode);
 			return `${nullableCallee ? `(${calleeCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : calleeCode}(${this.args(e).join(', ')})`;
 		}
 		// `handler!(…)`: the function, where undefined is not a function.

@@ -38,13 +38,6 @@ export interface Ledger {
 	 */
 	readonly freesOnLastReference: boolean;
 	/**
-	 * A read of an empty value the types say present (a narrowing a closure outlived, a module `let` read before its
-	 * declaration runs) throws what the program catches as JavaScript's TypeError or ReferenceError: Kotlin's `!!` and
-	 * lateinit reads throw. Swift's failed unwrap traps, which nothing catches; Swift could throw there too, with a check
-	 * at each such read.
-	 */
-	readonly failedUnwrapThrows: boolean;
-	/**
 	 * A subclass's fields hold their initial values before its base's constructor runs, so a base reading an overridden
 	 * field there sees that value, not undefined: Swift initializes a class's own stored properties before `super.init`.
 	 */
@@ -99,17 +92,6 @@ export interface Ledger {
 	 * reads lenient code's null through it. The held type of such a call differs (case 1188).
 	 */
 	readonly undefinedResultsWidened: boolean;
-	/**
-	 * A literal of a recursive tuple alias (`type Link = [number, Link | null]`) is held as a native tuple of its first
-	 * level, the cycle met a level down; Kotlin meets it at once and holds an untyped array. Both declare the binding an
-	 * untyped array: only the literal's own held type differs (case 1388).
-	 */
-	readonly recursiveTupleLiteralLevels: boolean;
-	/**
-	 * Leniency is that of the file being translated (`lenientFiles`): a question about another file's node, asked while a
-	 * strict file is translated, is answered as strict code. Kotlin's is the build's (case 1713, a helper module).
-	 */
-	readonly lenientByTranslatedFile: boolean;
 	/**
 	 * A string holds whole Unicode characters only: an iOS build holds strings as Swift strings, where a lone surrogate
 	 * (half of a UTF-16 pair) would read as U+FFFD, so a literal holding one is refused (`lone-surrogate`). A JVM string
@@ -196,15 +178,6 @@ export interface Ledger {
 	 */
 	readonly expandoDeclaredOnly: boolean;
 	/**
-	 * An `if` whose condition the program decides keeps only its live branch, and each backend decides it. Both take
-	 * the build's constant values (`reach.constant`), boolean literals, `!`, `&&` and `||`. With it (Swift's
-	 * `staticTypeof`), also two string literals compared, an `instanceof` of a value always of that class, a comparison
-	 * with null of a value never nullish, and a `typeof` test of a known type. Without it (Kotlin's `staticTruth`), a
-	 * `typeof` test of a constant type, and a number or boolean compared with null or undefined. One rule needs one
-	 * decider in the front.
-	 */
-	readonly staticTypeofConditions: boolean;
-	/**
 	 * Library-mode cases (mode line `@lenient`: code compiled as core is for the kit) and plugin cases (`@plugin`) written
 	 * against one kit first, which the other backend's translation does not match Node in yet, each for its own reason.
 	 * The cases naming this entry list them; a case takes its `-both` mode line when it passes on both.
@@ -220,7 +193,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	implicitThisUnconstructed: 'gap',
 	nativeSdk: 'platform',
 	freesOnLastReference: 'platform',
-	failedUnwrapThrows: 'gap',
 	subclassFieldsBeforeBase: 'platform',
 	typedArrays: 'gap',
 	functionIdentity: 'gap',
@@ -234,8 +206,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	appClassValuesUntyped: 'platform',
 	tuplesBeyondThree: 'platform',
 	undefinedResultsWidened: 'gap',
-	recursiveTupleLiteralLevels: 'gap',
-	lenientByTranslatedFile: 'gap',
 	wholeCharacterStrings: 'platform',
 	genericsReified: 'platform',
 	finallyJumps: 'gap',
@@ -248,7 +218,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	throwingStaticsInOrder: 'gap',
 	untypedCastsStrictOnly: 'gap',
 	expandoDeclaredOnly: 'gap',
-	staticTypeofConditions: 'gap',
 	modeCasesOneBackend: 'gap',
 };
 
@@ -258,7 +227,6 @@ export const SWIFT_LEDGER: Ledger = {
 	implicitThisUnconstructed: true,
 	nativeSdk: 'apple',
 	freesOnLastReference: true,
-	failedUnwrapThrows: false,
 	subclassFieldsBeforeBase: true,
 	typedArrays: true,
 	functionIdentity: true,
@@ -272,8 +240,6 @@ export const SWIFT_LEDGER: Ledger = {
 	appClassValuesUntyped: false,
 	tuplesBeyondThree: true,
 	undefinedResultsWidened: true,
-	recursiveTupleLiteralLevels: true,
-	lenientByTranslatedFile: true,
 	wholeCharacterStrings: true,
 	genericsReified: true,
 	finallyJumps: false,
@@ -286,7 +252,6 @@ export const SWIFT_LEDGER: Ledger = {
 	throwingStaticsInOrder: true,
 	untypedCastsStrictOnly: true,
 	expandoDeclaredOnly: true,
-	staticTypeofConditions: true,
 	modeCasesOneBackend: true,
 };
 
@@ -296,7 +261,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	implicitThisUnconstructed: false,
 	nativeSdk: 'android',
 	freesOnLastReference: false,
-	failedUnwrapThrows: true,
 	subclassFieldsBeforeBase: false,
 	typedArrays: false,
 	functionIdentity: false,
@@ -310,8 +274,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	appClassValuesUntyped: true,
 	tuplesBeyondThree: false,
 	undefinedResultsWidened: false,
-	recursiveTupleLiteralLevels: false,
-	lenientByTranslatedFile: false,
 	wholeCharacterStrings: false,
 	genericsReified: false,
 	finallyJumps: true,
@@ -324,7 +286,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	throwingStaticsInOrder: false,
 	untypedCastsStrictOnly: false,
 	expandoDeclaredOnly: false,
-	staticTypeofConditions: false,
 	modeCasesOneBackend: false,
 };
 

@@ -258,7 +258,7 @@ export const classDeclMethods = {
 				continue;
 			}
 			// A decorator the framework reads is its compiler's: a compiled build reads what it declares from the components.
-			if (!this.keptDecorator(d, ['CSSType', 'NativeClass'])) throw this.error(d, `the class decorator ${d.expression.getText()}`);
+			if (!this.keptDecorator(d, ['CSSType', 'NativeClass'])) throw this.error(d, `the class decorator ${d.expression.getText()}`, 'decorator');
 		}
 		if (decorators.length) {
 			this.indent = '    ';

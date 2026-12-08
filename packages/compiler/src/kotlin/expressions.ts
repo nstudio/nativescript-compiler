@@ -385,7 +385,7 @@ export const expressionsMethods = {
 		if (ts.isTaggedTemplateExpression(e)) return this.taggedTemplate(e);
 		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return this.closure(e);
 		if (ts.isTypeOfExpression(e)) return this.typeofExpr(e);
-		if (ts.isAwaitExpression(e)) throw this.error(e, 'await outside a statement of an async function');
+		if (ts.isAwaitExpression(e)) throw this.error(e, 'await outside a statement of an async function', 'await-position');
 		if (ts.isDeleteExpression(e)) {
 			const target = e.expression;
 			if (ts.isElementAccessExpression(target) && isKit(spelledType(this.typeOf(target.expression)), 'JSRecord')) return `${this.expr(target.expression)}.delete(${this.str(target.argumentExpression)})`;

@@ -114,7 +114,7 @@ export const exprStatementsMethods = {
 			if (untyped) return { code: `${RT.jsField}(${value}, "${k}")`, type: 'Any?', ts: null };
 			if (pairLike) return { code: `${value}.${fields[k]}`, type: this.type(tupleArgs![k], target), ts: tupleArgs![k] };
 			const array = /^JSArray<(.*)>$/.exec(held);
-			if (!array) throw this.error(target, `destructuring a ${held}`);
+			if (!array) throw this.error(target, `destructuring a ${held}`, 'destructuring');
 			// Past the end reads undefined.
 			const el = tupleArgs ? (tupleArgs[k] ?? null) : this.checker.isArrayType(source!) ? this.checker.getTypeArguments(source as ts.TypeReference)[0] : null;
 			return { code: `${value}.element(${k}.0)`, type: optionalType(array[1]), ts: isUntyped(spelledType(array[1])) ? null : el };
@@ -195,7 +195,7 @@ export const exprStatementsMethods = {
 			});
 			return;
 		}
-		if (!ts.isObjectLiteralExpression(target)) throw this.error(target, 'this destructuring target');
+		if (!ts.isObjectLiteralExpression(target)) throw this.error(target, 'this destructuring target', 'destructuring');
 		const keys: string[] = [];
 		for (const p of target.properties) {
 			if (ts.isShorthandPropertyAssignment(p)) {
@@ -207,7 +207,7 @@ export const exprStatementsMethods = {
 				assign(to, property(p.name.text, p), init, p.name.text);
 			} else if (ts.isSpreadAssignment(p)) {
 				out.push(`${this.lvalue(p.expression)} = ${this.fromAny(`${RT.jsObjectRest}(${value}, listOf(${keys.map(kotlinString).join(', ')}))`, this.typeOf(p.expression))}`);
-			} else throw this.error(p, 'this member of a destructuring assignment');
+			} else throw this.error(p, 'this member of a destructuring assignment', 'destructuring');
 		}
 	},
 };

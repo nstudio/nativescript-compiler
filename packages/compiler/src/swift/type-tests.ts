@@ -9,45 +9,25 @@ import { mergedInterfaceMemberOf, neverDefined } from '../semantics/lang.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { numberArrayElement } from '../semantics/sharing.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { staticCondition } from '../semantics/static-truth.ts';
 
 export const typeTestsMethods = {
 	/** `typeof x === 'number'` where Swift knows x's type: decided now (a branch TypeScript narrows to never never runs). */
 	staticTypeof(this: Translator, e: ts.Expression): boolean | undefined {
-		while (ts.isParenthesizedExpression(e)) e = e.expression;
-		const K = ts.SyntaxKind;
-		// A literal (a bundler define written in: `__UI_USE_XML_PARSER__` is `(true)`), or two literal strings compared.
-		if (e.kind === K.TrueKeyword || e.kind === K.FalseKeyword) return e.kind === K.TrueKeyword;
-		if (ts.isBinaryExpression(e) && [K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(e.operatorToken.kind)) {
-			const [a, b] = [e.left, e.right].map((x) => ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses));
-			if (ts.isStringLiteral(a) && ts.isStringLiteral(b)) return (a.text === b.text) === [K.EqualsEqualsEqualsToken, K.EqualsEqualsToken].includes(e.operatorToken.kind);
-		}
-		if (ts.isBinaryExpression(e) && (e.operatorToken.kind === K.AmpersandAmpersandToken || e.operatorToken.kind === K.BarBarToken)) {
-			// `a && b` decided by b alone only where a has no effect to keep.
-			const harmless = (x: ts.Expression): boolean => {
-				x = ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses);
-				if (ts.isTypeOfExpression(x)) return this.pure(x.expression);
-				return ts.isBinaryExpression(x) && x.operatorToken.kind !== K.EqualsToken ? harmless(x.left) && harmless(x.right) : this.pure(x);
-			};
-			const decisive = e.operatorToken.kind === K.BarBarToken;
-			const left = this.staticTypeof(e.left),
-				right = this.staticTypeof(e.right);
-			if (left === decisive || (right === decisive && (left !== undefined || harmless(e.left)))) return decisive;
-			return left === !decisive ? right : undefined;
-		}
-		if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
-			const inner = this.staticTypeof(e.operand);
-			return inner === undefined ? undefined : !inner;
-		}
-		if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.InstanceOfKeyword && this.pure(e.left) && this.heldInstance(e) === 'always') return true;
-		if (!ts.isBinaryExpression(e) || ![ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(e.operatorToken.kind)) return undefined;
-		const absent = this.neverNullish(e);
-		if (absent !== undefined) return absent;
-		const [t, lit] = ts.isTypeOfExpression(e.left) ? [e.left, e.right] : ts.isTypeOfExpression(e.right) ? [e.right, e.left] : [null, null];
-		if (!t || !lit || !ts.isStringLiteral(lit)) return undefined;
-		const c = this.typeofCell(t);
-		if (c.cell !== 'known' || this.maybeUndefined(t.expression)) return undefined;
-		const same = c.type === lit.text;
-		return e.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || e.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken ? same : !same;
+		const harmless = (x: ts.Expression): boolean => {
+			x = ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses);
+			if (ts.isTypeOfExpression(x)) return this.pure(x.expression);
+			return ts.isBinaryExpression(x) && x.operatorToken.kind !== ts.SyntaxKind.EqualsToken ? harmless(x.left) && harmless(x.right) : this.pure(x);
+		};
+		return staticCondition(e, {
+			harmless,
+			alwaysInstance: (b) => this.pure(b.left) && this.heldInstance(b) === 'always',
+			neverNullish: (b) => this.neverNullish(b),
+			knownTypeof: (t) => {
+				const c = this.typeofCell(t);
+				return c.cell === 'known' && !this.maybeUndefined(t.expression) ? c.type : null;
+			},
+		});
 	},
 
 	/**

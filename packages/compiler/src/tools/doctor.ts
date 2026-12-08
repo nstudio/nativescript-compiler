@@ -2,14 +2,16 @@
 // Preflight diagnostics for `@nstudio/nativescript-compiler`: checks host toolchains, generated kits,
 // `@nativescript/core` version parity, detected framework adapter, and engine-bound/binary plugins.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import ts from 'typescript';
 import { detectFramework } from '../adapters/framework.ts';
 import { adapterOf, availableAdapters, compilerVersion, type AdapterManifest } from '../adapters/load.ts';
 import { checkContract, installedVersion, kitManifest } from '../driver/contract.ts';
+import { preflight, type PreflightFinding } from '../driver/preflight.ts';
 import { checkToolchain } from '../driver/toolchain.ts';
 import { appBindings, pluginStubs, unboundEnginePlugins } from '../plugins/bindings.ts';
-import { releaseOptions, stubbedPlugins } from '../targets/resources.ts';
+import { productionPlugins, releaseOptions, stubbedPlugins } from '../targets/resources.ts';
 
 export type CheckStatus = 'ok' | 'warn' | 'error';
 
@@ -19,13 +21,64 @@ export interface DoctorCheck {
 	message: string;
 }
 
+export type DoctorReadiness = 'ready' | 'ready-with-warnings' | 'blocked';
+
+export interface DoctorPreflightSummary {
+	filesScanned: number;
+	findings: PreflightFinding[];
+	byId: Record<string, number>;
+}
+
+export interface DoctorPluginInventory {
+	platform: 'ios' | 'android';
+	total: number;
+	bindings: number;
+	stubbed: number;
+	sourceOverrides: number;
+}
+
 export interface DoctorReport {
 	compilerVersion: string;
 	projectDir: string | null;
 	framework: string | null;
+	readiness: DoctorReadiness;
 	checks: DoctorCheck[];
+	plugins: DoctorPluginInventory[];
+	preflight?: DoctorPreflightSummary;
 	errors: number;
 	warnings: number;
+}
+
+export interface DoctorOptions {
+	/** Run a fast static TypeScript preflight scan over app sources (default true). */
+	preflight?: boolean;
+}
+
+function runAppPreflight(projectDir: string, appFiles: readonly string[]): DoctorPreflightSummary {
+	const tsFiles = appFiles.filter((f) => /\.[cm]?tsx?$/.test(f) && !f.endsWith('.d.ts'));
+	if (!tsFiles.length) return { filesScanned: 0, findings: [], byId: {} };
+	let compilerOptions: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, skipLibCheck: true, noEmit: true, allowJs: true, jsx: ts.JsxEmit.Preserve };
+	const tsconfig = join(projectDir, 'tsconfig.json');
+	if (existsSync(tsconfig)) {
+		try {
+			const read = ts.readConfigFile(tsconfig, (p) => readFileSync(p, 'utf8'));
+			if (read.config) {
+				const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, projectDir);
+				compilerOptions = { ...parsed.options, skipLibCheck: true, noEmit: true };
+			}
+		} catch {}
+	}
+	const program = ts.createProgram(tsFiles, compilerOptions);
+	const appSet = new Set(tsFiles.map((f) => resolve(f)));
+	const sources = program.getSourceFiles().filter((sf) => !sf.isDeclarationFile && appSet.has(resolve(sf.fileName)));
+	const findings = preflight(program.getTypeChecker(), sources);
+	const byId: Record<string, number> = {};
+	for (const f of findings) byId[f.id] = (byId[f.id] ?? 0) + 1;
+	return { filesScanned: sources.length, findings, byId };
+}
+
+function readinessOf(errors: number, warnings: number): DoctorReadiness {
+	return errors > 0 ? 'blocked' : warnings > 0 ? 'ready-with-warnings' : 'ready';
 }
 
 function collectAppFiles(appDir: string): string[] {
@@ -42,8 +95,9 @@ function collectAppFiles(appDir: string): string[] {
 	return files;
 }
 
-export function runDoctor(appPath: string | null, platforms: readonly ('ios' | 'android')[] = ['ios', 'android']): DoctorReport {
+export function runDoctor(appPath: string | null, platforms: readonly ('ios' | 'android')[] = ['ios', 'android'], options: DoctorOptions = {}): DoctorReport {
 	const checks: DoctorCheck[] = [];
+	const plugins: DoctorPluginInventory[] = [];
 	const version = compilerVersion();
 	const add = (category: string, status: CheckStatus, message: string) => checks.push({ category, status, message });
 
@@ -67,13 +121,17 @@ export function runDoctor(appPath: string | null, platforms: readonly ('ios' | '
 	let framework: string | null = null;
 	if (!projectDir) {
 		add('project', 'warn', 'No NativeScript project found in the current directory; skipped project, framework, and plugin checks.');
+		const errors = checks.filter((c) => c.status === 'error').length;
+		const warnings = checks.filter((c) => c.status === 'warn').length;
 		return {
 			compilerVersion: version,
 			projectDir: null,
 			framework: null,
+			readiness: readinessOf(errors, warnings),
 			checks,
-			errors: checks.filter((c) => c.status === 'error').length,
-			warnings: checks.filter((c) => c.status === 'warn').length,
+			plugins,
+			errors,
+			warnings,
 		};
 	}
 
@@ -125,24 +183,63 @@ export function runDoctor(appPath: string | null, platforms: readonly ('ios' | '
 		}
 		try {
 			const stubSet = new Set(stubs.stubbed);
+			const prodPlugins = productionPlugins(projectDir, platform, stubSet);
 			const bindings = appBindings(projectDir, platform, stubSet);
 			const unbound = unboundEnginePlugins(projectDir, platform, bindings, stubSet);
+			const sourceOverrides = Object.keys((opts.pluginSources ?? {}) as Record<string, string>).length;
+			plugins.push({
+				platform,
+				total: prodPlugins.length,
+				bindings: bindings.length,
+				stubbed: stubs.stubbed.length,
+				sourceOverrides,
+			});
 			for (const e of unbound) add(`plugins:${platform}`, 'error', e);
 			if (!stubs.errors.length && !unbound.length) {
-				add(`plugins:${platform}`, 'ok', `Plugins (${platform}) ready${bindings.length ? ` (${bindings.length} native binding${bindings.length > 1 ? 's' : ''})` : ''}`);
+				const parts = [`${prodPlugins.length} plugin${prodPlugins.length === 1 ? '' : 's'}`];
+				if (bindings.length) parts.push(`${bindings.length} native binding${bindings.length === 1 ? '' : 's'}`);
+				if (stubs.stubbed.length) parts.push(`${stubs.stubbed.length} stubbed`);
+				if (sourceOverrides) parts.push(`${sourceOverrides} source override${sourceOverrides === 1 ? '' : 's'}`);
+				add(`plugins:${platform}`, 'ok', `Plugins (${platform}) ready (${parts.join(', ')})`);
 			}
 		} catch (err) {
 			add(`plugins:${platform}`, 'error', (err as Error).message);
 		}
 	}
 
+	let preflightSummary: DoctorPreflightSummary | undefined;
+	if (options.preflight !== false) {
+		preflightSummary = runAppPreflight(projectDir, files);
+		if (!preflightSummary.findings.length) {
+			add('preflight', 'ok', `Preflight source scan clean (${preflightSummary.filesScanned} file${preflightSummary.filesScanned === 1 ? '' : 's'} scanned)`);
+		} else {
+			const groups = Object.entries(preflightSummary.byId)
+				.sort(([a], [b]) => (a < b ? -1 : 1))
+				.map(([id, n]) => `${id} (${n})`)
+				.join(', ');
+			add('preflight', 'error', `Preflight found ${preflightSummary.findings.length} unsupported construct${preflightSummary.findings.length === 1 ? '' : 's'} across ${preflightSummary.filesScanned} files: ${groups}`);
+			for (const f of preflightSummary.findings.slice(0, 10)) {
+				const rel = relative(projectDir, f.file).replace(/\\/g, '/');
+				add('preflight', 'error', `${rel}:${f.line} [${f.id}] ${f.what} — ${f.hint}`);
+			}
+			if (preflightSummary.findings.length > 10) {
+				add('preflight', 'error', `... and ${preflightSummary.findings.length - 10} more preflight finding(s)`);
+			}
+		}
+	}
+
+	const errors = checks.filter((c) => c.status === 'error').length;
+	const warnings = checks.filter((c) => c.status === 'warn').length;
 	return {
 		compilerVersion: version,
 		projectDir,
 		framework,
+		readiness: readinessOf(errors, warnings),
 		checks,
-		errors: checks.filter((c) => c.status === 'error').length,
-		warnings: checks.filter((c) => c.status === 'warn').length,
+		plugins,
+		...(preflightSummary ? { preflight: preflightSummary } : {}),
+		errors,
+		warnings,
 	};
 }
 
@@ -151,12 +248,13 @@ function main(): void {
 		options: {
 			platform: { type: 'string' },
 			json: { type: 'boolean' },
+			'no-preflight': { type: 'boolean' },
 			help: { type: 'boolean' },
 		},
 		allowPositionals: true,
 	});
 	if (parsed.values.help) {
-		console.log('ns-compiled-doctor [app folder] [--platform ios|android|both] [--json]');
+		console.log('ns-compiled-doctor [app folder] [--platform ios|android|both] [--no-preflight] [--json]');
 		process.exit(0);
 	}
 	const rawPlatform = (parsed.values.platform ?? 'both').toLowerCase();
@@ -165,7 +263,7 @@ function main(): void {
 		process.exit(2);
 	}
 	const platforms: readonly ('ios' | 'android')[] = rawPlatform === 'both' ? ['ios', 'android'] : [rawPlatform];
-	const report = runDoctor(parsed.positionals[0] ?? process.cwd(), platforms);
+	const report = runDoctor(parsed.positionals[0] ?? process.cwd(), platforms, { preflight: !parsed.values['no-preflight'] });
 	if (parsed.values.json) {
 		console.log(JSON.stringify(report, null, 2));
 	} else {
@@ -175,7 +273,8 @@ function main(): void {
 			const icon = item.status === 'ok' ? '✓' : item.status === 'warn' ? '!' : '✗';
 			console.log(`  ${icon} [${item.category}] ${item.message}`);
 		}
-		console.log(`\nSummary: ${report.errors} error(s), ${report.warnings} warning(s)`);
+		const verdict = report.readiness === 'ready' ? 'READY' : report.readiness === 'ready-with-warnings' ? 'READY WITH WARNINGS' : 'BLOCKED';
+		console.log(`\nReadiness: ${verdict} (${report.errors} error(s), ${report.warnings} warning(s))`);
 	}
 	process.exit(report.errors > 0 ? 1 : 0);
 }

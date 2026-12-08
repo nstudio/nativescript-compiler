@@ -85,7 +85,7 @@ export const classFieldsMethods = {
 			this.declare(keyed.member, { kind: 'var', mods: 'static ', type: held });
 			return;
 		}
-		throw this.error(m.name, 'a field named by this symbol');
+		throw this.error(m.name, 'a field named by this symbol', 'computed-member');
 	},
 
 	staticField(this: Translator, k: ClassParts, m: ts.PropertyDeclaration, n: string, t: string): void {
@@ -185,7 +185,7 @@ export const classFieldsMethods = {
 		}
 		if (prototypeDecorated(this, m)) {
 			// The decorators run where the module (or hoisted local class) defines the class.
-			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && !this.capturesLocals(cls))) throw this.error(m, 'a field decorator in a class declared inside a function');
+			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && !this.capturesLocals(cls))) throw this.error(m, 'a field decorator in a class declared inside a function', 'decorator');
 			const ot = optionalType(t);
 			const own = `__own_${n.replace(/\W/g, '_')}`;
 			const read = `JSPrototypes.value(type(of: self), ${swiftString(n)}, self)`;

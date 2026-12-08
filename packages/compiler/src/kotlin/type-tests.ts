@@ -7,6 +7,7 @@ import { IOS_TYPINGS, ident, isNullable, kotlinString, optionalType, typeofName,
 import type { Translator } from './translator.ts';
 import { mergedInterfaceMemberOf, neverDefined } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { staticCondition } from '../semantics/static-truth.ts';
 import { implementationOf } from '../semantics/ast.ts';
 
 export const typeTestsMethods = {
@@ -109,42 +110,24 @@ export const typeTestsMethods = {
 	 * a number or boolean compared with undefined, which Kotlin's never is), or undefined.
 	 */
 	staticTruth(this: Translator, e: ts.Expression): boolean | undefined {
-		const fixed = this.reach?.constant(e);
-		if (fixed !== undefined) return fixed;
 		const K = ts.SyntaxKind;
-		while (ts.isParenthesizedExpression(e)) e = e.expression;
-		if (e.kind === K.TrueKeyword) return true;
-		if (e.kind === K.FalseKeyword) return false;
-		if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
-			const inner = this.staticTruth(e.operand);
-			return inner === undefined ? undefined : !inner;
-		}
-		if (!ts.isBinaryExpression(e)) return undefined;
-		const op = e.operatorToken.kind;
-		if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
-			const l = this.staticTruth(e.left);
-			if (l === (op === K.BarBarToken)) return l;
-			if (l !== undefined) return this.staticTruth(e.right);
-			// `typeof Reflect === 'object' && typeof Reflect.construct === 'function'` of an API Android lacks: the read alone decides nothing.
-			const r = this.staticTruth(e.right);
-			return r === (op === K.BarBarToken) && this.readsOnly(e.left) ? r : undefined;
-		}
-		if (![K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken].includes(op)) return undefined;
-		const negate = op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken;
-		const skip = (x: ts.Expression) => {
-			while (ts.isParenthesizedExpression(x)) x = x.expression;
-			return x;
-		};
-		const [a, b] = [skip(e.left), skip(e.right)];
-		const typeofAgainst = (t: ts.Expression, lit: ts.Expression) => (ts.isTypeOfExpression(t) && ts.isStringLiteralLike(lit) ? this.typeofConstant(t) : null);
-		const known = typeofAgainst(a, b) ?? typeofAgainst(b, a);
-		if (known !== null) return (known === (ts.isStringLiteralLike(b) ? b.text : (a as ts.StringLiteral).text)) !== negate;
-		const nullish = (x: ts.Expression) => x.kind === K.NullKeyword || (ts.isIdentifier(x) && x.text === 'undefined');
-		const operand = nullish(b) ? a : nullish(a) ? b : null;
-		// A read that cannot throw (a variable, `this.x`) of a number or boolean Kotlin holds as one: never null.
-		const plain = operand && (ts.isIdentifier(operand) || (ts.isPropertyAccessExpression(operand) && operand.expression.kind === K.ThisKeyword && !operand.questionDotToken));
-		if (plain && ['Double', 'Boolean'].includes(this.typeOf(operand)) && ['Double', 'Boolean'].includes(this.declaredTypeOf(operand) ?? this.typeOf(operand)) && !this.maybeUndefined(operand) && !this.states.nullishRead(operand)) return negate;
-		return undefined;
+		return staticCondition(e, {
+			constant: (x) => this.reach?.constant(x),
+			harmless: (x) => this.readsOnly(x),
+			knownTypeof: (t) => this.typeofConstant(t),
+			neverNullish: (b) => {
+				const op = b.operatorToken.kind;
+				const negate = op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken;
+				const a = ts.skipOuterExpressions(b.left, ts.OuterExpressionKinds.Parentheses);
+				const r = ts.skipOuterExpressions(b.right, ts.OuterExpressionKinds.Parentheses);
+				const nullish = (x: ts.Expression) => x.kind === K.NullKeyword || (ts.isIdentifier(x) && x.text === 'undefined');
+				const operand = nullish(r) ? a : nullish(a) ? r : null;
+				// A read that cannot throw (a variable, `this.x`) of a number or boolean Kotlin holds as one: never null.
+				const plain = operand && (ts.isIdentifier(operand) || (ts.isPropertyAccessExpression(operand) && operand.expression.kind === K.ThisKeyword && !operand.questionDotToken));
+				if (plain && ['Double', 'Boolean'].includes(this.typeOf(operand)) && ['Double', 'Boolean'].includes(this.declaredTypeOf(operand) ?? this.typeOf(operand)) && !this.maybeUndefined(operand) && !this.states.nullishRead(operand)) return negate;
+				return undefined;
+			},
+		});
 	},
 
 	typeofExpr(this: Translator, e: ts.TypeOfExpression): string {

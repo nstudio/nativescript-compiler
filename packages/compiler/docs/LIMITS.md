@@ -95,6 +95,14 @@ example in the catalog is run on both backends by a diff case and matches Node.
 | `unsupported-base` | a class extending null, Function or another base the compiler does not extend yet | declare the class without that base: hold a function in a field and call it, or use Object.create(null) for an object without a prototype | both |
 | `delete-member` | delete of this member | keep entries that come and go in a Map (map.delete(key)), or make the field optional and assign undefined | both |
 | `index-type` | indexing this type | give the indexed object a Record or Map type, or read the member by its name | both |
+| `decorator` | an unrecognized decorator | remove the decorator or apply its behavior explicitly in the class or constructor | both |
+| `computed-member` | a computed or symbol-named class member | name the member with a plain identifier, or store dynamic entries in a Map | both |
+| `spread-argument` | a spread argument | pass arguments explicitly, or accept an array parameter instead of spreading | both |
+| `await-position` | await in an unsupported position | bind the awaited result in a local variable (`const v = await expr`) inside an async function | both |
+| `non-const-enum` | an enum member without a constant value | give each enum member a constant string or number value, or use a plain object | both |
+| `dotted-namespace` | a dotted namespace | nest the namespaces explicitly (`namespace A { export namespace B { … } }`) | both |
+| `local-class` | a class declared inside a function | move the class declaration to the module top level and pass captured values to its constructor | both |
+| `destructuring` | an unsupported destructuring pattern or assignment | read the properties or elements into local variables explicitly | both |
 | `native` | a native API the compiler does not call yet | move the code into a plain function of its own with typed parameters and result, so the rest of the module translates; the refusal then names only that function | both |
 | `internal` | code the translator failed on | move the code into a plain function of its own with typed parameters and result, so the rest of the module translates; the refusal then names only that function | both |
 | `unhandled` | a construct the compiler does not translate yet | move the code into a plain function of its own with typed parameters and result, so the rest of the module translates; the refusal then names only that function | both |
@@ -140,7 +148,6 @@ cases that show it.
 |---|---|---|---|
 | `looseReads` | yes | no | `ValueStates.looseDeclaration` is asked of reads and declarations both, and answers for the declaration they name; without it, a declaration answers for itself and a read of a widened field (`widenedFieldRead`) for its field. |
 | `implicitThisUnconstructed` | yes | no | A function declaration reading a `this` it does not declare takes its receiver as its first parameter (`implicitThis`). |
-| `failedUnwrapThrows` | no | yes | A read of an empty value the types say present (a narrowing a closure outlived, a module `let` read before its declaration runs) throws what the program catches as JavaScript's TypeError or ReferenceError: Kotlin's `!!` and lateinit reads throw. |
 | `typedArrays` | yes | no | Typed arrays whole: `BigUint64Array`, callbacks taking (value, index, array), constructors as values, BigInt elements written; Kotlin does not yet. |
 | `functionIdentity` | yes | no | A method value is one function per receiver, and a function adapted to another function type is still the function it adapts (`===`); Kotlin does not yet. |
 | `unboundGenerics` | yes | no | Type parameters with no native statement: one any value binds, one bound to a class and a shape, read by name; Kotlin does not yet. |
@@ -148,8 +155,6 @@ cases that show it.
 | `errorSubclassKeyOrder` | no | yes | An Error subclass's fields listed (Object.keys, JSON) in declaration order, before what the constructor adds; Swift does not yet. |
 | `pluginsWrittenStrict` | yes | no | A plugin compiled from source is strict code where its files are written strict (`writtenStrict`; the others are the config's `lenientFiles`). |
 | `undefinedResultsWidened` | yes | no | A function that may give undefined has an optional result (Swift's `mayReturnUndefined`, which reads no narrowing: a lenient function's `if (cached) return cached` of a record's entry counts). |
-| `recursiveTupleLiteralLevels` | yes | no | A literal of a recursive tuple alias (`type Link = [number, Link \| null]`) is held as a native tuple of its first level, the cycle met a level down; Kotlin meets it at once and holds an untyped array. |
-| `lenientByTranslatedFile` | yes | no | Leniency is that of the file being translated (`lenientFiles`): a question about another file's node, asked while a strict file is translated, is answered as strict code. |
 | `finallyJumps` | no | yes | Control may leave a finally block (`return` or `throw` in it), and a try whose finally throws may `break`, `continue` or `return`. |
 | `throwingOptionalInputsLeftOut` | yes | no | A child component's optional input whose first value may throw is left out of its construction, so it starts at its default (template/plan.ts `ComponentArg`), where its framework makes a component with its inputs (not under `TemplateBehaviour.inputsAfterConstruction`). |
 | `valueRowReadsReported` | no | yes | Signal rows over any value (`rowSignals: 'value'`): items or a key that throw are reported, not only left out (Swift's `try?`). |
@@ -160,7 +165,6 @@ cases that show it.
 | `throwingStaticsInOrder` | yes | no | A static field's initializer that may throw runs where JavaScript defines its class (`staticInModuleOrder`): a Swift static's initializer cannot throw. |
 | `untypedCastsStrictOnly` | yes | no | An untyped value asserted to an object type (`assertedUntyped`) is checked by a cast only in strict code, and only for an object reference whose class's or shape's checked conversion can fail (Swift's `untypedCastChecks`). |
 | `expandoDeclaredOnly` | yes | no | Which members are read and written by name as script's own additions to an object (`isExpando`) is answered by each backend. |
-| `staticTypeofConditions` | yes | no | An `if` whose condition the program decides keeps only its live branch, and each backend decides it. |
 | `modeCasesOneBackend` | yes | no | Library-mode cases (mode line `@lenient`: code compiled as core is for the kit) and plugin cases (`@plugin`) written against one kit first, which the other backend's translation does not match Node in yet, each for its own reason. |
 <!-- /generated -->
 

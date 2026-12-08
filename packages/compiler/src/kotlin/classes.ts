@@ -300,11 +300,11 @@ export const classesMethods = {
 		const fn = this.resolve(fnName)?.declarations?.find((x): x is ts.FunctionDeclaration => ts.isFunctionDeclaration(x) && !!x.body);
 		if (!fn) {
 			if (prototypeDecorated(this, m)) return null;
-			throw this.error(d, `the property decorator ${d.expression.getText()}`);
+			throw this.error(d, `the property decorator ${d.expression.getText()}`, 'decorator');
 		}
 		if (!isNativePropertyDecorator(fn)) {
 			if (prototypeDecorated(this, m)) return null;
-			throw this.error(d, `the property decorator ${d.expression.getText()} (not a native-property decorator this build recognizes)`);
+			throw this.error(d, `the property decorator ${d.expression.getText()} (not a native-property decorator this build recognizes)`, 'decorator');
 		}
 		const key = m.name.getText();
 		const options = call?.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0]) ? call.arguments[0] : undefined;

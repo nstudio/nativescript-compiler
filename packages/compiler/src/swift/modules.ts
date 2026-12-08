@@ -158,7 +158,7 @@ export const modulesMethods = {
 					continue;
 				}
 				if (ts.isVariableStatement(st)) {
-					if (library && st.declarationList.declarations.some((d) => !ts.isIdentifier(d.name))) throw this.error(st, 'a destructuring declaration at the top of a library module');
+					if (library && st.declarationList.declarations.some((d) => !ts.isIdentifier(d.name))) throw this.error(st, 'a destructuring declaration at the top of a library module', 'destructuring');
 					this.variables(
 						st,
 						member,
@@ -306,7 +306,7 @@ export const modulesMethods = {
 	 * A namespace that declares only types has no value and no enum.
 	 */
 	namespaceDecl(this: Translator, md: ts.ModuleDeclaration, name: string, later: (code: () => string) => void): string {
-		if (!md.body || !ts.isModuleBlock(md.body)) throw this.error(md, 'a dotted namespace');
+		if (!md.body || !ts.isModuleBlock(md.body)) throw this.error(md, 'a dotted namespace', 'dotted-namespace');
 		const path = this.namespacePath(md)!;
 		const lines: string[] = [];
 		let values = false;

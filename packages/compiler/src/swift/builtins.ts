@@ -23,7 +23,9 @@ import { literalCallback } from '../semantics/conversion.ts';
 export const builtinMethods = {
 	math(this: Translator, name: string, e: ts.CallExpression): string {
 		const m = mathFunction(name);
-		if (!m) throw this.error(e, `Math.${name}`);
+		if (!m) {
+			throw this.libErr(e, 'Math', name);
+		}
 		const ofSpread = MATH_OF_SPREAD[m.op];
 		if (ofSpread && e.arguments.some(ts.isSpreadElement)) return `${ofSpread}(values: ${this.packed(e.arguments, 'JSArray<Double>')}.storage)`;
 		const a = e.arguments.map((x) => this.coerce(x, 'Double'));
@@ -442,7 +444,7 @@ export const builtinMethods = {
 				return init ? `${t}.${name}(${f}, ${this.coerce(init, acc)})` : `${t}.${name}(${f})`;
 			}
 		}
-		throw this.error(e, `Array.${name}`);
+		throw this.libErr(e, 'Array', name);
 	},
 
 	/** A built-in's call taking a callback and a thisArg, made as `thisArgUse` has it; `make` translates it without the thisArg. */
@@ -666,7 +668,7 @@ export const builtinMethods = {
 			case 'valueOf':
 				return t;
 		}
-		throw this.error(e, `Number.${name}`);
+		throw this.libErr(e, 'Number', name);
 	},
 
 	/** A rejection handler: it takes the reason untyped, whatever its parameter declares. */
@@ -799,7 +801,7 @@ export const builtinMethods = {
 			case 'cancel':
 				return `${t}.cancel()`;
 		}
-		throw this.error(e, `Promise.${name}`);
+		throw this.libErr(e, 'Promise', name);
 	},
 
 	/** Lenient code's `map.get(key)`, `has` or `delete` of a Map or Set keyed by objects, which a missing key is looked up in as itself. */
@@ -889,6 +891,6 @@ export const builtinMethods = {
 				return this.ignoringThisArg(e, target, () => `${t}.forEach { (${params.join(', ')}) ${throws}-> Void in${binds.length ? `\n${binds.join('\n')}` : ''}${this.functionBody(f, 'Void', this.indent).slice(1)}`);
 			}
 		}
-		throw this.error(e, `${type.startsWith('JSMap') ? 'Map' : 'Set'}.${name}`);
+		throw this.error(e, `${type.startsWith('JSMap') ? 'Map' : 'Set'}.${name}`, 'library-member');
 	},
 };

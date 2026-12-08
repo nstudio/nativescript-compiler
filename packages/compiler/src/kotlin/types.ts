@@ -2,14 +2,14 @@
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
-import { SPELLING, spell, destructuringSource, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
+import { SPELLING, spell, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf } from '../semantics/top-names.ts';
-import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isKit, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';
@@ -242,7 +242,15 @@ export const typesMethods = {
 			});
 			// A generic signature held as a value (`assertEqual<T>` of a module object): its type parameters are whatever script passes.
 			const sd = s.getDeclaration() as ts.Declaration | undefined;
-			const mapped = eraseSignatureTypeParams(s, `(${params.join(', ')}) -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(s.getReturnType(), where)) : this.widenedResultType(sd, this.type(s.getReturnType(), where))}`);
+			const rawRet = this.type(s.getReturnType(), where);
+			const sigRet = sd && this.states.nullish().held.has(sd)
+				? 'Any?'
+				: sd && this.states.nullishHeld(sd)
+					? nullishType(rawRet)
+					: this.library && sd && ts.isFunctionLike(sd) && !sd.getSourceFile().isDeclarationFile && !ts.isArrowFunction(sd) && !ts.isFunctionExpression(sd) && this.native?.type(s.getReturnType())
+						? this.lenientRef(this.widenedResultType(sd, rawRet))
+						: this.widenedResultType(sd, rawRet);
+			const mapped = eraseSignatureTypeParams(s, `(${params.join(', ')}) -> ${sigRet}`);
 			if (/^JSArray</.test(functionTypeParts(mapped)?.params.at(-1) ?? '')) {
 				const kind = !!sd && ts.isFunctionLike(sd) && !!sd.parameters.at(-1)?.dotDotDotToken ? 'rest' : 'array';
 				const seen = this.restFunctionTypes.get(mapped);
@@ -340,13 +348,6 @@ export const typesMethods = {
 			if (d && ts.isPropertyDeclaration(d) && isStatic(d) && !d.initializer) return optionalType(this.typeOf(d.name));
 		}
 		if (ts.isParenthesizedExpression(n)) return this.typeOf(n.expression);
-		// A tuple literal where an array is held (a rest tuple, one on a recursive alias's cycle) is built as that array by `array`.
-		if (ts.isArrayLiteralExpression(n) && this.checker.isTupleType(this.checker.getTypeAtLocation(n))) {
-			const destructured = (ts.isVariableDeclaration(n.parent) && n.parent.initializer === n && ts.isArrayBindingPattern(n.parent.name)) || destructuringSource(n);
-			const context = destructured ? undefined : this.checker.getContextualType(n);
-			const held = context && !(context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !(this.checker.isTupleType(context) && n.elements.some(ts.isSpreadElement)) ? this.heldElements(n, this.type(context, n)).replace(/\?$/, '') : '';
-			if (isKit(spelledType(held), 'JSArray')) return held;
-		}
 		if (isArguments(n, this.checker)) return 'JSArray<Any?>';
 		if (this.isAugmentedLibMember(n) || (this.lenient && untypedSetNativeParam(n, this.checker))) return 'Any?';
 		const evolving = evolvingArrayRead(n, this.checker);

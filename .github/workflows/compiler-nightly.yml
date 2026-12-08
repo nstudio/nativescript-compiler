@@ -88,6 +88,10 @@ jobs:
         if: matrix.shard == 1
         run: node packages/compiler/tests/worker/run.ts --kotlin
 
+      - name: Run Kotlin real-world library corpus
+        if: matrix.shard == 1
+        run: node packages/compiler/tests/corpus/run.ts --kotlin
+
       - name: Summarize Kotlin conformance
         if: always()
         env:
@@ -175,6 +179,10 @@ jobs:
       - name: Run Swift worker checks
         if: matrix.shard == 1
         run: node packages/compiler/tests/worker/run.ts --swift
+
+      - name: Run Swift real-world library corpus
+        if: matrix.shard == 1
+        run: node packages/compiler/tests/corpus/run.ts --swift
 
       - name: Summarize Swift conformance
         if: always()

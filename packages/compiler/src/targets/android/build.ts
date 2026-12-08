@@ -1,10 +1,12 @@
 // The Android target: the app's components and modules as Kotlin against
 // NativeScriptKit for Android (kit-android), in a Gradle
 // project whose resources are the app's own App_Resources/Android.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import type { ComponentIR, TNode } from '../../api/ir.ts';
+import { mirror, writeIfChanged } from '../../driver/mirror.ts';
 import { Translator } from '../../kotlin/translator.ts';
 import { jsObjectCode, kotlinString, RT } from '../../kotlin/syntax.ts';
 import { ndk, prepareBindingArchives, type AndroidBinding } from '../../plugins/bindings-android.ts';
@@ -135,8 +137,12 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const pkgSegment = b.name.toLowerCase();
 	const pkg = `org.nativescript.${JAVA_KEYWORDS.has(pkgSegment) ? `${pkgSegment}app` : pkgSegment}`;
 	const sources = join(b.out, 'src', 'main', 'kotlin', ...pkg.split('.'));
-	rmSync(join(b.out, 'src'), { recursive: true, force: true });
-	mkdirSync(sources, { recursive: true });
+	// Written to a scratch folder and mirrored into `src/`: Gradle incremental Kotlin compilation tracks file content/mtimes.
+	const stagingSrc = mkdtempSync(join(tmpdir(), 'ns-compiled-android-src-'));
+	const stagedSources = join(stagingSrc, 'main', 'kotlin', ...pkg.split('.'));
+	mkdirSync(stagedSources, { recursive: true });
+	mkdirSync(b.out, { recursive: true });
+	try {
 
 	const widgets = b.widgetsAar ? resolve(b.widgetsAar) : findWidgetsAar(b.app);
 	// Before the translator: calls into plugin classes are checked against the plugins' built AARs.
@@ -278,7 +284,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 			};
 			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name), methodReturnType }), '}'];
 			const source = b.componentSource?.(c) ?? c.file.replace(/\.ts$/, '');
-			write(join(sources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + body.join('\n') + '\n');
+			write(join(stagedSources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + body.join('\n') + '\n');
 		} catch (e) {
 			unwritten.add(c.name);
 			if (!translator.errors) throw e;
@@ -294,12 +300,12 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		let file = m.name;
 		while (taken.has(file.toLowerCase())) file += '_module';
 		taken.add(file.toLowerCase());
-		write(join(sources, file + '.kt'), header(m.file) + m.code);
+		write(join(stagedSources, file + '.kt'), header(m.file) + m.code);
 	}
 	flush();
-	writeFileSync(join(b.out, 'source-lines.json'), JSON.stringify({ package: pkg, files: table }) + '\n');
+	writeIfChanged(join(b.out, 'source-lines.json'), JSON.stringify({ package: pkg, files: table }) + '\n');
 	const shapes = SourceLines.strip((translator.emittedExternalInterfaces(new Set(modules.filter((m) => m.code.trim()).map((m) => m.file))) + translator.shapesCode()).trim());
-	if (shapes) writeFileSync(join(sources, '__Objects.kt'), hideKitAndroid(`// Compiled by ns-compiled: the app's object literals without a declared type.\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n${shapes}\n`));
+	if (shapes) writeFileSync(join(stagedSources, '__Objects.kt'), hideKitAndroid(`// Compiled by ns-compiled: the app's object literals without a declared type.\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n${shapes}\n`));
 	// A worker script's top level runs on its worker's thread, not with the app's modules.
 	const workers = modules
 		.filter((m) => translator.workerScripts!.has(m.file))
@@ -352,7 +358,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const installs = (b.bindings ?? []).map((x) => `        ${x.installer}.install()\n`).join('');
 	// Core's own activity runs the app, which the app's `android.app.Application` starts, as NativeScript's runtime does,
 	// with the stylesheet as its build parses it.
-	const hasAssets = copyAndroidAppFiles(b.app, b.appDir, join(b.out, 'src', 'main', 'assets'));
+	const hasAssets = copyAndroidAppFiles(b.app, b.appDir, join(stagingSrc, 'main', 'assets'));
 	const extract = hasAssets
 		? prof
 			? '        val __spExt0 = android.os.SystemClock.elapsedRealtimeNanos()\n        NativeScriptApplication.extractAppFiles(this)\n        val __spExtractMs = (android.os.SystemClock.elapsedRealtimeNanos() - __spExt0) / 1_000_000.0\n'
@@ -405,7 +411,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const makeRoot = b.behaviour.kit?.construct ? `${b.behaviour.kit.construct} { ${kotlinClass(b.root)}() }` : `${kotlinClass(b.root)}()`;
 	const run = `${profStart}${extract}${installs}${switches}        Reactivity.schedule = Reactivity.Schedule.${b.behaviour.schedule.toUpperCase()}\n` + (b.mounted ? `        NativeScriptApplication.prepare(cssAST = appCSS)\n${profCore}${xmlModules}${inits}${profEnd}` : `        NativeScriptApplication.prepare(cssAST = appCSS)\n${profCore}${xmlModules}${inits}${routes}        NativeScriptApplication.start { ${rootView(b.root, `${makeRoot}.${b.infos.get(b.root)!.members.render}()`)} }\n${profEnd}`);
 	writeFileSync(
-		join(sources, '__Entry.kt'),
+		join(stagedSources, '__Entry.kt'),
 		hideKitAndroid(`// Compiled by ns-compiled: the app's entry and its CSS.
 package ${pkg}
 
@@ -446,14 +452,14 @@ ${lazyLoaders ? '\n' + lazyLoaders : ''}`),
 						: [];
 				})
 		: [];
-	const keep = join(b.out, 'src', 'main', 'res', 'raw');
+	const keep = join(stagingSrc, 'main', 'res', 'raw');
 	if (named.length) {
 		mkdirSync(keep, { recursive: true });
 		writeFileSync(join(keep, 'ns_app_resources_keep.xml'), `<?xml version="1.0" encoding="utf-8"?>\n<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="${[...new Set(named)].sort().join(',')}" />\n`);
 	}
 	if (b.bindings?.length) {
 		mkdirSync(join(b.out, 'bindings'), { recursive: true });
-		writeFileSync(join(b.out, 'bindings', 'CMakeLists.txt'), `cmake_minimum_required(VERSION 3.22)\nproject(bindings)\n${b.bindings.map((x, k) => `add_subdirectory(${JSON.stringify(x.jni)} binding${k})\n`).join('')}`);
+		writeIfChanged(join(b.out, 'bindings', 'CMakeLists.txt'), `cmake_minimum_required(VERSION 3.22)\nproject(bindings)\n${b.bindings.map((x, k) => `add_subdirectory(${JSON.stringify(x.jni)} binding${k})\n`).join('')}`);
 	}
 	// The version the app's manifest declares, as the runtime's build keeps it; app.gradle, applied last, may set it again.
 	const manifestText = existsSync(join(main, 'AndroidManifest.xml')) ? readFileSync(join(main, 'AndroidManifest.xml'), 'utf8') : '';
@@ -461,7 +467,7 @@ ${lazyLoaders ? '\n' + lazyLoaders : ''}`),
 		code: /android:versionCode\s*=\s*"(\d+)"/.exec(manifestText)?.[1] ?? '1',
 		name: /android:versionName\s*=\s*"([^"]+)"/.exec(manifestText)?.[1] ?? JSON.parse(readFileSync(join(b.app, 'package.json'), 'utf8')).version ?? '1.0.0',
 	};
-	writeFileSync(
+	writeIfChanged(
 		join(b.out, 'settings.gradle.kts'),
 		`pluginManagement {
     repositories {
@@ -485,9 +491,11 @@ project(":kit").projectDir = file(${kotlinString(kitProjectDir(b.out))})
 	const { android: adapterKotlin, androidGenerated } = b.context.adapter.kit;
 	const adapterSources = [adapterKotlin, androidGenerated].filter((d): d is string => !!d && existsSync(d));
 	const googleServicesSrc = [join(appResources, 'src', 'google-services.json'), join(appResources, 'google-services.json')].find((p) => existsSync(p));
-	if (googleServicesSrc) writeFileSync(join(b.out, 'google-services.json'), readFileSync(googleServicesSrc));
+	const googleServicesDst = join(b.out, 'google-services.json');
+	if (googleServicesSrc) mirror(googleServicesSrc, googleServicesDst);
+	else if (existsSync(googleServicesDst)) rmSync(googleServicesDst, { force: true });
 	const needsJetifier = native.dependencies.some((d) => d.coords.startsWith('com.android.support:'));
-	writeFileSync(
+	writeIfChanged(
 		join(b.out, 'gradle.properties'),
 		`org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 android.useAndroidX=true
@@ -521,7 +529,7 @@ ${native.buildscriptClasspath.map((c) => `        classpath(${kotlinString(c)})\
 		return `    ${d.configuration}(${spec}) {\n${ex}    }\n`;
 	};
 	const appliedPlugins = native.plugins.filter((p) => p !== 'com.google.gms.google-services' || !!googleServicesSrc);
-	writeFileSync(
+	writeIfChanged(
 		join(b.out, 'build.gradle.kts'),
 		`${buildscriptBlock}plugins {
     id("com.android.application") version "8.12.1"
@@ -587,16 +595,12 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 				: ''
 		}${b.lines ? composedMappingBlock(b.out) : ''}${gradleFile('app.gradle')}${minSdkClamp}${appliedPlugins.length ? '\n' + appliedPlugins.map((p) => `apply(plugin = ${kotlinString(p)})\n`).join('') : ''}`,
 	);
-	// The app's members are reached by name through reflection, as the kit's are.
-	const appProguard = [join(appResources, 'proguard-rules.pro'), join(appResources, 'src', 'main', 'proguard-rules.pro')].find((p) => existsSync(p));
-	const extraProguard = appProguard ? `\n${readFileSync(appProguard, 'utf8')}\n` : '';
-	writeFileSync(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}${extraProguard}`);
-	mkdirSync(join(b.out, 'src', 'main', 'res', 'values'), { recursive: true });
+	mkdirSync(join(stagingSrc, 'main', 'res', 'values'), { recursive: true });
 	// The runtime template's strings.xml, named after the folder (letters and digits only), unless App_Resources replaces the file.
 	const label = basename(resolve(b.app)).replace(/[^a-zA-Z0-9]/g, '');
 	if (!existsSync(join(resources, 'values', 'strings.xml')))
 		writeFileSync(
-			join(b.out, 'src', 'main', 'res', 'values', 'strings.xml'),
+			join(stagingSrc, 'main', 'res', 'values', 'strings.xml'),
 			`<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">${label}</string>
@@ -604,11 +608,11 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 </resources>
 `,
 		);
-	copyAndroidFonts(b.appDir, join(b.out, 'src', 'main', 'assets'));
+	copyAndroidFonts(b.appDir, join(stagingSrc, 'main', 'assets'));
 	// App_Resources' manifest, else the runtime template's activity: the launch theme, then AppTheme once created.
 	const activity = 'com.tns.NativeScriptActivity';
 	writeFileSync(
-		join(b.out, 'src', 'main', 'AndroidManifest.xml'),
+		join(stagingSrc, 'main', 'AndroidManifest.xml'),
 		androidManifest({ app: b.app, applicationId, activity, application: `${pkg}.MainApplication`, minSdk: native.minSdk, say }) ??
 			`<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -637,19 +641,34 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 </manifest>
 `,
 	);
+	mirror(stagingSrc, join(b.out, 'src'));
+	// The app's members are reached by name through reflection, as the kit's are.
+	const appProguard = [join(appResources, 'proguard-rules.pro'), join(appResources, 'src', 'main', 'proguard-rules.pro')].find((p) => existsSync(p));
+	const extraProguard = appProguard ? `\n${readFileSync(appProguard, 'utf8')}\n` : '';
+	writeIfChanged(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}${extraProguard}`);
+	} finally {
+		rmSync(stagingSrc, { recursive: true, force: true });
+	}
 
 	if (b.build) {
 		const { spawnSync } = await import('node:child_process');
 		const { mapKotlinDiagnostics } = await import('../../kotlin/diagnostics.ts');
+		const { formatNativeBuildSummary } = await import('../../driver/native-diagnostics.ts');
 		// Signed with the keystore when one is given, as Android Studio's signed builds inject it.
 		const k = b.keyStore;
 		const signing = k ? [`-Pandroid.injected.signing.store.file=${resolve(k.path)}`, `-Pandroid.injected.signing.store.password=${k.password}`, `-Pandroid.injected.signing.key.alias=${k.alias}`, `-Pandroid.injected.signing.key.password=${k.aliasPassword}`] : [];
 		// Kotlin's errors point into the generated files: printed with the TypeScript lines they came from.
 		const gw = gradleWrapper(['-p', b.out, ':assembleRelease', ...(b.bundle ? [':bundleRelease'] : []), ...signing, '--quiet'], kit);
 		const gradle = spawnSync(gw.command, gw.args, { stdio: ['inherit', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
-		process.stdout.write(mapKotlinDiagnostics(gradle.stdout ?? '', b.out));
-		process.stderr.write(mapKotlinDiagnostics(gradle.stderr ?? '', b.out));
-		if (gradle.status !== 0) throw new Error(`the Gradle build failed (exit ${gradle.status ?? gradle.signal})`);
+		const mappedOut = mapKotlinDiagnostics(gradle.stdout ?? '', b.out);
+		const mappedErr = mapKotlinDiagnostics(gradle.stderr ?? '', b.out);
+		process.stdout.write(mappedOut);
+		process.stderr.write(mappedErr);
+		if (gradle.status !== 0) {
+			const summary = formatNativeBuildSummary('android', `${mappedOut}\n${mappedErr}`);
+			if (summary) process.stderr.write(summary);
+			throw new Error(`the Gradle build failed (exit ${gradle.status ?? gradle.signal})`);
+		}
 		const apk = join(b.out, 'build', 'outputs', 'apk', 'release', `${b.name}-release.apk`);
 		say(`built ${relative(process.cwd(), existsSync(apk) ? apk : join(b.out, 'build', 'outputs', 'apk', 'release'))}`);
 		const aab = join(b.out, 'build', 'outputs', 'bundle', 'release', `${b.name}-release.aab`);

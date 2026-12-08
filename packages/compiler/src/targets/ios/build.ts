@@ -593,12 +593,23 @@ ${Object.entries(appSettings)
 		const project = generateProject({ out, name, pods, mergeXcconfig: () => mergePodsXcconfig(out, name), say });
 		writeIfChanged(join(out, PROJECT_MARKER), JSON.stringify(pods ? { workspace: `${name}.xcworkspace` } : { project: `${name}.xcodeproj` }) + '\n');
 		if (b.build) {
-			const { execFileSync } = await import('node:child_process');
 			if (b.device) {
 				const built = archive({ out, name, project, bundle, profile, extensionProfiles: extensions.profiles, team, say });
 				say(`archived ${relative(process.cwd(), built.archive)}, ${relative(process.cwd(), built.ipa)}`);
 			} else {
-				execFileSync('xcodebuild', [...project, '-scheme', name, '-configuration', 'Release', '-destination', 'generic/platform=iOS Simulator', '-derivedDataPath', 'build', 'build', '-quiet'], { cwd: out, stdio: 'inherit' });
+				const { spawnSync } = await import('node:child_process');
+				const { mapSwiftDiagnostics } = await import('../../swift/diagnostics.ts');
+				const { formatNativeBuildSummary } = await import('../../driver/native-diagnostics.ts');
+				const xc = spawnSync('xcodebuild', [...project, '-scheme', name, '-configuration', 'Release', '-destination', 'generic/platform=iOS Simulator', '-derivedDataPath', 'build', 'build', '-quiet'], { cwd: out, stdio: ['inherit', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
+				const mappedOut = mapSwiftDiagnostics(xc.stdout ?? '', out);
+				const mappedErr = mapSwiftDiagnostics(xc.stderr ?? '', out);
+				process.stdout.write(mappedOut);
+				process.stderr.write(mappedErr);
+				if (xc.status !== 0) {
+					const summary = formatNativeBuildSummary('ios', `${mappedOut}\n${mappedErr}`);
+					if (summary) process.stderr.write(summary);
+					throw new Error(`the Xcode build failed (exit ${xc.status ?? xc.signal})`);
+				}
 				say(`built ${relative(process.cwd(), out)}/build`);
 			}
 		}
@@ -749,7 +760,7 @@ function kitImports(dir: string, excluded: string[], modules: string[]): Set<str
 function appNativeObjects(classes: NativeClass[]): string {
 	const read = (type: string, code: string) => {
 		const t = type.replace(/\?$/, '');
-		const conv = t === 'String' ? `${RT.jsToString}(${code})` : t === 'Bool' ? `${RT.jsTruthy}(${code})` : t === 'Double' ? `${RT.jsToNumber}(${code})` : /^(Int|Int32|Int64|UInt|CGFloat|Float)$/.test(t) ? `${t}(${RT.jsToNumber}(${code}))` : t === 'NSDictionary' || t === '[AnyHashable : Any]' ? `(${RT.jsToNativeDictionary}(${code}) as NSDictionary)` : `(${RT.jsToNative}(${code}) as! ${t})`;
+		const conv = t === 'String' ? `${RT.jsToString}(${code})` : t === 'Bool' ? `${RT.jsTruthy}(${code})` : t === 'Double' ? `${RT.jsToNumber}(${code})` : /^(Int|Int32|Int64|UInt|CGFloat|Float)$/.test(t) ? `${t}(${RT.jsToNumber}(${code}))` : t === 'NSDictionary' || t === '[AnyHashable : Any]' ? `(${RT.jsToNativeDictionary}(${code}) as NSDictionary)` : `try ${RT.jsChecked}(${RT.jsToNative}(${code}), ${t}.self)`;
 		return type.endsWith('?') ? `(${RT.jsIsNullish}(${code}) ? nil : ${conv})` : conv;
 	};
 	return classes

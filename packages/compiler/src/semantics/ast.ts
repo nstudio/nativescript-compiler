@@ -298,6 +298,20 @@ export function appMember(name: ts.Node, checker: ts.TypeChecker): boolean {
 	return !!decl && !decl.getSourceFile().isDeclarationFile && !(decl.flags & ts.NodeFlags.Ambient);
 }
 
+/**
+ * Whether a literal is (or is nested in) the value a destructuring declaration or assignment destructures: typed as its
+ * own, since the pattern's implied type would drop what a rest element takes (`({ a, ...rest } = { a: 1, b: 2 })`).
+ */
+export function destructuringSource(e: ts.Expression): boolean {
+	let n: ts.Node = e;
+	for (;;) {
+		const p = n.parent;
+		if (ts.isParenthesizedExpression(p) || ts.isArrayLiteralExpression(p)) n = p;
+		else if (ts.isPropertyAssignment(p) && p.initializer === n) n = p.parent;
+		else return (ts.isBinaryExpression(p) && p.right === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && (ts.isArrayLiteralExpression(ts.skipOuterExpressions(p.left)) || ts.isObjectLiteralExpression(ts.skipOuterExpressions(p.left)))) || (ts.isVariableDeclaration(p) && p.initializer === n && ts.isBindingPattern(p.name));
+	}
+}
+
 /** Component props excluding names implemented as `get`/`set` accessors on `cls`. */
 export function nonAccessorProps(cls: ts.ClassDeclaration, props: readonly string[]): Set<string> {
 	const accessors = new Set(cls.members.filter((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && ts.isIdentifier(m.name)).map((m) => (m.name as ts.Identifier).text));

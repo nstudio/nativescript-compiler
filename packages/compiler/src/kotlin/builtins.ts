@@ -21,7 +21,9 @@ import { literalCallback } from '../semantics/conversion.ts';
 export const builtinMethods = {
 	math(this: Translator, name: string, e: ts.CallExpression): string {
 		const m = mathFunction(name);
-		if (!m) throw this.error(e, `Math.${name}`);
+		if (!m) {
+			throw this.libErr(e, 'Math', name);
+		}
 		const ofSpread = MATH_OF_SPREAD[m.op];
 		if (ofSpread && e.arguments.some(ts.isSpreadElement)) return `${ofSpread}(${this.packed(e.arguments, 'JSArray<Double>')})`;
 		const a = e.arguments.map((x) => (this.isAny(x) ? this.toNumber(x) : this.coerce(x, 'Double')));
@@ -292,7 +294,7 @@ export const builtinMethods = {
 				return `${t}.${name}(${this.fn(f, `(${this.library ? types(elType).join(', ') : `${elType}, ${elType}`}) -> ${elType}`)})`;
 			}
 		}
-		throw this.error(e, `Array.${name}`);
+		throw this.libErr(e, 'Array', name);
 	},
 
 	/** Fuses pure `number[].map(...).filter(...).reduce(...)` (or `.map().reduce()` / `.filter().reduce()`) into a single allocation-free loop. */
@@ -420,7 +422,7 @@ export const builtinMethods = {
 			case 'charCodeAt':
 				return `${RT.jsCharCodeAt}(${t}, ${first ? n(0) : '0.0'})`;
 			case 'codePointAt':
-				return `${RT.jsCodePointAt}(${t}, ${first ? n(0) : '0.0'})`;
+				return this.marks.nullableCode(`${RT.jsCodePointAt}(${t}, ${first ? n(0) : '0.0'})`);
 			case 'at':
 				return `${RT.jsStringAt}(${t}, ${n(0)})`;
 			case 'repeat':
@@ -543,13 +545,13 @@ export const builtinMethods = {
 			case 'toExponential':
 				return `${RT.jsToExponential}(${t}${a[0] ? `, ${a[0]}` : ''})`;
 			case 'toString': {
-				const num = this.typeOf(target) === 'Double?' || t.startsWith(`${RT.jsCodePointAt}(`) ? `(${t} ?: Double.NaN)` : t;
+				const num = this.typeOf(target) === 'Double?' || this.marks.isNullableCode(t) ? `(${t} ?: Double.NaN)` : t;
 				return a[0] ? `${RT.jsNumberToString}(${num}, ${a[0]})` : `${RT.js}(${num})`;
 			}
 			case 'valueOf':
 				return t;
 		}
-		throw this.error(e, `Number.${name}`);
+		throw this.libErr(e, 'Number', name);
 	},
 
 	/** A handler's promise result: nullable where the handler may give undefined instead (`n > 0 ? promise : undefined`). */
@@ -624,7 +626,7 @@ export const builtinMethods = {
 			case 'cancel':
 				return `${t}.cancel()`;
 		}
-		throw this.error(e, `Promise.${name}`);
+		throw this.libErr(e, 'Promise', name);
 	},
 
 	collectionMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression, q: string): string {
@@ -667,6 +669,6 @@ export const builtinMethods = {
 				return this.ignoringThisArg(e, target, () => `${t}.forEach(${adapted ?? this.fn(f, `(${types.join(', ')}) -> Unit`)})`);
 			}
 		}
-		throw this.error(e, `${type.startsWith('JSMap') ? 'Map' : 'Set'}.${name}`);
+		throw this.error(e, `${type.startsWith('JSMap') ? 'Map' : 'Set'}.${name}`, 'library-member');
 	},
 };

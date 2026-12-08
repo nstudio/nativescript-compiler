@@ -13,6 +13,7 @@ import fs, { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { collectDefines } from './defines.ts';
 
 const [outFile, cliLib, platform, ...stylesheets] = process.argv.slice(2);
 /** Components' stylesheets, by path: they have no file of their own. */
@@ -173,22 +174,9 @@ async function webpackSheets(configPath: string): Promise<Sheet[]> {
 	return sheets;
 }
 
-/**
- * DefinePlugin's definitions (and its subclasses', as @nativescript/webpack's CompatDefinePlugin) as source text by the expression they replace: a string is code, any other value its
- * JSON, and an object's keys define `name.key` as webpack defines them. Runtime values (`DefinePlugin.runtimeValue`) are left out.
- */
 function definePluginValues(plugins: any[]): Record<string, string> {
 	const out: Record<string, string> = {};
-	const add = (prefix: string, value: unknown) => {
-		// A name defined as a global (`process: 'global.process'`) reads the same in a compiled release, where a textual
-		// replacement would also hit locals of that name.
-		if (typeof value === 'string' && /^(global|globalThis|window|self)\.[\w$]+$/.test(value.trim())) return;
-		if (typeof value === 'string') out[prefix] = value;
-		else if (typeof value === 'number' || typeof value === 'boolean' || value === null) out[prefix] = JSON.stringify(value);
-		else if (value === undefined) out[prefix] = 'undefined';
-		else if (typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype) for (const [k, v] of Object.entries(value)) add(`${prefix}.${k}`, v);
-	};
-	for (const p of plugins) if (/DefinePlugin$/.test(p?.constructor?.name ?? '') && p.definitions) for (const [k, v] of Object.entries(p.definitions)) if (/^[\w$.]+$/.test(k)) add(k, v);
+	for (const p of plugins) if (/DefinePlugin$/.test(p?.constructor?.name ?? '') && p.definitions) collectDefines(p.definitions, out);
 	return out;
 }
 
@@ -201,7 +189,7 @@ async function viteSheets(configPath: string): Promise<Sheet[]> {
 	const { rewritePlatformCssImports } = await helper('css-platform-plugin.js');
 	const { parse } = createRequire(join(nsVite, 'package.json'))('css');
 	const config = await vite.resolveConfig({ configFile: configPath, mode: 'production' }, 'build', 'production', 'production');
-	defines = Object.fromEntries(Object.entries(config.define ?? {}).filter((e): e is [string, string] => /^[\w$.]+$/.test(e[0]) && typeof e[1] === 'string'));
+	defines = collectDefines(config.define ?? {});
 	const appCss: string | null = resolveProjectGlobalCssPath(app);
 	const imported = stylesheets.filter((f) => f !== appCss && !(f in componentCss));
 	if (imported.length) throw new Error(`${imported.join(', ')}: stylesheets imported from modules are not read for vite apps yet`);

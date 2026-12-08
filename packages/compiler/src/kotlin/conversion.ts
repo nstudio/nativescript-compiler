@@ -469,25 +469,27 @@ export const conversionMethods = {
 		if (type === 'Unit') return this.marks.isPure(code) ? this.marks.pureCode('Unit') : this.marks.marked(`kotlin.run { ${code}; Unit }`, { op: 'discarded', of: this.marks.valueOf(code) });
 		if (code === 'null' && type.endsWith('?')) return 'null';
 		const unbox = this.unboxStep(type);
+		const unlessNull = (x: string, body: string) => this.marks.nullableCode(this.marks.marked(`${RT.jsUnlessNullish}(${x}) { ${body} }`, { op: 'unlessNullish' }));
+		const pureOrNull = (x: string, body: string) => (this.marks.isPure(x) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${x})) null else ${body})`) : unlessNull(x, body.replaceAll(x, 'it')));
 		const m = unbox.composite === 'array' ? /^JSArray<(.*)>(\??)$/.exec(type) : null;
 		if (m) {
 			observers.keep?.('kotlin', 'untyped-read', 'Any?', type, this.currentFile, !!this.library);
 			const read = (x: string) => `${RT.jsArrayFrom}(${x}) { ${this.fromAny('it', m[1])} }`;
 			if (!m[2]) return read(code);
-			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
+			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
 		}
 		const iter = /^JSIterable<(.*)>(\??)$/.exec(type);
 		if (iter) {
 			const read = (x: string) => `${RT.jsIterable}<${iter[1]}>(${x}, "value is not iterable")`;
 			if (!iter[2]) return read(code);
-			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
+			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
 		}
 		const record = unbox.composite === 'record' ? /^JSRecord<(.*)>(\??)$/.exec(type) : null;
 		// App code: of values whose typed representation transforms raw JSON/JS objects (shapes, nested containers, tuples, nullish, dates, functions).
 		if (record && !this.library && needsDeepRecordRead(parseNativeType(record[1]), (n) => this.isShapeType(n))) {
 			const read = (x: string) => `${RT.jsRecordOf}(${x}) { ${this.fromAny('it', record[1])} }`;
 			if (!record[2]) return read(code);
-			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
+			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
 		}
 		if (record) return `${record[2] ? RT.jsRecordOrNull : RT.jsRecord}<${record[1]}>(${code})`;
 		const pair = /^(Pair|Triple)<(.*)>(\??)$/.exec(type);
@@ -495,7 +497,7 @@ export const conversionMethods = {
 			const parts = splitTopLevel(pair[2]);
 			const read = (x: string) => `kotlin.run { val __a = ${x}; ${pair[1]}(${parts.map((t, k) => this.fromAny(`${RT.jsField}(__a, "${k}")`, t)).join(', ')}) }`;
 			if (!pair[3]) return read(code);
-			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
+			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
 		}
 		const base = type.replace(/\?$/, '');
 		if (this.isShapeType(base)) {
@@ -503,10 +505,10 @@ export const conversionMethods = {
 			// An object of a class implementing the interface is itself; anything else is read into the interface's class.
 			const read = (x: string) => (this.protocols.has(base) ? `${x}.let { it as? ${base} ?: ${this.viewOf(`${base}Object`, 'it')} }` : this.viewOf(base, x));
 			if (!type.endsWith('?')) return read(code);
-			return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${read(code)})` : `${RT.jsUnlessNullish}(${code}) { ${read('it')} }`;
+			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
 		}
 		if (!this.library && (type === 'JSWorker' || type === 'JSWorker?')) {
-			return type.endsWith('?') ? `${RT.jsUnlessNullish}(${code}) { JSWorker.fromAny(it) }` : `JSWorker.fromAny(${code})`;
+			return type.endsWith('?') ? unlessNull(code, 'JSWorker.fromAny(it)') : `JSWorker.fromAny(${code})`;
 		}
 		if (!this.library && /^[A-Z]\w*\??$/.test(type)) {
 			const reified = this.reifiedRead(code, type);
@@ -547,11 +549,11 @@ export const conversionMethods = {
 				const invoke = `${rawTyped}(__f${kind === 'both' ? ', false' : ''})(${passed.join(', ')})`;
 				const body = convertsRet ? this.fromAny(invoke, fn.ret) : invoke;
 				const wrap = (x: string) => `kotlin.run<(${fn.params.join(', ')}) -> ${fn.ret}> { val __f = ${x}; { ${fn.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${fn.params.length ? ' -> ' : ''}${body} } }`;
-				return /\)\?$/.test(type) ? `${RT.jsUnlessNullish}(${code}) { ${wrap('it')} }` : wrap(code);
+				return /\)\?$/.test(type) ? unlessNull(code, wrap('it')) : wrap(code);
 			}
 			const typed = `${kind === 'array' ? 'jsFunction' : 'jsRestFunction'}${fn.params.length}<${[...fn.params, fn.ret].join(', ')}>`;
 			const call = (x: string) => `${typed}(${x}${kind === 'both' ? ', false' : ''})`;
-			return /\)\?$/.test(type) ? `${RT.jsUnlessNullish}(${code}) { ${call('it')} }` : call(code);
+			return /\)\?$/.test(type) ? unlessNull(code, call('it')) : call(code);
 		}
 		// A promise its type promises may be any thenable: adopted, as awaiting it or `Promise.resolve` would.
 		const promised = unbox.composite === 'promise' ? /^JSPromise<(.*)>$/.exec(base) : null;
@@ -567,7 +569,7 @@ export const conversionMethods = {
 						: 'it';
 			const read = converted !== 'it' ? ` { ${converted} }` : '';
 			const of = (x: string) => `${RT.jsPromiseOf}<${inner}>(${x})${read}`;
-			return type.endsWith('?') ? `${RT.jsUnlessNullish}(${code}) { ${of('it')} }` : of(code);
+			return type.endsWith('?') ? unlessNull(code, of('it')) : of(code);
 		}
 		// Library mode: JavaScript's null where an object goes (`cond ? entry.fragment : null`) is Kotlin's.
 		// A string, number or boolean slot given another primitive converts it (a binding's 5 for a string is "5"); an empty
@@ -578,7 +580,7 @@ export const conversionMethods = {
 		// A Date its type promises that JSON gave as text (`createdAt: Date` of a parsed payload): the date the text names, as `new Date(text)` reads it.
 		const textual = !this.library ? ({ JSDate: RT.jsDateOf, JSRegExp: RT.jsRegExpFrom } as Record<string, string>)[base] : undefined;
 		if (textual && type === base) return `${textual}(${code})`;
-		if (textual) return this.marks.isPure(code) ? `(if (${RT.jsIsNullish}(${code})) null else ${textual}(${code}))` : `${RT.jsUnlessNullish}(${code}) { ${textual}(it) }`;
+		if (textual) return pureOrNull(code, `${textual}(${code})`);
 		// JavaScript's null (JSNull in an untyped object) where a nullable slot goes is Kotlin's.
 		if (isNullable(type)) return this.checkedCast(code, type);
 		// An object slot its declarations call non-null may still get null (`getAncestor` finding none), which JavaScript passes on.

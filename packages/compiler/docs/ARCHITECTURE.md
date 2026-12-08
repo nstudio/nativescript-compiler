@@ -348,7 +348,7 @@ What both backends still define twice is counted by `node tests/checks/twins.ts`
 whose limits may only fall, and `--list` names each pair. Its decision-twin count is a lower bound: it counts a pair as
 a decision only where both functions return a boolean, a number, a set, a map or a TypeScript node and spell no code,
 so a decision whose function returns code is not seen. Pairs known to answer one question by two rules are ledger gap
-entries until they become one (`untypedCastsStrictOnly`, `expandoDeclaredOnly`, `staticTypeofConditions`).
+entries until they become one (`untypedCastsStrictOnly`, `expandoDeclaredOnly`).
 
 The work left, in order:
 

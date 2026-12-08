@@ -399,20 +399,6 @@ export function isThisParameter(p: ts.ParameterDeclaration): boolean {
 	return ts.isIdentifier(p.name) && p.name.text === 'this';
 }
 
-/**
- * Whether a literal is (or is nested in) the value a destructuring declaration or assignment destructures: typed as its
- * own, since the pattern's implied type would drop what a rest element takes (`({ a, ...rest } = { a: 1, b: 2 })`).
- */
-export function destructuringSource(e: ts.Expression): boolean {
-	let n: ts.Node = e;
-	for (;;) {
-		const p = n.parent;
-		if (ts.isParenthesizedExpression(p) || ts.isArrayLiteralExpression(p)) n = p;
-		else if (ts.isPropertyAssignment(p) && p.initializer === n) n = p.parent;
-		else return (ts.isBinaryExpression(p) && p.right === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && (ts.isArrayLiteralExpression(ts.skipOuterExpressions(p.left)) || ts.isObjectLiteralExpression(ts.skipOuterExpressions(p.left)))) || (ts.isVariableDeclaration(p) && p.initializer === n && ts.isBindingPattern(p.name));
-	}
-}
-
 /** Whether Kotlin code names `name` (a whole word, not part of another, nor a member of something else). */
 export function mentions(code: string, name: string): boolean {
 	return new RegExp(`(?<![\\w$\`.])${name.replace(/[$`]/g, '\\$&')}(?![\\w$\`])`).test(code);

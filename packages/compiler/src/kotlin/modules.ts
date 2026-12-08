@@ -313,7 +313,7 @@ export const modulesMethods = {
 
 	/** A namespace's members as an object's (or, merged into a class, its companion's); null when it has no values. */
 	namespaceMembers(this: Translator, md: ts.ModuleDeclaration, later: (code: () => string) => void): string[] | null {
-		if (!md.body || !ts.isModuleBlock(md.body)) throw this.error(md, 'a dotted namespace');
+		if (!md.body || !ts.isModuleBlock(md.body)) throw this.error(md, 'a dotted namespace', 'dotted-namespace');
 		const path = this.namespacePath(md)!;
 		const lines: string[] = [];
 		let values = false;
@@ -352,7 +352,7 @@ export const modulesMethods = {
 			if (ts.isVariableStatement(st)) {
 				const constant = !!(st.declarationList.flags & ts.NodeFlags.Const);
 				for (const d of st.declarationList.declarations) {
-					if (!ts.isIdentifier(d.name)) throw this.error(d, 'a destructuring declaration in a namespace');
+					if (!ts.isIdentifier(d.name)) throw this.error(d, 'a destructuring declaration in a namespace', 'destructuring');
 					if (prototypeAlias(this, d)) continue;
 					const name = ident(d.name.text);
 					const t = this.typeOf(d.name);

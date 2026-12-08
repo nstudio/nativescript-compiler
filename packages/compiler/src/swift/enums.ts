@@ -20,7 +20,7 @@ export const enumsMethods = {
 		const lines = [`enum ${ident(name)} {`];
 		for (const m of e.members) {
 			const v = this.checker.getConstantValue(m);
-			if (v === undefined) throw this.error(m, 'an enum member without a constant value');
+			if (v === undefined) throw this.error(m, 'an enum member without a constant value', 'non-const-enum');
 			lines.push(`    static let ${ident(m.name.getText())}: ${typeof v === 'string' ? 'String' : 'Double'} = ${typeof v === 'string' ? swiftString(v) : String(v)}`);
 			this.declare(m.name.getText(), { kind: 'var', mods: 'static ', type: typeof v === 'string' ? 'String' : 'Double', readonly: true });
 		}
