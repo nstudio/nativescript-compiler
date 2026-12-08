@@ -9,7 +9,7 @@ import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.
 import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf } from '../semantics/top-names.ts';
-import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isKit, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { extendedClass, isEventData } from '../semantics/classes.ts';

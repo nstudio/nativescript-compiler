@@ -82,7 +82,7 @@ function shown(x: unknown, depth = 0): string {
 	// Two instantiations of one generic (`string[]`, `number[]`) are two types; a `this` type parameter is keyed by its constraint (`Set` vs `Map`).
 	if (isType(x)) {
 		const checker = (x as ts.Type & { checker: ts.TypeChecker }).checker;
-		const thisConstraint = (x as ts.TypeParameter).isThisType ? x.getConstraint() : undefined;
+		const thisConstraint = (x as ts.TypeParameter & { isThisType?: boolean }).isThisType ? x.getConstraint() : undefined;
 		return `type ${x.flags} ${checker.typeToString(x)}${thisConstraint ? `:${checker.typeToString(thisConstraint)}` : ''}`;
 	}
 	if (depth > 3) return '…';

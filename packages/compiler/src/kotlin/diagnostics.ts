@@ -15,9 +15,16 @@ export function mapKotlinDiagnostics(log: string, project: string): string {
 	const file = join(project, 'source-lines.json');
 	if (!existsSync(file)) return log;
 	const table: Table = JSON.parse(readFileSync(file, 'utf8'));
-	const roots = [resolve(project), realpathSync(project)];
-	return log.replace(/^([ew]): (?:file:\/\/)?(\S*?([^/\s]+\.kt)):(\d+):(\d+) (.*)$/gm, (whole, level: string, path: string, name: string, line: string, column: string, message: string) => {
-		if (!roots.some((r) => path.startsWith(r + '/'))) return whole;
+	const norm = (p: string) => p.replace(/^file:\/\/\/?(?=[A-Za-z]:\/|\/)/, (m) => (m.endsWith('/') && !/^[A-Za-z]:/.test(p.slice(m.length)) ? '/' : '')).replace(/^file:\/\//, '').replace(/\\/g, '/');
+	const roots = [norm(resolve(project))];
+	try {
+		const real = norm(realpathSync(project));
+		if (!roots.includes(real)) roots.push(real);
+	} catch {}
+	return log.replace(/^([ew]): (?:file:\/\/(?:\/(?=[A-Za-z]:))?)?([^\r\n:]*?([^/\\\s]+\.kt)):(\d+):(\d+) (.*)$/gm, (whole, level: string, rawPath: string, name: string, line: string, column: string, message: string) => {
+		const path = norm(rawPath);
+		const pathCmp = process.platform === 'win32' ? path.toLowerCase() : path;
+		if (!roots.some((r) => pathCmp.startsWith((process.platform === 'win32' ? r.toLowerCase() : r) + '/'))) return whole;
 		let at: [number, string, number] | undefined;
 		for (const r of table.files[name] ?? []) {
 			if (r[0] > +line) break;
