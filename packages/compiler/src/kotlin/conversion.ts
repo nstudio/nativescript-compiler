@@ -45,8 +45,9 @@ export const conversionMethods = {
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
 		const through = new Set(this.library || symbolic ? [] : fields.filter((f) => !jvmField(f) && this.membersSetLater().has(f.name)).map((f) => f.name));
 		const own = (f: ShapeField) => tracked.has(f.name) || through.has(f.name);
+		const fastJSON = !symbolic && !view && fields.length > 0 && !fields.some((f) => f.name === 'toJSON') && !fields.some((f) => f.accessor);
 		const params = [...fields, ...allFields.filter((f) => f.symbol)].map((f) => (view ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : loose(f) ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : `${own(f) ? '' : `${modifiers(f)}var `}${ident(memberOf(f))}: ${f.type}${holdsNil(heldOf(spelledType(f.type))) ? ' = null' : ''}`));
-		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
+		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
 		const writes = (f: ShapeField) => (through.has(f.name) ? `; jsWriteThrough(${kotlinString(f.name)})` : '');
 		// Library mode: a class-typed field a caller fills with another class's object (core's application as an event's `object`): none.
 		// A string, number or boolean the object lacks (parsed JSON missing a field) reads as its zero, as on iOS.
@@ -136,6 +137,55 @@ export const conversionMethods = {
 			members.splice(at(`    override fun jsSet(key: String, value: Any?) {`) + 1, 0, '        jsRoot?.let { it.jsSet(key, value); return }');
 		}
 		lines.push(...members);
+		if (fastJSON) {
+			const canFast = ['jsOrder == null', 'jsExtra == null', ...(optional.length ? ['jsNulls == null', 'jsUnset == null'] : [])].join(' && ');
+			const safe = (f: ShapeField) => ['Double', 'String', 'Boolean'].includes(f.type);
+			const guaranteedFirst = safe(fields[0]);
+			const steps: string[] = ['        val __out = writer.out'];
+			if (guaranteedFirst) {
+				fields.forEach((f, idx) => {
+					const t = f.type;
+					const opt = t.endsWith('?');
+					const base = t.replace(/\?$/, '');
+					const ref = `this.${ident(memberOf(f))}`;
+					const keyLit = JSON.stringify(f.name);
+					const prefix = kotlinString(idx === 0 ? `{${keyLit}:` : `,${keyLit}:`);
+					if (!opt && t === 'Double') steps.push(`        __out.append(${prefix}); writer.appendNumber(${ref})`);
+					else if (!opt && t === 'String') steps.push(`        __out.append(${prefix}); writer.appendString(${ref})`);
+					else if (!opt && t === 'Boolean') steps.push(`        __out.append(${prefix}); writer.appendBool(${ref})`);
+					else if (opt && base === 'Double') steps.push(`        ${ref}?.let { __out.append(${prefix}); writer.appendNumber(it) }`);
+					else if (opt && base === 'String') steps.push(`        ${ref}?.let { __out.append(${prefix}); writer.appendString(it) }`);
+					else if (opt && base === 'Boolean') steps.push(`        ${ref}?.let { __out.append(${prefix}); writer.appendBool(it) }`);
+					else if (base === 'JSArray<Double>') steps.push(`        if (!writer.appendNumbersIfPlain(${prefix}, ${ref})) writer.writeField(${prefix}, ${kotlinString(f.name)}, ${ref})`);
+					else if (base === 'JSArray<String>') steps.push(`        if (!writer.appendStringsIfPlain(${prefix}, ${ref})) writer.writeField(${prefix}, ${kotlinString(f.name)}, ${ref})`);
+					else steps.push(`        writer.writeField(${prefix}, ${kotlinString(f.name)}, ${ref})`);
+				});
+				steps.push(`        __out.append('}')`);
+			} else {
+				steps.push(`        __out.append('{')`, '        var __first = true');
+				const needsMark = fields.some((f) => !['Double', 'String', 'Boolean'].includes(f.type.replace(/\?$/, '')));
+				if (needsMark) steps.push('        var __m = 0');
+				for (const f of fields) {
+					const t = f.type;
+					const opt = t.endsWith('?');
+					const base = t.replace(/\?$/, '');
+					const ref = `this.${ident(memberOf(f))}`;
+					const keyLit = JSON.stringify(f.name);
+					const pExpr = `if (__first) ${kotlinString(`${keyLit}:`)} else ${kotlinString(`,${keyLit}:`)}`;
+					if (!opt && t === 'Double') steps.push(`        __out.append(${pExpr}); writer.appendNumber(${ref}); __first = false`);
+					else if (!opt && t === 'String') steps.push(`        __out.append(${pExpr}); writer.appendString(${ref}); __first = false`);
+					else if (!opt && t === 'Boolean') steps.push(`        __out.append(${pExpr}); writer.appendBool(${ref}); __first = false`);
+					else if (opt && base === 'Double') steps.push(`        ${ref}?.let { __out.append(${pExpr}); writer.appendNumber(it); __first = false }`);
+					else if (opt && base === 'String') steps.push(`        ${ref}?.let { __out.append(${pExpr}); writer.appendString(it); __first = false }`);
+					else if (opt && base === 'Boolean') steps.push(`        ${ref}?.let { __out.append(${pExpr}); writer.appendBool(it); __first = false }`);
+					else if (base === 'JSArray<Double>') steps.push(`        __m = __out.length; if (!writer.appendNumbersIfPlain(${pExpr}, ${ref})) writer.writeField(${pExpr}, ${kotlinString(f.name)}, ${ref}); if (__out.length != __m) __first = false`);
+					else if (base === 'JSArray<String>') steps.push(`        __m = __out.length; if (!writer.appendStringsIfPlain(${pExpr}, ${ref})) writer.writeField(${pExpr}, ${kotlinString(f.name)}, ${ref}); if (__out.length != __m) __first = false`);
+					else steps.push(`        __m = __out.length; writer.writeField(${pExpr}, ${kotlinString(f.name)}, ${ref}); if (__out.length != __m) __first = false`);
+				}
+				steps.push(`        __out.append('}')`);
+			}
+			lines.push(`    override val jsCanFastJSON: Boolean get() = ${canFast}`, '    override fun jsWriteJSONFast(writer: JSJSONFastWriter): Boolean {', '        if (!jsCanFastJSON) return false', ...steps, '        return true', '    }');
+		}
 		lines.push('}');
 		return lines.join('\n');
 	},

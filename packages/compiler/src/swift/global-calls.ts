@@ -195,6 +195,10 @@ export const globalCallsMethods = {
 		if (t === 'Double') {
 			const decl = ts.isPropertyAccessExpression(e) ? this.checker.getSymbolAtLocation(e.name)?.valueDeclaration : undefined;
 			const optProp = !!decl && ts.isPropertyDeclaration(decl) && (ts.getDecorators(decl)?.length ?? 0) > 0;
+			if (!ts.isOptionalChain(e) && !optProp && this.declaredTypeOf(e) === 'Double?') {
+				const opt = this.optionalNumberOperand(e);
+				if (opt !== null) return opt;
+			}
 			if (ts.isOptionalChain(e) || this.declaredTypeOf(e) === 'Double?' || optProp) return `${RT.jsToNumber}(${this.expr(e)} as Any?)`;
 			return this.expr(e);
 		}
@@ -207,7 +211,7 @@ export const globalCallsMethods = {
 		if (t === 'Bool') return `(${this.expr(e)} ? 1 as Double : 0)`;
 		const keyed = t.endsWith('?') && this.states.unsetNullField(ts.skipOuterExpressions(e)) ? this.states.nullableEntry(e, () => this.expr(e)) : null;
 		if (keyed) return `${RT.jsToNumber}(${keyed})`;
-		if (t === 'Double?' && this.states.nilIsNull(e)) return `(${this.expr(e)} ?? 0)`;
+		if (t === 'Double?') return `(${this.expr(e)} ?? ${this.states.nilIsNull(e) ? '0' : '.nan'})`;
 		if (t.endsWith('?') && this.states.nilIsNull(e)) return `${RT.jsToNumber}(${RT.jsNulled}(${this.expr(e)}))`;
 		return `${RT.jsToNumber}(${this.expr(e)})`;
 	},

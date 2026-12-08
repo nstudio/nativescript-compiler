@@ -363,9 +363,27 @@ interface JSToJSON {
     fun jsToJSON(key: String): Any?
 }
 
+/** A generated object shape with known fields that serializes directly without allocating key lists or boxing fields. */
+interface JSJSONFastSerializable {
+    val jsCanFastJSON: Boolean
+    fun jsWriteJSONFast(writer: JSJSONFastWriter): Boolean
+}
+
+/** Fast-path callbacks passed to [JSJSONFastSerializable.jsWriteJSONFast]. */
+interface JSJSONFastWriter {
+    val out: StringBuilder
+    fun appendNumber(v: Double)
+    fun appendString(v: String)
+    fun appendBool(v: Boolean)
+    fun appendNumbersIfPlain(prefix: String, arr: Any?): Boolean
+    fun appendStringsIfPlain(prefix: String, arr: Any?): Boolean
+    fun writeField(prefix: String, key: String, value: Any?)
+}
+
 /** SerializeJSONProperty and its kin, writing into one builder. */
-private class JSONWriter(val gap: String?) {
-    private val out = StringBuilder(256)
+private class JSONWriter(val gap: String?) : JSJSONFastWriter {
+    override val out = StringBuilder(256)
+    private var currentFastOwner: Any? = null
     /** The arrays and objects being written, outermost first, and the key each is written under (for a cycle's message). */
     private val holders = ArrayList<Any>()
     private val holderKeys = ArrayList<String>()
@@ -382,6 +400,20 @@ private class JSONWriter(val gap: String?) {
      */
     private fun property(holder: Any?, key: String?, index: Int, value: Any?, depth: Int): Boolean {
         var v = jsBox(value)
+        if (v is JSJSONFastSerializable && gap == null && allowed == null && replacer == null && v.jsCanFastJSON) {
+            enter(key ?: index.toString(), v)
+            val prevOwner = currentFastOwner
+            currentFastOwner = v
+            val mark = out.length
+            val ok = try {
+                v.jsWriteJSONFast(this)
+            } finally {
+                currentFastOwner = prevOwner
+                leave()
+            }
+            if (ok) return true
+            out.setLength(mark)
+        }
         if (v is JSObject) {
             val toJSON = if (v.isPlainFast) v.storage["toJSON"] else v.jsGet("toJSON")
             if (toJSON is Function<*>) v = jsBox(jsCall(toJSON, key ?: index.toString()))
@@ -430,6 +462,51 @@ private class JSONWriter(val gap: String?) {
             }
         }
         return true
+    }
+
+    override fun appendNumber(v: Double) = number(v)
+
+    override fun appendString(v: String) {
+        appendJSONQuoted(out, v)
+    }
+
+    override fun appendBool(v: Boolean) {
+        out.append(if (v) "true" else "false")
+    }
+
+    override fun appendNumbersIfPlain(prefix: String, arr: Any?): Boolean {
+        if (arr !is JSArray<*>) return false
+        val d = arr.doubles ?: return false
+        out.append(prefix)
+        out.append('[')
+        val n = arr.dSize
+        for (i in 0 until n) {
+            if (i > 0) out.append(',')
+            number(d[i])
+        }
+        out.append(']')
+        return true
+    }
+
+    override fun appendStringsIfPlain(prefix: String, arr: Any?): Boolean {
+        if (arr !is JSArray<*> || arr.doubles != null) return false
+        val list = arr.storage
+        val n = list.size
+        for (i in 0 until n) if (list[i] !is String) return false
+        out.append(prefix)
+        out.append('[')
+        for (i in 0 until n) {
+            if (i > 0) out.append(',')
+            appendJSONQuoted(out, list[i] as String)
+        }
+        out.append(']')
+        return true
+    }
+
+    override fun writeField(prefix: String, key: String, value: Any?) {
+        val mark = out.length
+        out.append(prefix)
+        if (!property(currentFastOwner, key, -1, value, 0)) out.setLength(mark)
     }
 
     /** A number as JSON writes it: an integer without a String in between, NaN and the infinities as null. */

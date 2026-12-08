@@ -126,7 +126,7 @@ export const conversionMethods = {
 		const made = `{ (${params.join(', ')}) throws -> ${fn.result} in ${inner} }`;
 		// A closure of exactly this type passes through as it is.
 		if (!cell) return `{ (__f: Any?) -> ${fn.text} in (${RT.jsFlat}(__f) as? ${fn.text}) ?? ${made} }(${code})`;
-		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
+		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; if let __box = ${RT.jsFlat}(__f) as? JSFunctionObject, let __cell = __box.typedCell as? Self { return __cell.f }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
 		return orNil ? this.marks.implicitOf(code, cell, `${name}OrNil`) : `${cell}.${name}(${code})`;
 	},
 
