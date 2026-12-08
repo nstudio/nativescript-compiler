@@ -1,14 +1,14 @@
 // Literals as Kotlin: arrays, objects and class expressions, structural copies and dynamic objects.
 import ts from 'typescript';
-import { cast, destructuringSource, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
+import { cast, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted, wellKnownMember } from '../semantics/lang.ts';
 import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { structural, type Structural, type StructuralFacts } from '../semantics/conversion.ts';
-import { heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
+import { arrayUnionArms, heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
 import { place } from '../semantics/placement.ts';
-import { hasModifier, invalidIteratorMember, isLibDeclaration, thisNodes, tupleSpreadTypes } from '../semantics/ast.ts';
+import { destructuringSource, hasModifier, invalidIteratorMember, isLibDeclaration, thisNodes, tupleSpreadTypes } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -25,7 +25,7 @@ export const literalsMethods = {
 			const c = this.heldElements(e, this.type(context, e)).replace(/\?$/, '');
 			if (isKit(spelledType(c), 'JSArray') || c.startsWith('Pair<') || c.startsWith('Triple<') || !e.elements.length) t = c;
 			// Where an array or other kinds of value go (`data: string[][] | string`): that array.
-			const arrays = context.isUnion() ? context.types.filter((u) => this.checker.isArrayType(u) || this.checker.isTupleType(u)) : [];
+			const arrays = arrayUnionArms(context, this.checker);
 			if (c === 'Any' && arrays.length === 1) t = this.type(arrays[0], e);
 			// Where arrays of different elements go (`string[] | number[]`): an untyped array.
 			else if (!/^(JSArray|Pair|Triple)</.test(t) && arrays.length > 1 && context.isUnion() && arrays.length === context.types.length) t = 'JSArray<Any?>';

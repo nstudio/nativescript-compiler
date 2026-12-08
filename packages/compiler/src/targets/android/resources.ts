@@ -1,7 +1,9 @@
 // App_Resources and project settings applied to the generated Gradle project, as the NativeScript CLI applies them to
 // platforms/android (android-project-service and the runtime's app/build.gradle).
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
+import { mirror } from '../../driver/mirror.ts';
 import { appResourcesDir, copiedAppFiles, productionPlugins, readConfig } from '../resources.ts';
 
 /**
@@ -42,20 +44,27 @@ export function androidManifest(o: { app: string; applicationId: string; activit
  * `except` are left to the build that links them.
  */
 export function pluginManifests(o: { app: string; applicationId: string; dir: string; except?: Set<string>; stubbed?: ReadonlySet<string> }): string[] {
-	rmSync(o.dir, { recursive: true, force: true });
+	const staging = mkdtempSync(join(tmpdir(), 'ns-compiled-plugin-manifests-'));
 	const out: string[] = [];
-	for (const p of productionPlugins(o.app, 'android', o.stubbed)) {
-		if (o.except?.has(p.name)) continue;
-		const file = join(p.dir, 'platforms', 'android', 'AndroidManifest.xml');
-		if (!existsSync(file)) continue;
-		const xml = readFileSync(file, 'utf8')
-			.replace(/__PACKAGE__/g, o.applicationId)
-			.replace(/(<manifest\b[^>]*?)\s+package="[^"]*"/, '$1');
-		if (!/<(uses-|permission|application|queries|supports-|compatible-|instrumentation)/.test(xml)) continue;
-		const to = join(o.dir, p.name.replace(/^@/, '').replace(/\//g, '_'), 'AndroidManifest.xml');
-		mkdirSync(dirname(to), { recursive: true });
-		writeFileSync(to, xml);
-		out.push(to);
+	try {
+		for (const p of productionPlugins(o.app, 'android', o.stubbed)) {
+			if (o.except?.has(p.name)) continue;
+			const file = join(p.dir, 'platforms', 'android', 'AndroidManifest.xml');
+			if (!existsSync(file)) continue;
+			const xml = readFileSync(file, 'utf8')
+				.replace(/__PACKAGE__/g, o.applicationId)
+				.replace(/(<manifest\b[^>]*?)\s+package="[^"]*"/, '$1');
+			if (!/<(uses-|permission|application|queries|supports-|compatible-|instrumentation)/.test(xml)) continue;
+			const rel = join(p.name.replace(/^@/, '').replace(/\//g, '_'), 'AndroidManifest.xml');
+			const staged = join(staging, rel);
+			mkdirSync(dirname(staged), { recursive: true });
+			writeFileSync(staged, xml);
+			out.push(join(o.dir, rel));
+		}
+		if (out.length) mirror(staging, o.dir);
+		else if (existsSync(o.dir)) rmSync(o.dir, { recursive: true, force: true });
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
 	}
 	return out;
 }

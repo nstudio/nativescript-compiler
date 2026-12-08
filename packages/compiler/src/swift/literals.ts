@@ -8,7 +8,7 @@ import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, 
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
-import { heldOf, isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { arrayUnionArms, heldOf, isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const literalsMethods = {
 	array(this: Translator, e: ts.ArrayLiteralExpression, want?: string): string {
@@ -27,9 +27,9 @@ export const literalsMethods = {
 				contextArray = isKit(spelledType(c), 'JSArray');
 			}
 			// Where an array or other kinds of value go (`data: Selector[][] | string`): that array.
-			const arrays = context.isUnion() ? context.types.filter((u) => this.checker.isArrayType(u)) : [];
-			if (isUntyped(spelledType(full)) && arrays.length === 1) {
-				t = this.type(arrays[0], e);
+			const arrs = arrayUnionArms(context, this.checker);
+			if (isUntyped(spelledType(full)) && arrs.length === 1) {
+				t = this.type(arrs[0], e);
 				contextArray = true;
 			}
 		}

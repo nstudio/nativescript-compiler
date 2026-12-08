@@ -100,17 +100,6 @@ export interface Ledger {
 	 */
 	readonly undefinedResultsWidened: boolean;
 	/**
-	 * A literal of a recursive tuple alias (`type Link = [number, Link | null]`) is held as a native tuple of its first
-	 * level, the cycle met a level down; Kotlin meets it at once and holds an untyped array. Both declare the binding an
-	 * untyped array: only the literal's own held type differs (case 1388).
-	 */
-	readonly recursiveTupleLiteralLevels: boolean;
-	/**
-	 * Leniency is that of the file being translated (`lenientFiles`): a question about another file's node, asked while a
-	 * strict file is translated, is answered as strict code. Kotlin's is the build's (case 1713, a helper module).
-	 */
-	readonly lenientByTranslatedFile: boolean;
-	/**
 	 * A string holds whole Unicode characters only: an iOS build holds strings as Swift strings, where a lone surrogate
 	 * (half of a UTF-16 pair) would read as U+FFFD, so a literal holding one is refused (`lone-surrogate`). A JVM string
 	 * is UTF-16 code units, as JavaScript's.
@@ -234,8 +223,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	appClassValuesUntyped: 'platform',
 	tuplesBeyondThree: 'platform',
 	undefinedResultsWidened: 'gap',
-	recursiveTupleLiteralLevels: 'gap',
-	lenientByTranslatedFile: 'gap',
 	wholeCharacterStrings: 'platform',
 	genericsReified: 'platform',
 	finallyJumps: 'gap',
@@ -272,8 +259,6 @@ export const SWIFT_LEDGER: Ledger = {
 	appClassValuesUntyped: false,
 	tuplesBeyondThree: true,
 	undefinedResultsWidened: true,
-	recursiveTupleLiteralLevels: true,
-	lenientByTranslatedFile: true,
 	wholeCharacterStrings: true,
 	genericsReified: true,
 	finallyJumps: false,
@@ -310,8 +295,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	appClassValuesUntyped: true,
 	tuplesBeyondThree: false,
 	undefinedResultsWidened: false,
-	recursiveTupleLiteralLevels: false,
-	lenientByTranslatedFile: false,
 	wholeCharacterStrings: false,
 	genericsReified: false,
 	finallyJumps: true,

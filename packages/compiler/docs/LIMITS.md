@@ -148,8 +148,6 @@ cases that show it.
 | `errorSubclassKeyOrder` | no | yes | An Error subclass's fields listed (Object.keys, JSON) in declaration order, before what the constructor adds; Swift does not yet. |
 | `pluginsWrittenStrict` | yes | no | A plugin compiled from source is strict code where its files are written strict (`writtenStrict`; the others are the config's `lenientFiles`). |
 | `undefinedResultsWidened` | yes | no | A function that may give undefined has an optional result (Swift's `mayReturnUndefined`, which reads no narrowing: a lenient function's `if (cached) return cached` of a record's entry counts). |
-| `recursiveTupleLiteralLevels` | yes | no | A literal of a recursive tuple alias (`type Link = [number, Link \| null]`) is held as a native tuple of its first level, the cycle met a level down; Kotlin meets it at once and holds an untyped array. |
-| `lenientByTranslatedFile` | yes | no | Leniency is that of the file being translated (`lenientFiles`): a question about another file's node, asked while a strict file is translated, is answered as strict code. |
 | `finallyJumps` | no | yes | Control may leave a finally block (`return` or `throw` in it), and a try whose finally throws may `break`, `continue` or `return`. |
 | `throwingOptionalInputsLeftOut` | yes | no | A child component's optional input whose first value may throw is left out of its construction, so it starts at its default (template/plan.ts `ComponentArg`), where its framework makes a component with its inputs (not under `TemplateBehaviour.inputsAfterConstruction`). |
 | `valueRowReadsReported` | no | yes | Signal rows over any value (`rowSignals: 'value'`): items or a key that throw are reported, not only left out (Swift's `try?`). |

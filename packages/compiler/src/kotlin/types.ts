@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
-import { SPELLING, spell, destructuringSource, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
+import { SPELLING, spell, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
@@ -340,13 +340,6 @@ export const typesMethods = {
 			if (d && ts.isPropertyDeclaration(d) && isStatic(d) && !d.initializer) return optionalType(this.typeOf(d.name));
 		}
 		if (ts.isParenthesizedExpression(n)) return this.typeOf(n.expression);
-		// A tuple literal where an array is held (a rest tuple, one on a recursive alias's cycle) is built as that array by `array`.
-		if (ts.isArrayLiteralExpression(n) && this.checker.isTupleType(this.checker.getTypeAtLocation(n))) {
-			const destructured = (ts.isVariableDeclaration(n.parent) && n.parent.initializer === n && ts.isArrayBindingPattern(n.parent.name)) || destructuringSource(n);
-			const context = destructured ? undefined : this.checker.getContextualType(n);
-			const held = context && !(context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !(this.checker.isTupleType(context) && n.elements.some(ts.isSpreadElement)) ? this.heldElements(n, this.type(context, n)).replace(/\?$/, '') : '';
-			if (isKit(spelledType(held), 'JSArray')) return held;
-		}
 		if (isArguments(n, this.checker)) return 'JSArray<Any?>';
 		if (this.isAugmentedLibMember(n) || (this.lenient && untypedSetNativeParam(n, this.checker))) return 'Any?';
 		const evolving = evolvingArrayRead(n, this.checker);

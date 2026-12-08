@@ -764,3 +764,8 @@ export function isJsDocConstructorFunction(sym: ts.Symbol | undefined, sourceFil
 export function hasMappedIntersection(t: ts.IntersectionType): boolean {
 	return t.types.some((u) => !!((u as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) || (!!u.aliasSymbol && ['Partial', 'Record', 'Pick', 'Omit', 'Required', 'Readonly'].includes(u.aliasSymbol.name)) || (!!u.getSymbol() && Object.hasOwn(ERRORS, u.getSymbol()!.name) && !!u.getSymbol()!.declarations?.some((d) => isLibDeclaration(d))));
 }
+
+/** The array and tuple arms of a union type (`string[][] | string` -> `[string[][]]`), or empty when `t` is not a union. */
+export function arrayUnionArms(t: ts.Type, checker: ts.TypeChecker): ts.Type[] {
+	return t.isUnion() ? t.types.filter((u) => checker.isArrayType(u) || checker.isTupleType(u)) : [];
+}

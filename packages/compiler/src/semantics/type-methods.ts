@@ -3,7 +3,7 @@
 // (`typeOf`: the backend's own type of it, `plainTypeOf`, as the value states hold it), and the questions over that
 // type. Not traced: they read the backend's own spellings (the decision trace records `StateBackend.typeOf`).
 import ts from 'typescript';
-import { declaresThis } from './ast.ts';
+import { declaresThis, destructuringSource } from './ast.ts';
 import { intersectionAliasMembers, iteratedType } from './lang.ts';
 import { literalTypeClassOf, type LiteralClassBackend } from './classes.ts';
 import { contextualLiteralType, literalOfType } from './shapes.ts';
@@ -11,7 +11,7 @@ import { erasesTypeParameter } from './conversion.ts';
 import type { Ledger } from './ledger.ts';
 import { nullishField } from './placement.ts';
 import type { ValueStates } from './states/value-states.ts';
-import { isUntyped, nativeType, nativeTypeOf, parseNativeType, primitiveBoundRead, spelledType, untyped, type NativeType, type TypeView } from './types.ts';
+import { arrayUnionArms, isKit, isUntyped, nativeType, nativeTypeOf, parseNativeType, primitiveBoundRead, spelledType, untyped, type NativeType, type TypeView } from './types.ts';
 
 interface TypeHost {
 	readonly checker: ts.TypeChecker;
@@ -76,7 +76,22 @@ export const typeMethods = {
 		const narrowed = this.narrowedHeld(n);
 		if (narrowed) return this.type(narrowed.type, n);
 		if (this.untypedArithmetic(n)) return s.spell(untyped(s));
-		const t = this.heldElements(n, this.plainTypeOf(n));
+		// A tuple literal where an array is held (a rest tuple, one on a recursive alias's cycle) is built as that array by `array`.
+		let tupleArray: string | null = null;
+		if (ts.isArrayLiteralExpression(n) && this.checker.isTupleType(this.checker.getTypeAtLocation(n))) {
+			const destructured = (ts.isVariableDeclaration(n.parent) && n.parent.initializer === n && ts.isArrayBindingPattern(n.parent.name)) || destructuringSource(n);
+			const context = destructured ? undefined : this.checker.getContextualType(n);
+			if (context && !(context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !(this.checker.isTupleType(context) && n.elements.some(ts.isSpreadElement))) {
+				const full = this.heldElements(n, this.type(context, n));
+				let held = full.replace(/\?$/, '');
+				if (isUntyped(spelledType(full))) {
+					const arrays = arrayUnionArms(context, this.checker);
+					if (arrays.length === 1) held = this.heldElements(n, this.type(arrays[0], n)).replace(/\?$/, '');
+				}
+				if (isKit(spelledType(held), 'JSArray')) tupleArray = held;
+			}
+		}
+		const t = tupleArray ?? this.heldElements(n, this.plainTypeOf(n));
 		if (this.states.optionalElementRead(n)) return s.optional(t);
 		if (nullishField(this, n)) {
 			const use = this.states.nullishFieldUse(n);
