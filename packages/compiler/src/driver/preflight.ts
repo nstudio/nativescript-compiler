@@ -48,7 +48,7 @@ const DEFINE_LIKE = /^(__[\w$]+__|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$/;
  * The findings for `files`. `locate` maps a node to the source the developer wrote; without one, a node is
  * reported where it is in the program. `keeps` selects the top-level statements that are compiled.
  */
-export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile[], locate?: Locate, keeps?: (st: ts.Statement) => boolean, lenient?: (file: string) => boolean): PreflightFinding[] {
+export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile[], locate?: Locate, keeps?: (st: ts.Statement) => boolean, lenient?: (file: string) => boolean, definedNames?: ReadonlySet<string>): PreflightFinding[] {
 	const out: PreflightFinding[] = [];
 	const seen = new Set<string>();
 	const report = (n: ts.Node, what: string, id: RefusalId, hint: string = refusalOf(id).suggestion) => {
@@ -141,7 +141,9 @@ export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile
 			// A non-computed `__proto__:` sets the literal's prototype; a computed or shorthand one is an own property.
 			report(n, '`__proto__` as an object literal key', 'proto');
 		} else if (ts.isPropertyAccessExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'process' && n.expression.name.text === 'env' && !declaredInApp(checker, n.expression.expression)) {
-			report(n, `process.env.${n.name.text}, which the bundler did not define`, 'process-env', `a compiled release has no process environment: define process.env.${n.name.text} in the bundler config (Vite \`define\`, webpack DefinePlugin), which the compiled build reads too`);
+			if (!definedNames?.has(`process.env.${n.name.text}`)) {
+				report(n, `process.env.${n.name.text}, which the bundler did not define`, 'process-env', `a compiled release has no process environment: define process.env.${n.name.text} in the bundler config (Vite \`define\`, webpack DefinePlugin), which the compiled build reads too`);
+			}
 		} else if (ts.isIdentifier(n) && isValueReference(n)) {
 			const sym = checker.getSymbolAtLocation(n);
 			const decls = sym?.declarations ?? [];
@@ -150,7 +152,7 @@ export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile
 			const typeofProbe = ts.isTypeOfExpression(n.parent) && n.parent.expression === n;
 			if (global && !functionSupported && !typeofProbe && decls.length && decls.every((d) => isLibFile(d.getSourceFile().fileName))) {
 				report(n, n.text === 'eval' || n.text === 'Function' ? `\`${n.text}\`` : `\`${n.text}\` (not provided by the compiled runtime)`, global);
-			} else if (DEFINE_LIKE.test(n.text) && decls.length && !assignedGlobals.has(n.text) && decls.every((d) => isAmbientAppVariable(d))) {
+			} else if (DEFINE_LIKE.test(n.text) && decls.length && !assignedGlobals.has(n.text) && !definedNames?.has(n.text) && decls.every((d) => isAmbientAppVariable(d))) {
 				report(n, `${n.text}, declared but never given a value`, 'undefined-constant', `if your bundler defines ${n.text} (Vite \`define\`, webpack DefinePlugin), the compiled build reads the same config: check the name there; otherwise assign globalThis.${n.text} before it is read`);
 			}
 		}

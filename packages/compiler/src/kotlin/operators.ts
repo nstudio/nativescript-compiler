@@ -159,6 +159,12 @@ export const operatorsMethods = {
 			}
 			case K.QuestionQuestionToken: {
 				const t = this.typeOf(e);
+				const lt = this.typeOf(e.left);
+				// `undefined ?? x` or `a ?? undefined` typed as Unit: never lower `undefined` to Kotlin `Unit` (a non-null value that defeats an outer `??`).
+				if (t === 'Unit' || lt === 'Unit') {
+					const code = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}) { ${this.coerce(e.right, 'Any?')} }`;
+					return t !== 'Unit' && !isUntyped(spelledType(t)) ? this.fromAnyCode(code, t, true) : code;
+				}
 				const maybe = this.maybeUndefined(e.left);
 				if (maybe && isUntyped(spelledType(t))) return `${RT.jsNullishCoalesce}(${maybe}) { ${this.coerce(e.right, 'Any?')} }`;
 				// An object the right operand may leave missing: required present by what reads the whole, not here.

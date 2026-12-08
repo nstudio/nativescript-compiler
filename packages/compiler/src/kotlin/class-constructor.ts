@@ -6,7 +6,7 @@ import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { notesNull } from '../semantics/shapes.ts';
 import { isConstant } from '../semantics/lang.ts';
-import { boundNames } from '../semantics/ast.ts';
+import { boundNames, thisInSuperClosures } from '../semantics/ast.ts';
 import { constructorOf, rootErrorBase } from '../semantics/classes.ts';
 
 export const classConstructorMethods = {
@@ -60,11 +60,24 @@ export const classConstructorMethods = {
 		});
 		this.indent = '            ';
 		const helperBody = this.inFunction('Unit', () => [...this.paramPrelude(ctor), ...this.statements(pre)]);
-		const superArgs = superCall.arguments.map((a) => this.restArgument(superCall, a, 'Any?'));
-		k.statics.push(`        private fun ${helper}(${this.params(ctor, true)}): Array<Any?> {`, ...helperBody, `            return arrayOf(${[...superArgs, ...names, ...locals.map((n) => ident(n.text))].join(', ')})`, '        }');
+		const superThisNodes = thisInSuperClosures(superCall.arguments);
+		const selfBox = superThisNodes.length ? `__superSelf${this.tmp++}` : null;
+		const selfType = cls.typeParameters?.length ? `${ident(k.name)}<${cls.typeParameters.map((tp) => tp.name.text).join(', ')}>` : ident(k.name);
+		if (selfBox) {
+			helperBody.push(`            val ${selfBox} = arrayOfNulls<Any?>(1)`);
+			for (const n of superThisNodes) this.subst.set(n, `(${selfBox}[0] as ${selfType})`);
+		}
+		let superArgs: string[];
+		try {
+			superArgs = superCall.arguments.map((a) => this.restArgument(superCall, a, 'Any?'));
+		} finally {
+			for (const n of superThisNodes) this.subst.delete(n);
+		}
+		k.statics.push(`        private fun ${helper}(${this.params(ctor, true)}): Array<Any?> {`, ...helperBody, `            return arrayOf(${[...superArgs, ...names, ...locals.map((n) => ident(n.text)), ...(selfBox ? [selfBox] : [])].join(', ')})`, '        }');
 		this.indent = '        ';
 		const restBody = this.inFunction('Unit', () => {
-			const binds = [...ctor.parameters.map((p, k) => `        ${assignsTo(ctor.body!, this.checker.getSymbolAtLocation(p.name), this.checker) ? 'var' : 'val'} ${names[k]}: ${this.paramType(p)} = (__s[${superArgs.length + k}] as ${this.paramType(p)})`), ...locals.map((n, k) => `        var ${ident(n.text)}: ${optionalType(this.typeOf(n))} = (__s[${superArgs.length + names.length + k}] as ${optionalType(this.typeOf(n))})`)];
+			const bindSelf = selfBox ? [`        (__s[${superArgs.length + names.length + locals.length}] as Array<Any?>)[0] = this`] : [];
+			const binds = [...bindSelf, ...ctor.parameters.map((p, k) => `        ${assignsTo(ctor.body!, this.checker.getSymbolAtLocation(p.name), this.checker) ? 'var' : 'val'} ${names[k]}: ${this.paramType(p)} = (__s[${superArgs.length + k}] as ${this.paramType(p)})`), ...locals.map((n, k) => `        var ${ident(n.text)}: ${optionalType(this.typeOf(n))} = (__s[${superArgs.length + names.length + k}] as ${optionalType(this.typeOf(n))})`)];
 			const own = paramProps.map((p) => `        this.${ident((p.name as ts.Identifier).text)} = ${ident((p.name as ts.Identifier).text)}`);
 			const notes = this.keyNotes;
 			this.keyNotes = this.initKeyNotes(cls);
@@ -138,6 +151,15 @@ export const classConstructorMethods = {
 				for (const a of superCall.arguments) mark(a);
 			}
 		}
+		const superThisNodes = superCall ? thisInSuperClosures(superCall.arguments) : [];
+		const selfBox = superThisNodes.length ? `__superSelf${this.tmp++}` : null;
+		const selfType = cls.typeParameters?.length ? `${ident(k.name)}<${cls.typeParameters.map((tp) => tp.name.text).join(', ')}>` : ident(k.name);
+		if (selfBox) {
+			for (const n of superThisNodes) {
+				this.subst.set(n, `(${selfBox}[0] as ${selfType})`);
+				superSubst.push(n);
+			}
+		}
 		let superArgs: string[];
 		try {
 			superArgs = !superCall ? [] : errorName ? this.errorArgs(errorName, superCall.arguments) : !appBase && k.collection && superCall.arguments.length === 1 && /^JS(Map|Set)</.test(k.collection) ? [this.iterable(superCall.arguments[0])] : kitRoot && !appBase && this.core?.superArgs ? this.core.superArgs(kitRoot, superCall, this.args(superCall)) : this.args(superCall);
@@ -146,7 +168,20 @@ export const classConstructorMethods = {
 		}
 		const delegation = superCall ? ` : super(${superArgs.join(', ')})` : base ? ' : super()' : '';
 		this.indent = '    ';
-		k.lines.push(`    constructor(${signature})${delegation} {`, ...body, '    }');
+		if (selfBox) {
+			const fwdNames = this.readsArguments(ctor) ? ['__arguments'] : ctor.parameters.map((p, idx) => (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${idx}`));
+			const privParams = [
+				...splitTopLevel(signature)
+					.map((p) => p.trim())
+					.filter(Boolean)
+					.map((p) => p.replace(/\s*=\s*[\s\S]*$/, '')),
+				`${selfBox}: Array<Any?>`,
+			].join(', ');
+			k.lines.push(`    constructor(${signature}) : this(${[...fwdNames, 'arrayOfNulls<Any?>(1)'].join(', ')})`);
+			k.lines.push(`    private constructor(${privParams})${delegation} {`, `        ${selfBox}[0] = this`, ...body, '    }');
+		} else {
+			k.lines.push(`    constructor(${signature})${delegation} {`, ...body, '    }');
+		}
 	},
 
 	literalInitCode(this: Translator, k: ClassParts): void {

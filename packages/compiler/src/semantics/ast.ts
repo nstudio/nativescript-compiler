@@ -37,6 +37,30 @@ export function nonSuperStatements(ctor: ts.ConstructorDeclaration | undefined):
 	return (ctor?.body?.statements ?? []).filter((s) => !(ts.isExpressionStatement(s) && ts.isCallExpression(s.expression) && s.expression.expression.kind === ts.SyntaxKind.SuperKeyword));
 }
 
+/**
+ * Finds `this` keywords inside arrow functions nested within `args` (e.g. `super(() => this.x)` or
+ * `super({ onTick: () => this.tick() })`). Non-arrow functions and nested classes bind their own `this` and are skipped.
+ */
+export function thisInSuperClosures(args: readonly ts.Expression[]): ts.Node[] {
+	const found: ts.Node[] = [];
+	const visit = (n: ts.Node, inArrow: boolean): void => {
+		if (n.kind === ts.SyntaxKind.ThisKeyword) {
+			if (inArrow) found.push(n);
+			return;
+		}
+		if (ts.isArrowFunction(n)) {
+			ts.forEachChild(n, (c) => visit(c, true));
+			return;
+		}
+		if (ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n) || ts.isClassLike(n)) {
+			return;
+		}
+		ts.forEachChild(n, (c) => visit(c, inArrow));
+	};
+	for (const a of args) visit(a, false);
+	return found;
+}
+
 /** The `extends` heritage entry of a class, if any. */
 export function extendsHeritage(cls: ts.ClassLikeDeclaration): ts.ExpressionWithTypeArguments | undefined {
 	return cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];

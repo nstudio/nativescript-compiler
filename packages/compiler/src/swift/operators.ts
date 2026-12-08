@@ -174,6 +174,11 @@ export const operatorsMethods = {
 				const t = this.typeOf(e);
 				const left = ts.skipOuterExpressions(e.left, ts.OuterExpressionKinds.Parentheses);
 				const lt = this.typeOf(e.left);
+				// `undefined ?? x` or `a ?? undefined` typed as Void: never lower `undefined` to Swift `()` (a non-nil value that defeats an outer `??`).
+				if (t === 'Void' || lt === 'Void') {
+					const code = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
+					return t !== 'Void' && !isUntyped(spelledType(t)) ? this.fromAny(code, t) : code;
+				}
 				// A member of an untyped object, or one an optional chain reads: missing as read, before any conversion gives it a value.
 				if ((ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) && this.isAny(left.expression) && !isUntyped(spelledType(lt)) && !isOptional(lt) && !isUntyped(spelledType(t))) {
 					const key = ts.isPropertyAccessExpression(left) ? swiftString(left.name.text) : this.propertyKey(left.argumentExpression);
