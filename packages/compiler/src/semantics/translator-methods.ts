@@ -86,6 +86,11 @@ export const frontMethods = traceMethods('front', {
 		if (!this.library && ts.isPropertyAccessExpression(e) && e.name.text === '__proto__') throw this.error(e, '`__proto__`', 'proto');
 	},
 
+	/** Refuses an unsupported built-in library member (`library-member` gap). */
+	libErr(this: Front, e: ts.Node, owner: string, name: string): Error {
+		return this.error(e, `${owner}.${name}`, 'library-member');
+	},
+
 	/** Refuses an unmodelled member read off `Intl.NumberFormat` or `Intl.DateTimeFormat` (`unmodelledIntlMember`). */
 	refuseIntlMember(this: Front, e: ts.Node): void {
 		if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return;

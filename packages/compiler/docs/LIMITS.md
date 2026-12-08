@@ -95,6 +95,14 @@ example in the catalog is run on both backends by a diff case and matches Node.
 | `unsupported-base` | a class extending null, Function or another base the compiler does not extend yet | declare the class without that base: hold a function in a field and call it, or use Object.create(null) for an object without a prototype | both |
 | `delete-member` | delete of this member | keep entries that come and go in a Map (map.delete(key)), or make the field optional and assign undefined | both |
 | `index-type` | indexing this type | give the indexed object a Record or Map type, or read the member by its name | both |
+| `decorator` | an unrecognized decorator | remove the decorator or apply its behavior explicitly in the class or constructor | both |
+| `computed-member` | a computed or symbol-named class member | name the member with a plain identifier, or store dynamic entries in a Map | both |
+| `spread-argument` | a spread argument | pass arguments explicitly, or accept an array parameter instead of spreading | both |
+| `await-position` | await in an unsupported position | bind the awaited result in a local variable (`const v = await expr`) inside an async function | both |
+| `non-const-enum` | an enum member without a constant value | give each enum member a constant string or number value, or use a plain object | both |
+| `dotted-namespace` | a dotted namespace | nest the namespaces explicitly (`namespace A { export namespace B { … } }`) | both |
+| `local-class` | a class declared inside a function | move the class declaration to the module top level and pass captured values to its constructor | both |
+| `destructuring` | an unsupported destructuring pattern or assignment | read the properties or elements into local variables explicitly | both |
 | `native` | a native API the compiler does not call yet | move the code into a plain function of its own with typed parameters and result, so the rest of the module translates; the refusal then names only that function | both |
 | `internal` | code the translator failed on | move the code into a plain function of its own with typed parameters and result, so the rest of the module translates; the refusal then names only that function | both |
 | `unhandled` | a construct the compiler does not translate yet | move the code into a plain function of its own with typed parameters and result, so the rest of the module translates; the refusal then names only that function | both |

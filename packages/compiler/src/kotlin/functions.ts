@@ -16,7 +16,7 @@ export const functionsMethods = {
 		const lines = [`object ${ident(this.topName(e, e.name.text))} {`];
 		for (const m of e.members) {
 			const v = this.checker.getConstantValue(m);
-			if (v === undefined) throw this.error(m, 'an enum member without a constant value');
+			if (v === undefined) throw this.error(m, 'an enum member without a constant value', 'non-const-enum');
 			lines.push(`    const val ${ident(m.name.getText())}: ${typeof v === 'string' ? 'String' : 'Double'} = ${typeof v === 'string' ? kotlinString(v) : numberLiteral(String(v))}`);
 		}
 		// The object JavaScript makes of the enum: each name to its value, and each number back to its name.
@@ -149,7 +149,7 @@ export const functionsMethods = {
 			fn.parameters
 				.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'))
 				.forEach((p, k) => {
-					if (!ts.isIdentifier(p.name)) throw this.error(p, 'a destructured parameter of a function reading `arguments`');
+					if (!ts.isIdentifier(p.name)) throw this.error(p, 'a destructured parameter of a function reading `arguments`', 'destructuring');
 					const assigned = !!(fn as ts.FunctionLikeDeclaration).body && assignsTo((fn as ts.FunctionLikeDeclaration).body!, this.checker.getSymbolAtLocation(p.name), this.checker);
 					const arg = this.marks.pureCode(`__arguments.storage.getOrNull(${k})`);
 					const pt = this.typeOf(p.name);

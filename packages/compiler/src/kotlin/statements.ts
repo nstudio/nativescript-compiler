@@ -197,7 +197,7 @@ export const statementsMethods = {
 			return i + this.func(s, ident(s.name.text));
 		}
 		if (ts.isForOfStatement(s)) {
-			if (s.awaitModifier) throw this.error(s, 'for await');
+			if (s.awaitModifier) throw this.error(s, 'for await', 'await-position');
 			const list = s.initializer;
 			if (!ts.isVariableDeclarationList(list)) return this.forOfExisting(s, list);
 			const decl = list.declarations[0];
@@ -294,7 +294,7 @@ export const statementsMethods = {
 		if (ts.isThrowStatement(s)) return `${i}throw JSException(${this.coerce(s.expression, 'Any?')})`;
 		if (ts.isTryStatement(s)) return this.tryStatement(s);
 		if (ts.isLabeledStatement(s)) {
-			if (this.asyncCtx) throw this.error(s, 'a labeled statement in an async function');
+			if (this.asyncCtx) throw this.error(s, 'a labeled statement in an async function', 'await-position');
 			if (!ts.isIterationStatement(s.statement, false)) {
 				// A labeled block, `if` or `switch` is a labeled lambda that `break label` returns from.
 				const label = s.label.text;
@@ -332,7 +332,7 @@ export const statementsMethods = {
 					this.indent = saved;
 				}
 			}
-			if (ts.isClassDeclaration(s)) throw this.error(s, `a class declared inside a function${this.captured.has(s) ? ` (reading its ${this.captured.get(s)})` : ''}`);
+			if (ts.isClassDeclaration(s)) throw this.error(s, `a class declared inside a function${this.captured.has(s) ? ` (reading its ${this.captured.get(s)})` : ''}`, 'local-class');
 			return '';
 		}
 		throw this.error(s, 'statement');

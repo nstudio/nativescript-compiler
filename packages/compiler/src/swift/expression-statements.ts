@@ -115,7 +115,7 @@ export const exprStatementsMethods = {
 		if (ts.isArrayLiteralExpression(pattern)) {
 			const tuple = this.checker.isTupleType(source) && !isKit(spelledType(type), 'JSArray') ? splitTopLevel(type.replace(/\?$/, '').slice(1, -1)) : null;
 			const element = /^JSArray<(.*)>\??$/.exec(type)?.[1];
-			if (!untyped && !tuple && element === undefined) throw this.error(pattern, `a destructuring assignment from ${type}`);
+			if (!untyped && !tuple && element === undefined) throw this.error(pattern, `a destructuring assignment from ${type}`, 'destructuring');
 			const parts = tuple ? this.checker.getTypeArguments(source as ts.TypeReference) : undefined;
 			const elementPart = !tuple && this.checker.isArrayType(source) ? this.checker.getTypeArguments(source as ts.TypeReference)[0] : undefined;
 			pattern.elements.forEach((target, k) => {
@@ -124,7 +124,7 @@ export const exprStatementsMethods = {
 					if (tuple) {
 						const restType = (this.declaredTypeOf(target.expression) ?? this.typeOf(target.expression)).replace(/[?!]$/, '');
 						const each = /^JSArray<(.*)>$/.exec(restType)?.[1];
-						if (each === undefined) throw this.error(target, `a rest element assigned to ${restType}`);
+						if (each === undefined) throw this.error(target, `a rest element assigned to ${restType}`, 'destructuring');
 						write(
 							target.expression,
 							`${restType}([${tuple
@@ -152,9 +152,9 @@ export const exprStatementsMethods = {
 				write(p.expression, this.fromAny(`${RT.jsObjectRest}(${value}, [${named.join(', ')}])`, restType), restType, undefined);
 				continue;
 			}
-			if (!ts.isShorthandPropertyAssignment(p) && !ts.isPropertyAssignment(p)) throw this.error(p, 'this member of a destructuring assignment');
+			if (!ts.isShorthandPropertyAssignment(p) && !ts.isPropertyAssignment(p)) throw this.error(p, 'this member of a destructuring assignment', 'destructuring');
 			const key = ts.isComputedPropertyName(p.name) ? null : (literalKey(p.name, this.checker) ?? p.name.getText());
-			if (key === null) throw this.error(p, 'a computed key in a destructuring assignment');
+			if (key === null) throw this.error(p, 'a computed key in a destructuring assignment', 'destructuring');
 			named.push(swiftString(key));
 			const target: ts.Expression = ts.isShorthandPropertyAssignment(p) ? (p.objectAssignmentInitializer ? ts.factory.createBinaryExpression(p.name, ts.SyntaxKind.EqualsToken, p.objectAssignmentInitializer) : p.name) : p.initializer;
 			const prop = source.getProperty(key);

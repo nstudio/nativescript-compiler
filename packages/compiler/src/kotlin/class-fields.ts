@@ -50,7 +50,7 @@ export const classFieldsMethods = {
 		if (!this.library && hasModifier(m, ts.SyntaxKind.DeclareKeyword) && k.base && (!k.appBase || !!this.redeclaredField(m) || inheritsPropertyDecl(m, declName, k.layout.inherited, k.appBase, this.checker))) return;
 		const keyed = this.symbolMember(m.name);
 		if (this.symbolKeyedFieldCode(k, m, keyed)) return;
-		if (keyed) throw this.error(m.name, 'a field named by this symbol');
+		if (keyed) throw this.error(m.name, 'a field named by this symbol', 'computed-member');
 		const n = literalKey(m.name, this.checker) ?? m.name.getText();
 		const t = this.states.lenientNullField(m) ? optionalType(this.typeOf(m.name)) : this.typeOf(m.name);
 		if (isStatic(m)) this.staticFieldCode(k, m, n, t);
@@ -170,7 +170,7 @@ export const classFieldsMethods = {
 		}
 		if (prototypeDecorated(this, m)) {
 			// The decorators run where the module defines the class.
-			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && this.capturesNothing(cls))) throw this.error(m, 'a field decorator in a class declared inside a function');
+			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && this.capturesNothing(cls))) throw this.error(m, 'a field decorator in a class declared inside a function', 'decorator');
 			const kt = isUntyped(spelledType(t)) || isNullable(t) ? t : optionalType(t);
 			const dsym = c.getSymbolAtLocation(m.name);
 			if (dsym && kt !== t) this.nullableDecls.add(dsym);

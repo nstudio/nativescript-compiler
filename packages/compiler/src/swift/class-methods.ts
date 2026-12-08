@@ -149,7 +149,7 @@ export const classMethodsMethods = {
 			lines.push('    ' + this.memberFunc(m, keyed.member, isStatic(m) ? 'class ' : ''));
 			return;
 		}
-		if (keyed) throw this.error(m.name, 'a method named by this symbol');
+		if (keyed) throw this.error(m.name, 'a method named by this symbol', 'computed-member');
 		// On a class of a core view (`[isUserInteractionEnabledProperty.setNative]`): core's property system finds it by its symbol.
 		if (this.library || k.kitRoot || k.expando || this.inheritsSymbolPlain(k)) {
 			// `[prop.setNative](value)`: a method under a symbol known when the program runs, found by its key.
@@ -167,7 +167,7 @@ export const classMethodsMethods = {
 			return;
 		}
 		const property = this.setNativeOf(m.name.expression);
-		if (!property) throw this.error(m.name, 'a computed method name');
+		if (!property) throw this.error(m.name, 'a computed method name', 'computed-member');
 		const method = `__setNative_${property}`;
 		setters.push({ property, method, param: m.parameters[0] ? this.typeOf(m.parameters[0].name) : 'Void', throws: this.throwsInfo.fn(m) });
 		lines.push('    ' + this.memberFunc(m, method));

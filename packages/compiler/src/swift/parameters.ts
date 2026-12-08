@@ -192,7 +192,7 @@ export const parametersMethods = {
 			fn.parameters
 				.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'))
 				.forEach((p, k) => {
-					if (!ts.isIdentifier(p.name)) throw this.error(p, 'a destructured parameter of a function reading `arguments`');
+					if (!ts.isIdentifier(p.name)) throw this.error(p, 'a destructured parameter of a function reading `arguments`', 'destructuring');
 					const name = ident(p.name.text);
 					const assigned = 'body' in fn && !!fn.body && this.needsVar(p.name, this.typeOf(p.name));
 					const arg = `${RT.jsArg}(__arguments.storage, ${k})`;
