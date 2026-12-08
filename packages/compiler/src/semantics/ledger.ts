@@ -38,13 +38,6 @@ export interface Ledger {
 	 */
 	readonly freesOnLastReference: boolean;
 	/**
-	 * A read of an empty value the types say present (a narrowing a closure outlived, a module `let` read before its
-	 * declaration runs) throws what the program catches as JavaScript's TypeError or ReferenceError: Kotlin's `!!` and
-	 * lateinit reads throw. Swift's failed unwrap traps, which nothing catches; Swift could throw there too, with a check
-	 * at each such read.
-	 */
-	readonly failedUnwrapThrows: boolean;
-	/**
 	 * A subclass's fields hold their initial values before its base's constructor runs, so a base reading an overridden
 	 * field there sees that value, not undefined: Swift initializes a class's own stored properties before `super.init`.
 	 */
@@ -200,7 +193,6 @@ export const LEDGER_KINDS: { readonly [K in keyof Ledger]: LedgerKind } = {
 	implicitThisUnconstructed: 'gap',
 	nativeSdk: 'platform',
 	freesOnLastReference: 'platform',
-	failedUnwrapThrows: 'gap',
 	subclassFieldsBeforeBase: 'platform',
 	typedArrays: 'gap',
 	functionIdentity: 'gap',
@@ -235,7 +227,6 @@ export const SWIFT_LEDGER: Ledger = {
 	implicitThisUnconstructed: true,
 	nativeSdk: 'apple',
 	freesOnLastReference: true,
-	failedUnwrapThrows: false,
 	subclassFieldsBeforeBase: true,
 	typedArrays: true,
 	functionIdentity: true,
@@ -270,7 +261,6 @@ export const KOTLIN_LEDGER: Ledger = {
 	implicitThisUnconstructed: false,
 	nativeSdk: 'android',
 	freesOnLastReference: false,
-	failedUnwrapThrows: true,
 	subclassFieldsBeforeBase: false,
 	typedArrays: false,
 	functionIdentity: false,

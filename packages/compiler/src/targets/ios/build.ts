@@ -760,7 +760,7 @@ function kitImports(dir: string, excluded: string[], modules: string[]): Set<str
 function appNativeObjects(classes: NativeClass[]): string {
 	const read = (type: string, code: string) => {
 		const t = type.replace(/\?$/, '');
-		const conv = t === 'String' ? `${RT.jsToString}(${code})` : t === 'Bool' ? `${RT.jsTruthy}(${code})` : t === 'Double' ? `${RT.jsToNumber}(${code})` : /^(Int|Int32|Int64|UInt|CGFloat|Float)$/.test(t) ? `${t}(${RT.jsToNumber}(${code}))` : t === 'NSDictionary' || t === '[AnyHashable : Any]' ? `(${RT.jsToNativeDictionary}(${code}) as NSDictionary)` : `(${RT.jsToNative}(${code}) as! ${t})`;
+		const conv = t === 'String' ? `${RT.jsToString}(${code})` : t === 'Bool' ? `${RT.jsTruthy}(${code})` : t === 'Double' ? `${RT.jsToNumber}(${code})` : /^(Int|Int32|Int64|UInt|CGFloat|Float)$/.test(t) ? `${t}(${RT.jsToNumber}(${code}))` : t === 'NSDictionary' || t === '[AnyHashable : Any]' ? `(${RT.jsToNativeDictionary}(${code}) as NSDictionary)` : `try ${RT.jsChecked}(${RT.jsToNative}(${code}), ${t}.self)`;
 		return type.endsWith('?') ? `(${RT.jsIsNullish}(${code}) ? nil : ${conv})` : conv;
 	};
 	return classes

@@ -135,7 +135,8 @@ export const missingMethods = {
 		if (!empty(c.getTypeOfSymbol(sym)) || empty(c.getTypeAtLocation(e))) return false;
 		if (ts.isParameter(d) ? !assignedParameter(d, c) : !reassigned(d, c) && (!d.initializer || empty(c.getTypeAtLocation(d.initializer)))) return false;
 		const form = this.forms().formOfSlot(d);
-		return form.undefined && form.absent;
+		const mut = ts.isParameter(d) ? assignedParameter(d, c) : reassigned(d, c);
+		return form.undefined && (form.absent || form.foreign || (form.given && mut));
 	},
 
 	/**

@@ -181,10 +181,17 @@ function placed(b: PlacementBackend, e: ts.Expression, target: string, slot?: Pa
 	if (isKit(to, 'JSRecord') && isEnumObject(b, e)) return b.fromAnyCode(b.expr(e), target);
 	// An object of a known shape held as a dictionary (`requested = mediaPerms`): a dictionary of its entries.
 	if (isKit(to, 'JSRecord') && heldValue(ts.skipOuterExpressions(e)) && isShapeObject(b.checker, e)) return b.convert(b.expr(e), b.typeOf(e), target);
-	// A choice one of whose branches converts a string, number or boolean's undefined, where the slot takes undefined: each
-	// branch placed there, so that one keeps it.
+	// A choice one of whose branches converts a primitive's undefined, or holds an optional value, where the slot takes undefined:
+	// each branch placed directly into the optional slot so an empty branch stays empty instead of throwing early.
 	const choice = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
-	if (!b.library && takesUndefined(to) && ts.isConditionalExpression(choice) && isPrimitive(parseNativeType(b.typeOf(choice))) && [choice.whenTrue, choice.whenFalse].some((x) => b.undefinedConverted(b.coerceTyped(ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses), b.typeOf(choice))))) return b.branches(choice, target);
+	if (
+		!b.library &&
+		takesUndefined(to) &&
+		ts.isConditionalExpression(choice) &&
+		((isPrimitive(parseNativeType(b.typeOf(choice))) && [choice.whenTrue, choice.whenFalse].some((x) => b.undefinedConverted(b.coerceTyped(ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses), b.typeOf(choice))))) ||
+			(!isUntyped(to) && !parseNativeType(b.typeOf(choice)).optional && [choice.whenTrue, choice.whenFalse].some((x) => b.states.heldType(x).rep !== 'present')))
+	)
+		return b.branches(choice, target);
 	const held = b.readHeld(e);
 	observers.held?.(b, e, held, target);
 	const rule = placement(held, into(b, target, slot), parseNativeType(b.typeOf(e)));

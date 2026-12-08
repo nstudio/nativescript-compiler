@@ -148,7 +148,6 @@ cases that show it.
 |---|---|---|---|
 | `looseReads` | yes | no | `ValueStates.looseDeclaration` is asked of reads and declarations both, and answers for the declaration they name; without it, a declaration answers for itself and a read of a widened field (`widenedFieldRead`) for its field. |
 | `implicitThisUnconstructed` | yes | no | A function declaration reading a `this` it does not declare takes its receiver as its first parameter (`implicitThis`). |
-| `failedUnwrapThrows` | no | yes | A read of an empty value the types say present (a narrowing a closure outlived, a module `let` read before its declaration runs) throws what the program catches as JavaScript's TypeError or ReferenceError: Kotlin's `!!` and lateinit reads throw. |
 | `typedArrays` | yes | no | Typed arrays whole: `BigUint64Array`, callbacks taking (value, index, array), constructors as values, BigInt elements written; Kotlin does not yet. |
 | `functionIdentity` | yes | no | A method value is one function per receiver, and a function adapted to another function type is still the function it adapts (`===`); Kotlin does not yet. |
 | `unboundGenerics` | yes | no | Type parameters with no native statement: one any value binds, one bound to a class and a shape, read by name; Kotlin does not yet. |

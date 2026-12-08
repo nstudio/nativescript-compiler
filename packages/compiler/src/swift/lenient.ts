@@ -307,7 +307,7 @@ export const lenientMethods = {
 		if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === x) return true;
 		if (ts.isBinaryExpression(p)) {
 			const op = p.operatorToken.kind;
-			if (op === ts.SyntaxKind.EqualsToken) return p.left === x || isOptional(this.typeOf(p.left));
+			if (op === ts.SyntaxKind.EqualsToken) return p.left === x || isOptional(this.declaredTypeOf(p.left) ?? this.typeOf(p.left));
 			// `a ?? b`, `a || b`: the left is tested; the right is the value.
 			return [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(op) ? p.left === x : true;
 		}
@@ -327,6 +327,10 @@ export const lenientMethods = {
 		if (ts.isReturnStatement(p)) return isOptional(this.returnType) && !isUntyped(spelledType(this.returnType));
 		if (ts.isVariableDeclaration(p) && p.initializer === x && ts.isIdentifier(p.name)) {
 			const t = this.typeOf(p.name);
+			return isOptional(t) && !isUntyped(spelledType(t));
+		}
+		if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === x) {
+			const t = this.declaredTypeOf(p.left) ?? this.typeOf(p.left);
 			return isOptional(t) && !isUntyped(spelledType(t));
 		}
 		return false;

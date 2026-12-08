@@ -1,7 +1,5 @@
-// @kotlin ledger:failedUnwrapThrows
 // Object-typed locals tested for presence, whose checker narrowing outlives the value: a closure clears it, a write in
-// between or in a loop stores an undefined the types deny. Each use still throws JavaScript's TypeError. (Swift traps
-// there, the class of 247.)
+// between or in a loop stores an undefined the types deny. Each use still throws JavaScript's TypeError on both backends.
 class Node1 {
   next: Node1 | undefined = undefined;
   constructor(public name: string, public v: number) {}
