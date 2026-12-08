@@ -6,7 +6,7 @@ import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { notesNull } from '../semantics/shapes.ts';
 import { isConstant } from '../semantics/lang.ts';
-import { boundNames, thisInSuperClosures } from '../semantics/ast.ts';
+import { boundNames, thisInSuperClosures, withNodeSubst } from '../semantics/ast.ts';
 import { constructorOf, rootErrorBase } from '../semantics/classes.ts';
 
 export const classConstructorMethods = {
@@ -63,16 +63,8 @@ export const classConstructorMethods = {
 		const superThisNodes = thisInSuperClosures(superCall.arguments);
 		const selfBox = superThisNodes.length ? `__superSelf${this.tmp++}` : null;
 		const selfType = cls.typeParameters?.length ? `${ident(k.name)}<${cls.typeParameters.map((tp) => tp.name.text).join(', ')}>` : ident(k.name);
-		if (selfBox) {
-			helperBody.push(`            val ${selfBox} = arrayOfNulls<Any?>(1)`);
-			for (const n of superThisNodes) this.subst.set(n, `(${selfBox}[0] as ${selfType})`);
-		}
-		let superArgs: string[];
-		try {
-			superArgs = superCall.arguments.map((a) => this.restArgument(superCall, a, 'Any?'));
-		} finally {
-			for (const n of superThisNodes) this.subst.delete(n);
-		}
+		if (selfBox) helperBody.push(`            val ${selfBox} = arrayOfNulls<Any?>(1)`);
+		const superArgs = withNodeSubst(this.subst, superThisNodes, selfBox ? `(${selfBox}[0] as ${selfType})` : null, () => superCall.arguments.map((a) => this.restArgument(superCall, a, 'Any?')));
 		k.statics.push(`        private fun ${helper}(${this.params(ctor, true)}): Array<Any?> {`, ...helperBody, `            return arrayOf(${[...superArgs, ...names, ...locals.map((n) => ident(n.text)), ...(selfBox ? [selfBox] : [])].join(', ')})`, '        }');
 		this.indent = '        ';
 		const restBody = this.inFunction('Unit', () => {

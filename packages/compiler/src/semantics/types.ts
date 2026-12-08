@@ -569,6 +569,11 @@ export function heldElement(t: NativeType, s: Spelling, ledger: Ledger): NativeT
 	return ledger.functionElementsUntyped && t.kind === 'function' && t.head === undefined && !t.implicit ? untyped(s) : t;
 }
 
+/** Whether a nullish-coalescing expression has a void (`Void`/`Unit`) result or LHS that must stay untyped `Any?` rather than collapsing `undefined` to a non-null unit value. */
+export function isVoidCoalesce(resultType: string, leftType: string): boolean {
+	return resultType === 'Void' || leftType === 'Void' || resultType === 'Unit' || leftType === 'Unit';
+}
+
 const KINDS: Record<string, NativeKind> = {
 	String: 'string',
 	Double: 'number',

@@ -4,7 +4,7 @@ import { ident, optionalType, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
 import { notesNull } from '../semantics/shapes.ts';
-import { refersToThis, thisInSuperClosures } from '../semantics/ast.ts';
+import { refersToThis, thisInSuperClosures, withNodeSubst } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { constructorOf } from '../semantics/classes.ts';
 import { ERRORS, errorArguments } from '../semantics/globals.ts';
@@ -68,28 +68,22 @@ export const classConstructorMethods = {
 					// Closures passed to `super(...)` that capture `this` (`super(() => this.x)`) lower through a late-bound local box assigned right after `super.init(...)`.
 					const superThisNodes = thisInSuperClosures(call.arguments);
 					const selfBox = superThisNodes.length ? this.fresh('__superSelf') : null;
-					if (selfBox) {
-						out.push(`        var ${selfBox}: ${ident(k.name)}? = nil`);
-						for (const n of superThisNodes) this.subst.set(n, `${selfBox}!`);
-					}
-					let init: string;
-					let collectionPopulate: string[];
-					try {
+					if (selfBox) out.push(`        var ${selfBox}: ${ident(k.name)}? = nil`);
+					const { init, collectionPopulate } = withNodeSubst(this.subst, superThisNodes, selfBox ? `${selfBox}!` : null, () => {
 						// Over a kit class: its initializer's parameter types.
 						// Over a library error given options (`super(message, { cause })`): the cause they give.
 						const errorName = k.isError ? Object.keys(ERRORS).find((n) => ERRORS[n] === k.base) : undefined;
 						const given = !appBase && kitRoot ? this.core.kitInitArgs(kitRoot, call.arguments) : null;
-						collectionPopulate =
+						const populate =
 							!appBase && k.collection && call.arguments.length === 1 && /^JS(Map|Set)</.test(k.collection)
 								? k.collection.startsWith('JSMap<')
 									? [`        for (__k, __v) in ${this.iterable(call.arguments[0])} { self.set(__k, __v) }`]
 									: [`        for __v in ${this.iterable(call.arguments[0])} { self.add(__v) }`]
 								: [];
 						const errMsg = errorName ? errorArguments(errorName, call.arguments).message : undefined;
-						init = errorName && (errorArguments(errorName, call.arguments).options || (errMsg && this.typeOf(errMsg) !== 'String')) ? this.errorCall('super.init', errorName, call.arguments, errMsg && this.typeOf(errMsg) !== 'String' ? `${RT.jsStringOrEmpty}(${this.coerce(errMsg, 'Any?')})` : undefined) : collectionPopulate.length ? 'super.init()' : `super.init(${(given ?? this.args(call)).join(', ')})`;
-					} finally {
-						for (const n of superThisNodes) this.subst.delete(n);
-					}
+						const initCode = errorName && (errorArguments(errorName, call.arguments).options || (errMsg && this.typeOf(errMsg) !== 'String')) ? this.errorCall('super.init', errorName, call.arguments, errMsg && this.typeOf(errMsg) !== 'String' ? `${RT.jsStringOrEmpty}(${this.coerce(errMsg, 'Any?')})` : undefined) : populate.length ? 'super.init()' : `super.init(${(given ?? this.args(call)).join(', ')})`;
+						return { init: initCode, collectionPopulate: populate };
+					});
 					out.push(`        ${this.tryPrefix(call)}${init}`, ...(selfBox ? [`        ${selfBox} = self`] : []), ...collectionPopulate, ...this.levelStart(cls), ...own(), ...this.statements(stmts.slice(superAt + 1)));
 				}
 			} finally {

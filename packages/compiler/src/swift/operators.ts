@@ -10,7 +10,7 @@ import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/pl
 import { notedField } from '../semantics/shapes.ts';
 import { isLibDeclaration } from '../semantics/ast.ts';
 import { constClassExpr, hasInstanceClass } from '../semantics/classes.ts';
-import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { isKit, isUntyped, isVoidCoalesce, spelledType } from '../semantics/types.ts';
 import { bigIntArithmetic, bigIntCompare, bigIntPlan, type BigIntInfix } from '../semantics/apis/bigint.ts';
 import { BIT_ASSIGNMENTS, addCall, bitOperation, concatOperand, numericThrowing, untypedBinary, untypedConversion } from '../semantics/apis/operators.ts';
 import { planArithmetic, planEquality, planLogicalAssign, planRelational, typeofComparison } from '../semantics/lower.ts';
@@ -175,9 +175,9 @@ export const operatorsMethods = {
 				const left = ts.skipOuterExpressions(e.left, ts.OuterExpressionKinds.Parentheses);
 				const lt = this.typeOf(e.left);
 				// `undefined ?? x` or `a ?? undefined` typed as Void: never lower `undefined` to Swift `()` (a non-nil value that defeats an outer `??`).
-				if (t === 'Void' || lt === 'Void') {
-					const code = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
-					return t !== 'Void' && !isUntyped(spelledType(t)) ? this.fromAny(code, t) : code;
+				if (isVoidCoalesce(t, lt)) {
+					const raw = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
+					return t !== 'Void' && !isUntyped(spelledType(t)) ? this.fromAny(raw, t) : raw;
 				}
 				// A member of an untyped object, or one an optional chain reads: missing as read, before any conversion gives it a value.
 				if ((ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) && this.isAny(left.expression) && !isUntyped(spelledType(lt)) && !isOptional(lt) && !isUntyped(spelledType(t))) {

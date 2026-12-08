@@ -1075,3 +1075,57 @@ export function spreadProperties(spread: ts.Type, checker: ts.TypeChecker): Map<
 			.map((x) => [programSymbolKey(x, checker)?.member ?? x.name, x]),
 	);
 }
+
+export type FastJsonFieldKind = 'number' | 'string' | 'bool' | 'opt-number' | 'opt-string' | 'opt-bool' | 'num-array' | 'str-array' | 'any';
+
+export interface FastJsonFieldPlan {
+	name: string;
+	member: string;
+	keyLit: string;
+	kind: FastJsonFieldKind;
+}
+
+/** Shared plan for direct `JSJSONFastSerializable` field emission on Swift and Kotlin object shapes. */
+export function fastJsonPlan<F extends { name: string; member?: string }>(fields: readonly F[], heldTypeOf: (f: F) => string, boolType: 'Bool' | 'Boolean'): { guaranteedFirst: boolean; needsMark: boolean; items: FastJsonFieldPlan[] } {
+	const classify = (held: string): FastJsonFieldKind => {
+		const opt = held.endsWith('?');
+		const base = held.replace(/[?!]$/, '');
+		if (!opt && held === 'Double') return 'number';
+		if (!opt && held === 'String') return 'string';
+		if (!opt && held === boolType) return 'bool';
+		if (opt && base === 'Double') return 'opt-number';
+		if (opt && base === 'String') return 'opt-string';
+		if (opt && base === boolType) return 'opt-bool';
+		if (base === 'JSArray<Double>') return 'num-array';
+		if (base === 'JSArray<String>') return 'str-array';
+		return 'any';
+	};
+	const items: FastJsonFieldPlan[] = fields.map((f) => ({
+		name: f.name,
+		member: memberOf(f),
+		keyLit: JSON.stringify(f.name),
+		kind: classify(heldTypeOf(f)),
+	}));
+	const guaranteedFirst = items.length > 0 && (items[0].kind === 'number' || items[0].kind === 'string' || items[0].kind === 'bool');
+	const needsMark = items.some((it) => it.kind === 'num-array' || it.kind === 'str-array' || it.kind === 'any');
+	return { guaranteedFirst, needsMark, items };
+}
+
+/** Renders the ordered statements of `jsWriteJSONFast` from a `fastJsonPlan`, keeping control flow shared across Swift and Kotlin. */
+export function renderFastJsonSteps(
+	plan: ReturnType<typeof fastJsonPlan>,
+	ops: {
+		open: string[];
+		openDynamic: string[];
+		markInit: string;
+		close: string;
+		staticPrefix: (item: FastJsonFieldPlan, idx: number) => string;
+		dynamicPrefix: (item: FastJsonFieldPlan) => string;
+		emitItem: (item: FastJsonFieldPlan, prefix: string, dynamic: boolean, markDone: string) => string;
+	},
+): string[] {
+	if (plan.guaranteedFirst) {
+		return [...ops.open, ...plan.items.map((item, idx) => ops.emitItem(item, ops.staticPrefix(item, idx), false, '')), ops.close];
+	}
+	return [...ops.open, ...ops.openDynamic, ...(plan.needsMark ? [ops.markInit] : []), ...plan.items.map((item) => ops.emitItem(item, ops.dynamicPrefix(item), true, '; __first = false')), ops.close];
+}

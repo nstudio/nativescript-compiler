@@ -6,7 +6,7 @@ import { branch, ident, isFunctionType, isNullable, optionalType, RT } from './s
 import type { Translator } from './translator.ts';
 import { asOperation, assignedValues } from '../semantics/lang.ts';
 import { notedField } from '../semantics/shapes.ts';
-import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
+import { isKit, isUntyped, isVoidCoalesce, spelledType } from '../semantics/types.ts';
 import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/placement.ts';
 import { constClassExpr, hasInstanceClass } from '../semantics/classes.ts';
 import { isLibDeclaration } from '../semantics/ast.ts';
@@ -159,11 +159,10 @@ export const operatorsMethods = {
 			}
 			case K.QuestionQuestionToken: {
 				const t = this.typeOf(e);
-				const lt = this.typeOf(e.left);
 				// `undefined ?? x` or `a ?? undefined` typed as Unit: never lower `undefined` to Kotlin `Unit` (a non-null value that defeats an outer `??`).
-				if (t === 'Unit' || lt === 'Unit') {
-					const code = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}) { ${this.coerce(e.right, 'Any?')} }`;
-					return t !== 'Unit' && !isUntyped(spelledType(t)) ? this.fromAnyCode(code, t, true) : code;
+				if (isVoidCoalesce(t, this.typeOf(e.left))) {
+					const raw = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}) { ${this.coerce(e.right, 'Any?')} }`;
+					return t !== 'Unit' && !isUntyped(spelledType(t)) ? this.fromAnyCode(raw, t, true) : raw;
 				}
 				const maybe = this.maybeUndefined(e.left);
 				if (maybe && isUntyped(spelledType(t))) return `${RT.jsNullishCoalesce}(${maybe}) { ${this.coerce(e.right, 'Any?')} }`;

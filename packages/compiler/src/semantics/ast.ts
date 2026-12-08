@@ -61,6 +61,17 @@ export function thisInSuperClosures(args: readonly ts.Expression[]): ts.Node[] {
 	return found;
 }
 
+/** Temporarily binds `nodes` to `replacement` in `subst` for the duration of `fn`, always cleaning up in `finally`. */
+export function withNodeSubst<T>(subst: Map<ts.Node, string>, nodes: readonly ts.Node[], replacement: string | null, fn: () => T): T {
+	if (!replacement || !nodes.length) return fn();
+	for (const n of nodes) subst.set(n, replacement);
+	try {
+		return fn();
+	} finally {
+		for (const n of nodes) subst.delete(n);
+	}
+}
+
 /** The `extends` heritage entry of a class, if any. */
 export function extendsHeritage(cls: ts.ClassLikeDeclaration): ts.ExpressionWithTypeArguments | undefined {
 	return cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
