@@ -25,6 +25,7 @@
     "test:compiler": "node packages/compiler/tests/checks/layers.ts && node packages/compiler/tests/cli/extension.ts && node packages/compiler/tests/expression-parser-check.ts",
     "test": "node scripts/test.mjs",
     "test:diff": "node scripts/test.mjs diff",
+    "test:corpus": "node packages/compiler/tests/corpus/run.ts",
     "test:fuzz": "node scripts/test.mjs fuzz",
     "test:release-checks": "node scripts/test.mjs release-checks",
     "test:native-build": "node scripts/test.mjs native-build",
