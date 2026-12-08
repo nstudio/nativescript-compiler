@@ -314,7 +314,7 @@ export const callsMethods = {
 			// A receiver the translation already unwrapped where it reads the member (`jsUnwrap(m.get(k), "bind")`) needs no other.
 			const unwrapped = this.looseReceiverKey(target) !== null;
 			const openChainCall = openChain && ts.isCallExpression(target) && ts.isOptionalChain(target) && !(this.calledType(target) ?? '').endsWith('?');
-			const q = continued ?? (callee.questionDotToken ? ((openChain && !receiverType.endsWith('?')) || openChainCall ? '' : this.optionalCallHead(target) || (ts.isCallExpression(target) && !!this.maybeUndefined(target)) ? '?' : '') : !unwrapped && (receiverType.endsWith('?') || (ts.isCallExpression(target) && !ts.isOptionalChain(target) && !this.looseObjectRead(target) && this.maybeUndefined(target))) ? '!' : '');
+			const q = continued ?? (callee.questionDotToken ? ((openChain && !receiverType.endsWith('?')) || openChainCall ? '' : this.optionalCallHead(target) || (ts.isCallExpression(target) && !this.presentChainCall(target) && !!this.maybeUndefined(target)) ? '?' : '') : !unwrapped && (receiverType.endsWith('?') || (ts.isCallExpression(target) && !ts.isOptionalChain(target) && !this.looseObjectRead(target) && this.maybeUndefined(target))) ? '!' : '');
 			if (method === 'fill' && this.isArrayConstruction(target) && target.arguments?.length === 1 && e.arguments.length === 1) {
 				// `new Array(n).fill(v)` or `Array(n).fill(v)`: n copies of v, typed as the array is declared (`const widths: number[] = …`).
 				const context = this.checker.getContextualType(e);

@@ -613,7 +613,8 @@ export const accessMethods = {
 				return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 			}
 			const recv = q === '?' && target.endsWith('!') ? target.slice(0, -1) : target;
-			const paramDecl = !q && ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
+			const unparen = ts.skipParentheses(e.expression);
+			const paramDecl = !q && ts.isIdentifier(unparen) ? this.resolve(unparen)?.valueDeclaration : undefined;
 			const nonOptCast = /\bas!\s+[^?)]+\)?$/.test(recv);
 			const optRecv = !q && !nonOptCast && (this.typeOf(e.expression).endsWith('?') || (!!paramDecl && ts.isParameter(paramDecl) && !paramDecl.dotDotDotToken && !paramDecl.initializer && (isOptional(this.paramType(paramDecl)) || this.optionalWidened(paramDecl))));
 			const code = `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
