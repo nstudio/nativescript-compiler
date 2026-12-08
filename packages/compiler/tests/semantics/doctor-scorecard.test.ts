@@ -65,11 +65,13 @@ test('runDoctor respects Vite/webpack define keys for process.env and ambient co
 		);
 		writeFileSync(
 			join(root, 'app', 'env.d.ts'),
-			'declare const __APP_ENV__: string;\ndeclare const __MISSING_CONST__: string;\n',
+			'declare const __DEV__: boolean;\ndeclare const __APP_ENV__: string;\ndeclare const __MISSING_CONST__: string;\n',
 		);
+		writeFileSync(join(root, 'app', 'ignored.spec.ts'), 'export const f = new Function("return 1");\n');
 		writeFileSync(
 			join(root, 'app', 'app.ts'),
 			[
+				'export const dev = __DEV__;',
 				'export const a = process.env.API_URL;',
 				'export const b = process.env.STAGE;',
 				'export const c = process.env.UNCONFIGURED;',
@@ -80,10 +82,12 @@ test('runDoctor respects Vite/webpack define keys for process.env and ambient co
 
 		const report = runDoctor(root, [], { preflight: true });
 		assert.ok(report.preflight);
+		assert.equal(report.preflight!.filesScanned, 1, 'spec files should be excluded from preflight');
+		assert.equal(report.preflight!.byId['function-constructor'], undefined, 'spec file Function() should be ignored');
 		assert.equal(report.preflight!.byId['process-env'], 1, 'only UNCONFIGURED should be flagged');
 		assert.equal(report.preflight!.byId['undefined-constant'], 1, 'only __MISSING_CONST__ should be flagged');
 		assert.ok(report.preflight!.findings.some((f) => f.what.includes('process.env.UNCONFIGURED')));
-		assert.ok(!report.preflight!.findings.some((f) => f.what.includes('API_URL') || f.what.includes('STAGE')));
+		assert.ok(!report.preflight!.findings.some((f) => f.what.includes('API_URL') || f.what.includes('STAGE') || f.what.includes('__DEV__')));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

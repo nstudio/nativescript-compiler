@@ -54,9 +54,12 @@ export interface DoctorOptions {
 	preflight?: boolean;
 }
 
+/** Built-in compile-time flags injected automatically by NativeScript's Vite and webpack bundlers. */
+const BUILTIN_BUNDLER_DEFINES = ['__DEV__', '__IOS__', '__ANDROID__', '__APPLE__', '__VISIONOS__', '__UI_USE_XML_PARSER__', '__UI_USE_EXTERNAL_RENDERER__'];
+
 /** Statically scans Vite / webpack config files in `projectDir` for compile-time `define` / `DefinePlugin` keys. */
 export function discoverBundlerDefines(projectDir: string): Set<string> {
-	const defined = new Set<string>();
+	const defined = new Set<string>(BUILTIN_BUNDLER_DEFINES);
 	const candidates = [
 		'vite.config.ts',
 		'vite.config.mts',
@@ -113,7 +116,7 @@ export function discoverBundlerDefines(projectDir: string): Set<string> {
 }
 
 function runAppPreflight(projectDir: string, appFiles: readonly string[]): DoctorPreflightSummary {
-	const tsFiles = appFiles.filter((f) => /\.[cm]?tsx?$/.test(f) && !f.endsWith('.d.ts'));
+	const tsFiles = appFiles.filter((f) => /\.[cm]?tsx?$/.test(f) && !f.endsWith('.d.ts') && !/\.(?:spec|test)\.[cm]?tsx?$/.test(f) && !/(?:^|[\\/])__tests__[\\/]/.test(f));
 	if (!tsFiles.length) return { filesScanned: 0, findings: [], byId: {} };
 	const declFiles = appFiles.filter((f) => f.endsWith('.d.ts'));
 	let compilerOptions: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, skipLibCheck: true, noEmit: true, allowJs: true, jsx: ts.JsxEmit.Preserve };
