@@ -116,7 +116,7 @@ export class AndroidNativeAPI implements KotlinNative {
 	 * The Java methods a TypeScript method overrides. Library mode: each overload its parameters fit, as NativeScript's runtime
 	 * routes every overload of the name to the one function (`onReceivedError` of WebViewClient's two signatures).
 	 */
-	overrideTargets(fn: ts.SignatureDeclaration, classes: string[], name: string, every = !!this.t.library || this.t.inPluginFile(fn)): Callable[] {
+	overrideTargets(fn: ts.SignatureDeclaration, classes: string[], name: string, every = !!this.t.library || this.t.inPluginFile(fn) || (fn.parameters.length === 0 && this.t.readsArguments(fn))): Callable[] {
 		const all = this.overridable(classes, name);
 		if (!all.length) {
 			const final = this.methods(classes, name, false).find((c) => c.m.access & ACC_FINAL);

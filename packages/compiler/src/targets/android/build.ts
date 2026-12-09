@@ -154,11 +154,11 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		native.archives = prepared.archives;
 		bindingDefines.push(...prepared.defines);
 	}
-	const classPath = androidClassPath(widgets, native);
+	const appGradle = join(b.app, 'App_Resources', 'Android', 'app.gradle');
+	const classPath = androidClassPath(widgets, native, existsSync(appGradle) ? appGradle : null);
 	const slash = (p: string) => p.replace(/\\/g, '/');
-	// The app's own typings of Java APIs no package types (`declare module androidx { … }` in a script .d.ts).
-	const appDir = slash(resolve(b.app)) + '/';
-	const appTypings = b.program.getSourceFiles().filter((sf) => sf.isDeclarationFile && slash(sf.fileName).startsWith(appDir) && !slash(sf.fileName).includes('/node_modules/') && !/^(import|export)\b/m.test(sf.text) && /^declare\s+(module|namespace)\s+(android|androidx|java|javax|com|org|kotlin|io)\b/m.test(sf.text));
+	// The app's own typings of Java APIs no package types (`declare module androidx { … }` in a script .d.ts, including workspace-root typings in monorepos).
+	const appTypings = b.program.getSourceFiles().filter((sf) => sf.isDeclarationFile && !slash(sf.fileName).includes('/node_modules/') && !/^(import|export)\b/m.test(sf.text) && /^declare\s+(module|namespace)\s+(android|androidx|java|javax|com|org|kotlin|io)\b/m.test(sf.text));
 	const allModuleFiles = [...b.modules, ...b.components.map((c) => c.file), ...(b.compiledPlugins ?? [])].map(slash);
 	if (b.workers?.length) {
 		const writes = sharedWorkerState(b.program, b.workers.map(slash), new Set(allModuleFiles), b.resolved);
@@ -536,7 +536,9 @@ project(":kit").projectDir = file(${kotlinString(kitProjectDir(b.out))})
 	const googleServicesDst = join(b.out, 'google-services.json');
 	if (googleServicesSrc) mirror(googleServicesSrc, googleServicesDst);
 	else if (existsSync(googleServicesDst)) rmSync(googleServicesDst, { force: true });
-	const needsJetifier = native.dependencies.some((d) => d.coords.startsWith('com.android.support:'));
+	// Third-party plugins and their transitive Maven deps (e.g. pre-AndroidX uCrop/support libraries) can pull com.android.support:*;
+	// match @nativescript/android by enabling Jetifier whenever external plugin deps/archives are present.
+	const needsJetifier = native.dependencies.length > 0 || native.archives.length > 0;
 	writeIfChanged(
 		join(b.out, 'gradle.properties'),
 		`org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
@@ -550,7 +552,7 @@ ${overlay ? `kitOverlay=${slash(join(KIT_ANDROID, 'overlays', XML_FREE_OVERLAY))
 		say(`${relative(b.app, appGradlePath)}: minSdkVersion ${appGradleMinSdk} raised to ${native.minSdk}, the oldest Android the native build runs on`);
 	}
 	const minSdkClamp = existsSync(appGradlePath)
-		? `\nif ((android.defaultConfig.minSdk ?: 0) < ${native.minSdk}) {\n    android.defaultConfig.minSdk = ${native.minSdk}\n}\n`
+		? `\nif ((android.defaultConfig.minSdk ?: 0) < ${native.minSdk}) {\n    android.defaultConfig.minSdk = ${native.minSdk}\n}\nandroid.compileOptions {\n    sourceCompatibility = JavaVersion.VERSION_17\n    targetCompatibility = JavaVersion.VERSION_17\n}\n`
 		: '';
 	const buildscriptBlock = native.buildscriptClasspath.length
 		? `buildscript {

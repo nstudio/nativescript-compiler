@@ -247,7 +247,7 @@ export const nativeCallsMethods = {
 				}
 			: undefined;
 		const args = this.argList(e, e.arguments, chosen, candidates, typeVar);
-		let target = r.isStatic ? this.kotlinValueName(chosen.m.owner, e) : this.target(callee.expression, callee);
+		let target = r.isStatic ? (chosen.m.owner === 'java/lang/String' ? 'java.lang.String' : this.kotlinValueName(chosen.m.owner, e)) : this.target(callee.expression, callee);
 		// Receiver held as a wider class (or widened `Any?` accessor like `nativeViewProtected`) than script types it: cast to the method's owner.
 		const cast = /\bas ([a-z][\w.]*\.[A-Z][\w.]*)\??\)(!!| \?: jsCannot\w+\("[^"]*"\)\))?$/.exec(target)?.[1];
 		const holder = !r.isStatic ? (cast ?? this.t.typeOf(callee.expression).replace(/\?$/, '')) : '';
@@ -502,8 +502,8 @@ export const nativeCallsMethods = {
 		try {
 			return this.resolveOverload(candidates, args, node, owner, name);
 		} catch (e) {
-			// So is a plugin's, written against NativeScript's runtime choosing them.
-			const reflective = this.t.library || this.t.pluginFiles.has(node.getSourceFile().fileName);
+			// So is a plugin's, or an app call passing an untyped (`any`) argument where NativeScript's runtime picks the overload.
+			const reflective = this.t.library || this.t.pluginFiles.has(node.getSourceFile().fileName) || args.some((a) => this.t.isAny(a));
 			if (reflective && candidates.length && e instanceof Refusal && (/\((ambiguous between|no Java overload takes)/.test(e.message) || /with a spread argument/.test(e.message))) return null;
 			// Package-private Java constructors in plugins (e.g. TikTok SDK events): invoke reflectively via jsNew.
 			if (reflective && !candidates.length && name === '<init>' && !!this.classpath.get(owner)?.methods.some((m) => m.name === '<init>')) return null;

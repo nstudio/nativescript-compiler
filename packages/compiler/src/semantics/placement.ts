@@ -38,7 +38,7 @@ function withoutOptional(t: NativeType): NativeType {
 
 export interface StateCells {
 	/** B → F: a `JSNullish<T>` read untyped. */
-	jsAny(name: string): string;
+	jsAny(name: string, optional?: boolean): string;
 	/** B → P: a `JSNullish<T>` read as its `T`, JavaScript's TypeError naming `key` where it holds null or undefined. */
 	present(name: string, key: string): string;
 	/** B → B of another present type: the value read as its optional `code`, made a `JSNullish<into>` again. */
@@ -246,7 +246,7 @@ export function nullishPlacement(b: PlacementBackend, e: ts.Expression, target: 
 	const to = parseNativeType(target);
 	const into = to.head === 'JSNullish' && to.args.length === 1 && !to.optional && !to.implicit ? to.args[0].text : undefined;
 	if (!into) {
-		if (name && isUntyped(to)) return b.cells.jsAny(name);
+		if (name && isUntyped(to)) return b.cells.jsAny(name, ts.isOptionalChain(bare));
 		// A field's `T?` read where a slot holding neither null nor undefined takes it: its `T`.
 		return name && ts.isPropertyAccessExpression(bare) && b.states.nullishFieldUse(bare) === 'value' && !to.optional && !to.implicit ? b.cells.present(name, bare.name.text) : null;
 	}

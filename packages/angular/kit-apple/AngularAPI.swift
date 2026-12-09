@@ -27,11 +27,28 @@ public final class NativeDialogRef: JSDynamic {
     public internal(set) var data: Any? = nil
     /// Mirrors `@nativescript/angular`'s `_nativeModalRef` (`{ modalView }`) so callers can listen for `closedModally`.
     public internal(set) var _nativeModalRef: JSObject? = nil
+    private var beforeCloseFired = false
+    private let beforeClose = RxReplaySubject<Any?>(1)
     private let closed = RxReplaySubject<Any?>(1)
 
-    public func close(_ result: Any? = nil) { if !detached { Modal.close(result) } }
+    public func close(_ result: Any? = nil) {
+        if !detached {
+            if !beforeCloseFired {
+                beforeCloseFired = true
+                beforeClose.next(result)
+            }
+            Modal.close(result)
+        }
+    }
+    public func beforeClosed() -> RxObservable<Any?> { beforeClose.asObservable() }
     public func afterClosed() -> RxObservable<Any?> { closed.asObservable() }
-    func didClose(_ result: Any?) { closed.next(result) }
+    func didClose(_ result: Any?) {
+        if !beforeCloseFired {
+            beforeCloseFired = true
+            beforeClose.next(result)
+        }
+        closed.next(result)
+    }
 
     public var jsKeys: [String] { ["data", "_nativeModalRef"] }
     public var jsClassName: String? { "NativeDialogRef" }
@@ -41,6 +58,7 @@ public final class NativeDialogRef: JSDynamic {
             case "data": return data
             case "_nativeModalRef": return _nativeModalRef
             case "close": return { [weak self] (args: [Any?]) -> Any? in self?.close(args.first ?? nil); return nil } as JSFunction
+            case "beforeClosed": return { [weak self] (_: [Any?]) -> Any? in self?.beforeClosed() } as JSFunction
             case "afterClosed": return { [weak self] (_: [Any?]) -> Any? in self?.afterClosed() } as JSFunction
             default: return nil
             }

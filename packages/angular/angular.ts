@@ -416,10 +416,10 @@ function compileOneComponent(path: string, written: string, text: string, target
     for (const q of host.queries) {
       if (q.descendants === false && host.depth > 0) continue;
       if (q.ref ? !refs.includes(q.ref) : q.type !== component && q.type !== tag) continue;
-      const instance = !!component && (q.read === null || q.read === component);
+      const instance = !!component && (q.read === null || q.read === component || (!!q.inferredRead && q.read !== 'ElementRef' && q.read !== tag));
       const wrapped = q.read === 'ElementRef' || (q.read === null && !component);
       if (wrapped) usesElementRef = true;
-      const own = instance ? component : !wrapped && q.read === tag ? tag : null;
+      const own = instance ? (q.inferredRead ? null : component) : !wrapped && q.read === tag ? tag : null;
       const value = wrapped ? 'new $ElementRef($q)' : own || !q.read ? '$q' : `($q as ${q.read})`;
       const inner = [...loops, { item: '$host', param: `$host: ${host.alias}` }, { item: '$q', param: `$q: ${own ?? 'any'}` }];
       const set = q.many && !q.signal
@@ -458,11 +458,11 @@ function compileOneComponent(path: string, written: string, text: string, target
     const hooks: QueryHook[] = [];
     for (const q of queries) {
       if (q.ref ? !refs.includes(q.ref) : q.type !== component && q.type !== tag) continue;
-      const instance = !!component && (q.read === null || q.read === component);
+      const instance = !!component && (q.read === null || q.read === component || (!!q.inferredRead && q.read !== 'ElementRef' && q.read !== tag));
       const wrapped = q.read === 'ElementRef' || (q.read === null && !component);
       if (wrapped) usesElementRef = true;
       // The made node as its own class (the component, the element's view class), else untyped and read as the query's class.
-      const own = instance ? component : !wrapped && q.read === tag ? tag : null;
+      const own = instance ? (q.inferredRead ? null : component) : !wrapped && q.read === tag ? tag : null;
       const value = wrapped ? 'new $ElementRef($q)' : own || !q.read ? '$q' : `($q as ${q.read})`;
       const inner = [...loops, { item: '$q', param: `$q: ${own ?? 'any'}` }];
       // A single query keeps its match once the match's view goes, which Angular's next refresh would clear.
@@ -505,7 +505,17 @@ function compileOneComponent(path: string, written: string, text: string, target
   expand(importsMeta && ts.isArrayLiteralExpression(importsMeta)
     ? importsMeta.elements.flatMap((e) => ts.isIdentifier(e) ? [e.text] : ts.isSpreadElement(e) && ts.isIdentifier(e.expression) ? [e.expression.text] : [])
     : []);
-  for (const [, names] of options.ngModules ?? []) if (names.includes(cls.name!.text)) expand(names);
+  const containsName = (names: string[], target: string, seen = new Set<string>()): boolean => {
+    for (const n of names) {
+      if (n === target) return true;
+      if (seen.has(n)) continue;
+      seen.add(n);
+      const nested = options.ngModules?.get(n);
+      if (nested && containsName(nested, target, seen)) return true;
+    }
+    return false;
+  };
+  for (const [, names] of options.ngModules ?? []) if (containsName(names, cls.name!.text)) expand(names);
   const matcher = new ng.SelectorMatcher<DirectiveDecl>();
   for (const d of options.directives ?? []) if (d.selector && inScope.has(d.className)) matcher.addSelectables(ng.CssSelector.parse(d.selector), d);
   /** The directives an element matches: its name, attributes, bound inputs and outputs, as Angular matches them. */
@@ -1810,8 +1820,22 @@ function compileOneComponent(path: string, written: string, text: string, target
     const loop: Loop = { item, index, param: `${item} = this.${items}(${args(loops)})[0], ${index} = 0`, names };
     const inner = [...loops, loop];
     // NgForOf keeps rows by identity, or by what its trackBy function returns for (index, item).
+    // Call component methods directly with their declared arity (0, 1, or 2 params) so neither backend needs a nullable wrapper cast.
     const trackBy = bound('ngForTrackBy');
-    const key = trackBy ? expr(`(${sourceOf(trackBy.value)})(${index}, ${item})`, inner) : null;
+    const trackByCall = (raw: string): string => {
+      const name = raw.trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(name)) {
+        const member = cls.members.find((m) => (ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m)) && m.name.getText() === name);
+        const fn = member && ts.isMethodDeclaration(member) ? member
+          : member && ts.isPropertyDeclaration(member) && member.initializer && (ts.isArrowFunction(member.initializer) || ts.isFunctionExpression(member.initializer)) ? member.initializer
+          : undefined;
+        if (fn && fn.parameters.length === 1 && !fn.parameters[0].dotDotDotToken) return `${name}(${index})`;
+        if (fn && fn.parameters.length === 0) return `${name}()`;
+        return `${name}(${index}, ${item})`;
+      }
+      return `(${raw})(${index}, ${item})`;
+    };
+    const key = trackBy ? expr(trackByCall(sourceOf(trackBy.value)), inner) : null;
     return [{ kind: 'for', items, key, item, index, body: nodes(t.children, inner) }];
   };
 
@@ -2697,6 +2721,8 @@ export interface ViewQuery {
   ref?: string;
   type?: string;
   read: string | null;
+  /** True when `read` was inferred from the field's TypeScript type annotation rather than passed via `{ read: ... }`. */
+  inferredRead?: boolean;
   static: boolean;
   many: boolean;
   /** Signal-based query (`viewChild` / `contentChild` / `viewChildren` / `contentChildren`): backed by a WritableSignal. */
@@ -2754,11 +2780,12 @@ function classicClass(path: string, text: string, cls: ts.ClassDeclaration): Cla
       if (which === 'Input') {
         const { alias, required } = inputOptions(d, name);
         const type = m.type?.getText() ?? literalType(m.initializer);
-        if (!type) throw new Error(`${path}: @Input() ${name} needs a type`);
         // An input the parent leaves out keeps its initializer, or is undefined, as Angular leaves the field; one declared
         // definitely assigned (`x!: T`) or `required` is one the parent gives.
         const given = required || !!m.exclamationToken;
-        const init = m.initializer ? `input<${type}>(${m.initializer.getText()})` : !given ? `input<${type} | undefined>(undefined)` : `input.required<${type}>()`;
+        const init = m.initializer
+          ? (type ? `input<${type}>(${m.initializer.getText()})` : `input(${m.initializer.getText()})`)
+          : !given ? `input<${type ?? 'any'} | undefined>(undefined)` : `input.required<${type ?? 'any'}>()`;
         edits.push({ start: m.getStart(), end: m.getEnd(), text: `readonly ${name} = ${init};` });
         inputs.add(name);
         if (alias) aliases.set(name, alias);
@@ -2768,7 +2795,8 @@ function classicClass(path: string, text: string, cls: ts.ClassDeclaration): Cla
         if (d.arguments.length) throw new Error(`${path}: @${d.getText()} ${name} is not supported in a release build yet`);
         const init = m.initializer;
         if (!init || !ts.isNewExpression(init) || init.expression.getText() !== 'EventEmitter') throw new Error(`${path}: @Output() ${name} needs = new EventEmitter<T>()`);
-        edits.push({ start: m.getStart(), end: m.getEnd(), text: `readonly ${name} = output<${init.typeArguments?.[0]?.getText() ?? 'void'}>();` });
+        const typeArg = init.typeArguments?.[0]?.getText() ?? (m.type && ts.isTypeReferenceNode(m.type) ? m.type.typeArguments?.[0]?.getText() : undefined) ?? 'void';
+        edits.push({ start: m.getStart(), end: m.getEnd(), text: `readonly ${name} = output<${typeArg}>();` });
         used.add('output');
       } else if (which === 'ViewChild' || which === 'ViewChildren' || which === 'ContentChild' || which === 'ContentChildren') {
         const isContent = which === 'ContentChild' || which === 'ContentChildren';
@@ -2792,7 +2820,10 @@ function classicClass(path: string, text: string, cls: ts.ClassDeclaration): Cla
         // `@ViewChild('ref') prop: Pager` (typed directly as a View/component class rather than ElementRef): unwrap to that type.
         if (!query.read && query.ref && !query.many && m.type && ts.isTypeReferenceNode(m.type) && ts.isIdentifier(m.type.typeName)) {
           const tn = m.type.typeName.text;
-          if (!/^(ElementRef|TemplateRef|ViewContainerRef|QueryList)$/.test(tn)) query.read = tn;
+          if (!/^(ElementRef|TemplateRef|ViewContainerRef|QueryList)$/.test(tn)) {
+            query.read = tn;
+            query.inferredRead = true;
+          }
         }
         (isContent ? contentQueries : queries).push(query);
         const decorator = ts.getDecorators(m)![0];
@@ -3226,10 +3257,10 @@ function classDeclaredInputs(cls: ts.ClassDeclaration): Set<string> {
   return names;
 }
 
-export function componentsOf(path: string, text: string): { name: string; selector?: string; slots?: string[]; contentQueries?: ViewQuery[]; inputs?: Set<string>; providesValueAccessor?: boolean }[] {
+export function componentsOf(path: string, text: string): { name: string; selector?: string; template?: string; slots?: string[]; contentQueries?: ViewQuery[]; inputs?: Set<string>; providesValueAccessor?: boolean }[] {
   if (!text.includes('@Component')) return [];
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const out: { name: string; selector?: string; slots?: string[]; contentQueries?: ViewQuery[]; inputs?: Set<string>; providesValueAccessor?: boolean }[] = [];
+  const out: { name: string; selector?: string; template?: string; slots?: string[]; contentQueries?: ViewQuery[]; inputs?: Set<string>; providesValueAccessor?: boolean }[] = [];
   for (const st of sf.statements) {
     const meta = ts.isClassDeclaration(st) && st.name ? decorator(st, 'Component')?.arguments[0] : undefined;
     if (!meta || !ts.isClassDeclaration(st) || !st.name) continue;
@@ -3247,6 +3278,7 @@ export function componentsOf(path: string, text: string): { name: string; select
     out.push({
       name: st.name.text,
       selector: selector && ts.isStringLiteralLike(selector) ? selector.text : undefined,
+      ...(tpl ? { template: tpl } : {}),
       ...(slots.length ? { slots } : {}),
       ...(contentQueries.length ? { contentQueries } : {}),
       ...(inputs.size ? { inputs } : {}),

@@ -5,6 +5,7 @@ import { NONISOLATED_DEINIT, functionParts, ident, optionalType, splitTopLevel, 
 import type { NativeAPI } from './api.ts';
 import { conformsTo, jsSelectorName, lookupClass, lookupInit, lookupMember, nativeTable, type NativeMethod, type SwiftType } from './sdk.ts';
 import { isUntyped, spelledType } from '../../semantics/types.ts';
+import { jsAssignedOwnFields, jsAssignedStaticFields } from '../../semantics/classes.ts';
 
 /** A property or method name as script spells the key: a string literal's text, not its quotes. */
 const keyText = (name: ts.PropertyName): string => (ts.isStringLiteral(name) || ts.isIdentifier(name) || ts.isNumericLiteral(name) ? name.text : name.getText());
@@ -174,6 +175,15 @@ export const nativeSubclassesMethods = {
 			// One that throws is reported, the field then holding its type's zero, as no constructor call is there to throw to.
 			const init = nullish?.init ?? t.coerce(m.initializer, type);
 			lines.push(`    ${t.pure(m.initializer) ? '' : 'lazy '}var ${n}: ${held} = ${t.tryPrefix(m.initializer) ? `${RT.jsReportedOrZero} { () throws -> ${held} in try ${init} }` : init}`);
+		}
+		for (const n of jsAssignedOwnFields(cls, t.checker)) {
+			if (this.nativeProperty(base, protocols, n).native) continue;
+			t.declare(n, { kind: 'var', type: 'Any?' });
+			lines.push(`    var ${ident(n)}: Any? = nil`);
+		}
+		for (const n of jsAssignedStaticFields(cls, t.checker)) {
+			t.declare(n, { kind: 'var', mods: 'static ', type: 'Any?' });
+			lines.push(`    static var ${ident(n)}: Any? = nil`);
 		}
 		if (cls.members.some((m) => ts.isConstructorDeclaration(m))) throw t.error(cls, `a constructor in a class extending ${base.name} (NativeScript creates these with new() or alloc().init())`, 'native');
 		lines.push(...this.nonisolatedInits(base));

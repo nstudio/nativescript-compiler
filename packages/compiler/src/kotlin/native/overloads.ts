@@ -241,7 +241,8 @@ export const nativeOverloadsMethods = {
 					const bareArg = ts.skipOuterExpressions(rawArg);
 					const heldCreated = ts.isIdentifier(bareArg) ? this.t.createdArrays.get(this.t.resolve(bareArg)!) : undefined;
 					if (heldCreated && desc.startsWith('[L')) return `*(${code} as ${this.kotlinType(castDesc, 'Any?')})`;
-					return `*${code.endsWith('?)') ? this.t.asserted(code) : /\?\.to\w*Array\(\)$/.test(code) ? `(${code} ?: arrayOf())` : atom(code)}`;
+					const nullableSpread = code.endsWith('?)') || /\?\.to\w*Array\(\)$/.test(code) || this.t.marks.isNullableCode(code) || this.t.typeOf(rawArg).endsWith('?') || (this.t.declaredTypeOf(rawArg)?.endsWith('?') ?? false);
+					return `*${code.endsWith('?)') ? this.t.asserted(code) : nullableSpread ? `(${code} ?: arrayOf())` : atom(code)}`;
 				}
 				// `getMethod(name, null)`: Java's null array is no arguments there.
 				if (k === last && code === 'null' && args.length === chosen.params.length) return '*arrayOf()';

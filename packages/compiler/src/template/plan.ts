@@ -472,7 +472,7 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 		const given = (p: string) => bound.get(info.propAliases?.[p] ?? p);
 		const setter = (p: string) => !!info.setters?.includes(p);
 		const cv = `c${n++}`;
-		const conversion = (p: string, a: Attr): Conversion | null => (setter(p) ? null : { component: node.name, prop: p, method: 'method' in a ? a.method : null });
+		const conversion = (p: string, a: Attr): Conversion | null => ({ component: node.name, prop: p, method: 'method' in a ? a.method : null });
 		const afterConstruction = !!behaviour.inputsAfterConstruction;
 		const args = info.props.flatMap((p): ComponentArg[] => {
 			if (setter(p)) return [];

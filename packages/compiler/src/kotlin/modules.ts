@@ -380,6 +380,29 @@ export const modulesMethods = {
 		}
 		return values ? lines : null;
 	},
+	/** Whether a local `const` initializer is a pure constant (literal or bitwise/arithmetic combination of literals and non-local constants) safe to inline into a hoisted local class. */
+	isInlineableLocalConst(this: Translator, d: ts.VariableDeclaration, fn: ts.Node): boolean {
+		if (!(d.parent.flags & ts.NodeFlags.Const) || !d.initializer) return false;
+		const ok = (ex: ts.Expression): boolean => {
+			let cur = ex;
+			while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+			if (ts.isNumericLiteral(cur) || ts.isStringLiteral(cur) || cur.kind === ts.SyntaxKind.TrueKeyword || cur.kind === ts.SyntaxKind.FalseKeyword) return true;
+			if (ts.isPrefixUnaryExpression(cur) && [ts.SyntaxKind.MinusToken, ts.SyntaxKind.PlusToken, ts.SyntaxKind.TildeToken].includes(cur.operator)) return ok(cur.operand);
+			if (ts.isBinaryExpression(cur) && [ts.SyntaxKind.BarToken, ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.CaretToken, ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken, ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken].includes(cur.operatorToken.kind)) {
+				return ok(cur.left) && ok(cur.right);
+			}
+			if (ts.isPropertyAccessExpression(cur)) {
+				// Native/outer constant expression (e.g. `android.view.View.SYSTEM_UI_FLAG_FULLSCREEN`) whose root is outside `fn`.
+				let root: ts.Expression = cur;
+				while (ts.isPropertyAccessExpression(root)) root = root.expression;
+				if (!ts.isIdentifier(root)) return false;
+				const rd = this.resolve(root)?.declarations?.[0];
+				return !rd || rd.getSourceFile() !== d.getSourceFile() || rd.pos < fn.pos || rd.end > fn.end;
+			}
+			return false;
+		};
+		return ok(d.initializer);
+	},
 	/** Whether a class declared in a function reads nothing the function declares. */
 	capturesNothing(this: Translator, cls: ts.ClassDeclaration, seen = new Set<ts.Node>()): boolean {
 		const fn = ts.findAncestor(cls.parent, ts.isFunctionLike);
@@ -392,7 +415,7 @@ export const modulesMethods = {
 				const d = this.resolve(n)?.declarations?.[0];
 				// Another class of the function's declared at the top level too, and its types, are no capture.
 				// A member's name is no capture; a local alias of a Java class (`const AccessibilityDelegate = android.view.View.AccessibilityDelegate`) names that class.
-				const local = !!d && (ts.isParameter(d) || ts.isFunctionDeclaration(d) || ts.isBindingElement(d) || (ts.isVariableDeclaration(d) && !this.native?.isClassAlias(d)) || ts.isClassDeclaration(d));
+				const local = !!d && (ts.isParameter(d) || ts.isFunctionDeclaration(d) || ts.isBindingElement(d) || (ts.isVariableDeclaration(d) && !this.native?.isClassAlias(d) && !this.isInlineableLocalConst(d, fn)) || ts.isClassDeclaration(d));
 				const hoisted = !local || (ts.isClassDeclaration(d!) && (seen.has(d!) || this.capturesNothing(d as ts.ClassDeclaration, seen)));
 				if (d && !hoisted && d.getSourceFile() === cls.getSourceFile() && d.pos >= fn.pos && d.end <= fn.end && !(d.pos >= cls.pos && d.end <= cls.end)) {
 					captures = true;

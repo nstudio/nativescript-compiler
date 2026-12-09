@@ -6,7 +6,7 @@ import { allowedDeprecation, calledOnAnyThread } from '../targets/android/deprec
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isNativePropertyDecorator } from '../program/patterns.ts';
-import { programBase, prototypeDecorated, readEarly } from '../semantics/classes.ts';
+import { hasUntypedOverrideParam, programBase, prototypeDecorated, readEarly } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -270,11 +270,12 @@ export const classesMethods = {
 
 	/** A parameter's Kotlin type as `params` declares it. */
 	paramType(this: Translator, p: ts.ParameterDeclaration): string {
-		if (this.typeTested(p)) return 'Any?';
-		const t = this.typeOf(p.name);
-		if (this.states.nullishHeld(p)) return nullishType(t);
+		if (this.typeTested(p) || hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name))))) return 'Any?';
+		const raw = this.typeOf(p.name);
+		if (this.states.nullishHeld(p)) return nullishType(raw);
+		const t = this.states.mayBeNull(p) ? optionalType(raw) : raw;
 		if (p.questionToken || (p.initializer && !this.templateParams)) return this.constantDefault(p) && !this.states.defaultPassesNull(p) ? t : optionalType(t);
-		return this.states.mayBeNull(p) ? optionalType(t) : t;
+		return t;
 	},
 
 	/** A field decorator as a value; a factory overloaded as plugins declare them (`colorProperty(options)` beside `colorProperty(target, key)`) gives what its implementation returns. */

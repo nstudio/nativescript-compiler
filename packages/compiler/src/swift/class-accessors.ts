@@ -29,7 +29,7 @@ export const classAccessorsMethods = {
 		// Over a kit property of the name (`set width(value)` over core's `width`): the kit's type.
 		const kitVar = kitRoot && !(a.get ?? a.set)!.modifiers?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) ? this.core.kitMember(kitRoot, n) : null;
 		const overKit = kitVar?.kind === 'var' && !inherited.has(n);
-		const t = (a.get && this.narrowedFrom(a.get)) ?? (overKit && kitVar!.type !== ownType ? kitVar!.type : ownType);
+		const t = (kitVar?.kind === 'var' ? kitVar.type : null) ?? (a.get && this.narrowedFrom(a.get)) ?? ownType;
 		const errorProp = this.errorBased(cls) && !isStatic((a.get ?? a.set)!) && ['message', 'name', 'stack'].includes(n);
 		const overBaseOpt = !isStatic((a.get ?? a.set)!) && !!this.baseOptionalMember(cls, n);
 		// Library mode: a class's static accessors are `class` ones, which a subclass's can override.
@@ -43,10 +43,10 @@ export const classAccessorsMethods = {
 		}
 		const parts: string[] = [];
 		// A getter over a base's field, which Swift's override must keep writable: writing it does nothing, as it sets no own property.
-		const ignoredSet = !a.set && !!a.get && !isStatic(a.get) && ((inherited.has(n) && this.baseHasField(cls, n)) || errorProp || overBaseOpt);
+		const ignoredSet = !a.set && !!a.get && !isStatic(a.get) && !(kitVar?.kind === 'var' && !!kitVar.throws) && ((inherited.has(n) && this.baseHasField(cls, n)) || errorProp || overBaseOpt);
 		const overNonThrowingGetter = !a.set && !!a.get && !isStatic(a.get) && inherited.has(n) && this.baseGetterNonThrowing(cls, n);
 		// What an accessor of a pair throws is reported, as the JavaScript runtime reports what nothing catches; Swift's setters cannot throw.
-		const reported = ((!!a.set || ignoredSet) && ((!!a.get && this.throwsInfo.fn(a.get)) || (!!a.set && this.throwsInfo.fn(a.set)))) || (!!a.get && !isStatic(a.get) && (k.required.has(n) || (overKit && !kitVar!.throws) || overNonThrowingGetter) && this.throwsInfo.fn(a.get));
+		const reported = ((!!a.set || ignoredSet) && ((!!a.get && this.throwsInfo.fn(a.get)) || (!!a.set && this.throwsInfo.fn(a.set)))) || (!!a.get && !isStatic(a.get) && (k.required.has(n) || (kitVar?.kind === 'var' && !kitVar.throws) || overNonThrowingGetter) && this.throwsInfo.fn(a.get));
 		const memoized = !!a.get && !a.set && !isStatic(a.get) && isMemoizeDecorator(a.get, this.checker);
 		if (memoized && a.get) {
 			const safe = n.replace(/\W/g, '_');
@@ -72,7 +72,15 @@ export const classAccessorsMethods = {
 				lines.push(`    ${gmods}func ${method}() throws -> ${ret} ${this.functionBody(a.get, got, '    ')}`);
 				parts.push(`        get { ${RT.jsReported} { try self.${method}() } ?? ${or} }`);
 			} else parts.push(`        get { ${RT.jsReported} { () throws -> ${got} in${this.functionBody(a.get, got, '        ').slice(1)} ?? ${or} }`);
-		} else if (a.get) parts.push(`        get${this.throwsInfo.fn(a.get) ? ' throws' : ''} ${this.functionBody(a.get, t, '        ')}`);
+		} else if (a.get) {
+			const gBody = this.functionBody(a.get, t, '        ');
+			const bodyHasTry = (!!a.set || ignoredSet) && !this.throwsInfo.fn(a.get) && /\btry\s/.test(gBody);
+			if (bodyHasTry) {
+				const got = declared.endsWith('!') ? declared.replace(/!$/, '?') : isOptional(declared) ? declared : t;
+				const or = (isOptional(got) ? 'nil' : this.zero(t)) ?? `${RT.jsNativeZero}(${metatype(got)})`;
+				parts.push(`        get { ${RT.jsReported} { () throws -> ${got} in${gBody.slice(1)} ?? ${or} }`);
+			} else parts.push(`        get${this.throwsInfo.fn(a.get) ? ' throws' : ''} ${gBody}`);
+		}
 		else parts.push('        get { nil }');
 		const getterOnly = ignoredSet && getterOnlyOverride(a.get!, this.checker);
 		const refused = `throw ${RT.jsGetterOnlyWrite}(${swiftString(cls.name?.text ?? '')}, ${swiftString(n)})`;
@@ -111,10 +119,15 @@ export const classAccessorsMethods = {
 			const p = set.parameters[0].name;
 			let body = this.functionBody(set, 'Void', '    ');
 			const fmods = overSetMethod ? 'override ' : '';
-			const param = ts.isIdentifier(p) ? ident(p.text) : '__v';
-			// A destructured parameter is bound from `__p0`, which the body's prelude takes apart.
+			const nullishParam = ts.isIdentifier(p) && this.states.nullishHeld(set.parameters[0]);
+			const param = ts.isIdentifier(p) && !nullishParam ? ident(p.text) : '__v';
+			// A destructured or nullish-held parameter is bound from `__v`, which `__set_<name>` receives as `Any?`.
 			if (!ts.isIdentifier(p)) body = body.replace('{\n', `{\n        let __p0: ${this.typeOf(p)} = ${this.fromAnyCode('__v', this.typeOf(p), true)}\n`);
-			const report = this.throwsInfo.fn(set) || !ts.isIdentifier(p);
+			else if (nullishParam) {
+				const pt = this.paramType(set.parameters[0]);
+				body = body.replace('{\n', `{\n        let ${ident(p.text)}: ${pt} = ${this.fromAnyCode('__v', pt, true)}\n`);
+			}
+			const report = this.throwsInfo.fn(set) || !ts.isIdentifier(p) || nullishParam;
 			this.declare(setMethod, { kind: 'func', mods: fmods, params: `_ ${param}: Any?`, type: 'Void' });
 			lines.push(`    ${fmods}func ${setMethod}(_ ${param}: Any?) {\n        ${report ? RT.jsReport : 'do'} ${body.trimStart().replace(/\n/g, '\n    ')}\n    }`);
 			parts.push(`        set { ${setMethod}(newValue) }`);

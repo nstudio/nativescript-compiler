@@ -161,6 +161,12 @@ export const overridesMethods = {
 	/** Kotlin code of type `from` where Kotlin needs `to`. */
 	convert(this: Translator, code: string, from: string, to: string): string {
 		if (from === to || isUntyped(spelledType(to))) return code;
+		// A `JSNullish<T>` read into a plain `T` or `T?` slot (e.g. a component setter input): unwrap via `.optional`.
+		const nullishFrom = /^JSNullish<(.+)>\??$/.exec(from);
+		if (nullishFrom && !to.startsWith('JSNullish<')) {
+			const opt = from.endsWith('?') ? `${code}?.optional` : `${code}.optional`;
+			return this.convert(opt, optionalType(nullishFrom[1]), to);
+		}
 		// A function of other parameter or result types (`(EventData) -> Unit` where `(Any?) -> Unit` is declared, or `(View?) -> Boolean` where `(ViewCommon) -> Boolean` is): adapted, each value converted.
 		const fromFn = from.replace(/^\((.*)\)\?$/, '$1'),
 			toFn = to.replace(/^\((.*)\)\?$/, '$1');
@@ -210,6 +216,7 @@ export const overridesMethods = {
 		if (from === optionalType(to)) return this.asserted(code);
 		const numeric = /^(Int|Long|Float|Short|Byte)\??$/.exec(from);
 		if (numeric && to.startsWith('Double')) return from.endsWith('?') ? `${code}?.toDouble()` : `${code}.toDouble()`;
+		if (!this.library && from.replace(/\?$/, '') === 'String' && to.replace(/\?$/, '') === 'Double') return this.fromAny(code, to);
 		// An object of a known shape where a dictionary is wanted: a dictionary of its entries.
 		const record = /^JSRecord<(.+)>$/.exec(to.replace(/\?$/, ''));
 		const fromShape = from.replace(/\?$/, '');
@@ -348,7 +355,10 @@ export const overridesMethods = {
 	appOverrideCode(this: Translator, m: ts.MethodDeclaration, base: ts.MethodDeclaration, name: string): string {
 		// The base's signature as the subclass instantiates it (`create(): T` of `Test<Label>` is `create(): Label`).
 		const args = ts.isClassLike(m.parent) && ts.isClassLike(base.parent) ? this.baseTypeArgs(m.parent, base.parent) : new Map<string, string>();
-		const baseTypes = base.parameters.map((p) => substituteTypes(this.paramType(p), args));
+		const baseTypes = base.parameters.map((p) => {
+			const pt = substituteTypes(this.paramType(p), args);
+			return this.states.mayBeNull(p) ? optionalType(pt) : pt;
+		});
 		const baseRet = substituteTypes(this.returnTypeOf(base), args);
 		// A number, string or boolean where the base gives an object (`getDefault(): number { return null }` over a Drawable): the base's.
 		const ret = ['Double', 'String', 'Boolean'].includes(this.returnTypeOf(m)) && isNullable(baseRet) && !isUntyped(spelledType(baseRet)) && !['Double?', 'String?', 'Boolean?'].includes(baseRet) ? baseRet : this.returnTypeOf(m);

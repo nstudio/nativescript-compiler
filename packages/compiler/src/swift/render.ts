@@ -61,7 +61,8 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 		if (!w.setter) return `${c0}.${ident(w.prop)}.value = ${conv ? conv.convert(value) : value}${change}`;
 		// `$0` names the Check's value only outside the closure jsReport takes.
 		const held = w.throwingSetter && value === '$0';
-		const set = `${c0}.${ident('$set_' + w.prop)}(${held ? '__v' : value})`;
+		const rawVal = held ? '__v' : value;
+		const set = `${c0}.${ident('$set_' + w.prop)}(${conv ? conv.convert(rawVal) : rawVal})`;
 		return (w.throwingSetter ? `${held ? 'let __v = $0; ' : ''}${RT.jsReport} { try ${set} }` : set) + change;
 	};
 	const componentArg = (a: ComponentArg): string[] => {
@@ -307,9 +308,12 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				}
 				// A key may be any value (`:key="i"`); rows are kept by its string form.
 				const key = keyed(s.key ? call(s.key) : '');
-				const element = options.itemType?.(s.items.method);
+				const rawElement = options.itemType?.(s.items.method);
+				const narrowedPrim = rawElement && /^!?(String|Double|Bool)\?$/.test(rawElement) && rawElement.startsWith('!') ? rawElement.slice(1, -1) : null;
+				const element = narrowedPrim ?? rawElement;
+				const zeroOf = narrowedPrim === 'String' ? '""' : narrowedPrim === 'Double' ? 'Double.nan' : narrowedPrim === 'Bool' ? 'false' : null;
 				// Untyped items (`Any?`) are iterated as JavaScript iterates them.
-				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : `${RT.jsForEachItems}(${call(s.items)})`;
+				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : zeroOf ? `${RT.jsForEachItems}(${call(s.items)}).map { $0 ?? ${zeroOf} }` : `${RT.jsForEachItems}(${call(s.items)})`;
 				const items = `{ ${element ? `() throws -> [${element}] in ` : ''}${read} }`;
 				// Iterating reads the array through its tracker: pushing to an array a ref holds re-renders the rows.
 				say(depth, opening(s.fragment, items, key));
@@ -320,7 +324,10 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 			case 'list': {
 				const sel = s.selector ? `, selector: { item, index in ${call(s.selector)} }` : '';
 				// A sectioned list's items are its sections; a row's item is one of a section's `items`.
-				const source = s.sections ? `sections: { ${call(s.items)} }, rows: { Array($0.items) }` : `items: { ${call(s.items)} }`;
+				const listEl = !s.sections ? options.itemType?.(s.items.method) : null;
+				const listNarrow = listEl && /^!(String|Double|Bool)\?$/.test(listEl) ? listEl.slice(1, -1) : null;
+				const listZero = listNarrow === 'String' ? '""' : listNarrow === 'Double' ? 'Double.nan' : listNarrow === 'Bool' ? 'false' : null;
+				const source = s.sections ? `sections: { ${call(s.items)} }, rows: { Array($0.items) }` : listZero ? `items: { ${call(s.items)}.map { $0 ?? ${listZero} } }` : `items: { ${call(s.items)} }`;
 				if (s.headerXml !== null) say(depth, `${s.view}.kitSet("stickyHeaderTemplate", ${swiftString(s.headerXml)})`);
 				if (!s.templates.length) return say(depth, `${s.view}.bind(${source}${sel})`);
 				/** One template's view for a row: the closure body rendering it. */

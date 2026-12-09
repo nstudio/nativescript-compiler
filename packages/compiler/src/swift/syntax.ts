@@ -280,6 +280,8 @@ export function throwsOutside(code: string): boolean {
 	const kinds: boolean[] = [];
 	// The parentheses open around each brace: a closure argument's `)` closes the call it is in, not one inside it.
 	const outerParens: number[] = [];
+	// Preserve statement head start when a nested closure `{ ... }` appears inside an `if`/`while`/`for` condition (`parens > 0`).
+	const outerStarts: number[] = [];
 	let quoted = false,
 		start = 0,
 		parens = 0;
@@ -304,13 +306,15 @@ export function throwsOutside(code: string): boolean {
 				.replace(/\/\*[^*]*\*\//g, '')
 				.trim();
 			kinds.push(parens === 0 && /^(?:\}\s*)?(?:\w+:\s*)?(?:if|else|for|while|repeat|switch|guard|do|defer|catch)\b/.test(head));
+			outerStarts.push(start);
 			start = k + 1;
 			outerParens.push(parens);
 			parens = 0;
 		} else if (ch === '}') {
 			kinds.pop();
 			parens = outerParens.pop() ?? 0;
-			start = k + 1;
+			const prevStart = outerStarts.pop();
+			start = parens > 0 && prevStart !== undefined ? prevStart : k + 1;
 		} else if (ch === '\n' || ch === ';') start = k + 1;
 		else if (!closed() && ch === 't' && /^(try(?![?!])|throw)\b/.test(code.slice(k, k + 6)) && !/\w/.test(code[k - 1] ?? '')) return true;
 	}
@@ -339,7 +343,10 @@ export function shapeName(keys: string[]): string {
 	});
 	const full = 'Object_' + (parts.join('_') || 'empty');
 	if (full.length <= 120) return full;
-	return `Object_${parts.slice(0, 6).join('_')}_and_${parts.length - 6}_more_${createHash('sha1').update(full).digest('hex').slice(0, 6)}`;
+	const hash = createHash('sha1').update(full).digest('hex').slice(0, 6);
+	const extra = parts.length - 6;
+	if (extra > 0) return `Object_${parts.slice(0, 6).join('_').slice(0, 80)}_and_${extra}_more_${hash}`;
+	return `Object_${parts.join('_').slice(0, 80)}_${hash}`;
 }
 
 /**
@@ -394,7 +401,10 @@ export const SWIFT_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	tryBlock: (body, onError, i) => (throwsOutside(body.join('\n')) ? [`${i}do {`, ...body.map((l) => '    ' + l), `${i}} catch {`, `${i}    ${onError}(${RT.jsCaught}(error))`, `${i}}`] : [`${i}do {`, ...body, `${i}}`]),
 	makeIterator: (name, seq, iterates) => `${iterates ? 'let' : 'var'} ${name} = ${seq}.makeIterator()`,
 	nextItem: (item, iterator, otherwise, i) => [`${i}guard let ${item} = ${iterator}.next() else { ${otherwise} }`],
-	awaitCall: (operand, isPromise, continuation, onError) => `${RT.jsAwait}(${isPromise ? operand : `value: ${operand}`}, ${continuation}, ${onError})`,
+	awaitCall: (operand, isPromise, continuation, onError) => {
+		const op = !/^\s*try\b/.test(operand) && (THROWING_CODE.test(operand) || /\bjs(?:Call|CallMethod|Get|Set)\(/.test(operand)) ? `try ${operand}` : operand;
+		return `${RT.jsAwait}(${isPromise ? op : `value: ${op}`}, ${continuation}, ${onError})`;
+	},
 	asyncStart: (cap, result) => `let ${cap} = JSAsync<${result}>()`,
 	asyncBody: (cap) => [`${cap}.body {`, '}'],
 	// Undefined where the result has no undefined (a tuple, after branches that each return): reached only where the types are wrong.

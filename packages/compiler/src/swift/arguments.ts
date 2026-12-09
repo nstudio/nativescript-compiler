@@ -1,6 +1,6 @@
 // A call's arguments as Swift: the slot each parameter takes, missing and spread arguments, rest and packed arguments.
 import ts from 'typescript';
-import { functionParts, heldType, isOptional, nullishType, numberLiteralBranch, optionalElementsType, optionalType, RT } from './syntax.ts';
+import { functionParts, heldType, isOptional, nullishType, numberLiteralBranch, optionalElementsType, optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
 import { firstOverloadedInterfaceParam, isErasedGenericInterfaceProperty } from '../semantics/ast.ts';
@@ -58,9 +58,11 @@ export const argumentsMethods = {
 			})
 		)
 			return slot(this.typeOf(a));
-		// An override emitted with its root's signature: the parameter as Swift has it.
+		// An override emitted with its root's or kit base's signature: the parameter as Swift has it.
 		const method = decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) && !isStatic(decl.parent) && !decl.getSourceFile().isDeclarationFile ? decl.parent : null;
-		const emitted = method && baseMethod(method, this.checker) ? this.emittedSignature(method).params[k]?.type.replace(/!$/, '?') : undefined;
+		const kitOverride = method && !this.library && ts.isClassLike(method.parent) && ts.isIdentifier(method.name) ? (() => { const kr = this.kitRootOf(method.parent); return kr ? this.core.kitMember(kr, method.name.text) : null; })() : null;
+		const kitParam = kitOverride?.kind === 'func' && kitOverride.params ? splitTopLevel(kitOverride.params)[k]?.replace(/^[^:]*:\s*/, '').replace(/\s*=.*$/, '').replace(/^@escaping\s+/, '').replace(/!$/, '?').trim() : undefined;
+		const emitted = kitParam ?? (method && baseMethod(method, this.checker) ? this.emittedSignature(method).params[k]?.type.replace(/!$/, '?') : undefined);
 		// An optional parameter of the program's (`cssFileName?: string`, `namespace: string | undefined`) takes undefined as it is.
 		const omissible = !emitted && !erased && decl && ts.isParameter(decl) && (!!decl.questionToken || this.declaredUndefined(decl) || this.states.looseDeclaration(decl) || this.familyDefaultsDiffer(decl)) && !decl.getSourceFile().isDeclarationFile && (['String', 'Double', 'Bool'].includes(at) || (this.states.looseDeclaration(decl) && this.looseObjectType(at)));
 		const firstP = !this.library ? firstOverloadedInterfaceParam(e, decl, k, this.checker) : null;
@@ -125,7 +127,7 @@ export const argumentsMethods = {
 
 	/** A left-out argument in its slot. */
 	missingArgument(this: Translator, slot: ParamSlot): string {
-		if (slot.missing === 'empty') return slot.target === 'Void' || slot.target === '()' ? '()' : 'nil';
+		if (slot.missing === 'empty') return slot.target === 'Void' || slot.target === '()' ? '()' : isOptional(slot.target) || isUntyped(spelledType(slot.target)) ? 'nil' : (this.undefinedValue(slot.target) ?? 'nil');
 		return this.undefinedValue(slot.target) ?? 'nil';
 	},
 
@@ -173,8 +175,21 @@ export const argumentsMethods = {
 			const a = list[k];
 			if (restAt >= 0 && k >= restAt && appDeclared) {
 				// An app function's rest parameter is one array: the arguments packed, spreads included.
+				let compiledMethod: ts.MethodDeclaration | undefined;
+				if ((!impl || impl.getSourceFile().isDeclarationFile) && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
+					const propName = e.expression.name.text;
+					const recvSym = this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression.expression)).getSymbol();
+					const cc = this.compiledCounterpart(recvSym);
+					const clsDecl = cc?.declarations?.find((d): d is ts.ClassDeclaration => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+					compiledMethod = clsDecl?.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body && m.name.getText() === propName);
+				}
+				const restTarget = compiledMethod ?? impl;
+				const implRestParam =
+					restTarget && restAt < restTarget.parameters.length && restTarget.parameters[restAt].dotDotDotToken
+						? this.inFile(restTarget.getSourceFile().fileName, () => (ts.isMethodDeclaration(restTarget) ? this.emittedSignature(restTarget).params[restAt]?.type : this.paramType(restTarget.parameters[restAt])))
+						: undefined;
 				const calleeParam = !this.erasedParam(params[restAt].valueDeclaration) && ts.isCallExpression(e) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.params[restAt]?.replace(/^JSRest<(.*)>$/, 'JSArray<$1>') : undefined;
-				const rest = boundRest ?? (calleeParam && /^JSArray<.*>$/.test(calleeParam) ? calleeParam : this.restType(params[restAt]));
+				const rest = implRestParam === 'JSArray<Any?>' ? implRestParam : (boundRest ?? (calleeParam && /^JSArray<.*>$/.test(calleeParam) ? calleeParam : this.restType(params[restAt])));
 				out.push(this.packed(list.slice(k), rest, this.restSlot(e, rest.replace(/^JSArray<(.*)>$/, '$1'), params[restAt].valueDeclaration)));
 				break;
 			}
@@ -195,16 +210,25 @@ export const argumentsMethods = {
 					covered = params.length;
 					break;
 				}
-				const tuple = k === list.length - 1 && ts.isIdentifier(a.expression) && this.checker.isTupleType(st) && !hasRest ? this.checker.getTypeArguments(st as ts.TypeReference) : null;
+				const canBind = !ts.isIdentifier(a.expression) && this.spreadBindings !== null && this.checker.isTupleType(st) && !hasRest;
+				const tuple = k === list.length - 1 && (ts.isIdentifier(a.expression) || canBind) && this.checker.isTupleType(st) && !hasRest ? this.checker.getTypeArguments(st as ts.TypeReference) : null;
 				if (!tuple || k + tuple.length > params.length || restAt >= 0) throw this.error(a, 'a spread argument', 'spread-argument');
 				const held = this.typeOf(a.expression);
-				const code = this.expr(a.expression);
+				let code: string;
+				if (canBind) {
+					const tmp = this.fresh('__sp');
+					const raw = held.startsWith('(') && !functionParts(held) ? this.expr(a.expression) : this.coerce(a.expression, 'JSArray<Any?>');
+					this.spreadBindings!.push({ name: tmp, code: raw, throws: this.throwsInfo.expr(a.expression) });
+					code = tmp;
+				} else {
+					code = this.expr(a.expression);
+				}
 				const calleeParams = !appDeclared && ts.isCallExpression(e) ? functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.params : undefined;
 				tuple.forEach((el, i) => {
 					const cp = calleeParams?.[k + i];
 					const given = cp && !cp.startsWith('JSRest<') ? cp.replace(/^@escaping /, '') : this.type(this.checker.getTypeOfSymbolAtLocation(params[k + i], e), e);
 					const slot = this.spreadSlot(e, params[k + i], k + i, this.filledDefault(params[k + i].valueDeclaration) ? optionalType(given) : given);
-					out.push(held.startsWith('(') && !functionParts(held) ? this.convert(`${code}.${i}`, this.type(el, e), slot.target) : this.presentFromAny(`${RT.jsArg}(${this.coerce(a.expression, 'JSArray<Any?>')}.storage, ${i})`, slot.target, true));
+					out.push(held.startsWith('(') && !functionParts(held) ? this.convert(`${code}.${i}`, this.type(el, e), slot.target) : this.presentFromAny(`${RT.jsArg}(${canBind ? code : this.coerce(a.expression, 'JSArray<Any?>')}.storage, ${i})`, slot.target, true));
 				});
 				covered = k + tuple.length;
 				break;

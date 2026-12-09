@@ -59,6 +59,24 @@ export const callsMethods = {
 	},
 
 	call(this: Translator, e: ts.CallExpression): string {
+		if (e.arguments.some(ts.isSpreadElement) && this.spreadBindings === null) {
+			const bindings: { name: string; code: string; throws: boolean }[] = [];
+			this.spreadBindings = bindings;
+			let result: string;
+			try {
+				result = this.call(e);
+			} finally {
+				this.spreadBindings = null;
+			}
+			if (!bindings.length) return result;
+			const ret = statementLevel(e) ? 'Void' : this.typeOf(e);
+			const callThrows = this.throwsInfo.expr(e);
+			const anyThrows = callThrows || bindings.some((b) => b.throws);
+			const lets = bindings.map((b) => `let ${b.name} = ${b.throws ? 'try ' : ''}${b.code}`).join('; ');
+			const body = ret === 'Void' ? `${callThrows ? 'try ' : ''}${result}` : `return ${callThrows ? 'try ' : ''}${result}`;
+			const iife = anyThrows ? `({ () throws -> ${ret} in ${lets}; ${body} }())` : `({ ${lets}; ${body} }())`;
+			return anyThrows ? this.marks.ownTried(iife) : iife;
+		}
 		if (ts.isPropertyAccessExpression(e.expression) && ['indexOf', 'lastIndexOf', 'includes', 'has', 'get', 'set', 'add', 'delete'].includes(e.expression.name.text) && e.arguments[0]) this.refuseUnheldIdentity(e.arguments[0]);
 		const extended = this.extendCall(e);
 		if (extended) return extended;
@@ -166,13 +184,16 @@ export const callsMethods = {
 				this.subst.delete(recv);
 			}
 		}
-		// `callback?.(x)` of a parameter declared present: Swift has it as non-optional, and the call is a plain one.
+		// `callback?.(x)` of a parameter or property declared present: Swift has it as non-optional, and the call is a plain one.
 		const param = ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
 		const presentParam = !!param && ts.isParameter(param) && !param.questionToken && !param.initializer && !this.states.mayBeNull(param) && isFunctionType(this.typeOf(callee));
-		if (e.questionDotToken && !presentParam && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee)) {
+		const presentProp = ts.isPropertyAccessExpression(callee) && !isOptional(this.declaredTypeOf(callee) ?? this.typeOf(callee)) && isFunctionType(this.typeOf(callee));
+		if (e.questionDotToken && !presentParam && !presentProp && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee)) {
 			// A field narrowed to a function already reads unwrapped.
 			const fn = this.expr(callee);
-			return fn.endsWith('!') ? `${fn}(${this.args(e).join(', ')})` : `${fn}?(${this.args(e).join(', ')})`;
+			const code = fn.endsWith('!') ? `${fn}(${this.args(e).join(', ')})` : `${fn}?(${this.args(e).join(', ')})`;
+			const rt = this.typeOf(e);
+			return !fn.endsWith('!') && !rt.endsWith('?') && !isUntyped(spelledType(rt)) && rt !== 'Void' && !ts.isExpressionStatement(e.parent) && !this.rawOptional.has(e) ? this.undefinedAs(this.marks.parens(code), rt) : code;
 		}
 		// The module registry, where modules only `await import(…)` reaches run when imported: each module's exports read when
 		// they are first loaded, the module run first.
@@ -269,17 +290,21 @@ export const callsMethods = {
 			if (method === 'toString' && !e.arguments.length && !e.questionDotToken && this.isErrorObject(target)) return `${RT.jsToString}(${this.coerce(target, 'Any?')})`;
 			if (method === 'toString' && !e.arguments.length && !e.questionDotToken && this.protocols.has(this.typeOf(target).replace(/[?!]$/, '')) && isLibDeclaration(this.checker.getResolvedSignature(e)?.getDeclaration())) return `${RT.jsToString}(${this.coerce(target, 'Any?')})`;
 			if (method === 'toString' && !e.arguments.length && !e.questionDotToken && this.typeOf(target) === 'String') return this.expr(target);
-			const core = this.core.call(e) ?? this.native.call(e);
+			const core = this.untypedThis.has(target) ? null : (this.core.call(e) ?? this.native.call(e));
 			if (core) return core;
-			// A member holding an untyped value (`closedCallback: Function`), called: with the object as `this`.
-			if (this.library && !e.questionDotToken && !this.isAny(target) && this.isAny(callee) && !this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d))) {
-				const call = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(target, 'Any?')}, ${swiftString(method)}${this.untypedArgs(e)})`;
+			// A member holding an untyped value (`closedCallback: Function`) or monkey-patched prototype method in a plugin, called with the object as `this`.
+			if ((this.library || this.pluginFiles.has(e.getSourceFile()?.fileName ?? this.currentFile ?? '')) && !e.questionDotToken && !this.isAny(target) && this.isAny(callee) && !this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d))) {
+				const recvRaw = this.coerce(target, 'Any?');
+				const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+				const call = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${recv}, ${swiftString(method)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Void' ? call : this.fromAny(call, rt);
 			}
 			if (this.isAny(target)) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
-				const code = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.expr(target)}, ${swiftString(method)}${this.untypedArgs(e)})`;
+				const recvRaw = this.expr(target);
+				const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+				const code = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${recv}, ${swiftString(method)}${this.untypedArgs(e)})`;
 				// An untyped receiver of a typed interface (`value: IColor` with no protocol): the result as the interface types it.
 				const t = this.typeOf(e);
 				if (isUntyped(spelledType(t)) || t === 'Void' || this.rawOptional.has(e)) return code;
@@ -446,8 +471,12 @@ export const callsMethods = {
 			}
 			// A method Optional also declares (`series.map(f)`), on a value held implicitly unwrapped: the class's, not Optional's.
 			const own = !this.library && !checked && !q && ['map', 'flatMap'].includes(method) && /^[\w.]+(<.*>)?$/.test(tt) ? `(${this.expr(target)} as ${tt})` : null;
-			const recv = checked ?? own ?? this.expr(target);
-			const member = `${recv}${(checked ?? own) ? '' : q}.${ident(method)}`;
+			const targetBase = tt.replace(/[?!]$/, '');
+			const targetBare = ts.skipOuterExpressions(target);
+			const isUntypedThis = targetBare.kind === ts.SyntaxKind.ThisKeyword && this.expr(targetBare).replace(/!$/, '') === '__this';
+			const untypedRecv = !isUntyped(spelledType(targetBase)) && /^[A-Z]\w*(<.*>)?$/.test(targetBase) && (isUntyped(spelledType(this.declaredTypeOf(target) ?? '')) || isUntypedThis) ? `(${RT.jsFlat}(${isUntypedThis ? '__this' : this.expr(target)}) as! ${targetBase})` : null;
+			const recv = untypedRecv ?? checked ?? own ?? this.expr(target);
+			const member = `${recv}${(untypedRecv ?? checked ?? own) ? '' : q}.${ident(method)}`;
 			const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 			// In Swift, `Cls.m(self)` on a class that also has an instance method `m()` resolves to the curried instance method `(Cls) -> () -> Void` instead of `class func m(_:)`.
 			const staticCollidesInstance =
@@ -467,13 +496,17 @@ export const callsMethods = {
 					? `${RT.jsCallable}(${member}, ${swiftString(callee.getText().replace(/\s+/g, ' '))})`
 					: member;
 			const plain = this.marks.leading(`${callTarget}(${this.args(e, this.arity(e)).join(', ')})`, recv);
-			// An override emitted with its base's signature gives what the base's result type holds.
-			if (decl && ts.isMethodDeclaration(decl) && decl.body && !decl.getSourceFile().isDeclarationFile && !isStatic(decl)) {
-				const emitted = this.emittedSignature(decl).ret,
+			// An override or overloaded method emitted with a wider return type (`Any?` or base type) than the call's TypeScript type: convert to the call's type.
+			const implDecl = decl ? (implementationOf(decl) ?? decl) : undefined;
+			if (implDecl && ts.isMethodDeclaration(implDecl) && implDecl.body && !implDecl.getSourceFile().isDeclarationFile) {
+				const emitted = this.inFile(implDecl.getSourceFile().fileName, () => this.emittedSignature(implDecl).ret),
 					own = this.typeOf(e);
 				const eb = emitted.replace(/[?!]$/, ''),
 					ob = own.replace(/[?!]$/, '');
-				if ((baseMethod(decl, this.checker) || decl.type?.kind === ts.SyntaxKind.ThisType || (eb !== ob && this.sourceExtends(ob, eb))) && emitted !== 'Void' && emitted.replace(/!$/, '') !== own.replace(/!$/, '') && !q) {
+				if (isUntyped(spelledType(emitted)) && !isUntyped(spelledType(own)) && own !== 'Void' && !q) {
+					return this.fromAnyCode(plain, own, true);
+				}
+				if (!isStatic(implDecl) && (baseMethod(implDecl, this.checker) || implDecl.type?.kind === ts.SyntaxKind.ThisType || (eb !== ob && this.sourceExtends(ob, eb))) && emitted !== 'Void' && emitted.replace(/!$/, '') !== own.replace(/!$/, '') && !q) {
 					// A plugin's result is held optional, whatever its root declares.
 					const held = this.loose(e) && !emitted.endsWith('?') ? optionalType(emitted.replace(/!$/, '')) : emitted.replace(/!$/, '?');
 					return this.convert(plain, held, own);

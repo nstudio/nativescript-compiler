@@ -150,7 +150,10 @@ export const functionsMethods = {
 		if (base && ts.isMethodDeclaration(fn)) {
 			const b = this.emittedSignature(fn),
 				own = this.signatureOf(fn);
-			if (b.ret !== own.ret || b.params.length !== own.params.length || b.params.some((p, k) => p.type !== own.params[k].type)) return this.adaptedOverride(fn, name, modifiers, b);
+			let rootBase = base;
+			for (let next = baseMethod(rootBase, this.checker); next; next = baseMethod(next, this.checker)) rootBase = next;
+			const asyncBaseThrow = !isAsync(fn) && this.throwsInfo.fn(fn) && isAsync(rootBase) && /^JSPromise<.+>$/.test(b.ret);
+			if (asyncBaseThrow || b.ret !== own.ret || b.params.length !== own.params.length || b.params.some((p, k) => p.type !== own.params[k].type)) return this.adaptedOverride(fn, name, modifiers, b);
 		}
 		// A signature naming a native type newer than the deployment target: the function exists only where the OS has it.
 		// A type looked up on the way to one the signature does not name (`UIGlassEffectStyle | 1`, held as `Any?`) needs nothing.
@@ -161,7 +164,8 @@ export const functionsMethods = {
 		const throws = !isAsync(fn) && this.throwsInfo.fn(fn) ? ' throws' : '';
 		const widened = ts.isMethodDeclaration(fn) && !base ? this.hierarchyExtras(fn).map((p) => p.decl) : [];
 		const params = [this.params(fn, false), ...extraParams, ...widened].filter(Boolean).join(', ');
-		const declared = this.inNativeClass(fn) ? ret : this.lenientRef(ret);
+		const keepPromise = !this.library && /^JSPromise<.+>$/.test(ret) && !this.mayReturnUndefined(fn);
+		const declared = this.inNativeClass(fn) || keepPromise ? ret : this.lenientRef(ret);
 		this.statementTypes.delete(this.availability.length);
 		let needs = this.availability.pop()!;
 		for (const [type, version] of types) if (version > needs && new RegExp(`(?<!\\w)${type.replace(/[.$]/g, '\\$&')}\\b`).test(`${params} ${declared}`)) needs = version;
@@ -290,8 +294,9 @@ export const functionsMethods = {
 					)
 				: [];
 		const ret = this.returnTypeOf(fn);
+		const keepPromise = !this.library && /^JSPromise<.+>$/.test(ret) && !this.mayReturnUndefined(fn);
 		const type = `(${params.join(', ')}) throws -> ${
-			ret === 'Void'
+			ret === 'Void' || keepPromise
 				? ret
 				: this.lenientRef(ret)
 						.replace(/!$/, '?')
@@ -311,7 +316,8 @@ export const functionsMethods = {
 				}))
 			: [];
 		const ret = !m.body && !m.type ? 'Void' : this.returnTypeOf(m);
-		return { params, ret: ret === 'Void' || this.inNativeClass(m) ? ret : this.lenientRef(ret) };
+		const keepPromise = !this.library && /^JSPromise<.+>$/.test(ret) && !this.mayReturnUndefined(m);
+		return { params, ret: ret === 'Void' || this.inNativeClass(m) || keepPromise ? ret : this.lenientRef(ret) };
 	},
 
 	/**
@@ -322,7 +328,9 @@ export const functionsMethods = {
 	adaptedOverride(this: Translator, fn: ts.MethodDeclaration, name: string, modifiers: string, base: { params: { decl: string; type: string }[]; ret: string }): string {
 		const plain = (t: string) => t.replace(/!$/, '?');
 		const own = this.signatureOf(fn);
-		const ret = this.inNativeClass(fn) ? this.returnTypeOf(fn) : this.lenientRef(this.returnTypeOf(fn));
+		const ownRet = this.returnTypeOf(fn);
+		const keepPromise = !this.library && /^JSPromise<.+>$/.test(ownRet) && !this.mayReturnUndefined(fn);
+		const ret = this.inNativeClass(fn) || keepPromise ? ownRet : this.lenientRef(ownRet);
 		const throws = !isAsync(fn) && this.throwsInfo.fn(fn);
 		const pad = this.indent + '    ';
 		const binds = fn.parameters
@@ -352,7 +360,8 @@ export const functionsMethods = {
 		for (let b = baseMethod(root, this.checker); b; b = baseMethod(root, this.checker)) root = b;
 		const omittable = (k: number) => {
 			const p = root.parameters[k];
-			return base.params[k].type.endsWith('?') && (!p || !!p.questionToken || !!p.initializer);
+			const own = fn.parameters[k];
+			return base.params[k].type.endsWith('?') && (!p || !!p.questionToken || !!p.initializer || !own || !!own.questionToken || !!own.initializer);
 		};
 		const params = base.params.map((p, k) => `_ __b${k}: ${p.decl.slice(p.decl.indexOf(':') + 1).trim()}${omittable(k) && !/=/.test(p.decl) ? ' = nil' : ''}`).join(', ');
 		const prevSkipped = this.skippedPreludeParams;
@@ -364,9 +373,15 @@ export const functionsMethods = {
 			this.skippedPreludeParams = prevSkipped;
 		}
 		const call = this.marks.tryIf(throws, `{ () ${throws ? 'throws ' : ''}-> ${ret} in${body.slice(1)}()`);
-		const result = base.ret === 'Void' ? `${pad}_ = ${call}` : `${pad}let __result: ${ret} = ${call}\n${pad}return ${this.convert('__result', plain(ret), plain(base.ret))}`;
-		this.lastSignature = { kind: 'func', mods: modifiers, params, throws, type: base.ret };
-		return `${modifiers}func ${name}(${params})${throws ? ' throws' : ''}${base.ret === 'Void' ? '' : ` -> ${base.ret}`} {\n${[...binds, result].join('\n')}\n${this.indent}}`;
+		const asyncBasePromise = throws && isAsync(root) && /^JSPromise<.+>$/.test(base.ret);
+		const sigThrows = throws && !asyncBasePromise;
+		const result = asyncBasePromise
+			? `${pad}do {\n${pad}    let __result: ${ret} = ${call}\n${pad}    return ${this.convert('__result', plain(ret), plain(base.ret))}\n${pad}} catch {\n${pad}    return ${base.ret}.reject(${RT.jsCaught}(error))\n${pad}}`
+			: base.ret === 'Void'
+				? `${pad}_ = ${call}`
+				: `${pad}let __result: ${ret} = ${call}\n${pad}return ${this.convert('__result', plain(ret), plain(base.ret))}`;
+		this.lastSignature = { kind: 'func', mods: modifiers, params, throws: sigThrows, type: base.ret };
+		return `${modifiers}func ${name}(${params})${sigThrows ? ' throws' : ''}${base.ret === 'Void' ? '' : ` -> ${base.ret}`} {\n${[...binds, result].join('\n')}\n${this.indent}}`;
 	},
 
 	/** `(r) => r.id` as a Swift closure with explicit types. */

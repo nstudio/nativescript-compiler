@@ -435,12 +435,61 @@ export class DecimalPipe {
 }
 
 export class PercentPipe {
+  constructor(_locale?: string) {}
   transform(value: number | string | null | undefined, digitsInfo?: string, locale?: string): string | null {
     if (value == null || !isValue(value)) return null;
     try {
       return formatPercent(strToNumber(value), locale, digitsInfo);
     } catch (error) {
       throw invalidPipeArgument('PercentPipe', (error as Error).message);
+    }
+  }
+}
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  JPY: '¥',
+  CNY: '¥',
+  KRW: '₩',
+  CAD: 'CA$',
+  AUD: 'A$',
+  CHF: 'CHF',
+};
+
+export class CurrencyPipe {
+  static readonly shared = new CurrencyPipe();
+  private readonly _defaultCurrencyCode: string;
+
+  constructor(_locale?: string, defaultCurrencyCode = 'USD') {
+    this._defaultCurrencyCode = defaultCurrencyCode;
+  }
+
+  transform(
+    value: number | string | null | undefined,
+    currencyCode: string = this._defaultCurrencyCode,
+    display: 'code' | 'symbol' | 'symbol-narrow' | string | boolean = 'symbol',
+    digitsInfo = '1.2-2',
+    locale?: string,
+  ): string | null {
+    if (value == null || !isValue(value)) return null;
+    try {
+      const n = strToNumber(value);
+      const negative = n < 0;
+      const formatted = formatNumber(Math.abs(n), locale, digitsInfo);
+      const code = currencyCode || this._defaultCurrencyCode;
+      const prefix =
+        display === 'code'
+          ? code
+          : display === 'symbol' || display === 'symbol-narrow' || display === true
+            ? (CURRENCY_SYMBOLS[code] ?? code)
+            : typeof display === 'string'
+              ? display
+              : '';
+      return `${negative ? '-' : ''}${prefix}${formatted}`;
+    } catch (error) {
+      throw invalidPipeArgument('CurrencyPipe', (error as Error).message);
     }
   }
 }
@@ -759,6 +808,37 @@ export class QueryListChanges {
   next(list: QueryList): void {
     for (const o of this.observers.slice()) o.fn(list);
   }
+}
+
+export class DomSanitizer {
+  static readonly shared = new DomSanitizer();
+  sanitize(_context: any, value: any): string | null {
+    return value == null ? null : String(value);
+  }
+  bypassSecurityTrustHtml(value: string): any { return value; }
+  bypassSecurityTrustStyle(value: string): any { return value; }
+  bypassSecurityTrustScript(value: string): any { return value; }
+  bypassSecurityTrustUrl(value: string): any { return value; }
+  bypassSecurityTrustResourceUrl(value: string): any { return value; }
+}
+export type SafeValue = any;
+export type SafeHtml = any;
+export type SafeStyle = any;
+export type SafeScript = any;
+export type SafeUrl = any;
+export type SafeResourceUrl = any;
+export const BrowserModule: any = undefined;
+export class Title {
+  static readonly shared = new Title();
+  private _title = '';
+  getTitle(): string { return this._title; }
+  setTitle(newTitle: string): void { this._title = newTitle; }
+}
+export class Meta {
+  static readonly shared = new Meta();
+  addTag(_tag: any): any { return null; }
+  updateTag(_tag: any): any { return null; }
+  removeTag(_attrSelector: string): void {}
 }
 
 /**

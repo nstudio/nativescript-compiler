@@ -225,7 +225,8 @@ function toNative(code: string, type: SwiftType, missing: ReadonlySet<string>, m
 	else if (t === 'Any' || t === 'AnyObject') value = `${RT.jsToNative}(${code}) as ${t}`;
 	// A Core Foundation object (`CGFont`): Swift casts to one only unconditionally.
 	else if (CF_CLASSES.has(t)) value = `(${RT.jsToNative}(${code}) as! ${t})`;
-	else value = `${RT.jsNativeArgument}(${code}, ${metatype(t)})`;
+	// A Foundation type shadowed by a NativeScriptKit view class of the same name (`Progress`) needs module qualification.
+	else value = `${RT.jsNativeArgument}(${code}, ${metatype(t === 'Progress' ? 'Foundation.Progress' : t)})`;
 	if (!optional) return value;
 	return /\bas\? /.test(value) ? value : `(${RT.jsIsNullish}(${code}) ? nil : ${value})`;
 }

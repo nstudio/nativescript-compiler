@@ -231,6 +231,7 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 	const left = new Set<Target>();
 	let joinedTable: { module: string; table: ReturnType<typeof nativeTable>; from: Set<string> } | null = null;
 	const depModules = new Set(o.deps.modules);
+	const symbolModules = new Set<string>();
 	// The app's set first: the typings of a plugin whose Swift joined it are registered to its table.
 	for (const { source, targets } of [...perPackage].sort((a, b) => +!a.source.appModule - +!b.source.appModule)) {
 		const tables = targets.map((t) => {
@@ -270,7 +271,10 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 				for (const n of names) {
 					if (candidates[best].table.classes[n]) continue;
 					const other = candidates.find((c) => c.table.classes[n] && !c.table.classes[n].extension);
-					if (other) registerDeclarationSymbolModule(dts, n, other.module);
+					if (other) {
+						registerDeclarationSymbolModule(dts, n, other.module);
+						symbolModules.add(other.module);
+					}
 				}
 			}
 		}
@@ -286,7 +290,7 @@ function assemble(sources: PluginSource[], root: string, stage: string, o: Param
 	const declared = new Set(o.declarations.map((f) => moduleOfDeclaration(f)));
 	const app = all.find((t) => t.inApp && t.kind === 'swift' && !left.has(t));
 	return {
-		modules: [...all.filter((t) => !(t.inApp && t.kind === 'swift')).map((t) => t.module), ...o.deps.modules.filter((m) => declared.has(m))],
+		modules: [...all.filter((t) => !(t.inApp && t.kind === 'swift')).map((t) => t.module), ...o.deps.modules.filter((m) => declared.has(m) || symbolModules.has(m))],
 		package: packaged.length ? { dir: root, name: PACKAGE, products: packaged.map((t) => t.name) } : null,
 		swift: all
 			.filter((t) => t.kind === 'swift' && !t.inApp && !t.packages)
@@ -732,7 +736,7 @@ export function ownTypings(source: PluginSource, declarations: string[]): string
 /** The classes and interfaces (protocols) a typings file declares at its top level, but a module's exports (a plugin's published `types.d.ts`). */
 function declaredNames(dts: string): string[] {
 	const sf = ts.createSourceFile(dts, readFileSync(dts, 'utf8'), ts.ScriptTarget.Latest, true);
-	return sf.statements.flatMap((s) => ((ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s)) && s.name && !exportedByModule(s) ? [s.name.text] : []));
+	return sf.statements.flatMap((s) => ((ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isModuleDeclaration(s)) && s.name && ts.isIdentifier(s.name) && !exportedByModule(s) ? [s.name.text] : []));
 }
 
 function commonDir(files: string[]): string {

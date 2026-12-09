@@ -482,3 +482,103 @@ private func hmac(_ data: Data, _ key: SymmetricKey, _ hash: String) -> Data {
     default: return Data(HMAC<SHA256>.authenticationCode(for: data, using: key))
     }
 }
+
+/// WinterTC `URLSearchParams`: query-string builder and reader.
+public final class JSURLSearchParams: JSDynamic {
+    private var entries: [(String, String)] = []
+
+    public init(_ initial: Any? = nil) {
+        let v = jsFlat(initial)
+        if v == nil || v is JSNull { return }
+        if let s = v as? String {
+            let raw = s.hasPrefix("?") ? String(s.dropFirst()) : s
+            if !raw.isEmpty {
+                for part in raw.split(separator: "&", omittingEmptySubsequences: true) {
+                    let str = String(part)
+                    if let eq = str.firstIndex(of: "=") {
+                        let k = String(str[..<eq]).replacingOccurrences(of: "+", with: " ")
+                        let val = String(str[str.index(after: eq)...]).replacingOccurrences(of: "+", with: " ")
+                        entries.append((jsDecodeURIComponent(k), jsDecodeURIComponent(val)))
+                    } else {
+                        let k = str.replacingOccurrences(of: "+", with: " ")
+                        entries.append((jsDecodeURIComponent(k), ""))
+                    }
+                }
+            }
+        } else if let other = v as? JSURLSearchParams {
+            entries = other.entries
+        } else if let arr = (try? jsIteratorOf(v).jsCollect()) {
+            for item in arr {
+                if let pair = (try? jsIteratorOf(item).jsCollect()), pair.count >= 2 {
+                    entries.append((jsToString(pair[0]), jsToString(pair[1])))
+                }
+            }
+        } else {
+            for k in jsKeysOf(v) {
+                let pv = (try? jsGet(v, k)) ?? nil
+                entries.append((k, jsToString(pv)))
+            }
+        }
+    }
+
+    public func append(_ name: String, _ value: Any?) { entries.append((name, jsToString(value))) }
+
+    public func set(_ name: String, _ value: Any?) {
+        let v = jsToString(value)
+        if let idx = entries.firstIndex(where: { $0.0 == name }) {
+            entries[idx] = (name, v)
+            var i = entries.count - 1
+            while i > idx {
+                if entries[i].0 == name { entries.remove(at: i) }
+                i -= 1
+            }
+        } else {
+            entries.append((name, v))
+        }
+    }
+
+    public func delete(_ name: String) { entries.removeAll { $0.0 == name } }
+    public func get(_ name: String) -> String? { entries.first { $0.0 == name }?.1 }
+    public func getAll(_ name: String) -> JSArray<String> { JSArray(entries.filter { $0.0 == name }.map { $0.1 }) }
+    public func has(_ name: String) -> Bool { entries.contains { $0.0 == name } }
+    public func sort() { entries.sort { $0.0 < $1.0 } }
+    public func keys() -> JSArray<String> { JSArray(entries.map { $0.0 }) }
+    public func values() -> JSArray<String> { JSArray(entries.map { $0.1 }) }
+    public func entryPairs() -> JSArray<JSArray<String>> { JSArray(entries.map { JSArray([$0.0, $0.1]) }) }
+    public func forEach(_ cb: Any?) throws {
+        for (k, v) in entries { _ = try jsCall(cb, v, k, self) }
+    }
+
+    public func toString() -> String {
+        entries.map { (k, v) in
+            let ek = jsEncodeURIComponent(k).replacingOccurrences(of: "%20", with: "+")
+            let ev = jsEncodeURIComponent(v).replacingOccurrences(of: "%20", with: "+")
+            return "\(ek)=\(ev)"
+        }.joined(separator: "&")
+    }
+
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "URLSearchParams" }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "append": return jsFunction("append", 2) { a in self.append(jsToString(jsArg(a, 0)), jsArg(a, 1)); return nil }
+            case "set": return jsFunction("set", 2) { a in self.set(jsToString(jsArg(a, 0)), jsArg(a, 1)); return nil }
+            case "delete": return jsFunction("delete", 1) { a in self.delete(jsToString(jsArg(a, 0))); return nil }
+            case "get": return jsFunction("get", 1) { a in self.get(jsToString(jsArg(a, 0))) ?? jsNull }
+            case "getAll": return jsFunction("getAll", 1) { a in self.getAll(jsToString(jsArg(a, 0))) }
+            case "has": return jsFunction("has", 1) { a in self.has(jsToString(jsArg(a, 0))) }
+            case "sort": return jsFunction("sort", 0) { _ in self.sort(); return nil }
+            case "keys": return jsFunction("keys", 0) { _ in self.keys() }
+            case "values": return jsFunction("values", 0) { _ in self.values() }
+            case "entries": return jsFunction("entries", 0) { _ in self.entryPairs() }
+            case "forEach": return jsFunction("forEach", 1) { a in try self.forEach(jsArg(a, 0)); return nil }
+            case "toString": return jsFunction("toString", 0) { _ in self.toString() }
+            case "size": return Double(entries.count)
+            default: return nil
+            }
+        }
+        set {}
+    }
+}

@@ -91,8 +91,8 @@ export const classDeclMethods = {
 		const name = explicitName ?? (ts.isModuleBlock(cls.parent) ? cls.name!.text : this.topName(cls, cls.name!.text));
 		// Before any member: the function cells their code makes are generic in the type parameters they name.
 		this.generics(cls);
-		// A service's translation reads nothing by name: one whose objects script reads through an interface is a class like any other.
-		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.readThroughUnconformed(cls, (i) => this.protocols.has(i)).size) return this.framework.hooks.serviceClass(this, cls, name);
+		// A service's translation reads nothing by name: one whose objects script reads through an interface, or that is subclassed, is a class like any other.
+		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.extendedDecls.has(cls) && !(cls.name && this.extended.has(cls.name.text)) && !this.readThroughUnconformed(cls, (i) => this.protocols.has(i)).size && !cls.members.some((m) => ts.isSetAccessorDeclaration(m) && this.setterTakesAny(m))) return this.framework.hooks.serviceClass(this, cls, name);
 		const k = this.classParts(cls, name);
 		this.conversionMembers(k);
 		this.parameterPropertyFields(k);

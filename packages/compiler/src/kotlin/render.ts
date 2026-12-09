@@ -51,7 +51,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 		return conv ? conv(value) : value;
 	};
 	/** A prop's binding as it applies: the setter's method called (reporting what it throws), or the prop's signal written. */
-	const write = (w: PropWrite, value: string) => (w.setter ? `${RT.jsReport} { ${w.component}.${ident('$set_' + w.prop)}(${value}) }` : `${w.component}.${ident(w.prop)}.value = ${converted(w, value)}`) + (w.changes ? `; ${w.component}._change(${kotlinString(w.prop)}, ${value})` : '') + (w.inputChanged ? `; ${kit('inputChanged')}(${w.component})` : '');
+	const write = (w: PropWrite, value: string) => (w.setter ? `${RT.jsReport} { ${w.component}.${ident('$set_' + w.prop)}(${converted(w, value)}) }` : `${w.component}.${ident(w.prop)}.value = ${converted(w, value)}`) + (w.changes ? `; ${w.component}._change(${kotlinString(w.prop)}, ${value})` : '') + (w.inputChanged ? `; ${kit('inputChanged')}(${w.component})` : '');
 	/** A child's input as its constructor takes it: a static value, or a binding's first value read untracked, its type's zero where the read throws. */
 	const componentArg = (a: ComponentArg) => {
 		if ('value' in a) return `${ident(a.prop)} = ${converted(a, kotlinString(a.value))}`;

@@ -84,7 +84,12 @@ export const classDeclMethods = {
 		}
 		// A namespace's class is declared in its object, by its own name.
 		const name = explicitName ?? (ts.isModuleBlock(cls.parent) ? ident(cls.name!.text) : this.className(cls));
-		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service') {
+		const hasWidenedSetter = ts.isClassDeclaration(cls) && cls.members.some((m) => {
+			if (!ts.isSetAccessorDeclaration(m) || isStatic(m) || !m.body) return false;
+			const get = cls.members.find((g): g is ts.GetAccessorDeclaration => ts.isGetAccessorDeclaration(g) && !isStatic(g) && g.name.getText() === m.name.getText());
+			return !!get && !!this.setterTakes(m, this.returnTypeOf(get));
+		});
+		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.extendedDecls.has(cls) && !(cls.name && this.extended.has(cls.name.text)) && !hasWidenedSetter) {
 			this.registerPrototypeMethods(cls, name);
 			return this.framework.hooks.serviceClass(this, cls, name);
 		}

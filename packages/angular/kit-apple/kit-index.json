@@ -462,6 +462,7 @@
 			"members": {
 				"_nativeModalRef": [{"kind":"var","type":"JSObject?"}],
 				"afterClosed": [{"kind":"func","type":"RxObservable<Any?>","params":[]}],
+				"beforeClosed": [{"kind":"func","type":"RxObservable<Any?>","params":[]}],
 				"close": [{"kind":"func","type":"Void","params":[{"label":"_","name":"result","type":"Any?","default":"nil"}]}],
 				"current": [{"kind":"var","static":true,"type":"NativeDialogRef"}],
 				"data": [{"kind":"var","type":"Any?"}],
@@ -469,7 +470,7 @@
 				"jsKeys": [{"kind":"var","type":"[String]"}],
 				"subscript": [{"kind":"subscript","type":"Any?","params":[{"label":"jsKey","name":"key","type":"String"}]}]
 			},
-			"names": ["_nativeModalRef","afterClosed","close","data"]
+			"names": ["_nativeModalRef","afterClosed","beforeClosed","close","data"]
 		},
 		"NativeDialogService": {
 			"kind": "class",
@@ -860,12 +861,14 @@
 		}
 	},
 	"globals": {
+		"APP_BASE_HREF": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"APP_INITIALIZER": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"Check": [{"kind":"func","static":true,"type":"Void","params":[{"label":"abortOnThrow","name":"abortOnThrow","type":"Bool","default":"false"},{"label":"_","name":"read","type":"@escaping () throws -> T"},{"label":"_","name":"apply","type":"@escaping (T) -> Void"}],"origin":"runtime"}],
 		"ContentChecked": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"hook","type":"@escaping () -> Void"}],"origin":"runtime"}],
 		"ENVIRONMENT_INITIALIZER": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"EveryCheck": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"hook","type":"@escaping () -> Void"}],"origin":"runtime"}],
 		"HTTP_INTERCEPTORS": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
+		"HttpEventType": [{"kind":"var","static":true,"type":"JSObject","origin":"runtime"}],
 		"HttpStatusCode": [{"kind":"var","static":true,"type":"JSObject","origin":"runtime"}],
 		"PLATFORM_ID": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"ViewChecked": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"hook","type":"@escaping () -> Void"}],"origin":"runtime"}],

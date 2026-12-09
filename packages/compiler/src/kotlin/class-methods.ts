@@ -103,7 +103,19 @@ export const classMethodsMethods = {
 				return n === `get${cap}` || n === `set${cap}` || (/^is[A-Z]/.test(p) && n === p);
 			});
 			this.indent = '        ';
-			k.statics.push('        ' + this.func(m, ident(n), clash ? `@JvmName("__fn_${n}") ` : ''));
+			if (this.reassignedStaticMethods().has(m) && !this.generics(m) && !m.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(m)) {
+				const slot = `__override_${n.replace(/\W/g, '_')}`;
+				const fnCode = this.func(m, ident(n), clash ? `@JvmName("__fn_${n}") ` : '');
+				const ret = this.returnTypeOf(m);
+				const argNames = m.parameters.filter((p) => !isThisParameter(p)).map((p, idx) => (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${idx}`));
+				const invoke = `${RT.jsCall}(it${argNames.length ? `, ${argNames.join(', ')}` : ''})`;
+				const dispatch = ret === 'Unit' ? `${slot}?.let { ${invoke}; return }` : `${slot}?.let { return ${isUntyped(spelledType(ret)) ? invoke : this.fromAnyCode(invoke, ret, true)} }`;
+				const brace = fnCode.indexOf('{');
+				k.statics.push(`        var ${slot}: Any? = null`);
+				k.statics.push('        ' + (brace >= 0 ? `${fnCode.slice(0, brace + 1)}\n            ${dispatch}${fnCode.slice(brace + 1)}` : fnCode));
+			} else {
+				k.statics.push('        ' + this.func(m, ident(n), clash ? `@JvmName("__fn_${n}") ` : ''));
+			}
 			this.indent = '    ';
 			return;
 		}

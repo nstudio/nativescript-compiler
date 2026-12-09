@@ -78,7 +78,7 @@ export const nativeConversionsMethods = {
 		if (forced) return this.toJava(forced.inner, desc, nullableParam, nonNullParam);
 		const literal = numericLiteral(inner);
 		if (literal !== null && (NUMERIC.has(desc) || desc === 'C')) return primitiveLiteral(literal, desc);
-		const found = this.raw(inner);
+		const found = isUntyped(spelledType(t.typeOf(inner))) ? null : this.raw(inner);
 		const typeVarName = signature && typeVar ? /^T(\w+);$/.exec(signature)?.[1] : undefined;
 		const nonNullTypeVar = !!typeVarName && !typeVar!(typeVarName).endsWith('?');
 		// Library, plugin, and lenient code: a Java parameter of an object nobody declares non-null takes null, as Java code does.
@@ -90,7 +90,11 @@ export const nativeConversionsMethods = {
 			if (raw.desc === 'Ljava/lang/String;' && desc === 'Ljava/lang/CharSequence;') return raw.code;
 			if (raw.desc.startsWith('L') && desc.startsWith('L') && this.classpath.distance(raw.desc.slice(1, -1), desc.slice(1, -1)) !== null) {
 				// A generic collection script fills untyped (`new java.util.HashSet<any>()`) where Java's parameter names its element type.
-				if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature)) return cast(raw.code, `${this.kotlinType(signature, 'Any?')}${nonNullParam ? '' : '?'}`);
+				if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature)) {
+					const sigOwner = /^L([^<;]+)/.exec(signature)?.[1];
+					const isKtGeneric = !!sigOwner && !!this.classpath.get(sigOwner)?.kotlin;
+					return cast(raw.code, `${this.kotlinType(signature, 'Any?', isKtGeneric)}${nonNullParam ? '' : '?'}`);
+				}
 				return raw.code;
 			}
 		}
@@ -118,8 +122,8 @@ export const nativeConversionsMethods = {
 			return `(${t.expr(value)} as JSBufferSource).jsBytes`;
 		}
 		const k = this.kind(inner);
-		// Library mode: a read the translator holds untyped (checks narrowed it to nothing) where Java takes a class.
-		if (t.library && k.kind !== 'any' && isUntyped(spelledType(t.typeOf(inner))) && desc.startsWith('L') && desc !== 'Ljava/lang/Object;') return cast(t.expr(inner), `${this.kotlinType(desc, 'Any?')}${nonNullParam ? '' : '?'}`);
+		// A read the translator holds untyped (e.g. undeclared JS class field or narrowed-to-nothing) where Java takes a class.
+		if (k.kind !== 'any' && isUntyped(spelledType(t.typeOf(inner))) && desc.startsWith('L') && desc !== 'Ljava/lang/Object;') return cast(t.expr(inner), `${this.kotlinType(desc, 'Any?')}${nonNullParam ? '' : '?'}`);
 		if (k.kind === 'any' && typeVarName && !isUntyped(spelledType(typeVar!(typeVarName)))) {
 			const tv = typeVar!(typeVarName);
 			return cast(t.expr(inner), tv.endsWith('?') ? tv : `${tv.replace(/\?$/, '')}`);
@@ -134,13 +138,23 @@ export const nativeConversionsMethods = {
 			return t.coerce(inner, 'String?');
 		}
 		if (k.kind === 'number' || k.kind === 'string' || k.kind === 'boolean') return t.coerce(inner, k.kind === 'number' ? 'Double' : k.kind === 'string' ? 'String' : 'Boolean');
-		// A generic collection script fills untyped (`new java.util.HashMap()`) where Java's parameter names its element type.
-		if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature) && this.classesOf(t.checker.getTypeAtLocation(inner))?.some((c) => this.classpath.distance(c, desc.slice(1, -1)) !== null)) {
-			const ktSig = this.kotlinType(signature, 'Any?', readonlyCols);
-			const innerT = t.typeOf(inner).replace(/\?$/, '');
-			const sigArgs = /<(.+)>$/.exec(ktSig)?.[1];
-			const innerArgs = /<(.+)>$/.exec(innerT)?.[1];
-			if (this.t.library || (ktSig !== innerT && (!sigArgs || innerArgs !== sigArgs))) return cast(t.expr(inner), `${ktSig}${nonNullParam ? '' : '?'}`);
+		// A generic Java parameter (`Map<String, Object>`, `DataSubscriber<T>`) given an unparameterized or raw-generic Java instance (`HashMap`, `BaseDataSubscriber`).
+		if (signature?.includes('<') && !/[-\*]/.test(signature) && this.classesOf(t.checker.getTypeAtLocation(inner))?.some((c) => this.classpath.distance(c, desc.slice(1, -1)) !== null)) {
+			const hasUnresolvedTv = /\bT([A-Za-z0-9_]+);/.test(signature) && (!typeVar || (() => {
+				const re = /\bT([A-Za-z0-9_]+);/g;
+				let m: RegExpExecArray | null;
+				while ((m = re.exec(signature))) if (isUntyped(spelledType(typeVar(m[1])))) return true;
+				return false;
+			})());
+			if (!hasUnresolvedTv && !/<[A-Z];/.test(signature)) {
+				const ktSig = this.kotlinType(signature, typeVar ?? 'Any?', readonlyCols);
+				const innerT = t.typeOf(inner).replace(/\?$/, '');
+				const sigArgs = /<(.+)>$/.exec(ktSig)?.[1];
+				const innerArgs = /<(.+)>$/.exec(innerT)?.[1];
+				if (this.t.library || (ktSig !== innerT && (!sigArgs || innerArgs !== sigArgs))) {
+					return /\bT[A-Za-z0-9_]+;/.test(signature) ? `${RT.jsUnchecked}(${t.expr(inner)})` : `${RT.jsUnchecked}<${ktSig}>(${t.expr(inner)})`;
+				}
+			}
 		}
 		if (takesNull && (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner))) {
 			t.nullOk.add(inner);
@@ -269,7 +283,11 @@ export const nativeConversionsMethods = {
 				if (c === '<') {
 					i++;
 					args = [];
-					while (sig[i] !== '>') args.push(one());
+					while (sig[i] !== '>') {
+						let a = one();
+						if (readonlyCollections && a === 'Any') a = 'Any?';
+						args.push(a);
+					}
 					i++;
 				} else if (c === '.' || c === ';') {
 					internal = internal ? `${internal}$${segment}` : segment;

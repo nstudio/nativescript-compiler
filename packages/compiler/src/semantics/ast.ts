@@ -521,3 +521,24 @@ export function isPureComposite(
 	if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text)) return !e.arguments?.length || e.arguments.every((a) => pure(a));
 	return null;
 }
+
+/** Whether a call's returned promise is neither awaited, discarded (`expr;` / `void expr;`), nor returned as-is. */
+export function isUnawaitedValueUse(e: ts.CallExpression): boolean {
+	const p = ts.walkUpParenthesizedExpressions(e.parent);
+	return !ts.isAwaitExpression(p) && !ts.isExpressionStatement(p) && !(ts.isVoidExpression(p) && ts.isExpressionStatement(p.parent));
+}
+
+/** Default argument expressions for calling a callback value `e` with no arguments (rest params get an empty array, others their zero/nullish value). */
+export function zeroCallbackArgs(
+	e: ts.Expression,
+	checker: ts.TypeChecker,
+	spellParam: (t: ts.Type) => string,
+	restValue: (pt: string) => string,
+	emptyValue: (pt: string) => string,
+): string[] {
+	const sig = checker.getTypeAtLocation(e).getCallSignatures()[0];
+	return (sig?.getParameters() ?? []).map((p) => {
+		const pt = spellParam(checker.getTypeOfSymbolAtLocation(p, e));
+		return p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken ? restValue(pt) : emptyValue(pt);
+	});
+}

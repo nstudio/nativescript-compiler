@@ -121,7 +121,14 @@ export const nativeMembersMethods = {
 		if (collection) return collection;
 		const propName = r.name === 'UIImagePickerController' && e.name.text === 'allowsImageEditing' ? 'allowsEditing' : e.name.text;
 		const m = this.found(lookupMember(r.module, r.name, propName, r.isStatic));
-		if (!m) throw this.t.error(e, `${r.name}.${e.name.text} (${this.noCounterpart(r.module)})`, 'native');
+		if (!m) {
+			// A plugin's typings can reference a deprecated ObjC property removed in a newer pod SDK (e.g. Firebase iOS 11+):
+			// when the class itself is present and `.d.ts` declared the property, read it as absent (nil / undefined).
+			if (this.t.pluginFiles.has(e.getSourceFile()?.fileName ?? this.t.currentFile ?? '') && lookupClass(r.module, r.name) && this.t.resolve(e.name)?.declarations?.some((d) => d.getSourceFile().isDeclarationFile)) {
+				return this.t.undefinedValue(this.t.typeOf(e));
+			}
+			throw this.t.error(e, `${r.name}.${e.name.text} (${this.noCounterpart(r.module)})`, 'native');
+		}
 		// A property newer than the deployment target, read (core's feature test `x.newProperty !== undefined`): undefined on an older OS, as script reads it there.
 		const newer = m.kind === 'property' && m.introduced && parseFloat(m.introduced) > DEPLOYMENT && !this.t.availabilityChecked(parseFloat(m.introduced)) ? parseFloat(m.introduced) : 0;
 		const absent = newer && !e.questionDotToken && !ts.isOptionalChain(e) && !isWriteTarget(e) ? this.t.undefinedValue(this.t.typeOf(e)) : null;
@@ -142,6 +149,15 @@ export const nativeMembersMethods = {
 		throw this.t.error(e, `${r.name}.${e.name.text} read as a value`, 'native');
 	},
 
+	/** When a property access reads a 0-arg native method (which `property()` invokes directly), return its result type. */
+	propertyReturnType(this: NativeAPI, e: ts.PropertyAccessExpression): string | null {
+		const r = this.receiver(e.expression);
+		if (!r) return null;
+		const m = lookupMember(r.module, r.name, e.name.text, r.isStatic);
+		if (!m || m.kind !== 'method' || m.params.length) return null;
+		return m.returns;
+	},
+
 	/**
 	 * A native receiver read without `?.` that TypeScript types as possibly
 	 * null (an app checked without strictNullChecks): JavaScript would throw on
@@ -153,7 +169,7 @@ export const nativeMembersMethods = {
 		if (checked) return checked;
 		const code = this.t.expr(x);
 		const t = this.t.typeOf(x);
-		const erased = isUntyped(spelledType(t)) ? this.erasedReceiver(x, code) : null;
+		const erased = isUntyped(spelledType(t)) || isUntyped(spelledType(this.t.declaredTypeOf(x) ?? '')) ? this.erasedReceiver(x, code) : null;
 		if (erased) return erased;
 		// `x?.objectForKey(k)`: the chain continues past a value Swift may hold as optional.
 		const p = x.parent;
@@ -172,10 +188,11 @@ export const nativeMembersMethods = {
 	erasedReceiver(this: NativeAPI, x: ts.Expression, code: string): string | null {
 		const c = this.t.checker;
 		const t = c.getNonNullableType(c.getTypeAtLocation(x));
-		if (!(t.flags & ts.TypeFlags.TypeParameter)) return null;
+		const untypedHeld = isUntyped(spelledType(this.t.declaredTypeOf(x) ?? '')) || isUntyped(spelledType(this.t.typeOf(x)));
+		if (!(t.flags & ts.TypeFlags.TypeParameter) && !untypedHeld) return null;
 		const r = this.receiver(x);
 		const cls = r && !r.isStatic ? lookupClass(r.module, r.name) : null;
-		if (!cls) return null;
+		if (!cls || (['NSDictionary', 'NSArray', 'NSSet'].includes(cls.swift) && this.t.typeOf(x).startsWith('['))) return null;
 		return `(${RT.jsFlat}(${code}) as! ${cls.kind === 'protocol' ? `any ${this.className(cls)}` : this.className(cls)})`;
 	},
 
@@ -204,8 +221,15 @@ export const nativeMembersMethods = {
 			}
 		}
 		const t = this.t.typeOf(x);
-		if (isUntyped(spelledType(t)) || t.endsWith('!')) return `${this.t.expr(x)}?.`;
-		if (isUntyped(spelledType(this.t.declaredTypeOf(inner))) || (ts.isElementAccessExpression(inner) && !!symbolField(this.t, inner))) return `(${this.t.expr(x)} as? ${t.replace(/[?!]$/, '')})?.`;
+		if (isUntyped(spelledType(t)) || isUntyped(spelledType(this.t.declaredTypeOf(inner) ?? ''))) {
+			const r = this.receiver(x);
+			const cls = r && !r.isStatic ? lookupClass(r.module, r.name) : null;
+			if (cls) return `(${RT.jsFlat}(${this.t.expr(x)}) as? ${cls.kind === 'protocol' ? `any ${this.className(cls)}` : this.className(cls)})?.`;
+			if (!isUntyped(spelledType(t))) return `(${RT.jsFlat}(${this.t.expr(x)}) as? ${t.replace(/[?!]$/, '')})?.`;
+			return `${this.t.expr(x)}?.`;
+		}
+		if (t.endsWith('!')) return `${this.t.expr(x)}?.`;
+		if (ts.isElementAccessExpression(inner) && !!symbolField(this.t, inner)) return `(${this.t.expr(x)} as? ${t.replace(/[?!]$/, '')})?.`;
 		return `(${this.t.expr(x)} as ${optionalType(t)})?.`;
 	},
 
@@ -269,9 +293,10 @@ export const nativeMembersMethods = {
 	/** The value an optional chain ending in a native member of Swift type `type` reads, as TypeScript types it. */
 	chainEnd(this: NativeAPI, e: ts.PropertyAccessExpression, chained: string, type: SwiftType): string {
 		const b = base(type);
-		// A Swift collection TypeScript reads as its Foundation class (`Set<NSUserActivity>` as `NSSet`).
-		const bridged = bridge(chained, optionalType(type), optionalType(this.t.typeOf(e).replace(/[?!]$/, '')));
-		const code = bridged ?? (NUMBERS.has(b) && b !== 'Double' && b !== 'TimeInterval' && isNamed(spelledType(this.t.typeOf(e)), 'Double', false) ? `(${chained}).map { Double($0) }` : chained);
+		// A Swift collection TypeScript reads as its Foundation class (`Set<NSUserActivity>` as `NSSet`), or a `Date` read as `JSDate`.
+		const tsT = this.t.typeOf(e);
+		const bridged = bridge(chained, optionalType(type), optionalType(tsT.replace(/[?!]$/, '')));
+		const code = bridged ?? (b === 'Date' && base(tsT) === 'JSDate' ? `(${chained}).map { JSDate($0) }` : NUMBERS.has(b) && b !== 'Double' && b !== 'TimeInterval' && isNamed(spelledType(tsT), 'Double', false) ? `(${chained}).map { Double($0) }` : chained);
 		// A link the chain continues past stays Swift's, apart from a Swift set read as `NSSet`, whose members the chain reads
 		// are the class's (`allObjects`); the chain's value is a number as script reads it, still optional.
 		if (this.keepOptional.has(e)) return ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e ? (this.foundationSetLink(e, type) ? bridged! : chained) : code;

@@ -124,9 +124,10 @@ export async function writeIos(b: IosBuild): Promise<void> {
 	const entryCode = b.entry;
 	const kit = KIT_APPLE;
 	// Before the translator: it reads the plugin modules' symbol tables and which typings declare them.
-	const packages = swiftPackages(app, context.stubbedPlugins);
+	const extraPlugins = plugins.all().map((p) => ({ name: p.name, dir: p.dir }));
+	const packages = swiftPackages(app, context.stubbedPlugins, extraPlugins);
 	const deploymentTarget = iosDeploymentTarget(app, context.stubbedPlugins);
-	const dependencies = iosDependencies({ app, packages, deploymentTarget, say, stubbed: context.stubbedPlugins });
+	const dependencies = iosDependencies({ app, packages, deploymentTarget, say, stubbed: context.stubbedPlugins, extraPlugins });
 	const typings = program
 		.getSourceFiles()
 		.filter((f) => f.isDeclarationFile)
@@ -415,7 +416,7 @@ private enum __NSStartupProfiler {
 				: `${inits}${frameworkEntry.beforeRoot ?? ''}        NativeScriptApplication.run(cssAST: appCSS) { ${rootView(root, `try ${behaviour.kit?.construct ? `${behaviour.kit.construct} { ${infos.get(root)?.initThrows ? 'try ' : ''}${swiftClass(root)}() }` : `${swiftClass(root)}()`}.${infos.get(root)!.members.render}()`)} }\n`);
 		const dispatch = nativeDispatch(native.modules, untypedMembers(checker, sourceFiles), deploymentTarget, native.classes, (n) => translator.programDeclares(n) || translator.isKitType(n), typedReadonly(program.getSourceFiles(), native.modules));
 		if (dispatch) writeFileSync(join(sourcesDir, '__NativeDispatch.swift'), `// Compiled by ns-compiled: the plugins' native members untyped TypeScript calls, by name.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n${native.modules.map((m) => `@preconcurrency import ${m}\n`).join('')}\n${dispatch}`);
-		if (translator.usedAppNative.size) writeFileSync(join(sourcesDir, '__AppNative.swift'), `// Compiled by ns-compiled: the app's own Swift classes, called by name from untyped TypeScript.\nimport Foundation\nimport NativeScriptKit\n\n${appNativeObjects([...translator.usedAppNative].map((c) => appNative[c]))}`);
+		if (translator.usedAppNative.size) writeFileSync(join(sourcesDir, '__AppNative.swift'), `// Compiled by ns-compiled: the app's own Swift classes, called by name from untyped TypeScript.\nimport Foundation\nimport UIKit\nimport NativeScriptKit\n\n${appNativeObjects([...translator.usedAppNative].map((c) => appNative[c]))}`);
 		const sdkModules = translator.native.sdkModules().filter((m) => !['Foundation', 'UIKit', ...native.modules].includes(m));
 		// A file imports only the plugin and pod modules it names: one module that fails to build stops only the files using it.
 		const pluginNames = new Map(native.modules.map((m) => [m, moduleNames(m)]));
@@ -557,7 +558,7 @@ private enum __NSStartupProfiler {
 		// Unsigned only for the simulator: a device archive made from the generated project in Xcode signs
 		// with the team chosen there, and an archive built here without one passes CODE_SIGNING_ALLOWED=NO.
 		const signing: Record<string, string> = profile ? signingSettings(profile) : team ? automaticSigningSettings(team.id) : { '"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]"': 'NO' };
-		const pods = podfile({ app, name, deploymentTarget, nested: native.swift.map((t) => t.name), extensions: iosExtensionNames(app), stubbed: context.stubbedPlugins });
+		const pods = podfile({ app, name, deploymentTarget, nested: native.swift.map((t) => t.name), extensions: iosExtensionNames(app), stubbed: context.stubbedPlugins, extraPlugins });
 		if (pods) writeIfChanged(join(out, 'Podfile'), pods);
 		else removePods(out, name);
 		const resources = iosProjectResources({ app, appDir, out, name, pods: !!pods, say, stubbed: context.stubbedPlugins });
@@ -574,7 +575,23 @@ private enum __NSStartupProfiler {
 		// The app's own Swift (App_Resources/iOS/src), compiled in the app's target, was written for Swift 5: the target keeps that mode,
 		// with the Swift 6 features the generated code relies on (a default argument evaluated in its function's isolation).
 		const appMode = native.appSwift ? { ...swiftMode, SWIFT_VERSION: '"5"', SWIFT_UPCOMING_FEATURE_ISOLATED_DEFAULT_VALUES: 'YES', SWIFT_UPCOMING_FEATURE_REGION_BASED_ISOLATION: 'YES', SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES: 'YES', SWIFT_UPCOMING_FEATURE_GLOBAL_ACTOR_ISOLATED_TYPES_USABILITY: 'YES' } : swiftMode;
-		const appSettings = { PRODUCT_BUNDLE_IDENTIFIER: bundle, ...appMode, ...resources.settings, ...coreNative.settings, ...pluginLines.settings, ...signing };
+		const MERGE_SETTINGS = new Set(['SWIFT_INCLUDE_PATHS', 'HEADER_SEARCH_PATHS', 'FRAMEWORK_SEARCH_PATHS', 'LIBRARY_SEARCH_PATHS', 'OTHER_SWIFT_FLAGS', 'OTHER_LDFLAGS']);
+		const mergeSettings = (...maps: Record<string, string>[]): Record<string, string> => {
+			const out: Record<string, string> = {};
+			for (const map of maps) {
+				for (const [k, v] of Object.entries(map)) {
+					if (MERGE_SETTINGS.has(k) && out[k]) {
+						const strip = (s: string) => s.replace(/^"(.*)"$/, '$1').trim();
+						const merged = [...new Set([...strip(out[k]).split(/\s+/), ...strip(v).split(/\s+/)].filter(Boolean))];
+						out[k] = JSON.stringify(merged.join(' '));
+					} else {
+						out[k] = v;
+					}
+				}
+			}
+			return out;
+		};
+		const appSettings = mergeSettings({ PRODUCT_BUNDLE_IDENTIFIER: bundle }, appMode, resources.settings, coreNative.settings, pluginLines.settings, signing);
 		// Reflection metadata keeps every type's descriptor, and through it the type and all it calls, in the
 		// binary. NativeScriptKit reflects only on tuples (Mirror of a tuple needs none), so its Release build drops
 		// reflection metadata—and so does an app target with no custom Swift sources. Targets that compile SwiftUI views
@@ -801,7 +818,7 @@ function kitImports(dir: string, excluded: string[], modules: string[]): Set<str
  */
 function appNativeObjects(classes: NativeClass[]): string {
 	const read = (type: string, code: string) => {
-		const t = type.replace(/\?$/, '');
+		const t = type.replace(/[?!]+$/, '');
 		const conv = t === 'String' ? `${RT.jsToString}(${code})` : t === 'Bool' ? `${RT.jsTruthy}(${code})` : t === 'Double' ? `${RT.jsToNumber}(${code})` : /^(Int|Int32|Int64|UInt|CGFloat|Float)$/.test(t) ? `${t}(${RT.jsToNumber}(${code}))` : t === 'NSDictionary' || t === '[AnyHashable : Any]' ? `(${RT.jsToNativeDictionary}(${code}) as NSDictionary)` : `try ${RT.jsChecked}(${RT.jsToNative}(${code}), ${t}.self)`;
 		return type.endsWith('?') ? `(${RT.jsIsNullish}(${code}) ? nil : ${conv})` : conv;
 	};

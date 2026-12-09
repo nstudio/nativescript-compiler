@@ -670,6 +670,7 @@ public func importProvidersFrom(_ modules: Any?...) -> Any? {
 
 public let PLATFORM_ID = InjectionToken("PLATFORM_ID", JSObject([("factory", { () -> Any? in "browser" })]))
 public let APP_INITIALIZER = InjectionToken("APP_INITIALIZER")
+public let APP_BASE_HREF = InjectionToken("appBaseHref")
 public let ENVIRONMENT_INITIALIZER = InjectionToken("ENVIRONMENT_INITIALIZER")
 
 public func isPlatformBrowser(_ platformId: Any?) -> Bool {

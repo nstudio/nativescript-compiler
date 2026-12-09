@@ -7,6 +7,8 @@ import { assignsTo, breaksOut, ident, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { containsJump, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
+import { isStatic } from '../semantics/throws.ts';
+import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const statementsMethods = {
 	statements(this: Translator, list: ts.Statement[]): string[] {
@@ -320,8 +322,8 @@ export const statementsMethods = {
 				}
 				return '';
 			}
-			// Library mode: one reading the function's locals (`RoleTypeMap`) is Kotlin's local class, which captures them.
-			if (ts.isClassDeclaration(s) && this.library) {
+			// Library mode or plugin local classes without statics: Kotlin's local class captures enclosing locals directly.
+			if (ts.isClassDeclaration(s) && (this.library || (this.inPluginFile(s) && !s.members.some((m) => isStatic(m))))) {
 				const saved = this.indent;
 				try {
 					return this.classDecl(s)
@@ -363,6 +365,10 @@ export const statementsMethods = {
 		if (a) {
 			if (a.generator === 'async') return `${i}${this.lowering.returnIn(a, e)}\n${i}return`;
 			return `${i}${a.ret(...this.loweredReturn(e, slot))}\n${i}return`;
+		}
+		if (!this.library && /^JSPromise<(.+)>\??$/.test(slot.target) && !/^JSPromise</.test(this.typeOf(e).replace(/\?$/, '')) && !isUntyped(spelledType(this.typeOf(e))) && e.kind !== ts.SyntaxKind.NullKeyword && !(ts.isIdentifier(e) && e.text === 'undefined')) {
+			const inner = /^JSPromise<(.+)>\??$/.exec(slot.target)![1];
+			return `${i}return JSPromise.resolve(${this.coerce(e, inner)})`;
 		}
 		return `${i}return ${place(this.placement, e, slot)}`;
 	},

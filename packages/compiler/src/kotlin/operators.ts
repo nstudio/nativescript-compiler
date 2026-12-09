@@ -147,7 +147,7 @@ export const operatorsMethods = {
 				// An untyped or object operand: compared as strings or as numbers by what it holds when the program runs.
 				const dynamic = (x: ts.Expression) => {
 					const t = this.typeOf(x);
-					return isUntyped(spelledType(t)) || t === 'Any' || t === 'String?' || /^[A-Z]\??$/.test(t) || (this.isObjectType(t) && !/^JSDate\??$/.test(t));
+					return isUntyped(spelledType(t)) || t === 'Any' || t === 'String?' || /^[A-Z]\??$/.test(t) || (this.isObjectType(t) && !/^JSDate\??$/.test(t)) || (ts.isOptionalChain(ts.skipOuterExpressions(x)) && !isUntyped(spelledType(t)));
 				};
 				const plan = planRelational(op, this.isString(e.left), this.isString(e.right), dynamic(e.left) || dynamic(e.right))!;
 				if (plan.kind === 'string') return `${l()} ${plan.op} ${r()}`;
@@ -225,6 +225,8 @@ export const operatorsMethods = {
 				const nullableLeft = (!!assertedLeft || ((ts.isIdentifier(e.left) || ts.isPropertyAccessExpression(e.left)) && this.declaredTypeOf(e.left) === optionalType(leftType))) && leftType !== optionalType(leftType);
 				let leftValue = leftType === t || isUntyped(spelledType(t)) ? v : leftType === optionalType(t) ? this.unwrapped(v) : isUntyped(spelledType(leftType)) ? (this.library ? this.fromAnyCode(v, t, true) : this.fromAny(v, t)) : t === 'Boolean' ? `${RT.jsTruthy}(${v})` : v;
 				const left = this.maybeUndefined(e.left) ?? l();
+				const leftIsJsAnd = op === K.BarBarToken && (left.startsWith(`(${RT.jsAnd}(`) || left.startsWith(`${RT.jsAnd}(`));
+				if (leftIsJsAnd && !isUntyped(spelledType(t))) leftValue = this.fromAny(v, t);
 				// `a && a.get()` with an object `a`: undefined when it is missing.
 				// Tested for truth (`a && b && b.c`, `if (a && b)`): the missing value as it is.
 				let at: ts.Node = e.parent;
@@ -246,7 +248,9 @@ export const operatorsMethods = {
 				}
 				if (nullableLeft && leftValue === v && !isUntyped(spelledType(t))) leftValue = op === K.BarBarToken ? this.unwrapped(v) : this.undefinedAs(v, t);
 				// A truthy left operand is present, whatever Kotlin types its read (`a?.b`, a record's value).
-				if (op === K.BarBarToken && leftValue === v && !isNullable(t) && !isUntyped(spelledType(t))) leftValue = this.unwrapped(v);
+				if (op === K.BarBarToken && leftValue === v && !isNullable(t) && !isUntyped(spelledType(t))) {
+					leftValue = left.startsWith(`(${RT.jsAnd}(`) || left.startsWith(`${RT.jsAnd}(`) ? this.fromAny(v, t) : this.unwrapped(v);
+				}
 				// `done && subscriber.complete()` as a value: the falsy left operand, else undefined.
 				if (op === K.AmpersandAmpersandToken && !ts.isExpressionStatement(at) && this.typeOf(e.right) === 'Unit' && t !== 'Unit' && leftType.replace(/\?$/, '') === t.replace(/\?$/, '')) return `${RT.jsAnd}<${optionalType(t)}>(${left}) { ${this.expr(e.right)}; null }`;
 				if (op === K.AmpersandAmpersandToken && t === 'Boolean' && (nullableLeft || ts.isOptionalChain(e.left))) return `(${RT.jsTruthy}(${left}) && ${right})`;
@@ -318,13 +322,15 @@ export const operatorsMethods = {
 		return 'keyed' in empty ? `${RT.jsToNumber}(${empty.keyed})` : empty.isNull ? nullAs(this.expr(e), 'Double') : this.undefinedAs(this.expr(e), 'Double');
 	},
 
-	/** `++`/`--` of a `heldOptionalNumber` used as a value: the old number (postfix) or the new one. */
+	/** `++`/`--` of a `heldOptionalNumber` or `Any?`-declared variable used as a value: the old number (postfix) or the new one. */
 	heldNumberStep(this: Translator, e: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression): string | null {
-		if (!this.heldOptionalNumber(e.operand)) return null;
+		const isAnyDecl = !this.library && (this.isAny(e.operand) || this.declaredTypeOf(e.operand) === 'Any?');
+		if (!this.heldOptionalNumber(e.operand) && !isAnyDecl) return null;
 		const sign = e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : '-',
 			v = this.fresh('__old'),
-			t = this.lvalue(e.operand);
-		return ts.isPostfixUnaryExpression(e) ? `kotlin.run { val ${v} = ${this.heldNumber(e.operand)}; ${t} = ${v} ${sign} 1.0; ${v} }` : `kotlin.run { val ${v} = ${this.heldNumber(e.operand)} ${sign} 1.0; ${t} = ${v}; ${v} }`;
+			t = this.lvalue(e.operand),
+			read = isAnyDecl ? this.toNumber(e.operand) : this.heldNumber(e.operand);
+		return ts.isPostfixUnaryExpression(e) ? `kotlin.run { val ${v} = ${read}; ${t} = ${v} ${sign} 1.0; ${v} }` : `kotlin.run { val ${v} = ${read} ${sign} 1.0; ${t} = ${v}; ${v} }`;
 	},
 
 	bigIntBinary(this: Translator, e: ts.BinaryExpression): string | null {

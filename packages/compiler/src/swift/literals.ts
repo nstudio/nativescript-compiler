@@ -22,7 +22,7 @@ export const literalsMethods = {
 			const full = this.heldElements(e, this.type(context, e));
 			const c = full.replace(/\?$/, '');
 			// A spread's length is known only when it runs: no tuple.
-			if (!isUntyped(spelledType(full)) && (isKit(spelledType(c), 'JSArray') || (c.startsWith('(') && !e.elements.some(ts.isSpreadElement)) || !e.elements.length)) {
+			if (!isUntyped(spelledType(full)) && (isKit(spelledType(c), 'JSArray') || (c.startsWith('(') && !e.elements.some(ts.isSpreadElement)) || (!e.elements.length && (c === 'JSMatch' || /^JSIterator</.test(c))))) {
 				t = c;
 				contextArray = isKit(spelledType(c), 'JSArray');
 			}
@@ -93,7 +93,9 @@ export const literalsMethods = {
 				// The spread's elements as this array's (`[name, ...untyped]` into a `string[]`, or `[...derived]` into a base shape array).
 				const iter = this.iterable(x.expression);
 				const mapEntry = /^JSMap<(.+)>[?!]?$/.exec(this.typeOf(x.expression))?.[1];
-				const srcEl = iter.startsWith(`${RT.jsIteratorOf}(`) ? 'Any?' : mapEntry ? `(${mapEntry})` : this.elementTypeOf(x.expression);
+				const spreadBare = ts.skipParentheses(x.expression);
+				const erasedShapeArr = !this.library && ts.isPropertyAccessExpression(spreadBare) ? /^JSArray<Any\?>[?!]?$/.test(this.shapeOrInterfaceFieldType(spreadBare.expression, spreadBare.name.text) ?? '') : false;
+				const srcEl = iter.startsWith(`${RT.jsIteratorOf}(`) || erasedShapeArr ? 'Any?' : mapEntry ? `(${mapEntry})` : this.elementTypeOf(x.expression);
 				const needsMap = spreadElementNeedsMap(srcEl, el, (n) => this.isObjectShape(n), true);
 				parts.push(needsMap ? `Array(${iter}).map { ${this.fromAny('$0', el)} }` : mapEntry && srcEl !== el ? `Array(${iter}).map { (__e: ${srcEl}) -> ${el} in ${this.convert('__e', srcEl, el)} }` : `Array(${iter})`);
 			} else if (ts.isOmittedExpression(x)) throw this.error(x, 'an array hole', 'array-hole');
@@ -112,9 +114,16 @@ export const literalsMethods = {
 
 	/** A shorthand member's value (`code`, else as read) where `v` is wanted: a function held untyped is boxed, as script calls it by key. */
 	shorthandEntry(this: Translator, p: ts.ShorthandPropertyAssignment, v: string, code: string = this.shorthandValue(p)): string {
-		if (!isUntyped(spelledType(v))) return code;
 		const held = this.checker.getShorthandAssignmentValueSymbol(p);
 		const decl = (held && held.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(held) : held)?.valueDeclaration;
+		if (!isUntyped(spelledType(v))) {
+			if (!isOptional(v)) {
+				const variable = decl && (ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) && ts.isIdentifier(decl.name) ? this.typeOf(decl.name) : null;
+				if (!!variable && isOptional(variable) && !isUntyped(spelledType(variable)) && variable.replace(/[?!]$/, '') === v) return this.marks.unwrappedCode(code);
+				if (!!held && this.undefinedVars.has(held)) return this.undefinedAs(code, v);
+			}
+			return code;
+		}
 		const actual = decl && ts.isFunctionDeclaration(decl) ? this.functionValueType(decl) : this.typeOf(p.name);
 		return functionParts(actual.replace(/^\((.*)\)[?!]$/, '$1')) ? this.convert(code, actual, v) : code;
 	},
@@ -379,8 +388,8 @@ export const literalsMethods = {
 				for (const f of order) {
 					const sp = spreadProps.get(f.name);
 					if (!sp) continue;
-					const spreadFieldType = spreadShape?.fields.find((sf) => sf.name === f.name)?.type;
-					const optField = spreadFieldType ? isOptional(spreadFieldType) : !!(sp.flags & ts.SymbolFlags.Optional) || isOptional(this.type(this.checker.getTypeOfSymbolAtLocation(sp, p.expression), p.expression));
+					const spreadFieldType = this.shapeOrInterfaceFieldType(p.expression, f.name) ?? spreadShape?.fields.find((sf) => sf.name === f.name)?.type;
+					const optField = (spreadFieldType ? isOptional(spreadFieldType) : false) || this.states.shapeFieldOptional(sp) || !!(sp.flags & ts.SymbolFlags.Optional) || isOptional(this.type(this.checker.getTypeOfSymbolAtLocation(sp, p.expression), p.expression));
 					const fallback = missing || optField ? (given.get(f.name) ?? (holdsNil(heldOf(spelledType(f.type))) || this.lenientRef(f.type) !== f.type ? 'nil' : this.zero(f.type))) : null;
 					if (missing) {
 						given.set(f.name, fallback ? `(${RT.jsImplicit}(${readSrc})?.${ident(f.name)} ?? ${fallback})` : `${readSrc}.${ident(f.name)}`);

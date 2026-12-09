@@ -507,8 +507,8 @@ export class Throws {
 		// A library function held (`export const parse = parseFloat`, `const { isArray } = Array`): Swift holds it as a function value, which throws.
 		if (ts.isCallExpression(call) && holder && !holder.getSourceFile().isDeclarationFile && ((init && (ts.isIdentifier(init) || ts.isPropertyAccessExpression(init)) && (['parseInt', 'parseFloat'].includes(init.getText()) || !!signature?.getSourceFile().isDeclarationFile)) || (ts.isBindingElement(holder) && !!signature?.getSourceFile().isDeclarationFile))) return true;
 		if ((ts.isCallExpression(call) || ts.isNewExpression(call)) && holder && !holder.getSourceFile().isDeclarationFile && (!signature?.getSourceFile().isDeclarationFile || ts.isFunctionTypeNode(signature) || (ts.isCallSignatureDeclaration(signature) && isLibFile(signature.getSourceFile()))) && (ts.isVariableDeclaration(holder) || ts.isBindingElement(holder) || ts.isParameter(holder) || ts.isPropertyDeclaration(holder) || ts.isPropertySignature(holder) || ts.isPropertyAssignment(holder) || ts.isGetAccessorDeclaration(holder) || ts.isShorthandPropertyAssignment(holder))) return true;
-		// A local holding a library function (`const dip = Utils.layout.toDeviceIndependentPixels`), or one a call made (`view.dispose.bind(view)`): a Swift function value, which throws.
-		if (ts.isCallExpression(call) && holder && ts.isVariableDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && holder.initializer && (ts.isPropertyAccessExpression(skipParens(holder.initializer)) || ts.isCallExpression(skipParens(holder.initializer)))) return true;
+		// A local holding a library function (`const dip = Utils.layout.toDeviceIndependentPixels`), or one a call/conditional/index made (`view.dispose.bind(view)`, `method ? Math[method] : Math.trunc`): a Swift function value, which throws.
+		if (ts.isCallExpression(call) && holder && ts.isVariableDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && holder.initializer && (ts.isPropertyAccessExpression(skipParens(holder.initializer)) || ts.isCallExpression(skipParens(holder.initializer)) || ts.isConditionalExpression(skipParens(holder.initializer)) || ts.isElementAccessExpression(skipParens(holder.initializer)))) return true;
 		const decl = c.getResolvedSignature(call)?.getDeclaration();
 		const args = call.arguments ?? ts.factory.createNodeArray();
 		// A callback the callee runs: a closure literal throws if its body does; any other function value is assumed to.
@@ -659,7 +659,7 @@ export class Throws {
 	}
 
 	/** The program's classes that extend `cls`, directly or further, in source order. */
-	private descendants(cls: ts.ClassLikeDeclaration): ts.ClassLikeDeclaration[] {
+	descendants(cls: ts.ClassLikeDeclaration): ts.ClassLikeDeclaration[] {
 		if (!this.classAt) this.indexSubclasses();
 		const i = this.classAt!.get(cls);
 		return i === undefined ? [] : this.subclasses.slice(this.subclassStart[i], this.subclassStart[i + 1]);

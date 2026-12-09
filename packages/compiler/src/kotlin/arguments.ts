@@ -5,7 +5,8 @@ import type { CallParams, Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
 import { firstOverloadedInterfaceParam, isErasedGenericInterfaceProperty, isLibDeclaration } from '../semantics/ast.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
-import { constructorOf, overloadInstantiatedParam, resolvedCallImplementation } from '../semantics/classes.ts';
+import { constructorOf, hasUntypedOverrideParam, overloadInstantiatedParam, resolvedCallImplementation, rootMethod } from '../semantics/classes.ts';
+import { isStatic } from '../semantics/throws.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { boundRestParameter } from '../semantics/shapes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -23,7 +24,7 @@ export const argumentsMethods = {
 		if (firstP) return argumentSlot(this.placement, this.requirementParamType(firstP), firstP, at);
 		const shapeFnType = !this.library && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) ? this.shapes.named(this.typeOf(e.expression.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === (e.expression as ts.PropertyAccessExpression).name.text)?.type : undefined;
 		const shapeParam = shapeFnType ? functionTypeParts(shapeFnType.replace(/^\((.*)\)\?$/, '$1'))?.params[k] : undefined;
-		if (shapeParam && shapeParam !== pt && shapeParam.includes('Any?')) return argumentSlot(this.placement, shapeParam, decl, at);
+		if (shapeParam && (shapeParam !== pt || shapeParam.includes('Any?') || !isNullable(shapeParam))) return argumentSlot(this.placement, shapeParam, decl, at);
 		// An overloaded or held function value (`cancelAnimationFrame`, `invalidates?.(args)`, `this[setVal](x)`) takes its Kotlin function type's parameter.
 		const heldFnType = ts.isCallExpression(e) && (!appDeclared || this.isHeldFunctionValue(e.expression) || ts.isElementAccessExpression(e.expression)) ? (this.declaredTypeOf(e.expression) ?? this.typeOf(e.expression)).replace(/^\((.*)\)\?$/, '$1') : '';
 		const calleeParam = heldFnType ? functionTypeParts(heldFnType)?.params[k] : undefined;
@@ -62,8 +63,9 @@ export const argumentsMethods = {
 			}
 		}
 		// An override's parameter is the topmost declaration's, which Kotlin's signature has (`appOverride`).
-		const root = !pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) ? this.rootMethod(decl.parent) : null;
-		if (root && root !== decl!.parent && root.parameters[k] && !root.parameters[k].dotDotDotToken) pt = this.paramType(root.parameters[k]);
+		// Static methods on companion objects do not override in Kotlin.
+		const root = !pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) && !isStatic(decl.parent) ? this.rootMethod(decl.parent) : null;
+		if (root && root.parameters[k] && !root.parameters[k].dotDotDotToken && (root !== decl!.parent || hasUntypedOverrideParam(root.parameters[k], this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name)))))) pt = this.paramType(root.parameters[k]);
 		// A plugin's object parameter is nullable in Kotlin: what is passed needs no unwrap.
 		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && appDeclared && ((!!(decl.parent as ts.FunctionLikeDeclaration).body && this.states.mayBeNull(decl)) || this.states.widened(decl))) pt = optionalType(pt);
 		// Library mode: a parameter the method declares nullable in Kotlin takes what may be missing as it is.
@@ -103,8 +105,15 @@ export const argumentsMethods = {
 		if (this.library && decl && isLibDeclaration(decl) && this.isObjectType(pt) && !isNullable(pt) && !['String', 'Double', 'Boolean'].includes(pt) && !isFunctionType(pt) && (isNullable(this.declaredTypeOf(a) ?? this.typeOf(a)) || this.maybeUndefined(a))) return this.unchecked(pt, this.coerce(a, optionalType(pt)));
 		// An object or a record of other values where a parameter takes a record of any: as script passes it.
 		const record = /^JSRecord<(.*)>(\??)$/.exec(pt);
-		const actualArg = this.declaredTypeOf(a) ?? this.typeOf(a);
+		const aSym = ts.isIdentifier(a) ? this.resolve(a) : undefined;
+		const aParam = aSym?.valueDeclaration && ts.isParameter(aSym.valueDeclaration) ? aSym.valueDeclaration : undefined;
+		const aParamNullable = !!aSym && (this.nullableDecls.has(aSym) || (!!aParam && (this.states.mayBeNull(aParam) || this.states.widened(aParam) || !!aParam.questionToken || !!aParam.initializer)));
+		const actualArg = (aParam ? (aParamNullable ? optionalType(this.paramType(aParam)) : this.paramType(aParam)) : undefined) ?? this.declaredTypeOf(a) ?? this.typeOf(a);
 		if (record && (slot.packaged || isUntyped(spelledType(actualArg))) && actualArg.replace(/\?$/, '') !== pt.replace(/\?$/, '')) return `${record[2] ? RT.jsRecordOrNull : RT.jsRecord}<${record[1]}>(${this.expr(a)})`;
+		// A lenient/plugin parameter or local held nullable in Kotlin (`date: JSDate?`, `token: String?`) passed to a non-null slot (`(JSDate, String) -> String`).
+		if (!isNullable(pt) && !isUntyped(spelledType(pt)) && pt !== 'Unit' && isNullable(actualArg) && actualArg.replace(/\?$/, '') === pt) {
+			return this.undefinedAs(this.expr(a), pt);
+		}
 		return (isUntyped(spelledType(pt)) && this.untypedArrow(a)) || null;
 	},
 
@@ -195,7 +204,15 @@ export const argumentsMethods = {
 			const s = this.missingSlot(e, params[k], k, missing);
 			if (!s) break;
 			const pd = params[k].valueDeclaration;
-			out.push(s.missing === 'empty' && s.target === 'Unit' ? 'Unit' : pd && this.states.nullishHeld(pd) ? 'JSNullish.Undefined' : 'null');
+			out.push(
+				s.missing === 'empty' && s.target === 'Unit'
+					? 'Unit'
+					: pd && this.states.nullishHeld(pd)
+						? 'JSNullish.Undefined'
+						: !isNullable(s.target) && !isUntyped(spelledType(s.target))
+							? (this.zero(s.target) ?? `${RT.jsUncheckedNull}<${s.target}>()`)
+							: 'null',
+			);
 		}
 		// A required parameter the call's types make `void` (`next()` of a `Subject<void>`), which TypeScript lets it leave out.
 		if (!missing && restAt < 0 && list.length === all.length && sig && out.length === list.length) {
@@ -214,6 +231,19 @@ export const argumentsMethods = {
 				const given = sig.getParameters()[k];
 				if (!d || !ts.isParameter(d) || d.questionToken || d.initializer || !given || !(this.checker.getTypeOfSymbol(given).flags & ts.TypeFlags.Void)) break;
 				out.push(slot(k).target === 'Unit' || receiverUnit(d) ? 'Unit' : 'null');
+			}
+		}
+		// A subclass method overriding a base method with fewer parameters (`sub.foo()` over `base.foo(x)`) is padded in Kotlin
+		// with the base's trailing parameters (which cannot have defaults on an override): pass `null` for those omitted args.
+		if (!missing && restAt < 0 && decl && ts.isMethodDeclaration(decl) && !isStatic(decl) && !decl.getSourceFile().isDeclarationFile) {
+			const root = rootMethod(decl, this.checker);
+			if (root !== decl && root.parameters.length > out.length) {
+				for (let k = out.length; k < root.parameters.length; k++) {
+					const rp = root.parameters[k];
+					if (rp.dotDotDotToken) break;
+					const rt = this.paramType(rp);
+					out.push(rp.initializer ? this.coerce(rp.initializer, rt) : isNullable(rt) ? 'null' : (this.zero(rt) ?? 'null'));
+				}
 			}
 		}
 		return out;
@@ -341,20 +371,29 @@ export const argumentsMethods = {
 	 */
 	spreadArgs(this: Translator, a: ts.SpreadElement, k: number, params: ts.Symbol[], restAt: number, appDeclared: boolean, slot: (k: number) => ParamSlot, restArray?: string): string[] | null {
 		const x = a.expression;
-		if (!ts.isIdentifier(x)) return null;
 		const st = this.checker.getTypeAtLocation(x);
+		const isIdent = ts.isIdentifier(x);
 		// A rest parameter of a tuple type is an array in Kotlin where its reads are typed as a Pair or Triple.
-		const d = this.resolve(x)?.valueDeclaration;
+		const d = isIdent ? this.resolve(x)?.valueDeclaration : undefined;
 		if (d && ts.isParameter(d) && d.dotDotDotToken && /^(Pair|Triple)</.test(this.typeOf(x))) return null;
 		const tuple = this.checker.isTupleType(st) ? ((st as ts.TypeReference).target as ts.TupleType) : null;
 		const length = tuple && !tuple.hasRestElement ? this.checker.getTypeArguments(st as ts.TypeReference).length : null;
+		const canBind = !isIdent && this.spreadBindings !== null && length !== null && restAt < 0;
+		if (!isIdent && !canBind) return null;
 		const present = tuple ? tuple.minLength : 0;
 		if (restAt >= 0 ? !appDeclared || k >= restAt : length === null || k + length > params.length) return null;
-		const held = this.typeOf(x),
-			code = this.expr(x);
+		const held = this.typeOf(x);
 		const pair = /^(Pair|Triple)<(.*)>$/.exec(held),
 			array = /^JSArray<(.*)>$/.exec(held);
 		if (!pair && !array) return null;
+		let code: string;
+		if (canBind) {
+			const tmp = this.fresh('__sp');
+			this.spreadBindings!.push({ name: tmp, code: this.expr(x) });
+			code = tmp;
+		} else {
+			code = this.expr(x);
+		}
 		const fields = pair ? splitTopLevel(pair[2]) : [];
 		const read = (i: number): { code: string; type: string } | null => (pair ? (i < fields.length ? { code: `${code}.${['first', 'second', 'third'][i]}`, type: fields[i] } : null) : i < present ? { code: `${code}[${i}]`, type: array![1] } : { code: `${code}.element(${i}.0)`, type: optionalType(array![1]) });
 		const out: string[] = [];

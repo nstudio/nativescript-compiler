@@ -19,6 +19,7 @@ import {
   HttpContext,
   HttpContextToken,
   HttpErrorResponse,
+  HttpEventType,
   HttpHeaders,
   HttpParams,
   HttpRequest,
@@ -75,6 +76,7 @@ export {
   HttpContext,
   HttpContextToken,
   HttpErrorResponse,
+  HttpEventType,
   HttpHeaders,
   HttpParams,
   HttpRequest,
@@ -134,22 +136,45 @@ function interceptorChain(interceptors: HttpInterceptor[]): HttpHandler {
   return handler;
 }
 
+export class HttpBackend implements HttpHandler {
+  static readonly shared = new HttpBackend();
+
+  handle(req: HttpRequest<any>): Observable<any> {
+    return fromKit(KitHttpClient.shared.request(req));
+  }
+}
+
 export class HttpClient {
   static readonly shared = new HttpClient();
+  private readonly _handler?: HttpHandler;
+
+  constructor(handler?: HttpHandler) {
+    this._handler = handler;
+  }
+
+  private _activeInterceptors(): HttpInterceptor[] | null {
+    // An explicit HttpBackend/HttpHandler bypasses DI HTTP_INTERCEPTORS, matching Angular.
+    if (this._handler) return null;
+    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
+    return Array.isArray(interceptors) && interceptors.length > 0 ? interceptors : null;
+  }
 
   request<T = any>(first: string | HttpRequest<any>, url?: string, options?: any): Observable<T> {
     if (first instanceof HttpRequest) {
-      const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-      if (Array.isArray(interceptors) && interceptors.length > 0) {
+      if (this._handler && !(this._handler instanceof HttpBackend)) {
+        return this._handler.handle(first);
+      }
+      const interceptors = this._activeInterceptors();
+      if (interceptors) {
         return interceptorChain(interceptors).handle(first);
       }
       return fromKit(KitHttpClient.shared.request(first));
     }
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    const interceptors = this._activeInterceptors();
+    if (interceptors || (this._handler && !(this._handler instanceof HttpBackend))) {
       const observe = options?.observe || 'body';
       const req = new HttpRequest(first, url || '', options?.body ?? null, options);
-      const handler = interceptorChain(interceptors);
+      const handler = interceptors ? interceptorChain(interceptors) : this._handler!;
       return new Observable<T>((subscriber) => {
         const sub = handler.handle(req).subscribe({
           next: (event: any) => {
@@ -173,56 +198,49 @@ export class HttpClient {
   get(url: string, options: { headers?: Record<string, string> | HttpHeaders; responseType: 'text'; params?: any; observe?: any; context?: HttpContext }): Observable<string>;
   get<T = any>(url: string, options?: any): Observable<T>;
   get(url: string, options?: any): Observable<any> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('GET', url, options);
     }
     return fromKit(KitHttpClient.shared.get(url, options));
   }
 
   delete<T = any>(url: string, options?: any): Observable<T> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('DELETE', url, options);
     }
     return fromKit(KitHttpClient.shared.delete(url, options));
   }
 
   head<T = any>(url: string, options?: any): Observable<T> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('HEAD', url, options);
     }
     return fromKit(KitHttpClient.shared.head(url, options));
   }
 
   options<T = any>(url: string, options?: any): Observable<T> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('OPTIONS', url, options);
     }
     return fromKit(KitHttpClient.shared.options(url, options));
   }
 
   post<T = any>(url: string, body: any, options?: any): Observable<T> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('POST', url, { ...(options || {}), body });
     }
     return fromKit(KitHttpClient.shared.post(url, body, options));
   }
 
   put<T = any>(url: string, body: any, options?: any): Observable<T> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('PUT', url, { ...(options || {}), body });
     }
     return fromKit(KitHttpClient.shared.put(url, body, options));
   }
 
   patch<T = any>(url: string, body: any, options?: any): Observable<T> {
-    const interceptors = inject<HttpInterceptor[]>(HTTP_INTERCEPTORS as any, { optional: true } as any);
-    if (Array.isArray(interceptors) && interceptors.length > 0) {
+    if (this._activeInterceptors() || (this._handler && !(this._handler instanceof HttpBackend))) {
       return this.request('PATCH', url, { ...(options || {}), body });
     }
     return fromKit(KitHttpClient.shared.patch(url, body, options));
@@ -435,6 +453,9 @@ export class NativeDialogRef<T = any, R = any> {
   close(result?: R): void {
     this._kit.close(result);
   }
+  beforeClosed(): Observable<R | undefined> {
+    return fromKit(this._kit.beforeClosed());
+  }
   afterClosed(): Observable<R | undefined> {
     return fromKit(this._kit.afterClosed());
   }
@@ -571,6 +592,40 @@ export function takeUntilDestroyed<T>(destroyRef?: DestroyRef): OperatorFunction
         sub.unsubscribe();
       };
     });
+}
+
+export class BaseValueAccessor<TView = any> {
+  private pendingChangeNotification = false;
+  view: TView;
+  onChange: (value: any) => void = (_: any) => {};
+  onTouched: () => void = () => {};
+
+  constructor(view: TView) {
+    this.view = view;
+  }
+
+  registerOnChange(fn: (_: any) => void): void {
+    this.onChange = (arg: any) => {
+      if (this.pendingChangeNotification) {
+        this.pendingChangeNotification = false;
+      }
+      fn(arg);
+    };
+  }
+
+  registerOnTouched(fn: () => void): void {
+    this.onTouched = fn;
+  }
+
+  setDisabledState(isDisabled: boolean): void {
+    if (this.view) {
+      (this.view as any).isEnabled = !isDisabled;
+    }
+  }
+
+  normalizeValue(value: any): any {
+    return value === undefined ? null : value;
+  }
 }
 
 export class AsyncPipe {

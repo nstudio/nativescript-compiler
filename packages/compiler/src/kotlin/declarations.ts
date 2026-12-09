@@ -559,7 +559,12 @@ export const declarationsMethods = {
 		if (!js) {
 			if (ts.isObjectLiteralExpression(init)) return ` = ${this.expr(init)}`;
 			const t = this.typeOf(init);
-			const target = isNullable(t) && !isUntyped(spelledType(t)) ? t.slice(0, -1) : t;
+			let target = isNullable(t) && !isUntyped(spelledType(t)) ? t.slice(0, -1) : t;
+			// `next.splice(...)` on a `JSArray<T?>` returns `JSArray<T?>` even when TS types `splice` as `T[]`.
+			if (/^JSArray<[^?]+>$/.test(target) && ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression) && ['splice', 'slice', 'filter', 'concat'].includes(init.expression.name.text)) {
+				const recvT = (this.declaredTypeOf(init.expression.expression) ?? this.typeOf(init.expression.expression)).replace(/\?$/, '');
+				if (/^JSArray<.*\?>$/.test(recvT)) target = recvT;
+			}
 			return `: ${target} = ${this.coerce(init, target)}`;
 		}
 		const rest = (name as ts.ArrayBindingPattern).elements.some((el) => ts.isBindingElement(el) && el.dotDotDotToken);

@@ -1,6 +1,6 @@
 import ts from 'typescript';
 import { DEPLOYMENT, RENAMED, exportedByModule, inStaticMember, optional, tableDeclares } from './bridging.ts';
-import { categoryModule, conformsToSwift, constantModule, enumModule, functionModule, isSubframework, lookupClass, lookupConstant, lookupEnum, lookupFunction, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
+import { categoryModule, conformsTo, conformsToSwift, constantModule, enumModule, functionModule, isSubframework, lookupClass, lookupConstant, lookupEnum, lookupFunction, lookupMember, lookupStruct, lookupTypealias, moduleOfDeclaration, nativeTable, unavailableReason, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import type { Translator } from '../translator.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { isUntyped, spelledType } from '../../semantics/types.ts';
@@ -267,6 +267,15 @@ export class NativeAPI {
 		let type = c.getApparentType(c.getNonNullableType(c.getTypeAtLocation(e)));
 		// A class narrowed by instanceof to another it does not extend (`UISearchBar & UIControl`): the first native one.
 		if (type.isIntersection()) type = type.types.find((u) => this.symbolModule(u.getSymbol()) || this.nativeBase(u)) ?? type;
+		// A union of related native classes (`SDAnimatedImageView | UIImageView`): their common base, matching `either()`.
+		if (type.isUnion()) {
+			const arms = type.types.map((u) => this.symbolModule(u.getSymbol()) ?? this.nativeBase(u));
+			if (arms.length > 0 && arms.every(Boolean)) {
+				const list = arms as { module: string; name: string }[];
+				const common = list.find((b) => list.every((a) => a.name === b.name || conformsTo(a.module, a.name, b.name)));
+				if (common) return { ...common, isStatic: false };
+			}
+		}
 		const native = this.symbolModule(type.getSymbol()) ?? this.nativeBase(type);
 		return native ? { ...native, isStatic: false } : null;
 	}

@@ -561,6 +561,15 @@ public final class HttpRequest: JSDynamic, JSMemberKeyed {
 
 public let HTTP_INTERCEPTORS = InjectionToken("HTTP_INTERCEPTORS")
 
+public let HttpEventType = JSObject([
+    ("Sent", 0.0),
+    ("UploadProgress", 1.0),
+    ("ResponseHeader", 2.0),
+    ("DownloadProgress", 3.0),
+    ("Response", 4.0),
+    ("User", 5.0),
+])
+
 public let HttpStatusCode = JSObject([
     ("Continue", 100.0),
     ("SwitchingProtocols", 101.0),

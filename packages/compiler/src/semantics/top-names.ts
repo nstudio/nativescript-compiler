@@ -9,7 +9,7 @@ import { hasModifier } from './ast.ts';
  * literal or of an intersection of object types), unless it merges with a class, which is that class.
  */
 export function namedObjectType(st: ts.Statement, checker: ts.TypeChecker): st is ts.InterfaceDeclaration | ts.TypeAliasDeclaration {
-	if (hasModifier(st, ts.SyntaxKind.DeclareKeyword)) return false;
+	if (hasModifier(st, ts.SyntaxKind.DeclareKeyword) && !ts.isInterfaceDeclaration(st) && !ts.isTypeAliasDeclaration(st)) return false;
 	const shape = ts.isInterfaceDeclaration(st) || (ts.isTypeAliasDeclaration(st) && (ts.isTypeLiteralNode(st.type) || !!intersectionAliasMembers(st, checker)));
 	return shape && !((checker.getSymbolAtLocation(st.name)?.flags ?? 0) & ts.SymbolFlags.Class);
 }

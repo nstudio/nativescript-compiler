@@ -16,6 +16,8 @@ import { NATIVE_VIEWS_ANDROID } from '../kotlin/core-api.ts';
 import { BuildContext } from './build-context.ts';
 import { compiledEnv } from './env.ts';
 import { unfoundPackages, type UnfoundImport } from './unfound-packages.ts';
+import { preparePluginJs } from './plugin-js.ts';
+export { preparePluginJs };
 
 /**
  * The release build's own primitives, which front ends' sources import beside their framework's modules (the
@@ -40,7 +42,7 @@ const SHIMS: Record<string, string> = {
     export declare function $state<T>(signal: WritableSignal<T>): WritableSignal<T>;
     export declare function $navigateTo(component: any, options?: { props?: Record<string, any> }): void;
     /** An event a component emits, to the listener its parent gives. */
-    export interface OutputEmitterRef<T> { emit(value: T): void }
+    export interface OutputEmitterRef<T> { emit(value: T): void; next(value: T): void; readonly observed: boolean }
     export declare function output<T = void>(options?: any): OutputEmitterRef<T>;
   `,
 };
@@ -171,6 +173,16 @@ const DOM_COMPAT_GLOBALS = `
 /** The platform's native API typings, as an app's `references.d.ts` includes them. */
 const PLATFORM_TYPES: Record<Platform, string> = { ios: '@nativescript/types-ios/index.d.ts', android: '@nativescript/types-android/index.d.ts' };
 
+/** Resolves `subpath` inside `fromModules` or any ancestor `node_modules` directory (monorepo hoisting). */
+function resolveInNodeModules(fromModules: string, subpath: string): string {
+	for (let dir = dirname(fromModules); ; dir = dirname(dir)) {
+		const candidate = resolve(dir, 'node_modules', subpath);
+		if (existsSync(candidate)) return candidate;
+		if (dirname(dir) === dir) break;
+	}
+	return resolve(fromModules, subpath);
+}
+
 /** The nearest `node_modules` above `from` that has @nativescript/core. */
 export function nodeModules(from: string): string {
 	for (let dir = from; ; dir = dirname(dir)) {
@@ -255,7 +267,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	const hasDom = appIncludesDomLib(roots[0] ?? [...virtual.keys()][0]);
 	files.set('/__shims__/globals.d.ts', hasDom ? DOM_COMPAT_GLOBALS : GLOBALS + WORKER_GLOBALS);
 	const modules = modulesDir ?? nodeModules(dirname([...roots, ...virtual.keys()][0]));
-	const platformTypes = resolve(modules, PLATFORM_TYPES[platform]);
+	const platformTypes = resolveInNodeModules(modules, PLATFORM_TYPES[platform]);
 	if (!existsSync(platformTypes)) throw new Error(`${platformTypes} is missing: install ${PLATFORM_TYPES[platform].split('/index')[0]}`);
 
 	const options: ts.CompilerOptions = {
@@ -314,8 +326,7 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			if (!/\.(tsx?|m?js)$/.test(name) || name.endsWith('.d.ts') || !existsSync(name)) return readLib(name, version, onError);
 			const raw = desugarDefaultExport(expandImportMetaGlob(readFileSync(name, 'utf8'), name, appRoot), name);
 			if (/\.m?js$/.test(name)) {
-				const typedefs = pluginJsTypedefs(name, plugins);
-				return ts.createSourceFile(name, typedefs ? `${raw}\n${typedefs}\n` : raw, version, true, ts.ScriptKind.JS);
+				return ts.createSourceFile(name, preparePluginJs(raw, name, plugins), version, true, ts.ScriptKind.JS);
 			}
 			const adapterTransformed = rules.transformSource ? rules.transformSource(raw, name) : raw;
 			const lowered = desugarClassMixins(desugarConstructorFactories(declaredExports(name, adapterTransformed), name), name);
@@ -533,8 +544,8 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 	// An Android build types iOS API too, as an app's references to `@nativescript/types` do: code reaching it is code NativeScript runs only on iOS.
 	// An iOS build types Android API where the app names it (`android.view.View` in code shared by both platforms), which is large to load otherwise.
 	const namesAndroid = platform === 'ios' && roots.some((f) => /(?<![.\w$])(android|androidx|java|org)\.[a-z]/.test(ts.sys.readFile(f) ?? ''));
-	const otherTypes = platform === 'android' || namesAndroid ? resolve(modules, PLATFORM_TYPES[platform === 'android' ? 'ios' : 'android']) : null;
-	const rootNames = [...roots, ...virtual.keys(), '/__shims__/globals.d.ts', platformTypes, ...(otherTypes && existsSync(otherTypes) ? [otherTypes] : []), resolve(modules, '@nativescript/core/global-types.d.ts'), ...declarations];
+	const otherTypes = platform === 'android' || namesAndroid ? resolveInNodeModules(modules, PLATFORM_TYPES[platform === 'android' ? 'ios' : 'android']) : null;
+	const rootNames = [...roots, ...virtual.keys(), '/__shims__/globals.d.ts', platformTypes, ...(otherTypes && existsSync(otherTypes) ? [otherTypes] : []), resolveInNodeModules(modules, '@nativescript/core/global-types.d.ts'), ...declarations];
 	// A copy: a program keeps the array it is given, and a later program with equal root names reuses its files.
 	let program = ts.createProgram([...rootNames], options, host);
 	// A type-only import resolved before a value import of the same plugin fell back to node_modules' .d.ts while the
@@ -703,7 +714,7 @@ const CORE_GLOBALS: [module: string, names: string[]][] = [
  */
 function coreGlobalImports(program: ts.Program, isApp: (name: string) => boolean, modules: string, onlyModules?: ReadonlySet<string>): Map<string, string> {
 	const checker = program.getTypeChecker() as ts.TypeChecker & { resolveName(name: string, at: ts.Node, meaning: ts.SymbolFlags, excludeGlobals: boolean): ts.Symbol | undefined };
-	const available = CORE_GLOBALS.filter(([m]) => (!onlyModules || onlyModules.has(m)) && existsSync(resolve(modules, m, 'index.d.ts')));
+	const available = CORE_GLOBALS.filter(([m]) => (!onlyModules || onlyModules.has(m)) && existsSync(resolveInNodeModules(modules, `${m}/index.d.ts`)));
 	const wanted = new Map(available.flatMap(([m, names]) => names.map((n) => [n.replace(/^type /, ''), { module: m, spec: n }] as const)));
 	const K = ts.SyntaxKind;
 	const named = (n: ts.Identifier): boolean => {
@@ -789,12 +800,26 @@ function nativeViewCasts(program: ts.Program, isApp: (name: string) => boolean, 
 
 const parseTsConfig = (file: string) => ts.getParsedCommandLineOfConfigFile(file, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} });
 
-/** The declaration files the app's tsconfig.json includes (its `references.d.ts`, its own typings), outside node_modules. */
+/** The declaration files the app's tsconfig.json (and solution project references such as tsconfig.app.json) includes, outside node_modules. */
 export function appDeclarations(app: string): string[] {
-	const file = resolve(app, 'tsconfig.json');
-	if (!existsSync(file)) return [];
-	const parsed = parseTsConfig(file);
-	return (parsed?.fileNames ?? []).filter((f) => f.endsWith('.d.ts') && !f.includes('/node_modules/'));
+	const out = new Set<string>();
+	const seen = new Set<string>();
+	const collect = (file: string) => {
+		const abs = resolve(file);
+		if (seen.has(abs) || !existsSync(abs)) return;
+		seen.add(abs);
+		const parsed = parseTsConfig(abs);
+		for (const f of parsed?.fileNames ?? []) {
+			if (f.endsWith('.d.ts') && !f.includes('/node_modules/')) out.add(f);
+		}
+		for (const ref of parsed?.projectReferences ?? []) {
+			if (/(?:spec|test|e2e|editor)\.json$/i.test(ref.path)) continue;
+			const target = ref.path.endsWith('.json') ? ref.path : resolve(ref.path, 'tsconfig.json');
+			collect(target);
+		}
+	};
+	collect(resolve(app, 'tsconfig.json'));
+	return [...out];
 }
 
 /** Whether the app's configuration defines class fields (`useDefineForClassFields`, on from target ES2022); undefined where it has none. */
@@ -831,40 +856,6 @@ function appStrictness(from: string | undefined): boolean {
 		return !(o.strict || o.strictNullChecks);
 	}
 	return false;
-}
-
-/**
- * For a pure-JS plugin compiled from `.js`/`.mjs` (e.g. `clsx`), exposes type/interface names declared in its
- * package `.d.ts` as JSDoc `@typedef` so `import { clsx, type ClassValue } from 'clsx'` type-checks.
- */
-function pluginJsTypedefs(file: string, plugins?: PluginSources): string {
-	const normFile = file.replace(/\\/g, '/');
-	const owner = plugins?.all().find((p) => {
-		const pr = p.root.replace(/\\/g, '/');
-		const pd = p.dir.replace(/\\/g, '/');
-		return normFile.startsWith(pr + '/') || normFile.startsWith(pd + '/');
-	});
-	if (!owner) return '';
-	const pkgPath = resolve(owner.dir, 'package.json');
-	if (!existsSync(pkgPath)) return '';
-	let typesRel: string | undefined;
-	try {
-		const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-		typesRel = typeof pkg.types === 'string' ? pkg.types : typeof pkg.typings === 'string' ? pkg.typings : undefined;
-	} catch {
-		return '';
-	}
-	if (!typesRel) return '';
-	const dtsPath = resolve(owner.dir, typesRel);
-	if (!existsSync(dtsPath)) return '';
-	const dts = ts.createSourceFile(dtsPath, readFileSync(dtsPath, 'utf8'), ts.ScriptTarget.Latest, false);
-	const names = new Set<string>();
-	const scan = (st: ts.Statement) => {
-		if ((ts.isTypeAliasDeclaration(st) || ts.isInterfaceDeclaration(st)) && st.name) names.add(st.name.text);
-		else if (ts.isModuleDeclaration(st) && st.body && ts.isModuleBlock(st.body)) st.body.statements.forEach(scan);
-	};
-	dts.statements.forEach(scan);
-	return [...names].map((n) => `/** @typedef {any} ${n} */`).join('\n');
 }
 
 /**
@@ -929,18 +920,36 @@ export function pluginDeclaredExports(code: string, file: string, platform: Plat
 	// unless the return type refers to a type already declared in `ownSf` (where `import(relBase)` would split it from module augmentations).
 	const dtsFns = new Map<string, ts.FunctionDeclaration[]>();
 	for (const st of declaredSf.statements) {
-		if (!ts.isFunctionDeclaration(st) || !st.name || !st.type || st.typeParameters?.length) continue;
+		if (!ts.isFunctionDeclaration(st) || !st.name || st.typeParameters?.length) continue;
 		const list = dtsFns.get(st.name.text) ?? [];
 		list.push(st);
 		dtsFns.set(st.name.text, list);
 	}
+	const requiredParamCount = (params: ts.NodeArray<ts.ParameterDeclaration>) => {
+		let count = 0;
+		for (const p of params) {
+			if (p.questionToken || p.initializer || p.dotDotDotToken) break;
+			count++;
+		}
+		return count;
+	};
 	const edits: { at: number; text: string }[] = [];
 	for (const st of ownSf.statements) {
-		if (!ts.isFunctionDeclaration(st) || !st.name || st.type || !st.body || st.typeParameters?.length) continue;
+		if (!ts.isFunctionDeclaration(st) || !st.name || !st.body || st.typeParameters?.length) continue;
 		const isExported = !!ts.getModifiers(st)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
 		const sigs = dtsFns.get(st.name.text);
-		if (!isExported || !sigs || sigs.length !== 1) continue;
-		const refs = typeRefsIn(sigs[0].type!);
+		if (!isExported || !sigs?.length) continue;
+		// Propagate optional trailing parameters from the sibling `.d.ts` contract (e.g. `shareUrl(url, text, subject)` vs `subject?: string`).
+		const minReq = Math.min(...sigs.map((s) => requiredParamCount(s.parameters)));
+		if (minReq < requiredParamCount(st.parameters)) {
+			for (let i = minReq; i < st.parameters.length; i++) {
+				const p = st.parameters[i];
+				if (p.questionToken || p.initializer || p.dotDotDotToken) break;
+				edits.push({ at: p.name.getEnd(), text: '?' });
+			}
+		}
+		if (st.type || sigs.length !== 1 || !sigs[0].type) continue;
+		const refs = typeRefsIn(sigs[0].type);
 		if (refs.some((r) => own.local.has(r))) continue;
 		edits.push({ at: st.body.getStart(ownSf), text: `: ReturnType<typeof import(${JSON.stringify(relBase)}).${st.name.text}> ` });
 	}
@@ -975,14 +984,6 @@ export function pluginDeclaredExports(code: string, file: string, platform: Plat
 	};
 	const isStaticMember = (m: ts.Node) => ts.canHaveModifiers(m) && !!ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword);
 	const memberKey = (m: ts.ClassElement | ts.TypeElement) => (m.name && ts.isIdentifier(m.name) ? `${isStaticMember(m) ? 'static:' : ''}${m.name.text}` : null);
-	const requiredParamCount = (params: ts.NodeArray<ts.ParameterDeclaration>) => {
-		let count = 0;
-		for (const p of params) {
-			if (p.questionToken || p.initializer || p.dotDotDotToken) break;
-			count++;
-		}
-		return count;
-	};
 	for (const st of ownSf.statements) {
 		if (!ts.isClassDeclaration(st) || !st.name) continue;
 		const dtsMembers = dtsTypes.get(st.name.text);

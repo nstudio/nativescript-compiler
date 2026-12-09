@@ -208,8 +208,12 @@ export class Shelf extends Keeper {
       [flatThrown(sub('label(): string { return "x"; }')), "S.label, a method over Base's field"],
       [flatThrown(sub('read(): number { return super.count; }')), 'super.count, where Base has no method or accessor count'],
       [flatThrown(sub(''), files['base.component.ts'].replace("selector: 'Base',", "selector: 'Base', providers: [Store],")), 'the providers of Base'],
-      [flatThrown(sub('copy = this.ready;\nconstructor(store: Store) { super(store, "t"); }'), files['keeper.ts'].replace('export abstract class Keeper', 'export class Base')), "S's field initializers reading this, with super(…) given its constructor's parameter"],
     ]) check(e.includes(what) && e.includes('not supported in a release build yet'), `${what} stops the build: ${e ? e.split(': ').slice(1).join(': ') : 'it compiled'}`);
+    {
+      writeFileSync(at('b2.component.ts'), files['keeper.ts'].replace('export abstract class Keeper', 'export class Base'));
+      const flattened = flattenComponent(at('s2.component.ts'), sub('copy = this.ready;\nconstructor(store: Store) { super(store, "t"); }'), 'S');
+      check(!!flattened && flattened.includes('$p_Base_store') && flattened.includes('this.$init_Base(this.$p_Base_store, "t")'), "S's field initializers reading this promote plain super(…) constructor parameters cleanly");
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

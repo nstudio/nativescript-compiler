@@ -280,6 +280,109 @@ export function checkSharing(checker: ts.TypeChecker, files: readonly ts.SourceF
 		return isAny(t) || (checker.isArrayType(checker.getNonNullableType(t)) && isAny(checker.getTypeArguments(checker.getNonNullableType(t) as ts.TypeReference)[0])) ? 'an untyped value' : `an array of \`${elementName(t)}\``;
 	};
 
+	/**
+	 * A local variable initialized from a fresh expression whose value never escapes before `stored`, is never
+	 * reassigned to a non-fresh value, and after `stored` is either unused (a move) or only read without mutating
+	 * either the local or the stored target: copying it at `stored` is unobservable.
+	 */
+	const unsharedLocal = (stored: ts.Expression, storeNode: ts.Node): boolean => {
+		const id = skip(stored);
+		if (!ts.isIdentifier(id)) return false;
+		const sym = checker.getSymbolAtLocation(id);
+		const decl = sym?.valueDeclaration;
+		if (!sym || !decl || !ts.isVariableDeclaration(decl) || !decl.initializer || !fresh(decl.initializer)) return false;
+		const scope = functionOf(decl);
+		if (!scope || functionOf(storeNode) !== scope) return false;
+		// No loop enclosing `stored` that doesn't also enclose `decl` (a loop could revisit earlier uses after storing).
+		const isLoop = (x: ts.Node) => ts.isForStatement(x) || ts.isForInStatement(x) || ts.isForOfStatement(x) || ts.isWhileStatement(x) || ts.isDoStatement(x);
+		const loopsOf = (x: ts.Node) => {
+			const set = new Set<ts.Node>();
+			for (let p = x.parent; p && p !== scope; p = p.parent) if (isLoop(p)) set.add(p);
+			return set;
+		};
+		const declLoops = loopsOf(decl);
+		for (const l of loopsOf(id)) if (!declLoops.has(l)) return false;
+
+		const refs: ts.Identifier[] = [];
+		let bad = false;
+		const scan = (n: ts.Node): void => {
+			if (bad) return;
+			if (ts.isShorthandPropertyAssignment(n) && checker.getShorthandAssignmentValueSymbol(n) === sym) {
+				bad = true;
+				return;
+			}
+			if (ts.isIdentifier(n) && n !== decl.name && n !== id && checker.getSymbolAtLocation(n) === sym) {
+				if (escapes(n, scope)) {
+					bad = true;
+					return;
+				}
+				refs.push(n);
+			}
+			ts.forEachChild(n, scan);
+		};
+		scan(scope);
+		if (bad) return false;
+
+		const storeEnd = storeNode.getEnd();
+		const afterRefs: ts.Identifier[] = [];
+		for (const ref of refs) {
+			// Check rebinding (`x = nonFresh`).
+			if (ts.isBinaryExpression(ref.parent) && ref.parent.left === ref && assignment(ref.parent.operatorToken.kind)) {
+				if (ref.parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !fresh(ref.parent.right)) return false;
+				if (ref.getStart() >= storeEnd) return false;
+				continue;
+			}
+			const u = valueUse(ref, true);
+			if (ref.getStart() < storeNode.getStart()) {
+				// Before storing, mutating our own fresh array (`push`/`splice`/`sort`) is fine; keeping or identity-comparing is not.
+				if (u && u.kind !== 'writes to it') return false;
+			} else {
+				// After storing, any mutation, escape, or identity comparison could distinguish the copy.
+				if (u !== null) return false;
+				afterRefs.push(ref);
+			}
+		}
+		if (!afterRefs.length) return true;
+		// If read after storing, only allow when stored into a property (`this.prop = local`) and every later read is in
+		// the same block with no intervening statement referencing that property or invoking an unknown call before the last read.
+		if (!ts.isBinaryExpression(storeNode) || !ts.isPropertyAccessExpression(storeNode.left)) return false;
+		const targetProp = storeNode.left.name.text;
+		let storeStmt: ts.Node = storeNode;
+		while (storeStmt.parent && !ts.isBlock(storeStmt.parent)) storeStmt = storeStmt.parent;
+		if (!storeStmt.parent || !ts.isBlock(storeStmt.parent)) return false;
+		const block = storeStmt.parent;
+		const stmts = block.statements;
+		const storeIdx = stmts.indexOf(storeStmt as ts.Statement);
+		if (storeIdx < 0) return false;
+		let lastReadIdx = storeIdx;
+		for (const ref of afterRefs) {
+			let s: ts.Node = ref;
+			while (s.parent && s.parent !== block) s = s.parent;
+			const idx = stmts.indexOf(s as ts.Statement);
+			if (idx <= storeIdx) return false;
+			if (idx > lastReadIdx) lastReadIdx = idx;
+		}
+		const maxReadPos = Math.max(...afterRefs.map((r) => r.getStart()));
+		let targetTouched = false;
+		const checkIntervening = (n: ts.Node): void => {
+			if (targetTouched || n.getStart() >= maxReadPos) return;
+			if (ts.isPropertyAccessExpression(n) && n.name.text === targetProp) {
+				targetTouched = true;
+				return;
+			}
+			if (ts.isCallExpression(n)) {
+				const isSafeArrayRead = ts.isPropertyAccessExpression(n.expression) && SYNC_CALLBACKS.has(n.expression.name.text) && !MUTATORS.has(n.expression.name.text);
+				if (!isSafeArrayRead) {
+					targetTouched = true;
+					return;
+				}
+			}
+			ts.forEachChild(n, checkIntervening);
+		};
+		for (let i = storeIdx + 1; i <= lastReadIdx; i++) checkIntervening(stmts[i]);
+		return !targetTouched;
+	};
+
 	const visit = (n: ts.Node): void => {
 		// An argument converted for an app function that writes to its parameter, keeps it or compares it.
 		if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.arguments?.length) {
@@ -314,7 +417,7 @@ export function checkSharing(checker: ts.TypeChecker, files: readonly ts.SourceF
 		}
 		// An array of one object type returned or stored as an array of another: a copy, where JavaScript keeps the one array.
 		const stored = ts.isReturnStatement(n) ? n.expression : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? n.right : ts.isPropertyDeclaration(n) ? n.initializer : undefined;
-		if (stored && !fresh(stored)) {
+		if (stored && !fresh(stored) && !unsharedLocal(stored, n)) {
 			const slot = ts.isReturnStatement(n) ? checker.getContextualType(stored) : checker.getTypeAtLocation(ts.isBinaryExpression(n) ? n.left : (n as ts.PropertyDeclaration).name);
 			const from = checker.getNonNullableType(checker.getTypeAtLocation(stored));
 			if (slot && !isAny(from) && typedCopy(from, checker.getNonNullableType(slot), n)) report(stored, `\`${stored.getText()}\`, an array of \`${elementName(from)}\` ${ts.isReturnStatement(n) ? 'returned' : 'stored'} as \`${checker.typeToString(slot)}\`: converted into a new array (a copy) where JavaScript shares the one array`, 'shared-typed-copy');

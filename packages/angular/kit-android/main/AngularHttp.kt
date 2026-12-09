@@ -496,6 +496,15 @@ class HttpRequest(
 
 val HTTP_INTERCEPTORS = InjectionToken("HTTP_INTERCEPTORS")
 
+val HttpEventType = JSObject(
+    "Sent" to 0.0,
+    "UploadProgress" to 1.0,
+    "ResponseHeader" to 2.0,
+    "DownloadProgress" to 3.0,
+    "Response" to 4.0,
+    "User" to 5.0,
+)
+
 val HttpStatusCode = JSObject(
     "Continue" to 100.0,
     "SwitchingProtocols" to 101.0,

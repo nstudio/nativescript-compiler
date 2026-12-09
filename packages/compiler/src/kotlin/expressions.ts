@@ -9,7 +9,7 @@ import { awaitedCell, isEnumObject, nullishField } from '../semantics/placement.
 import { globalProxyUse, isStringRaw, nullableTypeNode, readWrite, statementLevel, templateParts } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
 import { assertsNullable, convertedRead, onlyNull } from '../semantics/states/predicates.ts';
-import { inScopeTypeParamCast, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
+import { inScopeTypeParamCast, isLibDeclaration, isUnawaitedValueUse, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { optionalContext } from '../semantics/spelled.ts';
@@ -357,8 +357,7 @@ export const expressionsMethods = {
 		}
 		if (ts.isElementAccessExpression(e)) return this.elementAccess(e);
 		if (ts.isCallExpression(e)) {
-			const p = ts.walkUpParenthesizedExpressions(e.parent);
-			if (this.lenientApp && !ts.isAwaitExpression(p) && !ts.isExpressionStatement(p) && !this.states.returnedAsIs(e) && this.states.lenientAsyncCall(e)) throw this.error(e, 'the promise of a non-strict async function that may give null or undefined, used other than by `await`,');
+			if (this.lenientApp && isUnawaitedValueUse(e) && !this.states.returnedAsIs(e) && this.states.lenientAsyncCall(e)) throw this.error(e, 'the promise of a non-strict async function that may give null or undefined, used other than by `await`,');
 			return this.erasedResult(e, this.call(e));
 		}
 		if (ts.isNewExpression(e)) return this.newExpr(e);
@@ -376,6 +375,26 @@ export const expressionsMethods = {
 			const t = this.typeOf(e);
 			const fixed = this.staticTruth(e.condition);
 			if (fixed !== undefined) return this.coerce(fixed ? e.whenTrue : e.whenFalse, t);
+			const condBare = ts.skipOuterExpressions(e.condition, ts.OuterExpressionKinds.Parentheses);
+			if (ts.isBinaryExpression(condBare) && condBare.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) {
+				const sub = ts.skipOuterExpressions(condBare.left, ts.OuterExpressionKinds.Parentheses);
+				const trueBare = ts.skipOuterExpressions(e.whenTrue, ts.OuterExpressionKinds.Parentheses);
+				if (ts.isPropertyAccessExpression(sub) && trueBare.getText() === sub.getText() && (this.states.nullishRead(sub) || (ts.isPropertyAccessExpression(trueBare) && trueBare.expression.getText() === sub.expression.getText() && trueBare.name.text === sub.name.text))) {
+					const v = this.fresh('__inst');
+					const raw = this.expr(sub);
+					this.subst.set(sub, v);
+					this.subst.set(trueBare, v);
+					try {
+						const test = this.cond(e.condition);
+						const thenBranch = this.coerce(e.whenTrue, t);
+						const elseBranch = this.coerce(e.whenFalse, t);
+						return `kotlin.run { val ${v} = ${raw}; if (${test}) ${branch(thenBranch)} else ${branch(elseBranch)} }`;
+					} finally {
+						this.subst.delete(sub);
+						this.subst.delete(trueBare);
+					}
+				}
+			}
 			return `(if (${this.cond(e.condition)}) ${branch(this.coerce(e.whenTrue, t))} else ${branch(this.coerce(e.whenFalse, t))})`;
 		}
 		// Library mode: `class { [property: string]: string }`, a constructor of plain objects.

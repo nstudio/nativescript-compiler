@@ -318,6 +318,7 @@ export const typesMethods = {
 			if (sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && ((isLibDeclaration(d) && (/lib\.dom/.test(d.getSourceFile().fileName) || name === 'Math' || name === 'JSON' || (this.library && DESCRIPTORS.has(name)))) || (this.library && isCoreDeclaration(d))))) return 'Any?';
 			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.noteUsed(name, sym);
 			// A core class its declarations name as the platform file's (`Font` of `font.ios.ts`), which the kit names apart from the common one.
+			if (!this.library && sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && isCoreDeclaration(sym.declarations?.[0]) && this.core.isAdapterType(name)) return 'Any?';
 			if (!this.library && sym && sym.flags & ts.SymbolFlags.Class && isCoreDeclaration(sym.declarations?.[0])) {
 				// A class of core's the kit has nothing of (Android's `AndroidApplication` on iOS): any value, undefined here.
 				const kit = this.core.platformClass(name);
@@ -539,11 +540,35 @@ export const typesMethods = {
 		}
 		if ((ts.isPropertyAccessExpression(n) && untypedResultField(this, this.checker.getSymbolAtLocation(n.name))) || untypedResultBinding(this, n)) return 'Any?';
 		const t = this.type(this.readType(n), n);
+		if (ts.isPropertyAccessExpression(n) && !(ts.isCallExpression(n.parent) && n.parent.expression === n)) {
+			const fn0 = functionParts(t.replace(/^\((.*)\)[?!]$/, '$1'));
+			if (fn0 && !fn0.params.length) {
+				const nativeRet = this.native.propertyReturnType(n);
+				if (nativeRet) return ts.isOptionalChain(n) || isOptional(t) ? optionalType(nativeRet) : nativeRet;
+			}
+		}
+		if (t === 'Void' && ts.isIdentifier(n)) {
+			const p = parameterDeclOf(n, this.checker);
+			if (p && !p.type && p.initializer) return 'Any?';
+		}
 		if (isUntyped(spelledType(t)) && ts.isIdentifier(n) && parameterDeclOf(n, this.checker)?.dotDotDotToken) return 'JSArray<Any?>';
 		if (!isUntyped(spelledType(t)) && isUntyped(spelledType(heldType(t))) && this.heldRead(n)) return 'Any?';
+		if (t === 'Void' && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.isAny(n.left)) return 'Any?';
 		if (t === 'Void' && ts.isCallExpression(n)) {
 			const decl = this.checker.getResolvedSignature(n)?.getDeclaration();
-			const impl = decl && !ts.isJSDocSignature(decl) ? implementationOf(decl) : null;
+			let impl =
+				decl && !ts.isJSDocSignature(decl)
+					? (ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) && decl.body && !decl.getSourceFile().isDeclarationFile
+						? decl
+						: implementationOf(decl)
+					: null;
+			if (!impl && ts.isPropertyAccessExpression(n.expression)) {
+				const propName = n.expression.name.text;
+				const recvSym = this.checker.getNonNullableType(this.checker.getTypeAtLocation(n.expression.expression)).getSymbol();
+				const cc = this.compiledCounterpart(recvSym) ?? recvSym;
+				const clsDecl = cc?.declarations?.find((d): d is ts.ClassDeclaration => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+				impl = clsDecl?.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body && m.name.getText() === propName) ?? null;
+			}
 			if (impl) return this.returnTypeOf(impl);
 		}
 		// `var loaded;` assigned only in a callback: TypeScript reads it as undefined where the code reads it; Swift holds any value.

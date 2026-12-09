@@ -5,6 +5,7 @@ import { ARRAY_OF, CONVERT, KOTLIN_PRIMITIVE, NUMERIC, enteredGuard, hasStatic, 
 import type { AndroidNativeAPI } from './api.ts';
 import { cast, ident, kotlinString, mentions, optionalType, RT } from '../syntax.ts';
 import { refersToThis } from '../../semantics/ast.ts';
+import { jsAssignedOwnFields, jsAssignedStaticFields } from '../../semantics/classes.ts';
 import { isNamed, isUntyped, spelledType } from '../../semantics/types.ts';
 
 export const nativeSubclassesMethods = {
@@ -104,7 +105,7 @@ export const nativeSubclassesMethods = {
 		}
 		const retType = sig ? this.kotlinType(sig.ret, typeVar) : this.kotlinType(target.ret, typeVar);
 		const ref = target.ret.startsWith('L') || target.ret.startsWith('[');
-		const result = NUMERIC.has(target.ret) ? `${tsRet === 'Double' ? '__result' : `${RT.jsToNumber}(__result)`}${CONVERT[target.ret]}` : target.ret === 'C' ? '__result[0]' : target.ret.startsWith('[') ? this.arrayValue('__result', target.ret) : isUntyped(spelledType(tsRet)) && ref && retType !== 'Any' ? t.checkedCast('__result', `${retType}${target.m.nonNull ? '' : '?'}`) : ref && nullableRet && target.m.nonNull ? `${RT.jsJavaResult}(__result, ${kotlinString(target.m.name)})` : '__result';
+		const result = NUMERIC.has(target.ret) ? `${tsRet === 'Double' ? '__result' : `${RT.jsToNumber}(__result)`}${CONVERT[target.ret]}` : target.ret === 'Z' && tsRet !== 'Boolean' ? `${RT.jsTruthy}(__result)` : target.ret === 'C' ? '__result[0]' : target.ret.startsWith('[') ? this.arrayValue('__result', target.ret) : isUntyped(spelledType(tsRet)) && ref && retType !== 'Any' ? t.checkedCast('__result', `${retType}${target.m.nonNull ? '' : '?'}`) : ref && nullableRet && target.m.nonNull ? `${RT.jsJavaResult}(__result, ${kotlinString(target.m.name)})` : '__result';
 		const declared = `${retType}${ref && nullableRet && !target.m.nonNull ? '?' : ''}`;
 		// A result Java takes as script gives it: the body is the override's own.
 		if (result === '__result' && declared === tsRet && !(binds.length && t.paramPrelude(fn).length)) {
@@ -132,7 +133,7 @@ export const nativeSubclassesMethods = {
 		const sig = target.m.signature ? signatureTypes(target.m.signature) : null;
 		const readonlyCols = !!this.classpath.get(target.m.owner)?.kotlin;
 		const types = (sig && sig.params.length === target.params.length ? sig.params : target.params).map((s) => this.kotlinType(s, typeVar, readonlyCols));
-		const params = target.params.map((desc, k) => `__a${k}: ${desc.startsWith('L') || desc.startsWith('[') ? optionalType(types[k]) : types[k]}`);
+		const params = target.params.map((desc, k) => `__a${k}: ${(desc.startsWith('L') || desc.startsWith('[')) && !target.m.nonNullParams?.[k] ? optionalType(types[k]) : types[k]}`);
 		const args = decl.parameters.map((p, k) => {
 			if (!target.params[k]) return 'null';
 			const tsType = t.typeOf(p.name);
@@ -154,13 +155,38 @@ ${indent}    ${call}
 ${indent}}`;
 		const retType = sig ? this.kotlinType(sig.ret, typeVar) : this.kotlinType(target.ret, typeVar);
 		const tsRet = t.returnTypeOf(decl);
-		const result = NUMERIC.has(target.ret) ? `${tsRet === 'Double' ? '__result' : `${RT.jsToNumber}(__result)`}${CONVERT[target.ret]}` : target.ret === 'C' ? '__result[0]' : '__result';
+		const result = NUMERIC.has(target.ret) ? `${tsRet === 'Double' ? '__result' : `${RT.jsToNumber}(__result)`}${CONVERT[target.ret]}` : target.ret === 'Z' && tsRet !== 'Boolean' ? `${RT.jsTruthy}(__result)` : target.ret === 'C' ? '__result[0]' : '__result';
 		const ref = target.ret.startsWith('L') || target.ret.startsWith('[');
 		return `${head}: ${retType}${ref ? '?' : ''} {
 ${guard}
 ${indent}    val __result = ${call}
 ${indent}    return ${result}
 ${indent}}`;
+	},
+
+	/** An override that invokes an untyped callable value (`onNewResult: resolve as any`) via `jsCall`. */
+	overrideWithDynamicValue(this: AndroidNativeAPI, value: ts.Expression, name: string, target: Callable, indent: string, typeVar: string | ((name: string) => string) = 'Any?'): string {
+		return this.t.suppressingDeprecations(() => {
+			if (target.m.deprecated) this.t.noteDeprecated(`${target.m.owner}#${target.m.name}`);
+			const sig = target.m.signature ? signatureTypes(target.m.signature) : null;
+			const readonlyCols = !!this.classpath.get(target.m.owner)?.kotlin;
+			const types = (sig && sig.params.length === target.params.length ? sig.params : target.params).map((s) => this.kotlinType(s, typeVar, readonlyCols));
+			const params = target.params.map((desc, k) => `__a${k}: ${(desc.startsWith('L') || desc.startsWith('[')) && !target.m.nonNullParams?.[k] ? optionalType(types[k]) : types[k]}`);
+			const callArgs = target.params.map((desc, k) => this.fromJava(`__a${k}`, desc));
+			const call = `${RT.jsCall}(${this.t.coerce(value, 'Any?')}${callArgs.length ? `, ${callArgs.join(', ')}` : ''})`;
+			const head = `${this.deprecatedOverride(target.m, indent)}${indent}override fun ${ident(name)}(${params.join(', ')})`;
+			const guard = enteredGuard(name, target.params.map((_, k) => `__a${k}`), target, indent);
+			const code =
+				target.ret === 'V'
+					? `${head} {\n${guard}\n${indent}    ${call}\n${indent}}`
+					: (() => {
+							const retType = sig ? this.kotlinType(sig.ret, typeVar) : this.kotlinType(target.ret, typeVar);
+							const ref = target.ret.startsWith('L') || target.ret.startsWith('[');
+							const result = NUMERIC.has(target.ret) ? `${RT.jsToNumber}(__result)${CONVERT[target.ret]}` : target.ret === 'Z' ? `${RT.jsTruthy}(__result)` : target.ret === 'C' ? `${RT.jsToString}(__result)[0]` : ref && retType !== 'Any' ? this.t.checkedCast('__result', `${retType}?`) : '__result';
+							return `${head}: ${retType}${ref ? '?' : ''} {\n${guard}\n${indent}    val __result = ${call}\n${indent}    return ${result}\n${indent}}`;
+						})();
+			return reportingOverride(this.t.threadAnnotation(value) === '@UiThread ' ? mainThreadOverride(code) : code, target.ret);
+		});
 	},
 
 	arrayValue(this: AndroidNativeAPI, code: string, desc: string): string {
@@ -234,7 +260,17 @@ ${indent}}`;
 			const valueExpr = !fn && ts.isPropertyAssignment(p) ? p.initializer : !fn && ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
 			const value = valueExpr ? t.checker.getTypeAtLocation(valueExpr).getCallSignatures()[0] : undefined;
 			const declared = value?.getDeclaration();
-			if (!fn && !(declared && !ts.isJSDocSignature(declared))) throw t.error(p, `${name} in an implementation of ${javaTypeName(`L${cls.name};`)} (only methods and functions)`, 'native');
+			if (!fn && !(declared && !ts.isJSDocSignature(declared))) {
+				// Untyped callback value (`onNewResult: resolve as any`) implementing a single-overload Java interface method: invoke via jsCall.
+				const dynamicCands = valueExpr && t.isAny(valueExpr) ? this.overridable([cls.name], name) : [];
+				if (dynamicCands.length === 1) {
+					const target = dynamicCands[0];
+					provided.add(name);
+					members.push(this.overrideWithDynamicValue(valueExpr!, name, target, base + '    ', ownerVar(target.m.owner)));
+					continue;
+				}
+				throw t.error(p, `${name} in an implementation of ${javaTypeName(`L${cls.name};`)} (only methods and functions)`, 'native');
+			}
 			const target = this.overrideTarget(fn ?? (declared as ts.SignatureDeclaration), [cls.name], name);
 			if (!target) throw t.error(p, `${name} (${javaTypeName(`L${cls.name};`)} has no method of that name to implement)`, 'native');
 			provided.add(name);
@@ -350,6 +386,14 @@ ${indent}}`;
 				}
 				const d = t.deferredDeclaration(ident((p.name as ts.Identifier).text), held);
 				lines.push(`    ${d.startsWith('lateinit') ? '' : '@JvmField '}${d}`);
+			}
+			for (const n of jsAssignedOwnFields(cls, t.checker)) {
+				if (this.field(classes, n, false)) continue;
+				lines.push(`    @JvmField var ${ident(n)}: Any? = null`);
+			}
+			for (const n of jsAssignedStaticFields(cls, t.checker)) {
+				if (this.field(classes, n, true)) continue;
+				statics.push(`        @JvmField var ${ident(n)}: Any? = null`);
 			}
 			if (ctor) {
 				const stmts = [...ctor.body!.statements];

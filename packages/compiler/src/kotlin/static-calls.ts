@@ -199,7 +199,8 @@ export const staticCallsMethods = {
 					const src = arg(0);
 					if (ts.isArrayLiteralExpression(src)) return this.promiseCombinator(method, src, t);
 					const inner = this.typeOf(src).replace(/^JSArray<JSPromise<(.*)>>$/, '$1');
-					if (inner === this.typeOf(src)) return `JSPromise.${method}Any(${this.expr(src)})`;
+					const resultElem = method === 'all' ? /^JSPromise<JSArray<(.*)>>\??$/.exec(t)?.[1] : undefined;
+					if (inner === this.typeOf(src) || (resultElem && inner !== resultElem)) return `JSPromise.${method}Any(${this.expr(src)})`;
 					return `JSPromise.${method}<${inner}>(${this.expr(src)})`;
 				}
 				break;
@@ -214,14 +215,16 @@ export const staticCallsMethods = {
 		if (list.elements.some(ts.isSpreadElement)) throw this.error(list, `Promise.${method} over a spread`);
 		const values = list.elements.map((x) => this.typeOf(x).replace(/^JSPromise<(.*)>$/, '$1'));
 		const promise = (x: ts.Expression, k: number) => (isPromiseType(this.nativeOf(x)) ? this.expr(x) : `JSPromise.resolve<${values[k]}>(${this.coerce(x, values[k])})`);
-		const same = values.every((v) => v === values[0]);
+		const same = values.length > 0 && values.every((v) => v === values[0]);
 		const n = values.length;
 		if (method === 'all') {
-			if (n === 2 || n === 3) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
+			if (n === 2 && /^JSPromise<Pair<.*>>\??$/.test(result)) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
+			if (n === 3 && /^JSPromise<Triple<.*>>\??$/.test(result)) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
+			const resultElem = /^JSPromise<JSArray<(.*)>>\??$/.exec(result)?.[1];
 			// One value of another type than the array's element TypeScript gives (an untyped thenable's): the dynamic combinator.
-			if (n === 1 && !isUntyped(spelledType(values[0])) && /^JSPromise<JSArray<Any\?>\??>\??$/.test(result)) return `JSPromise.allAny(listOf<Any?>(${this.expr(list.elements[0])}))`;
-			if (n === 1) return `JSPromise.all<${values[0]}>(listOf(${promise(list.elements[0], 0)}))`;
-			if (same) return `JSPromise.all<${values[0]}>(listOf(${list.elements.map(promise).join(', ')}))`;
+			if (n === 1 && !isUntyped(spelledType(values[0])) && resultElem === 'Any?') return `JSPromise.allAny(listOf<Any?>(${this.expr(list.elements[0])}))`;
+			if (n === 1 && (!resultElem || values[0] === resultElem)) return `JSPromise.all<${values[0]}>(listOf(${promise(list.elements[0], 0)}))`;
+			if (same && (!resultElem || values[0] === resultElem)) return `JSPromise.all<${values[0]}>(listOf(${list.elements.map(promise).join(', ')}))`;
 			return `JSPromise.allAny(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`;
 		}
 		if (method === 'allSettled') {

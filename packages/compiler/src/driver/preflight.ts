@@ -80,7 +80,15 @@ export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile
 	};
 	files.forEach(collectAssigned);
 
-	/** Static truth of a feature-detection test on an unsupported lib global (`typeof FinalizationRegistry === 'function'` -> false). */
+	/** Whether `ident` is an ambient DEFINE_LIKE bundler constant with no bundler definition or globalThis assignment. */
+	const isUndefinedDefine = (ident: ts.Identifier): boolean => {
+		if (!DEFINE_LIKE.test(ident.text) || ident.text === '__non_webpack_require__') return false;
+		if (assignedGlobals.has(ident.text) || definedNames?.has(ident.text)) return false;
+		const decls = checker.getSymbolAtLocation(ident)?.declarations ?? [];
+		return decls.length > 0 && decls.every((d) => isAmbientAppVariable(d));
+	};
+
+	/** Static truth of a feature-detection test on an unsupported lib global or undefined bundler define (`typeof FinalizationRegistry === 'function'` -> false). */
 	const staticUnsupportedTest = (e: ts.Expression): boolean | undefined => {
 		const x = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
 		const K = ts.SyntaxKind;
@@ -101,9 +109,13 @@ export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile
 		const neq = op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken;
 		if (!eq && !neq) return undefined;
 		const [t, lit] = ts.isTypeOfExpression(x.left) && ts.isStringLiteralLike(x.right) ? [x.left, x.right] : ts.isTypeOfExpression(x.right) && ts.isStringLiteralLike(x.left) ? [x.right, x.left] : [null, null];
-		if (!t || !lit || !ts.isIdentifier(t.expression) || !UNSUPPORTED_GLOBALS[t.expression.text]) return undefined;
-		const decls = checker.getSymbolAtLocation(t.expression)?.declarations ?? [];
-		if (!decls.length || !decls.every((d) => isLibFile(d.getSourceFile().fileName))) return undefined;
+		if (!t || !lit || !ts.isIdentifier(t.expression)) return undefined;
+		if (UNSUPPORTED_GLOBALS[t.expression.text]) {
+			const decls = checker.getSymbolAtLocation(t.expression)?.declarations ?? [];
+			if (!decls.length || !decls.every((d) => isLibFile(d.getSourceFile().fileName))) return undefined;
+		} else if (!isUndefinedDefine(t.expression)) {
+			return undefined;
+		}
 		const same = lit.text === 'undefined';
 		return eq ? same : !same;
 	};
@@ -152,7 +164,7 @@ export function preflight(checker: ts.TypeChecker, files: readonly ts.SourceFile
 			const typeofProbe = ts.isTypeOfExpression(n.parent) && n.parent.expression === n;
 			if (global && !functionSupported && !typeofProbe && decls.length && decls.every((d) => isLibFile(d.getSourceFile().fileName))) {
 				report(n, n.text === 'eval' || n.text === 'Function' ? `\`${n.text}\`` : `\`${n.text}\` (not provided by the compiled runtime)`, global);
-			} else if (DEFINE_LIKE.test(n.text) && decls.length && !assignedGlobals.has(n.text) && !definedNames?.has(n.text) && decls.every((d) => isAmbientAppVariable(d))) {
+			} else if (!typeofProbe && isUndefinedDefine(n)) {
 				report(n, `${n.text}, declared but never given a value`, 'undefined-constant', `if your bundler defines ${n.text} (Vite \`define\`, webpack DefinePlugin), the compiled build reads the same config: check the name there; otherwise assign globalThis.${n.text} before it is read`);
 			}
 		}

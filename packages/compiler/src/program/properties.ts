@@ -40,12 +40,18 @@ export function collectProperties(checker: ts.TypeChecker, files: readonly ts.So
 		names.set(sym, p.initializer.text);
 		return p.initializer.text;
 	};
+	const classOf = (decl: ts.Declaration | undefined): ts.ClassLikeDeclaration | undefined => {
+		if (!decl) return undefined;
+		if (ts.isClassLike(decl)) return decl;
+		if (ts.isVariableDeclaration(decl) && decl.initializer && ts.isClassLike(decl.initializer)) return decl.initializer;
+		return undefined;
+	};
 	for (const sf of files) {
 		const visit = (n: ts.Node) => {
 			if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'register' && n.arguments.length === 1) {
 				const name = propertyName(resolve(n.expression.expression));
-				const cls = resolve(n.arguments[0])?.valueDeclaration;
-				if (name && cls && ts.isClassLike(cls)) {
+				const cls = classOf(resolve(n.arguments[0])?.valueDeclaration);
+				if (name && cls) {
 					const set = byClass.get(cls) ?? new Set<string>();
 					set.add(name);
 					byClass.set(cls, set);
@@ -57,8 +63,7 @@ export function collectProperties(checker: ts.TypeChecker, files: readonly ts.So
 	}
 	const base = (decl: ts.ClassLikeDeclaration): ts.ClassLikeDeclaration | undefined => {
 		const h = decl.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
-		const d = h && checker.getTypeAtLocation(h.expression).getSymbol()?.valueDeclaration;
-		return d && ts.isClassLike(d) ? d : undefined;
+		return classOf(h && checker.getTypeAtLocation(h.expression).getSymbol()?.valueDeclaration);
 	};
 	return {
 		name: propertyName,

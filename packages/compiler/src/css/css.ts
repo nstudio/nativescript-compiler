@@ -18,8 +18,11 @@ export type Stylesheet = { file: string; css: string; ast: { type: 'stylesheet';
 function cliLibrary(app: string): string {
 	const fromEnv = process.env.NS_CLI_LIB;
 	if (fromEnv && existsSync(fromEnv)) return fromEnv;
-	const local = join(app, 'node_modules', 'nativescript', 'lib', 'nativescript-cli-lib.js');
-	if (existsSync(local)) return local;
+	for (let dir = resolve(app); ; dir = dirname(dir)) {
+		const local = join(dir, 'node_modules', 'nativescript', 'lib', 'nativescript-cli-lib.js');
+		if (existsSync(local)) return local;
+		if (dirname(dir) === dir) break;
+	}
 	const probeDir = (dir: string): string | null => {
 		if (!dir) return null;
 		const beside = join(dir, 'node_modules', 'nativescript', 'lib', 'nativescript-cli-lib.js');
@@ -59,9 +62,16 @@ export function appStylesheets(app: string, platform: 'ios' | 'android', importe
 	// Components' stylesheets have no file of their own: the worker reads their text from here, by their paths.
 	const virtual = join(dir, 'components.json');
 	writeFileSync(virtual, JSON.stringify(Object.fromEntries(components.map((c) => [resolve(c.file), c.css]))));
+	const ancestorNodeModules: string[] = [];
+	for (let d = resolve(app); ; d = dirname(d)) {
+		const nm = join(d, 'node_modules');
+		if (existsSync(nm)) ancestorNodeModules.push(nm);
+		if (dirname(d) === d) break;
+	}
+	const nodePath = [...ancestorNodeModules, ...(process.env.NODE_PATH ? [process.env.NODE_PATH] : [])].join(delimiter);
 	try {
 		try {
-			execFileSync(process.execPath, [...stripTypes(), worker, out, cliLibrary(app), platform, ...imported.map((f) => resolve(f))], { cwd: resolve(app), stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, NS_COMPILED_COMPONENT_CSS: virtual } });
+			execFileSync(process.execPath, [...stripTypes(), worker, out, cliLibrary(app), platform, ...imported.map((f) => resolve(f))], { cwd: resolve(app), stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, NS_COMPILED_COMPONENT_CSS: virtual, ...(nodePath ? { NODE_PATH: nodePath } : {}) } });
 		} catch (e) {
 			const reported = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')).error : undefined;
 			throw reported ? new Error(reported) : e;

@@ -226,6 +226,7 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 	const shippedJs = !override && !shipped && shipsJsSource(dir, pkg);
 	const workspaceRoot = !override && !shipped && !shippedJs ? localWorkspaceSourceRoot(dir, pkg) : null;
 	let fromMaps = false;
+	let fromInstalledJs = false;
 	if (override) {
 		if (!existsSync(override)) throw new Error(`${name}: the source configured in release.pluginSources (${override}) does not exist`);
 		root = override;
@@ -249,9 +250,15 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 				root = join(checkout, 'repo');
 			} catch (err) {
 				const extracted = extractSourcesContent(dir, checkout, name, version, options.app);
-				if (!extracted) throw err;
-				root = extracted;
-				fromMaps = true;
+				if (extracted) {
+					root = extracted;
+					fromMaps = true;
+				} else if (canCompileInstalledEsm(dir, pkg, options.platform)) {
+					root = dir;
+					fromInstalledJs = true;
+				} else {
+					throw err;
+				}
 			}
 		}
 	}
@@ -259,7 +266,7 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 	const repoFiles = listFiles(root);
 	const packageDir = sourcePackageDir(repoFiles, name);
 	const bundles = new Map<string, BundleSources>();
-	let files = mapFiles(dir, root, repoFiles, packageDir, bundles, pkg);
+	let files = fromInstalledJs ? mapInstalledEsm(dir, pkg) : mapFiles(dir, root, repoFiles, packageDir, bundles, pkg);
 
 	// Source-level patches apply to a copy of the package's directory (or repo root when sources live in `src/<pkg>` outside `packages/<pkg>`).
 	const patch = sourcePatch(options.app, `${name.replace(/\//g, '+')}+${version}.patch`);
@@ -301,8 +308,8 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 	const mapped = [...files.values()].filter((f): f is string => !!f);
 	// A package that is only its source (a workspace package) has no installed files to map: its typings are beside its source.
 	const typings = typingsNear(mapped.length || !shipped ? mapped : repoFiles.filter((f) => /\.tsx?$/.test(f) && !f.endsWith('.d.ts')), options.platform, root);
-	say(`${name}@${version}: source from ${override ? `${override} (not verified: a configured source)` : shipped ? 'the package (it ships its TypeScript)' : shippedJs ? 'the package (pure JavaScript ES modules)' : workspaceRoot ? `${workspaceRoot} (local workspace source)` : fromMaps ? 'installed source maps (sourcesContent)' : `${repo} @ ${rev!.slice(0, 7)}`}`);
-	return { name, version, dir, root, repo, rev, files, bundles, typings, checked: new Set(), verified: override ? 'override' : shipped || shippedJs || workspaceRoot ? 'shipped' : 'published' };
+	say(`${name}@${version}: source from ${override ? `${override} (not verified: a configured source)` : shipped ? 'the package (it ships its TypeScript)' : shippedJs ? 'the package (pure JavaScript ES modules)' : fromInstalledJs ? 'installed ES modules (no matching git revision)' : workspaceRoot ? `${workspaceRoot} (local workspace source)` : fromMaps ? 'installed source maps (sourcesContent)' : `${repo} @ ${rev!.slice(0, 7)}`}`);
+	return { name, version, dir, root, repo, rev, files, bundles, typings, checked: new Set(), verified: override ? 'override' : shipped || shippedJs || fromInstalledJs || workspaceRoot ? 'shipped' : 'published' };
 }
 
 /**
@@ -343,15 +350,17 @@ function extractSourcesContent(dir: string, checkout: string, name: string, vers
 	if (!collected.length) return null;
 	// Require at least one package entry file (index.ios.js / index.android.js / index.js / pkg.main) to have embedded sources,
 	// so partial source maps (e.g. only an `angular/` sub-entry) do not mask a missing main-entry fetch.
-	const pkgMain = (() => {
-		try {
-			const m = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).main;
-			return typeof m === 'string' ? m.replace(/^\.\//, '').replace(/\.m?js$/, '') : 'index';
-		} catch {
-			return 'index';
-		}
-	})();
-	const entryBases = new Set([pkgMain, 'index']);
+	const entryBases = new Set<string>(['index']);
+	try {
+		const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+		const addEntry = (e: unknown) => {
+			if (typeof e === 'string') entryBases.add(e.replace(/^\.\//, '').replace(/\.(ios|android)?\.m?js$/, ''));
+			else if (e && typeof e === 'object') for (const v of Object.values(e)) addEntry(v);
+		};
+		addEntry(pkg.main);
+		addEntry(pkg.module);
+		if (pkg.exports?.['.']) addEntry(pkg.exports['.']);
+	} catch {}
 	const hasMainEntry = collected.some((entry) => {
 		const rel = relative(dir, entry.js).replace(/\\/g, '/').replace(/\.(ios|android)?\.m?js$/, '');
 		return entryBases.has(rel);
@@ -428,6 +437,7 @@ function localWorkspaceSourceRoot(dir: string, pkg: any): string | null {
 /** Whether the package's own TypeScript is installed with it (via its main file's source map, or a matching `.ts` source beside/under `src/`/`lib/`). */
 function shipsSource(dir: string, pkg: any): boolean {
 	const main = resolve(dir, typeof pkg.main === 'string' ? pkg.main : 'index.js');
+	if (/\.tsx?$/.test(main) && !main.endsWith('.d.ts') && existsSync(main) && lstatSync(main).isFile()) return true;
 	const map = (main.endsWith('.js') ? main : main + '.js') + '.map';
 	if (existsSync(map)) {
 		try {
@@ -484,6 +494,24 @@ function isCommonJsModule(js: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/** Whether an installed package's entry for `platform` is a clean ES module that can be compiled directly as JS. */
+function canCompileInstalledEsm(dir: string, pkg: any, platform: 'ios' | 'android'): boolean {
+	const base = typeof pkg.main === 'string' ? pkg.main.replace(/\.m?js$/, '') : 'index';
+	const candidates = [`${base}.${platform}.js`, `${base}.js`, `${base}.mjs`, `index.${platform}.js`, 'index.js', 'index.mjs'].map((f) => resolve(dir, f));
+	const entry = candidates.find(existsSync);
+	return !!entry && isEsModule(entry, pkg);
+}
+
+/** Maps every non-platform-binary ES module JS file in `dir` directly to itself. */
+function mapInstalledEsm(dir: string, pkg: any): Map<string, string | null> {
+	const out = new Map<string, string | null>();
+	for (const f of listFiles(dir)) {
+		if (!/\.m?js$/.test(f) || f.includes(`${sep}platforms${sep}`) || /\.(config|webpack)\.js$/.test(f)) continue;
+		out.set(f, isEsModule(f, pkg) ? f : null);
+	}
+	return out;
 }
 
 /** Whether a JavaScript file can be compiled directly as an ES module (not CommonJS). */
@@ -770,9 +798,10 @@ function mapFiles(dir: string, root: string, repoFiles: string[], packageDir: st
 		if (seen.has(js)) return null;
 		seen.add(js);
 		const jsInSubdir = dirname(relative(dir, js)) !== '.';
-		const bySuffix = (suffix: string) => {
+		const isToolingPath = (f: string) => /(?:^|[\\/])(scripts|__tests__|tests?|specs?|examples?|demos?|benchmarks?)[\\/]/.test(relative(root, f));
+		const bySuffix = (suffix: string, allowTooling = true) => {
 			if (jsInSubdir && !suffix.includes(sep)) return null;
-			const hits = sources.filter((f) => f === join(root, suffix) || f.endsWith(sep + suffix));
+			const hits = sources.filter((f) => (allowTooling || !isToolingPath(f)) && (f === join(root, suffix) || f.endsWith(sep + suffix)));
 			if (hits.length <= 1) return hits[0] ?? null;
 			const inPkg = packageDir ? hits.filter((f) => f.startsWith(packageDir + sep)) : hits;
 			if (inPkg.length === 1) return inPkg[0];
@@ -801,6 +830,13 @@ function mapFiles(dir: string, root: string, repoFiles: string[], packageDir: st
 				const bundle = { listed, files: listed.map(inSource), contents: (parsed.sourcesContent ?? []).map((c: unknown) => (typeof c === 'string' ? c : null)) };
 				bundles.set(js, bundle);
 				src = bundleEntry(bundle, js, inSource);
+				if (!src && bundle.files.some(Boolean)) {
+					src = bundle.files.find((f): f is string => !!f && /(?:^|[\\/])public[-_]api\.tsx?$/.test(f)) ?? null;
+					if (!src && typeof pkg?.main === 'string' && /\.tsx?$/.test(pkg.main) && !pkg.main.endsWith('.d.ts')) {
+						const mainTs = resolve(root, pkg.main);
+						if (existsSync(mainTs)) src = mainTs;
+					}
+				}
 			}
 		}
 		// A thin ESM/CJS barrel (`export * from '../../dist/esm/.../index.js'`) without its own source map: follow to the real compiled module.
@@ -811,9 +847,9 @@ function mapFiles(dir: string, root: string, repoFiles: string[], packageDir: st
 		if (!src) {
 			const rel = relative(dir, js).replace(/\.m?js$/, '');
 			const stripped = rel.replace(/^(?:dist|lib|build|out|esm|cjs|mjs)(?:[\\/](?:esm|esm5|cjs|mjs|es|es5|es2015|es2020|es2022|node|browser|src))?[\\/]/, '');
-			const bases = stripped !== rel ? [rel, join('src', stripped), stripped] : [rel];
+			const bases = stripped !== rel ? [rel, join('src', stripped), stripped] : [join('src', rel), rel];
 			for (const base of bases) {
-				for (const ext of ['.ts', '.tsx']) src ??= bySuffix(base + ext);
+				for (const candidate of [base + '.ts', base + '.tsx', join(base, 'index.ts'), join(base, 'index.tsx')]) src ??= bySuffix(candidate, false);
 			}
 			// Monorepo re-bundled sibling workspace folder (e.g. `dist/scales/point.js` -> `packages/charts-scales/src/point.ts`).
 			const parts = stripped.split(sep);

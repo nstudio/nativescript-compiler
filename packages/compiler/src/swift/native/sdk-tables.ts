@@ -30,8 +30,8 @@ export function isSubframework(module: string): boolean {
 
 // By the SDK's build too: a beta and its release candidate share a version and differ in API.
 export const tableCache = () => join(compiledEnv('TABLE_CACHE') ?? cacheDir('native-tables'), `ios-${sdk().version}-${sdk().build}`);
-/** The layout tables are written in: availability of enums, escaping block parameters, optional protocol properties, typedefs of a plugin's headers, nested @objc types, convenience initializers, a Swift plugin's typealiases expanded. */
-const TABLE_FORMAT = 11;
+/** The layout tables are written in: availability of enums, escaping block parameters, optional protocol properties, typedefs of a plugin's headers, nested @objc types, convenience initializers, a Swift plugin's typealiases expanded, ObjC-only methods and selector arity overloads. */
+const TABLE_FORMAT = 12;
 
 export const tables = buildCache(new Map<string, NativeTable>());
 /** The key each module outside the SDK was loaded under. */
@@ -162,6 +162,7 @@ interface Sym {
 	returns?: Fragment[];
 	introduced?: string;
 	mainActor?: boolean;
+	objcOnly?: boolean;
 	/** A class Swift source declares with initializers of its own (any access level). */
 	declaresInit?: boolean;
 }
@@ -341,6 +342,7 @@ function compact(s: any, internal = false): Sym | null {
 	const applies = (a: any) => !a.domain || a.domain === 'iOS' || a.domain === 'Swift' || a.domain === '*';
 	if (avail.some((a) => applies(a) && (a.isUnconditionallyUnavailable || a.obsoleted))) return null;
 	const ios = avail.find((a) => a.domain === 'iOS')?.introduced;
+	const objcOnly = avail.some((a) => a.domain === 'Swift' && a.introduced && a.introduced.major >= 100);
 	return {
 		usr,
 		kind: s.kind.identifier,
@@ -349,6 +351,7 @@ function compact(s: any, internal = false): Sym | null {
 		params: s.functionSignature?.parameters?.map((p: any) => ({ decl: p.declarationFragments })),
 		returns: s.functionSignature?.returns,
 		introduced: ios ? `${ios.major}.${ios.minor ?? 0}` : undefined,
+		...(objcOnly ? { objcOnly: true } : {}),
 	};
 }
 
@@ -451,6 +454,7 @@ function method(s: Sym, selector: string, ownerSwift: string): NativeMethod {
 	if (escaping.length) m.escaping = escaping;
 	if (s.introduced) m.introduced = s.introduced;
 	if (s.mainActor) m.mainActor = true;
+	if (s.objcOnly) m.objcOnly = true;
 	return m;
 }
 
@@ -634,7 +638,14 @@ function build(module: string, symbols: Map<string, Sym>, rels: Rel[], plugin: b
 				if (m.kind === 'init' && !isStatic) {
 					c.inits[js] ??= m;
 					c.constructors[constructorKeys(name, m.throws ? m.errorParam : undefined)] ??= m;
-				} else (isStatic ? c.static : c.instance)[js] ??= m;
+				} else {
+					const bucket = isStatic ? c.static : c.instance;
+					const existing = bucket[js];
+					if (!existing) bucket[js] = m;
+					else if (existing.kind === 'method' && m.kind === 'method' && existing.params.length !== m.params.length && !(existing.overloads ?? []).some((o) => o.params.length === m.params.length)) {
+						(existing.overloads ??= []).push(m);
+					}
+				}
 			}
 			continue;
 		}

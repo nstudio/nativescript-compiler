@@ -12,7 +12,7 @@ import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf }
 import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
-import { extendedClass, isEventData } from '../semantics/classes.ts';
+import { classOfType, extendedClass, isEventData, jsAssignedOwnFields } from '../semantics/classes.ts';
 import { symbolField } from '../semantics/spelled.ts';
 import { otherPlatformTypings } from '../semantics/platform-globals.ts';
 
@@ -418,6 +418,14 @@ export const typesMethods = {
 			const named = ts.isPropertyAccessExpression(n) ? n.name : n;
 			const own = n.parent && (ts.isPropertyDeclaration(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n ? n.parent : this.checker.getSymbolAtLocation(named)?.valueDeclaration;
 			if (own && this.overUntypedField(own)) return 'Any?';
+			// Undeclared JS class fields (`this._matrix = ...`, `_this._matrix = ...`, `this._permissionHandler = ...`) are emitted as `Any? = null`.
+			if (own && (ts.isBinaryExpression(own) || ts.isPropertyAccessExpression(own)) && /\.m?js$/.test(own.getSourceFile().fileName) && !!ts.findAncestor(own, ts.isClassLike)) return 'Any?';
+			if (ts.isPropertyAccessExpression(n)) {
+				const rawRecvT = this.checker.getNonNullableType(this.checker.getTypeAtLocation(n.expression));
+				const recvT = this.checker.getBaseConstraintOfType(rawRecvT) ?? rawRecvT;
+				const recvCls = classOfType(recvT, this.checker) ?? (n.expression.kind === ts.SyntaxKind.ThisKeyword ? ts.findAncestor(n, ts.isClassLike) : undefined);
+				if (recvCls && /\.m?js$/.test(recvCls.getSourceFile().fileName) && jsAssignedOwnFields(recvCls, this.checker).includes(n.name.text)) return 'Any?';
+			}
 		}
 		// A value declared `unknown` stays untyped where checks narrow it (`value !== null` makes it `{}`, which is no object shape).
 		if (ts.isIdentifier(n)) {

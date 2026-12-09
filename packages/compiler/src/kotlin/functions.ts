@@ -4,28 +4,36 @@ import { resultSlot, returnCell } from '../semantics/placement.ts';
 import type { ResultSlot } from '../semantics/placement.ts';
 import { assignsTo, branch, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, jsObjectCode, kotlinString, mentions, nullishType, numberLiteral, optionalElementsType, optionalType, refersTo, returnsNull, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { boundNames, hasEnclosingTypeParameter, hasValueReturn, thisNodes, takesOwnThis } from '../semantics/ast.ts';
+import { boundNames, hasEnclosingTypeParameter, hasValueReturn, thisNodes, takesOwnThis, zeroCallbackArgs } from '../semantics/ast.ts';
 import { isAsync } from '../semantics/throws.ts';
 import { methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { literalCallback } from '../semantics/conversion.ts';
-import { programBase } from '../semantics/classes.ts';
+import { hasUntypedOverrideParam, programBase } from '../semantics/classes.ts';
 
 export const functionsMethods = {
 	enumDecl(this: Translator, e: ts.EnumDeclaration, merged: string[] = []): string {
 		const lines = [`object ${ident(this.topName(e, e.name.text))} {`];
+		const entries: [string, string][] = [];
 		for (const m of e.members) {
+			const n = m.name.getText();
 			const v = this.checker.getConstantValue(m);
-			if (v === undefined) throw this.error(m, 'an enum member without a constant value', 'non-const-enum');
-			lines.push(`    const val ${ident(m.name.getText())}: ${typeof v === 'string' ? 'String' : 'Double'} = ${typeof v === 'string' ? kotlinString(v) : numberLiteral(String(v))}`);
+			if (v !== undefined) {
+				const lit = typeof v === 'string' ? kotlinString(v) : numberLiteral(String(v));
+				lines.push(`    const val ${ident(n)}: ${typeof v === 'string' ? 'String' : 'Double'} = ${lit}`);
+				entries.push([kotlinString(n), lit]);
+				if (typeof v === 'number') entries.push([kotlinString(String(v)), kotlinString(n)]);
+			} else if (m.initializer) {
+				const isStr = this.typeOf(m.initializer) === 'String';
+				const exprCode = isStr ? this.str(m.initializer) : this.toNumber(m.initializer);
+				lines.push(`    val ${ident(n)}: ${isStr ? 'String' : 'Double'} = ${exprCode}`);
+				entries.push([kotlinString(n), ident(n)]);
+				if (!isStr) entries.push([`${RT.jsToString}(${ident(n)})`, kotlinString(n)]);
+			} else {
+				throw this.error(m, 'an enum member without a constant value', 'non-const-enum');
+			}
 		}
 		// The object JavaScript makes of the enum: each name to its value, and each number back to its name.
-		const entries = e.members.flatMap((m) => {
-			const v = this.checker.getConstantValue(m)!,
-				n = m.name.getText();
-			const pair: [string, string] = [kotlinString(n), typeof v === 'string' ? kotlinString(v) : numberLiteral(String(v))];
-			return typeof v === 'number' ? [pair, [kotlinString(String(v)), kotlinString(n)] as [string, string]] : [pair];
-		});
 		lines.push(`    val jsEnumObject: JSObject by kotlin.lazy { ${jsObjectCode(entries)} }`);
 		lines.push(
 			...merged.map((l) =>
@@ -73,6 +81,11 @@ export const functionsMethods = {
 					if (given) hasDefault = true;
 					return `${name}: Any?${given}`;
 				}
+				if (!closure && !override && hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name))))) {
+					const given = p.questionToken || p.initializer || hadDefault ? ' = null' : '';
+					if (given) hasDefault = true;
+					return `__w${k}: Any?${given}`;
+				}
 				let t = this.typeOf(p.name);
 				if (!this.library && isUntyped(spelledType(t)) && ts.isIdentifier(p.name)) {
 					const sym = this.checker.getSymbolAtLocation(p.name);
@@ -100,15 +113,16 @@ export const functionsMethods = {
 					if (!closure && this.constantDefault(p)) {
 						given = ` = ${this.stored(p.initializer!, p, t)}`;
 						hasDefault = true;
-					} else if (!(override && this.constantDefault(p))) {
+					} else if (!(override && this.constantDefault(p) && !(ts.isMethodDeclaration(fn) && (() => { const r = this.rootMethod(fn); return !!r && r !== fn && !!r.parameters[k] && isNullable(this.paramType(r.parameters[k])); })()))) {
 						t = optionalType(t);
 						if (!closure) {
 							given = ' = null';
 							hasDefault = true;
 						}
 					}
-				} else if (!closure && !override && hadDefault && (isNullable(t) || isUntyped(spelledType(t)))) {
+				} else if (!closure && !override && (hadDefault || (!p.type && /\.m?js$/.test(fn.getSourceFile().fileName))) && (isNullable(t) || isUntyped(spelledType(t)))) {
 					given = ' = null';
+					hasDefault = true;
 				}
 				return `${name}: ${t}${given}`;
 			}),
@@ -167,6 +181,14 @@ export const functionsMethods = {
 			const closure = ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || (ts.isMethodDeclaration(fn) && ts.isObjectLiteralExpression(fn.parent));
 			// A parameter the body assigns is a variable of its own (Kotlin parameters are constants).
 			const assigned = ts.isIdentifier(p.name) && !!(fn as ts.FunctionLikeDeclaration).body && assignsTo((fn as ts.FunctionLikeDeclaration).body!, this.checker.getSymbolAtLocation(p.name), this.checker, (e) => this.staticTruth(e));
+			if (!closure && hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name)))) && ts.isIdentifier(p.name)) {
+				const rawT = this.typeOf(p.name);
+				const targetT = p.initializer ? rawT : p.questionToken ? optionalType(rawT) : rawT;
+				const w = `__w${k}`;
+				const value = p.initializer ? `(if (${w} == null) ${this.stored(p.initializer, p, rawT)} else ${this.fromAnyCode(w, rawT, true)})` : this.fromAnyCode(w, targetT, true);
+				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${targetT} = ${value}`);
+				return;
+			}
 			if (p.initializer && !this.templateParams && this.states.nullishHeld(p)) {
 				// Only undefined takes the default: null stays.
 				const nt = nullishType(this.typeOf(p.name));
@@ -435,8 +457,8 @@ export const functionsMethods = {
 			const retExpr = slotParts.ret === 'Unit' ? call : fnRet !== slotParts.ret && this.isTypeParameterName(slotParts.ret) && hasEnclosingTypeParameter(fn, slotParts.ret) ? this.unchecked(slotParts.ret, call) : this.convert(call, fnRet, slotParts.ret);
 			return `kotlin.run { val __f = ${this.closure(fn)}; fun(${params.join(', ')})${slotParts.ret === 'Unit' ? ` { ${call} }` : `: ${slotParts.ret} = ${retExpr}`} }`;
 		}
-		// A slot taking an untyped or widened parameter type (`then((result: File) => …)`, a shape method whose slot widened `T` to `T?`): adapt each argument.
-		if (slotParts && fn.parameters.length <= slotParts.params.length && fn.parameters.every((p) => !p.dotDotDotToken && ts.isIdentifier(p.name))) {
+		// A slot taking an untyped or widened parameter type (`then((result: File) => …)`, `then(([a, b]: any[]) => …)`, a shape method whose slot widened `T` to `T?`): adapt each argument.
+		if (slotParts && fn.parameters.length <= slotParts.params.length && fn.parameters.every((p) => !p.dotDotDotToken)) {
 			const own = fn.parameters.map((p) => this.paramType(p));
 			const untypedAdapt =
 				!ts.isMethodDeclaration(fn) &&
@@ -444,12 +466,14 @@ export const functionsMethods = {
 					slotParts.params.map((t) => spelledType(t)),
 					own.map((t) => spelledType(t)),
 				) === 'adapt';
-			const widenedAdapt = (ts.isMethodDeclaration(fn) || !this.library) && own.some((t, k) => !fn.parameters[k].initializer && !fn.parameters[k].questionToken && slotParts.params[k] === optionalType(t) && t !== slotParts.params[k]);
+			const arrayWidened = (from: string, to: string) => /^JSArray<.+>\??$/.test(from) && to.replace(/\?$/, '') === 'JSArray<Any?>' && from !== to;
+			const widenedAdapt = (ts.isMethodDeclaration(fn) || !this.library) && own.some((t, k) => !fn.parameters[k].initializer && !fn.parameters[k].questionToken && ((slotParts.params[k] === optionalType(t) && t !== slotParts.params[k]) || arrayWidened(slotParts.params[k], t)));
 			if (untypedAdapt || widenedAdapt) {
 				const args = own.map((t, k) => {
 					const from = slotParts.params[k];
 					if (isUntyped(spelledType(from)) && !isUntyped(spelledType(t))) return this.fromAnyCode(`__p${k}`, t, true);
 					if (from === optionalType(t) && t !== from) return this.undefinedAs(`__p${k}`, t);
+					if (arrayWidened(from, t)) return this.convert(`__p${k}`, from, t);
 					return `__p${k}`;
 				});
 				const call = `__f(${args.join(', ')})`;
@@ -548,8 +572,13 @@ export const functionsMethods = {
 		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return this.closure(e, '() -> Unit');
 		const resolvers = ts.isIdentifier(e) ? this.resolvers.get(this.resolve(e)!) : undefined;
 		if (resolvers) return `{ ${resolvers.name}.resolve(${resolvers.type === 'Unit' ? 'Unit' : (this.zero(resolvers.type) ?? 'null')}) }`;
-		const sig = this.checker.getTypeAtLocation(e).getCallSignatures()[0];
-		const pads = (sig?.getParameters() ?? []).map((p) => (this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e) === 'Unit' ? 'Unit' : 'null'));
+		const pads = zeroCallbackArgs(
+			e,
+			this.checker,
+			(t) => this.type(t, e),
+			(pt) => (/^JSArray</.test(pt) ? `${pt}()` : 'JSArray<Any?>()'),
+			(pt) => (pt === 'Unit' ? 'Unit' : isNullable(pt) || isUntyped(spelledType(pt)) ? 'null' : (this.zero(pt) ?? 'null')),
+		);
 		const fn = this.functionValue(e);
 		return `{ ${fn.includes('::') ? `(${fn})` : fn}(${pads.join(', ')}) }`;
 	},

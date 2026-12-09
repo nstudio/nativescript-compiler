@@ -8,7 +8,7 @@ import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
 import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
-import { isShimDeclaration } from '../program/core-facts.ts';
+import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -134,6 +134,7 @@ export const globalCallsMethods = {
 			// `Error('x')` constructs as `new Error('x')` does; so does `Array(n)`.
 			if (ERRORS[name]) return this.errorValue(name, e.arguments);
 			if (name === 'getComputedStyle') return `kotlin.run { ${arg(0) ? `${this.coerce(arg(0), 'Any?')}; ` : ''}JSObject("getPropertyValue" to JSFunction { "" }) }`;
+			if (name === 'fetch' && (!decl || isLibDeclaration(decl) || isCoreDeclaration(decl))) return `org.nativescript.kit.jsFetch(${arg(0) ? this.coerce(arg(0), 'Any?') : 'null'}, ${arg(1) ? this.coerce(arg(1), 'Any?') : 'null'})`;
 			if (name === 'Array' && isLibGlobal(this, callee as ts.Identifier)) return this.arrayConstruct(e, this.typeOf(e), e.arguments);
 			// `RegExp(re)` without flags is `re` itself; otherwise it constructs as `new RegExp` does.
 			if (name === 'RegExp' && decl && isLibDeclaration(decl)) return e.arguments.length === 1 && this.isRegExp(e.arguments[0]) ? this.expr(e.arguments[0]) : this.regExpConstruct(e.arguments, true);
@@ -177,8 +178,14 @@ export const globalCallsMethods = {
 		}
 		const call = `${nullable || this.isAsserted(fn) ? `(${this.unasserted(fn)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : fn}(${args.join(', ')})`;
 		const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
+		const implRet = impl ? this.returnTypeOf(impl) : null;
 		const rt = this.typeOf(e);
-		const result = impl && isUntyped(spelledType(this.returnTypeOf(impl))) && rt !== 'Unit' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
+		const result =
+			implRet && isUntyped(spelledType(implRet)) && rt !== 'Unit' && !isUntyped(spelledType(rt))
+				? this.fromAnyCode(call, rt, true)
+				: implRet && /^JSArray<.+>\??$/.test(implRet) && /^(Pair|Triple)<.+>\??$/.test(rt)
+					? this.convert(call, implRet, rt)
+					: call;
 		return this.library ? this.fromPluginCall(e, result) : this.lenientResult(e, result);
 	},
 

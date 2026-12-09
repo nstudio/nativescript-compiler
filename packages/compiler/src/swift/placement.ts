@@ -223,8 +223,8 @@ export const placementMethods = {
 		if (ts.isConditionalExpression(branched) && this.isObjectShape(shape) && [branched.whenTrue, branched.whenFalse].some((x) => this.typeOf(x).replace(/[?!]$/, '') !== shape)) {
 			return this.ternary(branched, target, (x) => this.coerce(x, target));
 		}
-		// So where a dictionary goes: an object literal is made as the dictionary, not as a class of its own keys.
-		if (ts.isConditionalExpression(branched) && isKit(spelledType(shape), 'JSRecord') && [branched.whenTrue, branched.whenFalse].some((x) => this.typeOf(x).replace(/[?!]$/, '') !== shape)) {
+		// So where a dictionary or array of shapes goes: an object/array literal is made as the target type, not as a class of its own keys.
+		if (ts.isConditionalExpression(branched) && (isKit(spelledType(shape), 'JSRecord') || isKit(spelledType(shape), 'JSArray')) && [branched.whenTrue, branched.whenFalse].some((x) => this.typeOf(x).replace(/[?!]$/, '') !== shape)) {
 			return this.ternary(branched, target, (x) => this.coerce(x, target));
 		}
 		// A choice an optional element takes: each branch as the element takes it, an undefined staying undefined.
@@ -476,6 +476,7 @@ export const placementMethods = {
 			heldLoss('nullishLiteral', this.zero(target)!, { node: bare });
 			return this.zero(target)!;
 		}
+		if ((this.lenient || this.lenientApp) && !this.library && isNullish(bare) && /^JS(?:Array|Map|Set|Record)<.+>$/.test(target)) return `${target}()`;
 		// Null where a native struct is declared: its zero value, as the iOS runtime marshals null for one.
 		if (this.lenient && isNullish(bare) && this.native.isStructType(target)) return `${target}()`;
 		// Null where a native enum is declared: the iOS runtime marshals it as 0.
@@ -557,6 +558,11 @@ export const placementMethods = {
 		const memoReadDecl = !narrowedOut && ts.isCallExpression(bare) && !bare.arguments.length ? this.resolve(bare.expression)?.valueDeclaration : undefined;
 		const memoReadType = memoReadDecl && (ts.isPropertyDeclaration(memoReadDecl) || ts.isVariableDeclaration(memoReadDecl)) && this.framework.memoized(memoReadDecl, this.checker) ? this.computedType(memoReadDecl.initializer as ts.CallExpression) : null;
 		const source = narrowedOut ? (declaredOut && declaredOut.replace(/[?!]$/, '') === target.replace(/[?!]$/, '') ? declaredOut : 'Any?') : (memoReadType ?? this.typeOf(e));
+		// An erased generic shape or interface's array field (`JSArray<Any?>!`) where a typed array (`JSArray<T>` or `JSArray<T>?`) is wanted.
+		const shapeArrField = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
+		if (shapeArrField && /^JSArray<Any\?>[?!]?$/.test(shapeArrField) && /^JSArray<.+>[?!]?$/.test(target) && target.replace(/[?!]$/, '') !== 'JSArray<Any?>') {
+			return isOptional(target) ? this.fromAnyCode(this.expr(e), target) : this.arrayOf(this.expr(e), target.replace(/[?!]$/, '').slice(8, -1));
+		}
 		// An untyped array where an array of a type is wanted: its elements as that type, in a new array.
 		if (source === 'JSArray<Any?>' && /^JSArray<.+>$/.test(target) && target !== source && (!ts.isArrayLiteralExpression(bare) || bare.elements.some(ts.isSpreadElement))) return this.arrayOf(this.expr(e), target.slice(8, -1));
 		if (isOptional(target) && !isUntyped(spelledType(target)) && source === 'Void' && !isNullish(bare)) {
@@ -705,9 +711,10 @@ export const placementMethods = {
 			const cast = this.classCast(this.expr(e), source, target);
 			if (cast) return cast;
 		}
-		if (!this.library && /^JSSet<.+>$/.test(source) && /^JSSet<.+>[?!]?$/.test(target) && source !== target.replace(/[?!]$/, '')) {
-			const adapted = this.convert(this.expr(e), source, target);
-			if (adapted !== this.expr(e)) return adapted;
+		if (!this.library && /^JSSet<.+>[?!]?$/.test(source) && /^JSSet<.+>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) {
+			const code = this.expr(e);
+			const adapted = this.convert(code, source, target);
+			if (adapted !== code) return adapted;
 		}
 		// A typed array where an untyped one is wanted (an erased generic's `T[]`): a literal built untyped, else a new array of its elements.
 		if (/^JSRecord<Never>[?!]?$/.test(source) && /^JSRecord<(.+)>[?!]?$/.test(target) && !/^JSRecord<Never>[?!]?$/.test(target)) {
@@ -806,6 +813,9 @@ export const placementMethods = {
 		if (!this.library && isNamed(spelledType(target.replace(/[?!]$/, '')), 'EventData') && !isNamed(spelledType(evFromSimple), 'EventData') && !isUntyped(spelledType(source)) && !this.core.extendsKit(evFromSimple, 'EventData') && !this.isSubclassOf(evFromSimple, 'EventData') && !!(this.classNamed(evFromBare) || this.classNamed(evFromSimple))) {
 			return this.convert(this.expr(e), source, target);
 		}
+		if (!this.library && isNamed(spelledType(evFromSimple), 'EventData') && this.isObjectShape(target.replace(/[?!]$/, ''))) {
+			return this.convert(this.expr(e), source, target);
+		}
 		const spread = source !== target ? (this.restFunction(e, source, target) ?? this.defaultedFunction(e, source, target)) : null;
 		if (spread) return spread;
 		// A function or method declaration whose emitted signature differs from the slot (e.g. a defaulted parameter
@@ -845,11 +855,19 @@ export const placementMethods = {
 		const each = elements && this.shapeToClass(elements, /^JSArray<(\w+)>\??$/.exec(target)?.[1] ?? '');
 		const missing = isOptional(source) || (this.lenient && ts.isConditionalExpression(bare) && [bare.whenTrue, bare.whenFalse].some(isNullish));
 		if (each) return missing ? `(${this.expr(e)})?.map(${each})` : `${this.expr(e)}.map(${each})`;
-		// Library mode or lenient app/plugin: a class where a subclass is declared (`this` of ViewCommon where core's declarations say View, `BaseProduct` where `Product__index_ios` is expected).
-		if ((this.library || this.pluginFiles.has(e.getSourceFile().fileName) || this.lenientApp) && (this.isSubclassOf(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')) || this.core.extendsKit(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')) || this.native.isNativeSubclass(target.replace(/[?!]$/, ''), source.replace(/[?!]$/, '')))) {
+		// Library mode or lenient app/plugin: a class where a subclass is declared (`this` of ViewCommon where core's declarations say View, `BaseProduct` where `Product__index_ios` is expected),
+		// or a narrowed variable/field whose Swift storage holds a base class (`View?` / `JSNullish<View>` narrowed to `ScrollView?`).
+		const declBase = this.declaredTypeOf(bare)?.replace(/^JSNullish<(.*)>[?!]?$/, '$1').replace(/[?!]$/, '');
+		const downcastSource = declBase && declBase !== target.replace(/[?!]$/, '') && (this.isSubclassOf(target.replace(/[?!]$/, ''), declBase) || this.core.extendsKit(target.replace(/[?!]$/, ''), declBase) || this.native.isNativeSubclass(target.replace(/[?!]$/, ''), declBase)) ? declBase : source.replace(/[?!]$/, '');
+		if ((this.library || this.pluginFiles.has(e.getSourceFile().fileName) || this.lenientApp || downcastSource !== source.replace(/[?!]$/, '')) && (this.isSubclassOf(target.replace(/[?!]$/, ''), downcastSource) || this.core.extendsKit(target.replace(/[?!]$/, ''), downcastSource) || this.native.isNativeSubclass(target.replace(/[?!]$/, ''), downcastSource))) {
 			// Lenient code's object may be missing (`measureChild(this, this.layoutView, …)`): it stays missing.
 			if ((this.lenient || source.endsWith('!')) && !target.endsWith('?') && !source.endsWith('?')) return this.marks.castCode(this.expr(e), target.replace(/[?!]$/, ''), 'as?', true);
 			return `(${this.expr(e)} as${target.endsWith('?') || source.endsWith('?') ? '?' : '!'} ${target.replace(/[?!]$/, '')})`;
+		}
+		// Bridged Foundation mutable collection (`NSMutableDictionary`) placed into a Swift bridged dict (`[AnyHashable: Any]`).
+		if (/^NSMutableDictionary[?!]?$/.test(source) && /^\[.+:.+\][?!]?$/.test(target)) {
+			const tb = target.replace(/[?!]$/, '');
+			return isOptional(target) ? `(${this.expr(e)} as? ${tb})` : `((${this.expr(e)} as? ${tb}) ?? [:])`;
 		}
 		// A class's object, or a class, that an object type reads by name (`ValueStates.viewedClass`, `viewedStatics`): a view of it.
 		const viewedFrom = this.classNamed(source.replace(/[?!]$/, ''));
@@ -878,16 +896,14 @@ export const placementMethods = {
 		// An array literal is made of the slot's element type already.
 		if (ts.isArrayLiteralExpression(bare) && /^JSArray<.+>[?!]?$/.test(source) && /^JSArray<.+>[?!]?$/.test(target) && ['elements', 'view'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) return this.expr(e);
 		if (/^JSArray<\w+\??>[?!]?$/.test(source) && /^JSArray<\w+\??>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
-		const shapeArrField = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapes.named(this.typeOf(bare.expression).replace(/[?!]$/, ''))?.fields.find((f) => f.name === bare.name.text)?.type : undefined;
-		if (shapeArrField && /^JSArray<Any\?>[?!]?$/.test(shapeArrField) && /^JSArray<.+>[?!]?$/.test(target) && target.replace(/[?!]$/, '') !== 'JSArray<Any?>') {
-			return this.arrayOf(this.expr(e), target.replace(/[?!]$/, '').slice(8, -1));
-		}
 		// Lenient plugin passing a primitive dummy (`onAnimationUpdate(0)`) where an optional class type (`Tween?`) is declared.
 		if (this.lenient && ['Double', 'String', 'Bool'].includes(source) && target.endsWith('?') && this.classNamed(target.slice(0, -1))) {
 			return `((${this.expr(e)} as Any?) as? ${target.slice(0, -1)})`;
 		}
-		// Lenient app assigning a string where a plugin's iOS enum compiles as Double (`xAxis.labelTextAlign = 'center'`).
-		if (this.lenientApp && source === 'String' && target === 'Double') {
+		// Lenient app assigning a string where a plugin's iOS enum or numeric field compiles as Double (`xAxis.labelTextAlign = 'center'`, `params['id']`).
+		if (this.lenientApp && (source === 'String' || source === 'String?') && (target === 'Double' || target === 'Double?')) {
+			if (source === 'String?' && target === 'Double?') return `(${this.expr(e)}).map { ${RT.jsNumberFromString}($0) }`;
+			if (source === 'String?') return `${RT.jsNumberFromString}(${this.expr(e)} ?? "")`;
 			return `${RT.jsNumberFromString}(${this.expr(e)})`;
 		}
 		if (!this.library && /^JS(Map|Set)<.+>[?!]?$/.test(target) && this.classNamed(source.replace(/[?!]$/, '')) && !/^JS(Map|Set)</.test(source.replace(/[?!]$/, ''))) return this.fromAnyCode(this.expr(e), target);
@@ -959,6 +975,7 @@ export const placementMethods = {
 		const fixed = (have?.params.length ?? 0) - 1;
 		const element = have && /^JSArray<(.*)>$/.exec(have.params[fixed] ?? '')?.[1];
 		if (!have || !want || want.rest >= 0 || !element || want.params.length < fixed) return null;
+		if (want.params.length === have.params.length && want.params[fixed]?.replace(/^@escaping /, '') === have.params[fixed]?.replace(/^@escaping /, '')) return null;
 		const p = (t: string) => t.replace(/^@escaping /, '');
 		const params = want.params.map((t, k) => `__q${k}: ${escapingParam(p(t))}`);
 		const args = [

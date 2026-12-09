@@ -131,9 +131,10 @@ export const globalCallsMethods = {
 		if (
 			!this.library &&
 			((decl && ts.isFunctionDeclaration(decl) && !decl.body && hasModifier(decl, ts.SyntaxKind.DeclareKeyword) && (!decl.getSourceFile().isDeclarationFile || isAppDeclarationFile(decl))) ||
-				(name === 'require' && !(this.resolve(callee)?.declarations ?? []).some((d) => !d.getSourceFile().isDeclarationFile && !(ts.isFunctionDeclaration(d) && !d.body) && !hasModifier(d, ts.SyntaxKind.DeclareKeyword))))
+				((name === 'require' || name === '__non_webpack_require__') && !(this.resolve(callee)?.declarations ?? []).some((d) => !d.getSourceFile().isDeclarationFile && !(ts.isFunctionDeclaration(d) && !d.body) && !hasModifier(d, ts.SyntaxKind.DeclareKeyword))))
 		) {
-			const call = this.marks.tryCode(`${RT.jsCall}(jsGlobalThis[jsKey: ${swiftString(name)}]${this.untypedArgs(e)})`);
+			const globalName = name === '__non_webpack_require__' ? 'require' : name;
+			const call = this.marks.tryCode(`${RT.jsCall}(jsGlobalThis[jsKey: ${swiftString(globalName)}]${this.untypedArgs(e)})`);
 			const t = this.typeOf(e);
 			return t === 'Void' || isUntyped(spelledType(t)) ? call : this.fromAnyCode(call, t, true);
 		}
@@ -162,13 +163,19 @@ export const globalCallsMethods = {
 		const pluginOptFn = !!resolvedDecl && ts.isVariableDeclaration(resolvedDecl) && this.pluginFiles.has(resolvedDecl.getSourceFile().fileName) && !!functionParts(this.typeOf(callee).replace(/^\((.*)\)[?!]$/, '$1'));
 		const call = `${this.loose(callee) || isOptional(this.declaredTypeOf(callee) ?? '') || pluginOptFn ? `${RT.jsCallable}(${value}, ${swiftString(callee.text)})` : value}(${(!this.library && decl ? this.core.exportArgs(e, decl, args) : args).join(', ')})`;
 		const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
+		const implRet = impl ? this.returnTypeOf(impl) : null;
 		const rt = this.typeOf(e);
 		const calleeRet = functionParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)[?!]$/, '$1'))?.result;
 		// An erased generic's result is converted by `erasedResult`, checked; one Swift keeps generic gives the call's type,
 		// though its value's type spells the type parameters untyped.
 		const erased = this.erasedGeneric(e);
 		const keptGeneric = !!declared && !ts.isJSDocSignature(declared) && !!declared.typeParameters?.length && !erased;
-		const result = ((impl && isUntyped(spelledType(this.returnTypeOf(impl)))) || (calleeRet && !keptGeneric && isUntyped(spelledType(calleeRet)))) && rt !== 'Void' && !isUntyped(spelledType(rt)) && !erased ? this.fromAnyCode(call, rt, true) : call;
+		const result =
+			((implRet && isUntyped(spelledType(implRet))) || (calleeRet && !keptGeneric && isUntyped(spelledType(calleeRet)))) && rt !== 'Void' && !isUntyped(spelledType(rt)) && !erased
+				? this.fromAnyCode(call, rt, true)
+				: implRet && /^JSArray<.+>[?!]?$/.test(implRet) && /^\(.+\)[?!]?$/.test(rt) && !functionParts(rt.replace(/^\((.*)\)[?!]$/, '$1'))
+					? this.convert(call, implRet, rt)
+					: call;
 		return !this.library && decl ? this.core.moduleCall(decl, result, rt, e) : result;
 	},
 

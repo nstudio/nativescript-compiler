@@ -174,6 +174,10 @@ export const accessMethods = {
 				return this.convert(`{ (__v: Any?) -> Any? in if let __x = __v { return ${RT.jsFreeze}(__x) }; return nil }`, '(Any?) throws -> Any?', this.typeOf(e));
 			}
 			if (this.isAugmentedLibMember(e)) return '(nil as Any?)';
+			if (name === 'prototype' && this.pluginFiles.has(e.getSourceFile().fileName) && ['String', 'Number', 'Boolean'].includes(target.text)) {
+				const cls = target.text === 'String' ? 'NSString.self' : 'NSNumber.self';
+				return `JSPrototypes.of(${cls})`;
+			}
 			throw this.error(e, `${target.text}.${name}`, name === 'prototype' ? 'builtin-prototype' : this.checker.getSymbolAtLocation(e.name)?.flags! & ts.SymbolFlags.Method ? 'function-value' : 'library-member');
 		}
 		// A tuple's `length` (`LEVELS.length` of an `as const` list): its element count.
@@ -235,7 +239,7 @@ export const accessMethods = {
 			if (!e.questionDotToken && !ts.isOptionalChain(e)) return `Double(${this.expr(target)}!.utf16.count)`;
 			// A chain's string its member holds present (`d?.name`): `.map` inside the chain would map its characters.
 			const code = this.expr(target);
-			if (code.endsWith('?? "")')) return `Double(${code}.utf16.count)`;
+			if (code.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(code)) return `Double(${code}.utf16.count)`;
 			return `${openSwiftChain(code) && !isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) ? `(${code})` : code}.map { Double($0.utf16.count) }`;
 		}
 		if (this.isAny(target)) {
@@ -291,6 +295,15 @@ export const accessMethods = {
 		}
 		const methodOfMissing = this.optionalResult(target) ? this.methodValueRead(e) : null;
 		if (methodOfMissing) return methodOfMissing;
+		// A local or `__this` held untyped (`Any?`) in Swift that TypeScript narrowed to a concrete class (`parent instanceof LayoutBase`, `__this.formattedText`): cast before member access.
+		const targetBase = base.replace(/[?!]$/, '');
+		const targetBare = ts.skipOuterExpressions(target);
+		const targetHeldUntyped = !isUntyped(spelledType(targetBase)) && /^[A-Z]\w*(<.*>)?$/.test(targetBase) && (isUntyped(spelledType(this.declaredTypeOf(target) ?? '')) || (targetBare.kind === ts.SyntaxKind.ThisKeyword && this.expr(targetBare).replace(/!$/, '') === '__this'));
+		if (targetHeldUntyped) {
+			const rawExpr = targetBare.kind === ts.SyntaxKind.ThisKeyword ? '__this' : this.expr(target);
+			const castRecv = e.questionDotToken ? `(${RT.jsFlat}(${rawExpr}) as? ${targetBase})` : `(${RT.jsFlat}(${rawExpr}) as! ${targetBase})`;
+			return this.narrowed(e, this.marks.memberOf(castRecv, e.questionDotToken ? '?.' : '.', this.readMember(e)));
+		}
 		const checked = this.receiver(target, name);
 		if (checked) return this.narrowed(e, this.marks.memberOf(checked, dot, this.readMember(e)));
 		// `x?.name` on a value Swift has as non-optional: cast to optional, valid for an implicitly unwrapped one too.
@@ -459,6 +472,12 @@ export const accessMethods = {
 		}
 		const target = this.expr(e.expression);
 		const key = e.argumentExpression;
+		if (ts.isIdentifier(e.expression) && e.expression.text === 'Math' && isLibGlobal(this, e.expression) && !isWriteTarget(e)) {
+			const unary = ['floor', 'ceil', 'abs', 'sqrt', 'cbrt', 'trunc', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'exp', 'log', 'log2', 'log10', 'log1p', 'expm1', 'sinh', 'cosh', 'tanh', 'sign', 'round', 'fround', 'clz32'] as const;
+			const cases = unary.map((k) => `case ${swiftString(k)}: return { (__x: Double) -> Double in ${MATH[k]}(__x) }`).join('; ');
+			const lookup = `({ (__m: String) -> ((Double) throws -> Double) in switch __m { ${cases}; default: return { _ in .nan } } }(${this.propertyKey(key)}))`;
+			return this.convert(lookup, '(Double) throws -> Double', this.typeOf(e));
+		}
 		const t = this.typeOf(e.expression).replace(/\?$/, '');
 		const q = e.questionDotToken ? '?' : '';
 		if (t === 'String') {

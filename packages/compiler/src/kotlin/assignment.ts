@@ -172,9 +172,15 @@ export const assignmentMethods = {
 		// `this.x = …` in a static block or method, of a static field the class declares: the companion's.
 		const staticOwn = ts.isPropertyAccessExpression(left) && left.expression.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(left.name)?.declarations?.some((d) => ts.isPropertyDeclaration(d) && isStatic(d));
 		if (staticOwn) return `${this.expr(left.expression)}.${ident(left.name.text)} = ${this.stored(right, left, this.typeOf(left), checks)}`;
-		// A static method is called straight on the companion, which keeps no value under its name.
+		// A static method reassigned via `Cls.method = fn`: route through its companion override slot.
 		const ownMethod = ts.isPropertyAccessExpression(left) ? this.replacedMethod(left) : undefined;
-		if (ownMethod && isStatic(ownMethod)) throw this.error(left.parent, `giving ${(ownMethod.parent as ts.ClassLikeDeclaration).name?.text ?? 'a class'}.${ownMethod.name.getText()} a value in place of the class's static method`);
+		if (ts.isPropertyAccessExpression(left) && ownMethod && isStatic(ownMethod)) {
+			if (this.reassignedStaticMethods().has(ownMethod) && !this.generics(ownMethod) && !ownMethod.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(ownMethod)) {
+				const slot = `__override_${ownMethod.name.getText().replace(/\W/g, '_')}`;
+				return `${this.expr(left.expression)}.${slot} = ${this.untypedCallable(right)}`;
+			}
+			throw this.error(left.parent, `giving ${(ownMethod.parent as ts.ClassLikeDeclaration).name?.text ?? 'a class'}.${ownMethod.name.getText()} a value in place of the class's static method`);
+		}
 		if (ts.isPropertyAccessExpression(left) && !this.library && !staticOwn && (['Any?', 'Nothing'].includes(this.typeOf(left.expression)) || this.declaredTypeOf(left.expression) === 'Any?') && !this.isExpando(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
 		// A method of a class replaced on an instance (`image.requestLayout = () => …`): set by name, which the class's own calls do not see.
 		if (ts.isPropertyAccessExpression(left) && !this.library && (this.checker.getSymbolAtLocation(left.name)?.flags ?? 0) & ts.SymbolFlags.Method && !this.isPrototypeRef(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;

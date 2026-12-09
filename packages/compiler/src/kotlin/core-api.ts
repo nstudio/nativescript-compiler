@@ -127,7 +127,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (!(sym.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias))) return null;
 		// A function type's alias (`ModuleListProvider`) types as the function, which the kit's signatures declare too.
 		if (sym.flags & ts.SymbolFlags.TypeAlias && t.getCallSignatures().length === 1 && !t.getProperties().length) return null;
-		return this.index.has(KIT_NAMES_ANDROID[sym.name] ?? sym.name) ? null : 'Any?';
+		const kitEntry = this.index.get(KIT_NAMES_ANDROID[sym.name] ?? sym.name);
+		return kitEntry && !kitEntry.adapter ? null : 'Any?';
 	}
 
 	nested(name: string): boolean {
@@ -257,8 +258,9 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// A module's default export class (`AbortSignal`): its declared name.
 		const decl = sym.valueDeclaration;
 		const name = sym.name === 'default' && decl && ts.isClassDeclaration(decl) && decl.name ? decl.name.text : sym.name;
-		// The generated kit holds a core interface it has no class for (`PromptResult`) as a plain object: read as script reads it.
-		if (isUntyped(spelledType(this.type(type))) || (!(sym.flags & ts.SymbolFlags.Class) && !this.index.has(KIT_NAMES_ANDROID[name] ?? name))) return null;
+		// The generated kit holds a core interface it has no class for (`PromptResult`, `HttpResponse`) as a plain object: read as script reads it.
+		const kitEntry = this.index.get(KIT_NAMES_ANDROID[name] ?? name);
+		if (isUntyped(spelledType(this.type(type))) || (!(sym.flags & ts.SymbolFlags.Class) && (!kitEntry || kitEntry.adapter))) return null;
 		return { name: KIT_NAMES_ANDROID[name] ?? name, isStatic: false };
 	}
 
@@ -351,6 +353,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (!owner) return null;
 		const t = this.t;
 		const name = this.kitName(owner.name, e.name.text);
+		// JavaScript `Class.name` on a core class constructor (`Span.name` -> `"Span"`).
+		if (owner.isStatic && e.name.text === 'name' && !kitMember(this.index, owner.name, 'name')) return kotlinString(owner.name.split('__')[0]);
 		const recv = owner.isStatic ? this.declaring(owner.name, e.name.text) : this.receiver(e.expression, e);
 		// The other platform's native view: undefined, as on Android.
 		if (!owner.isStatic && name === 'ios' && this.isView(owner.name)) return 'null';
@@ -426,7 +430,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (top?.type.endsWith('?')) return access.questionDotToken ? `${code}?` : this.t.present(code, key, target, write);
 		// One the kit holds present (`Device`), whatever the declarations type it.
 		if (top?.kind === 'var' && !access.questionDotToken) return code;
-		const nullable = this.t.typeOf(target).endsWith('?') || (!this.t.library && (this.t.declaredTypeOf(target)?.endsWith('?') ?? false));
+		const nullable = this.t.typeOf(target).endsWith('?') || (!this.t.library && (this.t.declaredTypeOf(target)?.endsWith('?') ?? false)) || this.t.marks.isNullableCode(code) || ts.isOptionalChain(target);
 		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return `${code}?`;
 		return nullable ? this.t.present(code, key, target, write) : code;
 	}
@@ -560,11 +564,19 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 	/** The generated kit: the class declaring a static member (`Frame.topmost` is FrameBase's), as Kotlin's companions are not inherited. */
 	private declaring(type: string, name: string): string {
 		let found = type;
-		for (let k = this.index.get(type); k; k = k.base ? this.index.get(k.base) : undefined)
-			if (k.members.has(name)) {
-				found = k.outer ? `${k.outer}.${k.name}` : k.name;
+		// Prefer the nearest ancestor declaring a static/companion member (e.g. `Observable.addEventListener`
+		// rather than `View`'s instance override `addEventListener`), falling back to any member.
+		let staticFound: string | null = null;
+		for (let k = this.index.get(type); k; k = k.base ? this.index.get(k.base) : undefined) {
+			if (!staticFound && k.members.get(name)?.some((m) => m.static)) {
+				staticFound = k.outer ? `${k.outer}.${k.name}` : k.name;
 				break;
 			}
+			if (found === type && k.members.has(name)) {
+				found = k.outer ? `${k.outer}.${k.name}` : k.name;
+			}
+		}
+		if (staticFound) found = staticFound;
 		// A namespace's object (`layout`, `knownFolders`) is named as a member of the code using it may be.
 		const entry = this.index.get(found);
 		if (entry?.outer) return `org.nativescript.kit.${entry.outer}.${entry.name}`;
@@ -600,7 +612,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		const mm = module ? kitMember(this.index, module, name) : undefined;
 		if (module && mm) return this.fromKit(`${module}.${name}(${(this.restArgs(e, mm) ?? this.kitArgs(e, mm, this.t.args(e))).join(', ')})`, mm.type, this.t.typeOf(e), keepsNullable(e));
 		if (!m) return null;
-		return this.fromKit(`${name}(${(this.restArgs(e, m) ?? this.kitArgs(e, m, this.t.args(e))).join(', ')})`, m.type, this.t.typeOf(e), keepsNullable(e));
+		return this.fromKit(`org.nativescript.kit.${name}(${(this.restArgs(e, m) ?? this.kitArgs(e, m, this.t.args(e))).join(', ')})`, m.type, this.t.typeOf(e), keepsNullable(e));
 	}
 
 	/**
@@ -617,6 +629,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			const a = e.arguments?.[k],
 				want = types[k];
 			if (!a || !want || ts.isSpreadElement(a)) return code;
+			if (isUntyped(spelledType(want))) return this.t.coerce(a, 'Any?');
 			const have = this.t.typeOf(a);
 			// A string, number or boolean parameter the kit takes nullable takes undefined as it is, as core's code does.
 			const held = want.endsWith('?') && have === want.slice(0, -1) ? this.t.undefinedConverted(code) : null;

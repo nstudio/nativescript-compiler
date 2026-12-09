@@ -15,12 +15,15 @@ const KIT_GRADLE = join(KIT_ANDROID, 'build.gradle.kts');
  * The classpath translated code is checked against: android.jar, core's widgets AAR, the plugins'
  * archives, and androidx at the versions Gradle resolves: the highest the kit or a plugin asks for.
  */
-export function androidClassPath(widgetsAar: string | null, plugins?: { archives: string[]; dependencies: { coords: string }[] }): ClassPath {
+export function androidClassPath(widgetsAar: string | null, plugins?: { archives: string[]; dependencies: { coords: string }[] }, appGradle?: string | null): ClassPath {
 	const pinned = new Map<string, string>();
 	const pin = (artifact: string, version: string) => {
 		if (!pinned.has(artifact) || newer(version, pinned.get(artifact)!)) pinned.set(artifact, version);
 	};
 	if (existsSync(KIT_GRADLE)) for (const m of readFileSync(KIT_GRADLE, 'utf8').matchAll(/"([a-z][\w.]*):([\w.-]+):([\w.-]+)"/g)) pin(`${m[1]}:${m[2]}`, m[3]);
+	if (appGradle && existsSync(appGradle)) {
+		for (const m of readFileSync(appGradle, 'utf8').matchAll(/["']([a-z][\w.-]*):([\w.-]+):([\w.+$-]+)["']/g)) pin(`${m[1]}:${m[2]}`, m[3]);
+	}
 	for (const d of plugins?.dependencies ?? []) {
 		const [group, artifact, version] = d.coords.split(':');
 		if (version) pin(`${group}:${artifact}`, version);

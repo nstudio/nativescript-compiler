@@ -72,7 +72,7 @@ export const operatorsMethods = {
 			const bitLeft = () => {
 				const opt = this.optionalNumberOperand(e.left);
 				if (opt !== null) return opt;
-				const untypedElem = ts.isElementAccessExpression(e.left) && this.typeOf(e.left.expression).replace(/[?!]$/, '') === 'JSArray<Any?>';
+				const untypedElem = (ts.isElementAccessExpression(e.left) && this.typeOf(e.left.expression).replace(/[?!]$/, '') === 'JSArray<Any?>') || isUntyped(spelledType(this.declaredTypeOf(e.left) ?? ''));
 				return untypedElem ? `${RT.jsToNumber}(${this.expr(e.left)})` : this.toNumber(e.left);
 			};
 			const value = untyped?.kind === 'numeric' ? numericThrowing(this, untyped, e.left, e.right) : `${bitOperation(op, RT)}(${bitLeft()}, ${this.toNumber(e.right)})`;
@@ -161,7 +161,10 @@ export const operatorsMethods = {
 			case K.GreaterThanToken:
 			case K.LessThanEqualsToken:
 			case K.GreaterThanEqualsToken: {
-				const plan = planRelational(op, this.isString(e.left), this.isString(e.right), this.isAny(e.left) || this.isAny(e.right))!;
+				const optString =
+					(this.isString(e.left) && (isOptional(this.typeOf(e.left)) || ts.isOptionalChain(e.left) || isOptional(this.declaredTypeOf(e.left) ?? ''))) ||
+					(this.isString(e.right) && (isOptional(this.typeOf(e.right)) || ts.isOptionalChain(e.right) || isOptional(this.declaredTypeOf(e.right) ?? '')));
+				const plan = planRelational(op, this.isString(e.left), this.isString(e.right), this.isAny(e.left) || this.isAny(e.right) || optString)!;
 				if (plan.kind === 'string') return `${RT.jsCompare}(${l()}, ${r()}) ${plan.op} 0`;
 				// An untyped side may hold a string, and two strings compare as strings.
 				if (plan.kind === 'dynamic') {
@@ -272,7 +275,15 @@ export const operatorsMethods = {
 				const rawBare = rawT.replace(/[?!]$/, '');
 				const rightBare = this.typeOf(e.right).replace(/[?!]$/, '');
 				const widenedBase = op === K.BarBarToken && rightBare && rawBare !== rightBare && (this.isSubclassOf(rawBare, rightBare) || this.core.extendsKit(rawBare, rightBare));
-				const t = widenedBase ? (rawT.endsWith('?') ? optionalType(rightBare) : rightBare) : rawT;
+				const unrelatedOr =
+					op === K.BarBarToken &&
+					rawBare &&
+					rightBare &&
+					rawBare !== rightBare &&
+					((rawBare === 'NSError' && rightBare === 'JSError') ||
+						(rawBare === 'JSError' && rightBare === 'NSError') ||
+						(this.lenient && (rightBare === 'Bool' || rightBare === 'String' || rightBare === 'Double') && !['Bool', 'String', 'Double'].includes(rawBare) && !isUntyped(spelledType(rawBare)) && !isNullish(e.right)));
+				const t = unrelatedOr ? 'Any?' : widenedBase ? (rawT.endsWith('?') ? optionalType(rightBare) : rightBare) : rawT;
 				const v = this.fresh('__v');
 				const right = t === 'Bool' ? this.cond(e.right) : this.coerce(e.right, t);
 				const lt = this.tryPrefix(left) ? 'try ' : '';
@@ -292,8 +303,14 @@ export const operatorsMethods = {
 				// The left operand is evaluated once; the result is it, unwrapped or boxed as the result's type needs.
 				// A falsy left operand of another type is undefined or null where the result is optional.
 				// A function operand where the result is untyped is boxed as a function value, as the other operand is.
+				const declLeft = this.declaredTypeOf(inner);
+				const setSource = declLeft && /^JSSet<.+>[?!]?$/.test(declLeft) && declLeft.replace(/[?!]$/, '') !== 'JSSet<Any?>' ? declLeft : leftType;
 				const leftValue =
-					leftType === t && !t.endsWith('?') && t !== 'Void'
+					/^JSSet<.+>[?!]?$/.test(setSource) && /^JSSet<Any\?>[?!]?$/.test(t) && setSource.replace(/[?!]$/, '') !== 'JSSet<Any?>'
+						? isOptional(leftType) || isOptional(setSource)
+							? `(${v}).map { JSSet<Any?>($0.map { $0 as Any? }) }`
+							: `JSSet<Any?>(${v}.map { $0 as Any? })`
+						: leftType === t && !t.endsWith('?') && t !== 'Void'
 						? `${RT.jsPresent}(${v})`
 						: isUntyped(spelledType(t)) && leftType !== t && isFunctionType(leftType.replace(/^\((.*)\)[?!]$/, '$1'))
 							? this.convert(v, leftType, t)
@@ -568,6 +585,11 @@ export const operatorsMethods = {
 		// A string, number or boolean read converting undefined is compared as the undefined it is.
 		const same = (x: ts.Expression, y: string) => (!this.library && ['String', 'Double', 'Bool'].includes(y) && lt.replace(/\?$/, '') === rt.replace(/\?$/, '') ? this.undefinedConverted(this.expr(x)) : null);
 		const [ua, ub] = [same(a, lt), same(b, rt)];
+		const erasedField = (x: ts.Expression) => {
+			const b = ts.skipParentheses(x);
+			return !this.library && ts.isPropertyAccessExpression(b) && isUntyped(spelledType(this.shapeOrInterfaceFieldType(b.expression, b.name.text) ?? ''));
+		};
+		if (isStringType(lt) && (erasedField(a) || erasedField(b))) return `${negate ? '!' : ''}${strict ? RT.jsStrictEquals : RT.jsLooseEquals}(${this.observe(a)}, ${this.observe(b)})`;
 		if (ua || ub) return isStringType(lt) ? `${negate ? '!' : ''}${RT.jsStringEquals}(${ua ?? this.expr(a)}, ${ub ?? this.expr(b)})` : `${ua ?? compared(a)} ${negate ? '!=' : '=='} ${ub ?? compared(b)}`;
 		if (isStringType(lt)) return `${negate ? '!' : ''}${RT.jsStringEquals}(${this.expr(a)}, ${this.expr(b)})`;
 		// Lenient code holds an undefined number as NaN: two variables or members holding undefined are equal. `x !== x` still tests for NaN.
