@@ -64,7 +64,7 @@ commit where CI's differential and `wtfjs.ts --check` steps pass. To compare it 
 | 36 | Dots and spreading | matches Node: 1545 ✓ | matches Node: 1545 ✓ |  |  |
 | 37 | Labels | matches Node: 1549 ✓ | matches Node: 1549 ✓ |  |  |
 | 38 | Nested labels | matches Node: 1549 ✓ | matches Node: 1549 ✓ |  |  |
-| 39 | Insidious `try..catch` | matches Node, the rest refused: 1549 ✓, 1568 R | matches Node: 1549 ✓, 1568 ✓ | finally-jump (Swift) |  |
+| 39 | Insidious `try..catch` | matches Node, the rest refused: 1549 ✓, 1568 R | matches Node: 1549 ✓, 1568 ✓ | ? (Swift) |  |
 | 40 | Is this multiple inheritance? | refused: 1574 R | refused: 1574 R | unsupported-base |  |
 | 41 | A generator which yields itself | matches Node, the rest refused: 1551 ✓, 1569 R | matches Node, the rest refused: 1551 ✓, 1569 R | named-function-expression |  |
 | 42 | A class of class | matches Node: 1550 ✓, 1570 ✓ | matches Node: 1550 ✓, 1570 ✓ |  |  |

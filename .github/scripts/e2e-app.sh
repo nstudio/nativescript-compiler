@@ -75,8 +75,20 @@ fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
 " "$template"
 
 deps=("@nativescript/core@$CORE")
-dev=("nativescript@$NS_CLI" "@nstudio/nativescript-compiler@$COMPILER")
-if [ -n "$adapter" ]; then dev+=("$adapter@$COMPILER"); fi
+if [ -n "${PACKED_DIR:-}" ]; then
+  compiler_tgz=$(ls -t "$PACKED_DIR"/nstudio-nativescript-compiler-[0-9]*.tgz 2>/dev/null | head -n 1)
+  [ -n "$compiler_tgz" ] || { echo "no compiler tarball in $PACKED_DIR" >&2; exit 1; }
+  dev=("nativescript@$NS_CLI" "$compiler_tgz")
+  if [ -n "$adapter" ]; then
+    adapter_slug=${adapter#@nstudio/nativescript-compiler-}
+    adapter_tgz=$(ls -t "$PACKED_DIR"/nstudio-nativescript-compiler-"$adapter_slug"-[0-9]*.tgz 2>/dev/null | head -n 1)
+    [ -n "$adapter_tgz" ] || { echo "no $adapter_slug adapter tarball in $PACKED_DIR" >&2; exit 1; }
+    dev+=("$adapter_tgz")
+  fi
+else
+  dev=("nativescript@$NS_CLI" "@nstudio/nativescript-compiler@$COMPILER")
+  if [ -n "$adapter" ]; then dev+=("$adapter@$COMPILER"); fi
+fi
 
 if [ "$template" = svelte ]; then
   deps+=("@nativescript-community/svelte-native@rc")

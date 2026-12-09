@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# e2e-local.sh [--compiler <ver|tag>] [--core <ver|tag>] [--cli <ver|tag>] [--platforms ios|android|both]
+# e2e-local.sh [--compiler <ver|tag> | --packed <dir>] [--core <ver|tag>] [--cli <ver|tag>] [--platforms ios|android|both]
 #              [--templates <list|default|extra|all>] [--retries <n>] [--keep]
 # The on-demand E2E workflow (.github/workflows/e2e.yml) on this Mac: creates the template apps (ts and ng by default;
 # optional on-demand: vue, svelte, octane, solid, react), compiles each with the published compiler
@@ -14,6 +14,7 @@
 set -euo pipefail
 
 compiler=alpha
+packed=""
 core=next
 cli=next
 platforms=both
@@ -24,6 +25,7 @@ usage() { sed -n '2,3p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --compiler) compiler=$2; shift 2 ;;
+    --packed) packed=$2; shift 2 ;;
     --core) core=$2; shift 2 ;;
     --cli) cli=$2; shift 2 ;;
     --platforms) platforms=$2; shift 2 ;;
@@ -69,20 +71,39 @@ resolve() { # resolve <package> <version|tag>
   [ -n "$v" ] || { echo "$1@$2 is not on npm" >&2; exit 1; }
   echo "$v"
 }
-COMPILER=$(resolve @nstudio/nativescript-compiler "$compiler")
 CORE=$(resolve @nativescript/core "$core")
 NS_CLI=$(resolve nativescript "$cli")
-for t in $template_list; do
-  case "$t" in
-    ng) resolve @nstudio/nativescript-compiler-angular "$COMPILER" > /dev/null ;;
-    vue) resolve @nstudio/nativescript-compiler-vue "$COMPILER" > /dev/null ;;
-    svelte) resolve @nstudio/nativescript-compiler-svelte "$COMPILER" > /dev/null ;;
-    octane) resolve @nstudio/nativescript-compiler-octane "$COMPILER" > /dev/null ;;
-    solid) resolve @nstudio/nativescript-compiler-solid "$COMPILER" > /dev/null ;;
-    react) resolve @nstudio/nativescript-compiler-react "$COMPILER" > /dev/null ;;
-  esac
-done
-export COMPILER CORE NS_CLI
+PACKED_DIR=""
+if [ -n "$packed" ]; then
+  PACKED_DIR=$(cd "$packed" && pwd)
+  compiler_tgz=$(ls -t "$PACKED_DIR"/nstudio-nativescript-compiler-[0-9]*.tgz 2>/dev/null | head -n 1)
+  [ -n "$compiler_tgz" ] || { echo "no compiler tarball in $PACKED_DIR" >&2; exit 1; }
+  COMPILER=$(basename "$compiler_tgz" .tgz | sed 's/^nstudio-nativescript-compiler-//')
+  for t in $template_list; do
+    adapter_slug=""
+    case "$t" in
+      ng) adapter_slug=angular ;;
+      vue | svelte | octane | solid | react) adapter_slug=$t ;;
+    esac
+    if [ -n "$adapter_slug" ]; then
+      adapter_tgz=$(ls -t "$PACKED_DIR"/nstudio-nativescript-compiler-"$adapter_slug"-[0-9]*.tgz 2>/dev/null | head -n 1)
+      [ -n "$adapter_tgz" ] || { echo "no $adapter_slug adapter tarball in $PACKED_DIR" >&2; exit 1; }
+    fi
+  done
+else
+  COMPILER=$(resolve @nstudio/nativescript-compiler "$compiler")
+  for t in $template_list; do
+    case "$t" in
+      ng) resolve @nstudio/nativescript-compiler-angular "$COMPILER" > /dev/null ;;
+      vue) resolve @nstudio/nativescript-compiler-vue "$COMPILER" > /dev/null ;;
+      svelte) resolve @nstudio/nativescript-compiler-svelte "$COMPILER" > /dev/null ;;
+      octane) resolve @nstudio/nativescript-compiler-octane "$COMPILER" > /dev/null ;;
+      solid) resolve @nstudio/nativescript-compiler-solid "$COMPILER" > /dev/null ;;
+      react) resolve @nstudio/nativescript-compiler-react "$COMPILER" > /dev/null ;;
+    esac
+  done
+fi
+export COMPILER CORE NS_CLI PACKED_DIR
 
 tmp=${TMPDIR:-/tmp}
 work=$(mktemp -d "${tmp%/}/ns-e2e-local.XXXXXX")
