@@ -25,7 +25,7 @@ import type { Reach } from '../../program/reach.ts';
 import type { Properties } from '../../program/properties.ts';
 import { SourceLines } from '../../program/source-lines.ts';
 import { formatKotlin, ktfmtFingerprint } from '../../kotlin/ktfmt.ts';
-import { computeModuleCacheKey, hashText, readCompilerVersion, TranslationCache } from '../../driver/translation-cache.ts';
+import { computeModuleCacheKey, hashText, readCompilerFingerprint, TranslationCache } from '../../driver/translation-cache.ts';
 import { moduleThreads, THREAD_ANNOTATIONS } from '../../semantics/threading.ts';
 import { androidManifest, copyAndroidAppFiles, copyAndroidFonts, pluginManifests } from './resources.ts';
 import { appResourcesDir, uncaughtErrorSwitches } from '../resources.ts';
@@ -236,7 +236,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		const used = [...new Set(code.match(/\b(?:android|androidx|java|javax|com|org|kotlin|io)_\w+/g) ?? [])].filter((a) => kitAliases!.has(a));
 		return used.length ? code.replace('import org.nativescript.kit.*\n', `import org.nativescript.kit.*\n${used.map((a) => `import ${kitAliases!.get(a)} as ${a}\n`).join('')}`) : code;
 	};
-	const compilerVersion = readCompilerVersion(PACKAGE);
+	const compilerVersion = readCompilerFingerprint(PACKAGE);
 	const translationCache = TranslationCache.load(join(b.out, '.ns-translation-cache.json'), compilerVersion, 'android');
 	// Written once formatted, in one ktfmt run where a ktfmt jar is already present (a build never fetches one); the
 	// source-line markers stay through formatting. Unchanged files reuse their formatted output and line ranges from cache.

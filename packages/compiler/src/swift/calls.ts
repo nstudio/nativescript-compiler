@@ -506,9 +506,9 @@ export const callsMethods = {
 				if (isUntyped(spelledType(emitted)) && !isUntyped(spelledType(own)) && own !== 'Void' && !q) {
 					return this.fromAnyCode(plain, own, true);
 				}
-				if (!isStatic(implDecl) && (baseMethod(implDecl, this.checker) || implDecl.type?.kind === ts.SyntaxKind.ThisType || (eb !== ob && this.sourceExtends(ob, eb))) && emitted !== 'Void' && emitted.replace(/!$/, '') !== own.replace(/!$/, '') && !q) {
-					// A plugin's result is held optional, whatever its root declares.
-					const held = this.loose(e) && !emitted.endsWith('?') ? optionalType(emitted.replace(/!$/, '')) : emitted.replace(/!$/, '?');
+				if (!isStatic(implDecl) && !this.erasedGeneric(e) && (baseMethod(implDecl, this.checker) || implDecl.type?.kind === ts.SyntaxKind.ThisType || (eb !== ob && this.sourceExtends(ob, eb))) && emitted !== 'Void' && emitted.replace(/!$/, '') !== own.replace(/!$/, '') && !q) {
+					// A plugin's result is held optional, whatever its root declares — except non-optional promises (`keepPromise`).
+					const held = this.loose(e) && !emitted.endsWith('?') && !/^JSPromise<.+>$/.test(emitted) ? optionalType(emitted.replace(/!$/, '')) : emitted.replace(/!$/, '?');
 					return this.convert(plain, held, own);
 				}
 			}

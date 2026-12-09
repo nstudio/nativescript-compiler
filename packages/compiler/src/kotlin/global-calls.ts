@@ -292,6 +292,7 @@ export const globalCallsMethods = {
 		if (cls) throw this.error(e, classOverHeldResultMessage(cls));
 		const declared = this.returnTypeOf(decl as ts.SignatureDeclaration),
 			actual = this.typeOf(e);
+		if (this.nullishCalls.has(e) && declared.startsWith('JSNullish<')) return code;
 		if (declared === actual || actual === 'Unit' || isUntyped(spelledType(actual))) return code;
 		return isNullable(actual) ? this.fromAny(code, actual) : this.fromAnyCode(code, actual, true);
 	},

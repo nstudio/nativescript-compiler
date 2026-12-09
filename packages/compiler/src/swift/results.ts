@@ -212,7 +212,7 @@ export const resultsMethods = {
 	},
 
 	/** A generic function compiled with its type parameters erased (`makeParser<T>`): its result as this call instantiates it; kept, a number result bound by its value alone as a number (`bindsByResult`). */
-	erasedResult(this: Translator, e: ts.CallExpression, code: string): string {
+	erasedResult(this: Translator, e: ts.CallExpression, code: string, unwrappedNullish = false): string {
 		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 		// `deref()` or `get()` of a weak reference read as held: the kit's `T?` of the held element.
 		const callee = ts.skipOuterExpressions(e.expression, ts.OuterExpressionKinds.Parentheses);
@@ -251,9 +251,12 @@ export const resultsMethods = {
 			const bound = !!fn && !this.erasesGenerics(fn) && bindsByResult(fn, (p) => !this.erasesTypeParameter(p), (p) => this.inFile(fn.getSourceFile().fileName, () => this.paramType(p)), this.checker);
 			return bound ? this.numberTyped(code, this.typeOf(e)) : code;
 		}
-		const { declared, actual } = erased;
+		const { declared: rawDeclared, actual } = erased;
 		const cls = classOverHeldResult(e, this.checker);
 		if (cls) throw this.error(e, classOverHeldResultMessage(cls));
+		if (this.nullishCalls.has(e) && /^JSNullish<.+>[?!]?$/.test(rawDeclared)) return code;
+		const nullishInner = unwrappedNullish ? /^JSNullish<(.+)>[?!]?$/.exec(rawDeclared)?.[1] : undefined;
+		const declared = nullishInner ? optionalType(nullishInner) : rawDeclared;
 		if (decl && !ts.isJSDocSignature(decl) && this.mayReturnUndefined(decl) && declared === optionalType(actual)) return code;
 		if (isUntyped(spelledType(declared)) && actual !== 'Void' && this.castThrows(e)) return this.fromAnyChecked(code, actual, true).code;
 		return declared === actual || actual === 'Void' ? code : this.convert(code, declared, actual);

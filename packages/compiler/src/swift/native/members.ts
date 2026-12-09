@@ -1,7 +1,7 @@
 // Native members as Swift: protocol requirements, property reads, chains of optional reads and enum members.
 import ts from 'typescript';
 import { DEPLOYMENT, NUMBERS, base, bridge, onlyTested, optional, tested, unboxed } from './bridging.ts';
-import { optionalType, RT } from '../syntax.ts';
+import { openSwiftChain, optionalType, RT } from '../syntax.ts';
 import type { NativeAPI } from './api.ts';
 import { enumModule, lookupClass, lookupEnum, lookupMember, lookupStruct, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import { isStatic } from '../../semantics/throws.ts';
@@ -215,7 +215,7 @@ export const nativeMembersMethods = {
 				const t = this.t.typeOf(x).replace(/[?!]$/, '');
 				if (ts.isPropertyAccessExpression(inner) && isUntyped(spelledType(this.t.declaredTypeOf(inner))) && /^[A-Z]\w*$/.test(t) && this.receiver(x)) return `(${code} as? ${t})?.`;
 				if (ts.isCallExpression(inner) && !this.t.typeOf(x).endsWith('?') && !this.t.typeOf(x).endsWith('!') && /^[A-Z]\w*$/.test(t)) return `(${code} as ${t}?)?.`;
-				return `${code}${own !== null && !optional(own) && !(ts.isPropertyAccessExpression(inner) && this.foundationSetLink(inner, own)) ? '.' : '?.'}`;
+				return `${code}${this.chainDot(inner, code, own)}`;
 			} finally {
 				this.keepOptional.delete(inner);
 			}
@@ -231,6 +231,24 @@ export const nativeMembersMethods = {
 		if (t.endsWith('!')) return `${this.t.expr(x)}?.`;
 		if (ts.isElementAccessExpression(inner) && !!symbolField(this.t, inner)) return `(${this.t.expr(x)} as? ${t.replace(/[?!]$/, '')})?.`;
 		return `(${this.t.expr(x)} as ${optionalType(t)})?.`;
+	},
+
+	/**
+	 * The Swift member-access operator (`.` or `?.`) to continue an optional chain past a native link `x` (`code`):
+	 * `.` when `x` is a non-optional native method result or non-optional native property inside an open chain, `?.` otherwise.
+	 */
+	chainDot(this: NativeAPI, x: ts.Expression, code: string, resolvedOwn?: SwiftType | null): '.' | '?.' {
+		const inner = ts.skipParentheses(x);
+		if (!ts.isOptionalChain(inner)) return '?.';
+		if (ts.isCallExpression(inner)) {
+			const ret = this.methodReturns(inner);
+			return ret !== null && !optional(ret) ? '.' : '?.';
+		}
+		if (ts.isPropertyAccessExpression(inner)) {
+			const own = resolvedOwn !== undefined ? resolvedOwn : this.memberType(inner);
+			return own !== null && !optional(own) && !this.foundationSetLink(inner, own) && (openSwiftChain(code) || this.receiver(inner.expression)?.isStatic) ? '.' : '?.';
+		}
+		return '?.';
 	},
 
 	/** `x?.prop` of a native property on a receiver Swift holds as optional (`receiver`): its Swift name, a number as script reads it; null for anything else. */

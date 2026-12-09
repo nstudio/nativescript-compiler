@@ -17,6 +17,19 @@ export function readCompilerVersion(packageRoot: string): string {
 	return 'dev';
 }
 
+/**
+ * Reads a content-aware compiler fingerprint (`<version>+<buildId>` when `dist/build-id.txt` is present),
+ * so local tarball rebuilds at the same package version automatically invalidate stale cached outputs.
+ */
+export function readCompilerFingerprint(packageRoot: string): string {
+	const version = readCompilerVersion(packageRoot);
+	try {
+		const buildId = readFileSync(join(packageRoot, 'dist', 'build-id.txt'), 'utf8').trim();
+		if (buildId) return `${version}+${buildId}`;
+	} catch {}
+	return version;
+}
+
 export interface ModuleCacheInput {
 	compilerVersion: string;
 	target: 'ios' | 'android';

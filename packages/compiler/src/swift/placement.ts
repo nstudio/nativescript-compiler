@@ -5,7 +5,7 @@ import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
 import { buildDefaultedBranches, formatLiteralParamDefault, nullishSlotTypeOf, place, planDefaultedCall } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
-import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
+import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, openSwiftChain, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { structural } from '../semantics/conversion.ts';
 import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, parseNativeType, spelledType } from '../semantics/types.ts';
@@ -671,7 +671,8 @@ export const placementMethods = {
 		}
 		if ((target === 'Double' || target === 'Double?') && enumBase !== 'Double' && this.native.isEnumType(enumBase)) {
 			const code = this.expr(e);
-			if (source === enumBase) return `Double(${code}.rawValue)`;
+			const optEnum = source !== enumBase || ts.isOptionalChain(bare) || !!this.mayGiveUndefined(e) || this.marks.castTo(code, enumBase, true) || openSwiftChain(code);
+			if (!optEnum) return `Double(${code}.rawValue)`;
 			return target === 'Double?' ? `(${code}).map { Double($0.rawValue) }` : `((${code}).map { Double($0.rawValue) } ?? .nan)`;
 		}
 		// A value TypeScript's strict typing calls possibly undefined where the code expects one (`map.get(k)` after `has(k)`).

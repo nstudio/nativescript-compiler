@@ -447,8 +447,9 @@ export const statementsMethods = {
 		}
 		const promiseInner = !this.library ? /^JSPromise<(.+)>[?!]?$/.exec(slot.target)?.[1] : undefined;
 		if (promiseInner) {
-			const et = this.typeOf(e).replace(/[?!]$/, '');
-			if (!et.startsWith('JSPromise<') && !isUntyped(spelledType(et)) && et !== 'Never') {
+			const rawEt = this.typeOf(e);
+			const et = rawEt.replace(/[?!]$/, '');
+			if (!et.startsWith('JSPromise<') && !isUntyped(spelledType(rawEt)) && et !== 'Never') {
 				const resolved = promiseInner === 'Void' ? `JSPromise<Void>.resolve(())` : `JSPromise<${promiseInner}>.resolve(${this.marks.tryBefore(this.tryPrefix(e), this.coerce(e, promiseInner))})`;
 				return `${i}return ${resolved}`;
 			}

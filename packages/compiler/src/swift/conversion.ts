@@ -227,11 +227,16 @@ export const conversionMethods = {
 			code = value.code;
 		if (to.replace(/[?!]$/, '') === 'Double' && /^[A-Z]\w*\.[A-Za-z_]\w*$/.test(code) && this.native.isEnumType(code.split('.')[0])) return `Double(${code}.rawValue)`;
 		if (from === to) return code;
-		// Lenient string-to-number coercion (`params['id']` stored in a `number` field).
+		// Lenient string-to-number and number-to-string coercion (`params['id']` stored in a `number` field, or a kit `String` property redeclared numeric).
 		if ((from === 'String' || from === 'String?') && (to === 'Double' || to === 'Double?')) {
 			if (from === 'String?' && to === 'Double?') return `(${code}).map { ${RT.jsNumberFromString}($0) }`;
 			if (from === 'String?') return `${RT.jsNumberFromString}(${code} ?? "")`;
 			return `${RT.jsNumberFromString}(${code})`;
+		}
+		if ((from === 'Double' || from === 'Double?') && (to === 'String' || to === 'String?')) {
+			if (from === 'Double?' && to === 'String?') return `(${code}).map { ${RT.jsToString}($0) }`;
+			if (from === 'Double?') return `((${code}).map { ${RT.jsToString}($0) } ?? "")`;
+			return `${RT.jsToString}(${code})`;
 		}
 		// A `JSNullish<T>` read into a plain `T` or `T?` slot (e.g. a component setter input): unwrap via `.optional`.
 		const nullishFrom = /^JSNullish<(.+)>[?!]?$/.exec(from);

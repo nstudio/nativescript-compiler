@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { computeModuleCacheKey, hashText, readCompilerVersion, TranslationCache } from '../../src/driver/translation-cache.ts';
+import { computeModuleCacheKey, hashText, readCompilerFingerprint, readCompilerVersion, TranslationCache } from '../../src/driver/translation-cache.ts';
 import { SourceLines } from '../../src/program/source-lines.ts';
 
 test('computeModuleCacheKey is deterministic regardless of dependency order and invalidates on any input change', () => {
@@ -117,6 +117,22 @@ test('TranslationCache persists source-line ranges and readCompilerVersion reads
 		const ver = readCompilerVersion(compilerRoot);
 		assert.match(ver, /^\d+\.\d+\.\d+/);
 		assert.equal(readCompilerVersion(join(dir, 'missing')), 'dev');
+
+		// Content-aware fingerprint invalidates cache when dist/build-id.txt changes at the same package version.
+		const fakePkg = join(dir, 'fake-compiler');
+		mkdirSync(join(fakePkg, 'dist'), { recursive: true });
+		writeFileSync(join(fakePkg, 'package.json'), JSON.stringify({ version: '9.2.0-alpha.13' }));
+		writeFileSync(join(fakePkg, 'dist', 'build-id.txt'), 'aaaa1111\n');
+		const fp1 = readCompilerFingerprint(fakePkg);
+		assert.equal(fp1, '9.2.0-alpha.13+aaaa1111');
+		const c1 = TranslationCache.load(join(dir, 'fp-cache.json'), fp1, 'ios');
+		c1.record({ sourcePath: 'a.ts', outputPath: outFile, key: 'k1', codeHash: hashText(emitted) });
+		c1.save();
+		writeFileSync(join(fakePkg, 'dist', 'build-id.txt'), 'bbbb2222\n');
+		const fp2 = readCompilerFingerprint(fakePkg);
+		assert.equal(fp2, '9.2.0-alpha.13+bbbb2222');
+		const c2 = TranslationCache.load(join(dir, 'fp-cache.json'), fp2, 'ios');
+		assert.equal(c2.lookup('a.ts', 'k1', { expectedOutputPath: outFile }), null);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

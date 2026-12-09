@@ -5,6 +5,7 @@
 //   node bin/build-dist.mjs --types [dir]  the declarations alone, into dir (default dist/types): the bins keep running src/
 // A framework adapter builds with `buildDist` (bin/ns-compiled-adapter.js build).
 import ts from 'typescript';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,14 +22,17 @@ export function buildDist(src, dist, { skip = () => false, copy = false } = {}) 
 			if (!statSync(full).isDirectory()) return [full];
 			return skip(relative(src, full).split(sep).join('/')) ? [] : walk(full);
 		});
+	const hasher = createHash('sha256');
 	let count = 0;
-	for (const file of walk(src)) {
+	for (const file of walk(src).sort()) {
 		const rel = relative(src, file).split(sep).join('/');
 		const out = join(dist, relative(src, file));
 		if (!file.endsWith('.ts') || file.endsWith('.d.ts')) {
 			if (copy) {
+				const bytes = readFileSync(file);
 				mkdirSync(dirname(out), { recursive: true });
-				writeFileSync(out, readFileSync(file));
+				writeFileSync(out, bytes);
+				hasher.update(`${rel}\0`).update(bytes).update('\0');
 			}
 			continue;
 		}
@@ -51,11 +55,15 @@ export function buildDist(src, dist, { skip = () => false, copy = false } = {}) 
 		if (isCliCjs) {
 			const cjsText = outputText.replace(/require\((['"])(\.\.?\/[^'"]+)\.js\1\)/g, 'require($1$2.cjs$1)');
 			writeFileSync(out.replace(/\.ts$/, '.cjs'), cjsText);
+			hasher.update(`${rel}\0${cjsText}\0`);
 		} else {
 			writeFileSync(out.replace(/\.ts$/, '.js'), outputText);
+			hasher.update(`${rel}\0${outputText}\0`);
 		}
 		count++;
 	}
+	mkdirSync(dist, { recursive: true });
+	writeFileSync(join(dist, 'build-id.txt'), hasher.digest('hex').slice(0, 16) + '\n');
 	return count;
 }
 

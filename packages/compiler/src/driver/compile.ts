@@ -558,7 +558,13 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		if (!o.keepGoing) throw new Error(`${unapplied.length} properties core declares that ${kitName} does not apply (--allow-unimplemented-properties or release.allowUnimplementedProperties builds anyway)`);
 	}
 	if (platform === 'android') {
-		const patched = corePatchRefusal(app, nodeModules(app), 'android');
+		let patched: string | null = null;
+		try {
+			patched = corePatchRefusal(app, nodeModules(app), 'android');
+		} catch (e) {
+			if (!o.keepGoing) throw e;
+			patched = e instanceof Error ? e.message : String(e);
+		}
 		if (patched) {
 			console.error(patched);
 			if (!o.keepGoing) throw new Error(patched);

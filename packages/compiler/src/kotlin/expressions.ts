@@ -39,7 +39,7 @@ export const expressionsMethods = {
 		this.refuseScopedExpr(e);
 		if (this.heldParts.has(e)) return this.subst.get(e)!;
 		if (globalProxyUse(e, this.checker)) throw this.limit(e, 'proxy', '`Proxy`');
-		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) return `${this.nullishCode(e)}${this.lenientApp ? '.jsAny' : '.optional'}`;
+		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) return this.erasedResult(e, `${this.nullishCode(e)}${this.lenientApp ? '.jsAny' : '.optional'}`);
 		const shapeNonNullish = !this.library && ts.isPropertyAccessExpression(e) && (() => { const sf = this.shapeOrInterfaceFieldType(e.expression, e.name.text); return !!sf && !sf.startsWith('JSNullish<'); })();
 		if (nullishField(this, e) && !shapeNonNullish && !this.nullishCalls.has(e) && !this.subst.has(e)) {
 			const use = this.states.nullishFieldUse(e);

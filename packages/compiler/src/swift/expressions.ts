@@ -103,7 +103,10 @@ export const expressionsMethods = {
 				this.rawHeld.delete(e);
 			}
 		}
-		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) return `${this.nullishCode(e)}${this.lenientApp ? '.jsAny' : '.optional'}`;
+		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) {
+			const unwrapped = `${this.nullishCode(e)}${this.lenientApp ? '.jsAny' : '.optional'}`;
+			return this.erasedResult(e, unwrapped, true);
+		}
 		if (nullishField(this, e) && !this.nullishCalls.has(e) && !this.subst.has(e)) {
 			const use = this.states.nullishFieldUse(e);
 			const m = use === 'member' && this.states.nullishMemberKey(e);

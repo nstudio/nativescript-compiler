@@ -35,7 +35,7 @@ import { coreNativeModules, coreNativeProject, installedCore, loadCoreNativeTabl
 import { TRACEABLE_SWIFT_FLAGS } from './retrace.ts';
 import { archive, automaticSigningSettings, findProfile, signingSettings, type ExportMethod } from './signing.ts';
 import { mirror, writeIfChanged } from '../../driver/mirror.ts';
-import { computeModuleCacheKey, hashText, readCompilerVersion, TranslationCache } from '../../driver/translation-cache.ts';
+import { computeModuleCacheKey, hashText, readCompilerFingerprint, TranslationCache } from '../../driver/translation-cache.ts';
 import { KIT_APPLE, PACKAGE } from '../../driver/paths.ts';
 import { compiledEnv } from '../../program/env.ts';
 import { programClassName } from '../../semantics/top-names.ts';
@@ -201,7 +201,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 	});
 	const located = (code: string) => (sourceLines ? sourceLines.swift(withoutRedundantImplicit(code)) : withoutRedundantImplicit(code));
 
-	const compilerVersion = readCompilerVersion(PACKAGE);
+	const compilerVersion = readCompilerFingerprint(PACKAGE);
 	const translationCache = TranslationCache.load(join(out, '.ns-translation-cache.json'), compilerVersion, 'ios');
 	const finalSourcesDir = join(out, 'Sources');
 	// Written to a scratch folder and mirrored into the project: Xcode recompiles a file whose mtime changed.
@@ -348,7 +348,13 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			(activeInits.length ? (anyInitThrows ? `        ${RT.jsReport} {\n${activeInits.map((m) => initCall(m, '            ')).join('')}        }\n` : activeInits.map((m) => initCall(m, '        ')).join('')) : '');
 		// The app's CSS as its NativeScript build ships it: the AST core applies, pruned for iOS.
 		const css = kitAst(sheets, 'ios');
-		const corePatchRefusal = corePatchRefused(app, nodeModules(app), 'ios');
+		let corePatchRefusal: string | null = null;
+		try {
+			corePatchRefusal = corePatchRefused(app, nodeModules(app), 'ios');
+		} catch (e) {
+			if (!b.keepGoing) throw e;
+			corePatchRefusal = e instanceof Error ? e.message : String(e);
+		}
 		if (corePatchRefusal) {
 			console.error(corePatchRefusal);
 			if (!b.keepGoing) throw new Error(corePatchRefusal);

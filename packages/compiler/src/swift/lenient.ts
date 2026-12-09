@@ -283,6 +283,7 @@ export const lenientMethods = {
 			rethrowUnlessRefused(e);
 			return false;
 		}
+		if (ts.isCallExpression(x) && !this.library && /^JSPromise<.+>$/.test(t) && !this.inFile(file.fileName, () => this.mayReturnUndefined(decl as ts.SignatureDeclaration))) return false;
 		return this.nullableRef(t) !== t;
 	},
 

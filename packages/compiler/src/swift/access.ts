@@ -245,7 +245,7 @@ export const accessMethods = {
 			const code = this.expr(target);
 			const opt = this.marks.isUnwrap(code) ? this.marks.unwrapInner(code)! : code.endsWith('!') ? code.slice(0, -1) : code;
 			if (opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt)) return `Double(${opt}.utf16.count)`;
-			return `${openSwiftChain(opt) && !isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) ? `(${opt})` : opt}.map { Double($0.utf16.count) }`;
+			return `(${opt} as String?).map { Double($0.utf16.count) }`;
 		}
 		if (this.isAny(target)) {
 			const t = this.typeOf(e);

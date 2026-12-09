@@ -227,8 +227,9 @@ export const parametersMethods = {
 			if (hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name)))) && ts.isIdentifier(p.name)) {
 				const w = `__w_${name}`;
 				const targetT = p.questionToken && !p.initializer ? optionalType(pt) : pt;
+				const bindT = this.lenientRef(targetT);
 				const val = p.initializer && !this.templateParams ? `(${RT.jsFlat}(${w}) == nil ? ${this.tryPrefix(p.initializer)}${this.stored(p.initializer, p, pt)} : ${this.fromAnyCode(w, pt, true)})` : this.fromAnyCode(w, targetT, true);
-				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${targetT} = ${val}`);
+				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${bindT} = ${val}`);
 				return;
 			}
 			if (p.initializer && !this.templateParams && this.states.nullishHeld(p)) {

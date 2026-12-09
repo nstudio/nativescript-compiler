@@ -2,7 +2,7 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { isTypedArrayType } from './library.ts';
-import { ident, identPath, isFunctionType, isNullish, isOptional, openSwiftChain, optionalType, sameClass, swiftString, RT } from './syntax.ts';
+import { identPath, isFunctionType, isNullish, isOptional, openSwiftChain, optionalType, sameClass, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { keyName, isEnumObject, nullishField, receiverCell, receiverSlot } from '../semantics/placement.ts';
 import { uncheckedMatch } from '../semantics/lang.ts';
@@ -272,12 +272,12 @@ export const optionalChainsMethods = {
 					const code = target();
 					if (r.name.text === 'length' && this.isString(r.expression)) {
 						const opt = this.marks.isUnwrap(code) ? this.marks.unwrapInner(code)! : code.endsWith('!') ? code.slice(0, -1) : code;
-						return opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt) ? `Optional(Double(${opt}.utf16.count))` : `${opt}.map { Double($0.utf16.count) }`;
+						return opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt) ? `Optional(Double(${opt}.utf16.count))` : `(${opt} as String?).map { Double($0.utf16.count) }`;
 					}
-					// A native method's result inside the chain (`c?.ios?.colorWithAlphaComponent(1)?.CGColor`): Swift continues past a non-optional one with `.`.
-					const link = ts.isCallExpression(r.expression) && ts.isOptionalChain(r.expression) ? this.native.methodReturns(r.expression) : null;
-					const dot = link && !/[?!]$/.test(link) ? '.' : '?.';
-					return this.native.chainedProperty(r, code, dot) ?? this.marks.memberOf(code, dot, ident(r.name.text));
+					// A non-optional link inside an open chain (program property held present, or native method/property): Swift continues past it with `.`.
+					const presentNonNative = !this.library && ts.isPropertyAccessExpression(r.expression) && ts.isOptionalChain(r.expression) && !this.native.receiver(r.expression.expression) && !this.states.heldOptional(r.expression) && !nullishField(this, r.expression) && openSwiftChain(code);
+					const dot = presentNonNative ? '.' : this.native.chainDot(r.expression, code);
+					return this.native.chainedProperty(r, code, dot) ?? this.marks.memberOf(code, dot, this.readMember(r));
 				};
 			}
 		}
