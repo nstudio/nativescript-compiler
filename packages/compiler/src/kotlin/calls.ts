@@ -470,7 +470,8 @@ export const callsMethods = {
 			const member = this.checker.getSymbolAtLocation(callee.name);
 			const receiverCode = checked ?? (q === '!!' ? this.present(this.expr(target), method, target) : `${this.expr(target)}${q ? '?' : ''}`);
 			const memberCode = `${receiverCode}.${member && this.isCompiledMethod(member) ? this.compiledMethodIdent(member, named) : ident(named)}`;
-			let call = `${optionalFn ? `(${memberCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : memberCode}(${args.join(', ')})`;
+			const typeArgs = !optionalFn && member && this.isCompiledMethod(member) ? this.unconstrainedGenericTypeArgs(e) : '';
+			let call = `${optionalFn ? `(${memberCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : `${memberCode}${typeArgs}`}(${args.join(', ')})`;
 			if (named === 'get' && args.length === 1 && !optionalFn) this.marks.marked(call, { op: 'entry', of: this.marks.valueOf(receiverCode), key: this.marks.valueOf(args[0]) });
 			// Library mode: `ref.get()` read on, as if the object were there (script throws reading a member of undefined).
 			if (/^JSWeakRef</.test(this.typeOf(target)) && ['get', 'deref'].includes(method) && !q && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !e.parent.questionDotToken) call = this.present(call, e.parent.name.text);

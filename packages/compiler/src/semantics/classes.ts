@@ -1049,3 +1049,10 @@ export function hasUntypedOverrideParam(
 export function isJsSynthesizedField(e: ts.Expression, decl: ts.Declaration, library: unknown): boolean {
 	return !library && ts.isPropertyAccessExpression(e) && (ts.isBinaryExpression(decl) || ts.isPropertyAccessExpression(decl)) && /\.[cm]?js$/.test(decl.getSourceFile().fileName);
 }
+
+/** A view class's `@CSSType('...')` decorator call, if present, and its lowercased CSS type selector name. */
+export function cssTypeOf(cls: ts.ClassLikeDeclaration, fallback: string): { decorated: boolean; name: string } {
+	const cssType = (ts.getDecorators(cls) ?? []).map((d) => d.expression).find((e): e is ts.CallExpression => ts.isCallExpression(e) && e.expression.getText() === 'CSSType');
+	const raw = cssType && ts.isStringLiteralLike(cssType.arguments[0]) ? cssType.arguments[0].text : fallback;
+	return { decorated: !!cssType, name: raw.toLowerCase() };
+}

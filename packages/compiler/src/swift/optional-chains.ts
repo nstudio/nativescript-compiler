@@ -102,6 +102,17 @@ export const optionalChainsMethods = {
 		if (ts.isCallExpression(e) && this.libMayBeUndefined(e)) return () => this.rawRead(e);
 		// `a?.b()` whose result TypeScript types present: Swift's chain gives an optional.
 		if (ts.isCallExpression(e) && ts.isOptionalChain(e) && !['Any?', 'Void'].includes(this.typeOf(e)) && !isOptional(this.typeOf(e))) return () => this.rawRead(e);
+		// `a?.b` in non-strict app code (`strictNullChecks: false`) whose result TypeScript types present (`window?.rootViewController`): Swift's chain gives an optional.
+		if (this.lenientApp && ts.isPropertyAccessExpression(e) && ts.isOptionalChain(e) && !this.optionalReads.has(e) && !isUntyped(spelledType(this.typeOf(e))) && this.typeOf(e) !== 'Void' && !isOptional(this.typeOf(e))) {
+			return () => {
+				this.optionalReads.set(e, false);
+				try {
+					return this.native.readOptional(e, () => this.expr(e));
+				} finally {
+					this.optionalReads.delete(e);
+				}
+			};
+		}
 		// `a?.b() as T`: undefined where the chain stops, whatever the assertion says.
 		if (ts.isAsExpression(e) && ts.isOptionalChain(e.expression) && !this.typeOf(e).endsWith('?') && this.typeOf(e) !== 'Never' && this.isObjectRef(e)) {
 			const inner = e.expression;

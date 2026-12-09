@@ -10,7 +10,7 @@ import { UNKEYED, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../
 import { droppedProtocolMemberNames, initializedNull, membersReadThroughInterfaces } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprScriptName, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
+import { classExprScriptName, cssTypeOf, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -200,9 +200,8 @@ export const classDeclMethods = {
 	cssTypeMember(this: Translator, k: ClassParts): void {
 		// A view class's type selector: its `@CSSType` name, else its class name, as core's `cssType` falls back to `typeName`.
 		if (k.isView) {
-			const cssType = (ts.getDecorators(k.cls) ?? []).map((d) => d.expression).find((e): e is ts.CallExpression => ts.isCallExpression(e) && e.expression.getText() === 'CSSType');
-			const typeName = cssType && ts.isStringLiteralLike(cssType.arguments[0]) ? cssType.arguments[0].text : k.name;
-			k.lines.push(`    override var cssType: String { get { ${swiftString(typeName)} } set {} }`);
+			const { name } = cssTypeOf(k.cls, k.name);
+			k.lines.push(`    override var cssType: String { get { ${swiftString(name)} } set {} }`);
 			this.declare('cssType', { kind: 'var', mods: 'override ', type: 'String' });
 		}
 	},

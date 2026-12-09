@@ -163,12 +163,37 @@ export const byNameCallsMethods = {
 			ts.forEachChild(n, visit);
 		};
 		for (const f of this.files) if (!f.isDeclarationFile) visit(f);
-		// `f<T>(x: T) { (x as any)[k]() }`: the arguments given for `x`, through other generic functions passing it on.
+		// `f<T>(x: T) { (x as any)[k]() }` and `h<T>(Ctor: new () => T) { (new Ctor() as any)[k]() }`:
+		// trace every type argument bound to a dynamically accessed type parameter `T`.
+		const addType = (raw: ts.Type) => {
+			let t = c.getNonNullableType(raw);
+			if (t.flags & ts.TypeFlags.TypeParameter) {
+				const s = t.getSymbol();
+				if (s) generic.add(s);
+				t = c.getBaseConstraintOfType(t) ?? t;
+			}
+			for (const part of t.isUnionOrIntersection() ? t.types : [t]) {
+				const into = part.getConstructSignatures().length ? statics : found;
+				for (const d of part.getSymbol()?.declarations ?? []) {
+					if (ts.isClassLike(d) && !declarationFile(d)) into.add(d);
+					else if (ts.isObjectLiteralExpression(d)) this.byNameLiterals.add(d);
+				}
+			}
+		};
+		const sigTypeArgs = (c as ts.TypeChecker & { getTypeArgumentsForResolvedSignature?(s: ts.Signature): readonly ts.Type[] | undefined }).getTypeArgumentsForResolvedSignature?.bind(c);
 		for (let size = 0; generic.size > size;) {
 			size = generic.size;
 			for (const call of calls) {
-				const decl = c.getResolvedSignature(call)?.declaration;
+				const sig = c.getResolvedSignature(call);
+				const decl = sig?.declaration;
 				if (!decl || ts.isJSDocSignature(decl)) continue;
+				const resolvedArgs = sig && sigTypeArgs ? sigTypeArgs(sig) : undefined;
+				if (resolvedArgs && decl.typeParameters?.length) {
+					decl.typeParameters.forEach((tp, idx) => {
+						const s = c.getSymbolAtLocation(tp.name);
+						if (s && generic.has(s) && resolvedArgs[idx]) addType(resolvedArgs[idx]);
+					});
+				}
 				decl.parameters.forEach((p, k) => {
 					const arg = call.arguments![k];
 					if (!arg || p.dotDotDotToken || !p.type || !ts.isTypeReferenceNode(p.type)) return;

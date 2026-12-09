@@ -1003,9 +1003,10 @@ export class CoreAPI extends KitTypes {
 		}
 		if (ts.isArrayLiteralExpression(e)) return `JSArray<Any?>([${e.elements.map((x) => this.scriptValue(x)).join(', ')}])`;
 		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
-			// A function core calls back (`closeCallback`) takes script values.
-			const args = e.parameters.map((p, i) => this.t.fromAnyCode(`(${i} < __args.count ? __args[${i}] : nil)`, this.t.typeOf(p)));
-			return `({ (__args: [Any?]) throws -> Any? in _ = try (${this.t.expr(e)})(${args.join(', ')}); return nil } as JSFunction)`;
+			// A function core calls back (`closeCallback`, `itemTemplateSelector`) takes script values and preserves non-void returns.
+			const call = `(${this.t.expr(e)})(${e.parameters.map((p, i) => this.t.fromAnyCode(`(${i} < __args.count ? __args[${i}] : nil)`, this.t.typeOf(p))).join(', ')})`;
+			const swiftRet = this.t.returnTypeOf(e);
+			return `({ (__args: [Any?]) throws -> Any? in ${swiftRet === 'Void' ? `_ = try ${call}; return nil` : `return try ${this.t.convert(call, swiftRet, 'Any?').replace(/^try /, '')}`} } as JSFunction)`;
 		}
 		// A view the kit takes as its class (`open(_ view: View?, …)`), not as a script object.
 		return this.t.coerce(e, kitType && /^[A-Z]\w*\?$/.test(kitType) ? kitType : 'Any?');

@@ -704,10 +704,11 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		}
 		if (ts.isArrayLiteralExpression(e)) return `JSArray<Any?>(listOf(${e.elements.map((x) => this.scriptValue(x)).join(', ')}))`;
 		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
-			// A function core calls back (`closeCallback`) takes script values.
+			// A function core calls back (`closeCallback`, `itemTemplateSelector`) takes script values and preserves non-void returns.
 			const names = e.parameters.map((_, i) => `__a${i}`);
-			const args = e.parameters.map((p, i) => this.t.fromAnyCode(names[i], this.t.typeOf(p)));
-			return `{ ${names.map((n) => `${n}: Any?`).join(', ')} -> (${this.t.expr(e)})(${args.join(', ')}); null }`;
+			const invoked = `(${this.t.expr(e)})(${e.parameters.map((p, i) => this.t.fromAnyCode(names[i], this.t.typeOf(p))).join(', ')})`;
+			const ktRet = this.t.returnTypeOf(e);
+			return `{ ${names.map((n) => `${n}: Any?`).join(', ')} -> ${ktRet === 'Unit' ? `${invoked}; null` : this.t.convert(invoked, ktRet, 'Any?')} }`;
 		}
 		return this.t.coerce(e, 'Any?');
 	}

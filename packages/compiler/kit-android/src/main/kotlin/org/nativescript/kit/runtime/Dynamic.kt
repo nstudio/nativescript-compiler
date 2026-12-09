@@ -2,6 +2,7 @@ package org.nativescript.kit
 
 import java.util.concurrent.ConcurrentHashMap
 import java.lang.reflect.Array as JavaArray
+import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -469,18 +470,228 @@ private fun javaExpando(target: Any): JSObject? {
 private fun javaExpandoForWrite(target: Any): JSObject =
     jsJavaExpandoHost?.invoke(target, true) ?: javaExpandos.getOrPut(target) { JSObject() }
 
+/** Sentinel tags for reflection overload cache keys. */
+private val NULL_ARG_TAG = Any()
+private val CHAR_STRING_TAG = Any()
+private val NO_REFLECT_MATCH = Any()
+
+private val JAVA_NUMBER_RANK: Map<Class<*>?, Int> = mapOf(
+    Int::class.javaPrimitiveType to 0,
+    Long::class.javaPrimitiveType to 1,
+    Float::class.javaPrimitiveType to 2,
+    Double::class.javaPrimitiveType to 3,
+    Short::class.javaPrimitiveType to 4,
+    Byte::class.javaPrimitiveType to 5,
+)
+
+private fun reflectArgTag(value: Any?): Any = when {
+    value == null || value === JSNull || value === Unit -> NULL_ARG_TAG
+    value is String && value.length == 1 -> CHAR_STRING_TAG
+    else -> value.javaClass
+}
+
+private fun reflectArgKey(args: Array<out Any?>): Any = when (args.size) {
+    0 -> Unit
+    1 -> reflectArgTag(args[0])
+    else -> List(args.size) { reflectArgTag(args[it]) }
+}
+
+private fun reflectArgKey(args: List<Any?>): Any = when (args.size) {
+    0 -> Unit
+    1 -> reflectArgTag(args[0])
+    else -> List(args.size) { reflectArgTag(args[it]) }
+}
+
+private class CachedMethod(val method: Method, val paramTypes: Array<Class<*>>)
+
+private class CachedCtor(val ctor: Constructor<*>, val paramTypes: Array<Class<*>>)
+
+/** Kotlin's synthetic default-argument constructor (`Foo(a, b, mask, DefaultConstructorMarker)`). */
+private class DefaultCtor(val ctor: Constructor<*>, val paramCount: Int, val maskCount: Int, val paramTypes: Array<Class<*>>)
+
+private fun defaultCtorOf(k: Constructor<*>): DefaultCtor? {
+    val types = k.parameterTypes
+    val total = types.size
+    if (total < 3 || types[total - 1].name != "kotlin.jvm.internal.DefaultConstructorMarker") return null
+    var m = 1
+    while (true) {
+        val n = total - 1 - m
+        if (n < 1) return null
+        if ((n + 31) / 32 == m) {
+            for (i in 0 until m) if (types[n + i] != Int::class.javaPrimitiveType) return null
+            return DefaultCtor(k, n, m, types)
+        }
+        m++
+    }
+}
+
+private fun defaultJvmValue(type: Class<*>): Any? = when {
+    !type.isPrimitive -> null
+    type == Int::class.javaPrimitiveType -> 0
+    type == Double::class.javaPrimitiveType -> 0.0
+    type == Boolean::class.javaPrimitiveType -> false
+    type == Long::class.javaPrimitiveType -> 0L
+    type == Float::class.javaPrimitiveType -> 0f
+    type == Short::class.javaPrimitiveType -> 0.toShort()
+    type == Byte::class.javaPrimitiveType -> 0.toByte()
+    type == Char::class.javaPrimitiveType -> '\u0000'
+    else -> null
+}
+
+private fun hasEnumParam(types: Array<Class<*>>): Boolean {
+    for (t in types) if (t.isEnum) return true
+    return false
+}
+
 /**
- * A class's public members by name, looked up once: `getMethods()` copies and sorts every public
- * method, and a missed `getField` throws, both too slow for script setting a view's text per frame.
+ * A class's public members, constructors, and resolved overloads, looked up once: `getMethods()`,
+ * `getConstructors()`, and `getDeclaredMethods()` copy and sort arrays on every call, and scoring
+ * overloads per invocation is too slow for hot view construction and property access.
  */
 private class JavaMembers(private val cls: Class<*>) {
-    val methods: Map<String, List<Method>> = cls.methods.filter { !Modifier.isStatic(it.modifiers) }.groupBy { it.name }
-    val staticMethods: Map<String, List<Method>> = cls.methods.filter { Modifier.isStatic(it.modifiers) }.groupBy { it.name }
+    val methods: Map<String, List<Method>> by lazy { cls.methods.filter { !Modifier.isStatic(it.modifiers) }.groupBy { it.name } }
+    val staticMethods: Map<String, List<Method>> by lazy { cls.methods.filter { Modifier.isStatic(it.modifiers) }.groupBy { it.name } }
+    val constructors: Array<Constructor<*>> by lazy { cls.constructors }
+    val declaredConstructors: Array<Constructor<*>> by lazy { cls.declaredConstructors }
+    val defaultConstructors: List<DefaultCtor> by lazy {
+        val seen = HashSet<Constructor<*>>()
+        val out = ArrayList<DefaultCtor>()
+        for (k in constructors) if (seen.add(k)) defaultCtorOf(k)?.let { out.add(it) }
+        for (k in declaredConstructors) if (seen.add(k)) defaultCtorOf(k)?.let { it.ctor.isAccessible = true; out.add(it) }
+        out
+    }
+    val declaredMethodsByName: Map<String, List<Method>> by lazy {
+        val map = HashMap<String, ArrayList<Method>>()
+        var c: Class<*>? = cls
+        while (c != null) {
+            for (m in c.declaredMethods) map.getOrPut(m.name) { ArrayList() }.add(m)
+            c = c.superclass
+        }
+        map
+    }
     private val fields = ConcurrentHashMap<String, Any>()
+    @Volatile private var zeroArgCtor: Any? = null
+    private val ctorCache = ConcurrentHashMap<Any, Any>()
+    private val methodCache = ConcurrentHashMap<Any, Any>()
+    private val declaredMethodCache = ConcurrentHashMap<Any, Any>()
 
     fun field(name: String): Field? = fields.getOrPut(name) {
         try { cls.getField(name) } catch (_: NoSuchFieldException) { Unit }
     } as? Field
+
+    fun resolveMethod(name: String, static: Boolean, candidates: List<Method>, args: List<Any?>): CachedMethod? {
+        val cacheKey = Triple(static, name, reflectArgKey(args))
+        val cached = methodCache[cacheKey]
+        if (cached != null) return if (cached === NO_REFLECT_MATCH) null else cached as CachedMethod
+        var best: CachedMethod? = null
+        var bestScore = Int.MAX_VALUE
+        var anyEnum = false
+        for (m in candidates) {
+            if (m.parameterCount != args.size) continue
+            val types = m.parameterTypes
+            if (hasEnumParam(types)) anyEnum = true
+            var total = 0
+            var ok = true
+            for (i in types.indices) {
+                val s = javaScore(args[i], types[i])
+                if (s == null) { ok = false; break }
+                total += s
+            }
+            if (ok && total < bestScore) {
+                bestScore = total
+                best = CachedMethod(m, types)
+            }
+        }
+        if (!anyEnum) methodCache[cacheKey] = best ?: NO_REFLECT_MATCH
+        return best
+    }
+
+    fun resolveDeclaredMethod(name: String, args: Array<out Any?>): CachedMethod? {
+        val cacheKey = Pair(name, reflectArgKey(args))
+        val cached = declaredMethodCache[cacheKey]
+        if (cached != null) return if (cached === NO_REFLECT_MATCH) null else cached as CachedMethod
+        val candidates = declaredMethodsByName[name] ?: emptyList()
+        var found: CachedMethod? = null
+        var anyEnum = false
+        for (m in candidates) {
+            if (m.parameterCount != args.size) continue
+            val types = m.parameterTypes
+            if (hasEnumParam(types)) anyEnum = true
+            var ok = true
+            for (i in types.indices) {
+                if (javaScore(args[i], types[i]) == null) { ok = false; break }
+            }
+            if (ok) {
+                m.isAccessible = true
+                found = CachedMethod(m, types)
+                break
+            }
+        }
+        if (!anyEnum) declaredMethodCache[cacheKey] = found ?: NO_REFLECT_MATCH
+        return found
+    }
+
+    fun resolveConstructor(args: Array<out Any?>): Any? {
+        if (args.isEmpty()) {
+            zeroArgCtor?.let { return if (it === NO_REFLECT_MATCH) null else it }
+            val resolved = pickConstructor(args)
+            zeroArgCtor = resolved ?: NO_REFLECT_MATCH
+            return resolved
+        }
+        val cacheKey = reflectArgKey(args)
+        val cached = ctorCache[cacheKey]
+        if (cached != null) return if (cached === NO_REFLECT_MATCH) null else cached
+        var anyEnum = false
+        val resolved = pickConstructor(args) { anyEnum = true }
+        if (!anyEnum) ctorCache[cacheKey] = resolved ?: NO_REFLECT_MATCH
+        return resolved
+    }
+
+    private fun pickConstructor(args: Array<out Any?>, onEnum: () -> Unit = {}): Any? {
+        fun pickExact(ctors: Array<Constructor<*>>, makeAccessible: Boolean): CachedCtor? {
+            var best: CachedCtor? = null
+            var bestScore = Int.MAX_VALUE
+            for (k in ctors) {
+                if (k.parameterCount != args.size) continue
+                val types = k.parameterTypes
+                if (hasEnumParam(types)) onEnum()
+                var total = 0
+                var ok = true
+                for (i in types.indices) {
+                    val s = javaScore(args[i], types[i])
+                    if (s == null) { ok = false; break }
+                    total += s
+                }
+                if (ok && total < bestScore) {
+                    bestScore = total
+                    best = CachedCtor(k, types)
+                }
+            }
+            if (best != null && makeAccessible) best.ctor.isAccessible = true
+            return best
+        }
+        pickExact(constructors, false)?.let { return it }
+        pickExact(declaredConstructors, true)?.let { return it }
+        // Kotlin class constructor with default parameter values (synthetic `DefaultConstructorMarker` overload).
+        var bestDefault: DefaultCtor? = null
+        var bestScore = Int.MAX_VALUE
+        for (dc in defaultConstructors) {
+            if (args.size >= dc.paramCount) continue
+            if (hasEnumParam(dc.paramTypes)) onEnum()
+            var total = 0
+            var ok = true
+            for (i in args.indices) {
+                val s = javaScore(args[i], dc.paramTypes[i])
+                if (s == null) { ok = false; break }
+                total += s
+            }
+            if (ok && total < bestScore) {
+                bestScore = total
+                bestDefault = dc
+            }
+        }
+        return bestDefault
+    }
 }
 
 private val javaMembers = ConcurrentHashMap<Class<*>, JavaMembers>()
@@ -512,20 +723,19 @@ fun jsJavaHas(target: Any, key: String): Boolean {
     return false
 }
 
-/** A Java method read as a value: called later with script arguments, the overload chosen then. */
+/** A Java method read as a value: called later with script arguments, the overload chosen and cached by arg types. */
 class JavaMethodRef(private val target: Any?, private val cls: Class<*>, private val name: String, private val methods: List<Method>) {
     fun call(args: List<Any?>): Any? {
-        val candidates = methods.filter { it.parameterCount == args.size }
-        val scored = candidates.mapNotNull { m ->
-            var total = 0
-            for ((i, type) in m.parameterTypes.withIndex()) total += javaScore(args[i], type) ?: return@mapNotNull null
-            m to total
-        }
-        val chosen = scored.minByOrNull { it.second }?.first
+        val chosen = membersOf(cls).resolveMethod(name, target == null, methods, args)
             ?: throw JSException(JSTypeError("${cls.name}.$name: no overload takes these ${args.size} arguments"))
-        val converted = chosen.parameterTypes.mapIndexed { i, type -> toJavaValue(args[i], type) }
         return try {
-            fromJavaResult(chosen, chosen.invoke(target, *converted.toTypedArray()))
+            val raw = if (args.isEmpty()) {
+                chosen.method.invoke(target)
+            } else {
+                val converted = Array(args.size) { i -> toJavaValue(args[i], chosen.paramTypes[i]) }
+                chosen.method.invoke(target, *converted)
+            }
+            fromJavaResult(chosen.method, raw)
         } catch (e: java.lang.reflect.InvocationTargetException) {
             throw e.targetException
         }
@@ -563,22 +773,25 @@ fun jsArrayCreate(type: Any?, length: Double): Any {
     return JavaArray.newInstance(element, length.toInt())
 }
 
-/** A Java method Kotlin cannot reach from where core calls it (a protected one), found and called by reflection. */
+/** A Java method Kotlin cannot reach from where core calls it (a protected one), found and cached by reflection. */
 fun jsCallDeclared(target: Any?, name: String, vararg args: Any?): Any? {
     val receiver = target ?: throw JSException(JSTypeError("Cannot read properties of undefined (reading '$name')"))
-    var c: Class<*>? = receiver.javaClass
-    while (c != null) {
-        val m = c.declaredMethods.firstOrNull { it.name == name && it.parameterCount == args.size && it.parameterTypes.withIndex().all { (i, t) -> javaScore(args[i], t) != null } }
-        if (m != null) {
-            m.isAccessible = true
-            return try { fromJavaResult(m, m.invoke(receiver, *m.parameterTypes.mapIndexed { i, t -> toJavaValue(args[i], t) }.toTypedArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
+    val chosen = membersOf(receiver.javaClass).resolveDeclaredMethod(name, args)
+        ?: throw JSException(JSTypeError("${receiver.javaClass.name}.$name: no method takes these ${args.size} arguments"))
+    return try {
+        val raw = if (args.isEmpty()) {
+            chosen.method.invoke(receiver)
+        } else {
+            val converted = Array(args.size) { i -> toJavaValue(args[i], chosen.paramTypes[i]) }
+            chosen.method.invoke(receiver, *converted)
         }
-        c = c.superclass
+        fromJavaResult(chosen.method, raw)
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+        throw e.targetException
     }
-    throw JSException(JSTypeError("${receiver.javaClass.name}.$name: no method takes these ${args.size} arguments"))
 }
 
-/** `new C(args)` where `C` is a class held as a value: the constructor the arguments fit best. */
+/** `new C(args)` where `C` is a class held as a value: the constructor the arguments fit best, cached by arg types. */
 fun jsNew(cls: Any?, vararg args: Any?): Any? {
     if (cls is JSConstructible) return cls.jsConstruct(args)
     if (cls is JSMethod) {
@@ -590,17 +803,30 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
         return if (result != null && result !== JSNull && (jsTypeof(result) == "object" || jsIsFunction(result))) result else obj
     }
     val c = cls as? Class<*> ?: throw JSException(JSTypeError("${jsTypeof(cls)} is not a constructor"))
-    val pick = { ctors: Array<java.lang.reflect.Constructor<*>> ->
-        ctors.filter { it.parameterCount == args.size }.mapNotNull { k ->
-            var total = 0
-            for ((i, type) in k.parameterTypes.withIndex()) total += javaScore(args[i], type) ?: return@mapNotNull null
-            k to total
-        }.minByOrNull { it.second }?.first
-    }
-    val chosen = pick(c.constructors) ?: pick(c.declaredConstructors)?.also { it.isAccessible = true }
+    val chosen = membersOf(c).resolveConstructor(args)
         ?: throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
     return try {
-        chosen.newInstance(*chosen.parameterTypes.mapIndexed { i, type -> toJavaValue(args[i], type) }.toTypedArray())
+        when (chosen) {
+            is CachedCtor -> if (args.isEmpty()) {
+                chosen.ctor.newInstance()
+            } else {
+                val converted = Array(args.size) { i -> toJavaValue(args[i], chosen.paramTypes[i]) }
+                chosen.ctor.newInstance(*converted)
+            }
+            is DefaultCtor -> {
+                val all = arrayOfNulls<Any?>(chosen.paramTypes.size)
+                for (i in args.indices) all[i] = toJavaValue(args[i], chosen.paramTypes[i])
+                val masks = IntArray(chosen.maskCount)
+                for (i in args.size until chosen.paramCount) {
+                    all[i] = defaultJvmValue(chosen.paramTypes[i])
+                    masks[i / 32] = masks[i / 32] or (1 shl (i % 32))
+                }
+                for (m in 0 until chosen.maskCount) all[chosen.paramCount + m] = masks[m]
+                all[chosen.paramTypes.size - 1] = null
+                chosen.ctor.newInstance(*all)
+            }
+            else -> throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
+        }
     } catch (e: java.lang.reflect.InvocationTargetException) {
         throw e.targetException
     }
@@ -608,11 +834,10 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
 
 /** How well a script value fits a Java parameter type: lower is closer, null is not at all. */
 private fun javaScore(value: Any?, type: Class<*>): Int? {
-    val rank: Map<Class<*>?, Int> = mapOf(Int::class.javaPrimitiveType to 0, Long::class.javaPrimitiveType to 1, Float::class.javaPrimitiveType to 2, Double::class.javaPrimitiveType to 3, Short::class.javaPrimitiveType to 4, Byte::class.javaPrimitiveType to 5)
     return when (value) {
         // NativeScript passes null to a primitive parameter as its zero, after any overload taking an object.
         null, JSNull, Unit -> if (type.isPrimitive) 60 else 1
-        is Double -> rank[type] ?: when {
+        is Double -> JAVA_NUMBER_RANK[type] ?: when {
             type == java.lang.Double::class.java || type == java.lang.Number::class.java -> 9
             type == Any::class.java -> 30
             // A Java enum core's code types as a number (`getNativeRenderingMode(): number`): the kit holds it by its ordinal.

@@ -10,7 +10,7 @@ import { droppedProtocolMemberNames, implementedInterfaces, initializedNull, mem
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprScriptName, isUnboundPrototypeMethod, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
+import { classExprScriptName, cssTypeOf, isUnboundPrototypeMethod, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -243,12 +243,11 @@ export const classDeclMethods = {
 		// A view class's type selector: its `@CSSType` name, else its class name, as core's `cssType` falls back to `typeName`.
 		// The generated kit is core: without a `@CSSType` of its own, a class takes the nearest one above it, which core's decorator
 		// sets on the prototype through `cssType`'s lowercasing setter (a plugin's `MenuButton` is a `button`), else core's `typeName` one.
-		const cssType = (ts.getDecorators(cls) ?? []).map((d) => d.expression).find((e): e is ts.CallExpression => ts.isCallExpression(e) && e.expression.getText() === 'CSSType');
-		if (isView && this.generatedKit && !cssType) lines.push('    override var cssType: String', '        get() = (JSPrototypes.value(javaClass, "cssType", this) as? String)?.lowercase() ?: super.cssType', '        set(value) { super.cssType = value }');
-		if (isView && (!this.generatedKit || cssType)) {
-			const typeName = cssType && ts.isStringLiteralLike(cssType.arguments[0]) ? cssType.arguments[0].text : (cls.name?.text ?? k.name);
+		const cssType = cssTypeOf(cls, cls.name?.text ?? k.name);
+		if (isView && this.generatedKit && !cssType.decorated) lines.push('    override var cssType: String', '        get() = (JSPrototypes.value(javaClass, "cssType", this) as? String)?.lowercase() ?: super.cssType', '        set(value) { super.cssType = value }');
+		if (isView && (!this.generatedKit || cssType.decorated)) {
 			// The generated kit's `cssType` is core's settable accessor.
-			lines.push(this.generatedKit ? `    override var cssType: String\n        get() = ${kotlinString(typeName)}\n        set(@Suppress("UNUSED_PARAMETER") value) {}` : `    override val cssType: String get() = ${kotlinString(typeName)}`);
+			lines.push(this.generatedKit ? `    override var cssType: String\n        get() = ${kotlinString(cssType.name)}\n        set(@Suppress("UNUSED_PARAMETER") value) {}` : `    override val cssType: String get() = ${kotlinString(cssType.name)}`);
 		}
 	},
 

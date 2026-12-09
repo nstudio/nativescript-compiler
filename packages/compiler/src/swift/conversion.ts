@@ -481,9 +481,9 @@ export const conversionMethods = {
 			// An untyped promise is read as the same promise, its reactions in the ticks they would have in JavaScript.
 			if (isUntyped(spelledType(pf)) && !this.lenient && !isOptional(from)) return `${RT.jsPromiseOf}(${code}) { ${pt === 'Void' ? '_ in ()' : this.presentFromAny('$0', pt)} }`;
 			const value = pt === 'Void' ? '' : `return ${pf === 'Void' ? 'nil' : isUntyped(spelledType(pf)) ? this.presentFromAny('__v', pt) : this.convert('__v', pf, pt)}`;
-			// Lenient code's promise (or a plugin's, held optional) may be missing: then nothing is chained unless the target is non-optional.
-			if (!isOptional(to)) {
-				const base = isOptional(from) ? `(${code}!)` : code;
+			// Lenient code's promise (or a plugin's, held optional) may be missing: then nothing is chained unless a non-library target is non-optional.
+			if (!this.library && !isOptional(to)) {
+				const base = isOptional(from) ? `(${code}!)` : this.lenient ? `(${code} as JSPromise<${pf}>?)!` : code;
 				return `${base}.then({ (__v: ${pf}) throws -> ${pt} in ${value} })`;
 			}
 			return `${this.lenient || isOptional(from) ? `(${code} as JSPromise<${pf}>?)?` : code}.then({ (__v: ${pf}) throws -> ${pt} in ${value} })`;

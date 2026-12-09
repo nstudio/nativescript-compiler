@@ -255,8 +255,8 @@ export const constructionMethods = {
 		this.refuseFunctionNew(e);
 		// An untyped constructor (a moot module's class): constructed as script would, which a moot value refuses.
 		if (this.isAny(callee)) {
-			const made = this.marks.ownTried(`NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`);
-			return isUntyped(spelledType(t)) ? made : this.fromAny(made, t);
+			const raw = `NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`;
+			return isUntyped(spelledType(t)) ? this.marks.ownTried(raw) : this.fromAny(raw, t);
 		}
 		// `new Trace.Writer()`: a namespace's class.
 		if (ts.isPropertyAccessExpression(callee) && this.namespaceMember(callee)) return `${t}(${this.args(e).join(', ')})`;

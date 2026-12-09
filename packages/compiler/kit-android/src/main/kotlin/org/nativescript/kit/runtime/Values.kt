@@ -569,9 +569,9 @@ fun jsSet(target: Any?, key: String, value: Any?) {
                 if (key !in target.jsKeys) throw JSException(JSTypeError("Cannot add property $key, object is not extensible"))
                 if (level == 3) throw JSException(JSTypeError("Cannot assign to read only property '$key' of object '#<Object>'"))
             }
-            if (target !is JSExpando && !target.jsHasMember(key) && key !in target.jsKeys) {
+            if (target !is JSExpando && !target.jsHasMember(key)) {
                 val protoSet = JSPrototypes.setter(target.javaClass, key)
-                if (protoSet != null) { protoSet(target, value); return }
+                if (protoSet != null && key !in target.jsKeys) { protoSet(target, value); return }
             }
             target.jsSet(key, value)
         }

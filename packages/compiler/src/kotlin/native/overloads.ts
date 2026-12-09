@@ -237,15 +237,16 @@ export const nativeOverloadsMethods = {
 				const castDesc = native.signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(native.signature) ? native.signature : desc;
 				if (overloaded && (desc.startsWith('L') || desc.startsWith('[')) && (loose === 'null' || loose === 'any')) code = cast(code, `${this.kotlinType(castDesc, 'Any?')}${nonNull && loose === 'any' ? '' : '?'}`);
 				// An array where Kotlin declares `vararg`: spread, or Kotlin passes it as one element.
+				const emptyVararg = ({ '[Z': 'booleanArrayOf()', '[B': 'byteArrayOf()', '[C': 'charArrayOf()', '[S': 'shortArrayOf()', '[I': 'intArrayOf()', '[J': 'longArrayOf()', '[F': 'floatArrayOf()', '[D': 'doubleArrayOf()' } as Record<string, string>)[desc] ?? 'arrayOf()';
 				if (k === last && code !== 'null') {
 					const bareArg = ts.skipOuterExpressions(rawArg);
 					const heldCreated = ts.isIdentifier(bareArg) ? this.t.createdArrays.get(this.t.resolve(bareArg)!) : undefined;
 					if (heldCreated && desc.startsWith('[L')) return `*(${code} as ${this.kotlinType(castDesc, 'Any?')})`;
-					const nullableSpread = code.endsWith('?)') || /\?\.to\w*Array\(\)$/.test(code) || this.t.marks.isNullableCode(code) || this.t.typeOf(rawArg).endsWith('?') || (this.t.declaredTypeOf(rawArg)?.endsWith('?') ?? false);
-					return `*${code.endsWith('?)') ? this.t.asserted(code) : nullableSpread ? `(${code} ?: arrayOf())` : atom(code)}`;
+					const nullableSpread = !heldCreated && (code.endsWith('?)') || /\?\.to\w*Array\(\)$/.test(code) || this.t.marks.isNullableCode(code) || this.t.typeOf(rawArg).endsWith('?') || (this.t.declaredTypeOf(rawArg)?.endsWith('?') ?? false));
+					return `*${code.endsWith('?)') ? this.t.asserted(code) : nullableSpread ? `(${code} ?: ${emptyVararg})` : atom(code)}`;
 				}
 				// `getMethod(name, null)`: Java's null array is no arguments there.
-				if (k === last && code === 'null' && args.length === chosen.params.length) return '*arrayOf()';
+				if (k === last && code === 'null' && args.length === chosen.params.length) return `*${emptyVararg}`;
 				return code;
 			})
 			.join(', ');

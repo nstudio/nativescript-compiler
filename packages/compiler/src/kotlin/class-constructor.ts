@@ -9,6 +9,17 @@ import { isConstant } from '../semantics/lang.ts';
 import { boundNames, thisInSuperClosures, withNodeSubst } from '../semantics/ast.ts';
 import { constructorOf, rootErrorBase } from '../semantics/classes.ts';
 
+/** `@JvmOverloads ` for a Kotlin constructor whose signature has default parameter values, unless it would clash with `constructor(__literal: Unit)`. */
+function jvmOverloads(signature: string, literalMade: boolean): string {
+	const params = splitTopLevel(signature)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const hasDefault = params.some((p) => /=(?!=)/.test(p.replace(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/g, '')));
+	if (!hasDefault) return '';
+	if (literalMade && params.length >= 1 && /^[^=:]+:\s*Unit\s*(=|$)/.test(params[0])) return '';
+	return '@JvmOverloads ';
+}
+
 export const classConstructorMethods = {
 	constructorMembersCode(this: Translator, k: ClassParts): void {
 		const { cls, appBase, base, isError, lines } = k;
@@ -19,10 +30,13 @@ export const classConstructorMethods = {
 		else if (ctor) this.declaredInitCode(k, ctor);
 		else if (base) {
 			const level = this.levelStart(cls);
-			if (baseCtor) lines.push(`    constructor(${this.params(baseCtor, false)}) : super(${this.readsArguments(baseCtor) ? '__arguments' : baseCtor.parameters.map((p) => ident((p.name as ts.Identifier).text)).join(', ')})${level.length ? ' {' : ''}`, ...(level.length ? [...level, '    }'] : []));
+			if (baseCtor) {
+				const baseSig = this.params(baseCtor, false);
+				lines.push(`    ${jvmOverloads(baseSig, k.literalMade)}constructor(${baseSig}) : super(${this.readsArguments(baseCtor) ? '__arguments' : baseCtor.parameters.map((p) => ident((p.name as ts.Identifier).text)).join(', ')})${level.length ? ' {' : ''}`, ...(level.length ? [...level, '    }'] : []));
+			}
 			// `new HttpError(message, { cause })` of a class that declares no constructor: Error's.
-			else if (isError && base !== 'JSAggregateError') lines.push(`    constructor(message: Any? = null, options: Any? = null) : super(if (message == null) "" else ${RT.jsToString}(message), ${RT.jsGetIfPresent}(options, "cause"))`);
-			else if (appBase && (rootErrorBase(appBase, this.checker) ?? 'JSAggregateError') !== 'JSAggregateError') lines.push(`    constructor(message: Any? = null, options: Any? = null) : super(message, options)${level.length ? ' {' : ''}`, ...(level.length ? [...level, '    }'] : []));
+			else if (isError && base !== 'JSAggregateError') lines.push(`    @JvmOverloads constructor(message: Any? = null, options: Any? = null) : super(if (message == null) "" else ${RT.jsToString}(message), ${RT.jsGetIfPresent}(options, "cause"))`);
+			else if (appBase && (rootErrorBase(appBase, this.checker) ?? 'JSAggregateError') !== 'JSAggregateError') lines.push(`    @JvmOverloads constructor(message: Any? = null, options: Any? = null) : super(message, options)${level.length ? ' {' : ''}`, ...(level.length ? [...level, '    }'] : []));
 			else if (k.collection) {
 				lines.push(`    constructor() : super()${level.length ? ' {' : ''}`, ...(level.length ? [...level, '    }'] : []));
 				const mapArgs = /^JSMap<(.*)>$/.exec(k.collection)?.[1];
@@ -84,7 +98,8 @@ export const classConstructorMethods = {
 			if (sym) this.nullableDecls.add(sym);
 		}
 		this.indent = '    ';
-		lines.push(`    constructor(${this.params(ctor, false)}) : this(${helper}(${names.join(', ')}), Unit)`);
+		const earlySig = this.params(ctor, false);
+		lines.push(`    ${jvmOverloads(earlySig, k.literalMade)}constructor(${earlySig}) : this(${helper}(${names.join(', ')}), Unit)`);
 		const superDelegation = k.isError && k.base !== 'JSAggregateError'
 			? superArgs.map((_, idx) => (idx === 0 ? `if (__s[0] == null) "" else ${RT.jsToString}(__s[0])` : `${RT.jsGetIfPresent}(__s[${idx}], "cause")`)).join(', ')
 			: superTypes.map((t, k) => this.fromAnyCode(`__s[${k}]`, t, true)).join(', ');
@@ -160,6 +175,7 @@ export const classConstructorMethods = {
 		}
 		const delegation = superCall ? ` : super(${superArgs.join(', ')})` : base ? ' : super()' : '';
 		this.indent = '    ';
+		const overloads = jvmOverloads(signature, k.literalMade);
 		if (selfBox) {
 			const fwdNames = this.readsArguments(ctor) ? ['__arguments'] : ctor.parameters.map((p, idx) => (ts.isIdentifier(p.name) ? ident(p.name.text) : `__p${idx}`));
 			const privParams = [
@@ -169,10 +185,10 @@ export const classConstructorMethods = {
 					.map((p) => p.replace(/\s*=\s*[\s\S]*$/, '')),
 				`${selfBox}: Array<Any?>`,
 			].join(', ');
-			k.lines.push(`    constructor(${signature}) : this(${[...fwdNames, 'arrayOfNulls<Any?>(1)'].join(', ')})`);
+			k.lines.push(`    ${overloads}constructor(${signature}) : this(${[...fwdNames, 'arrayOfNulls<Any?>(1)'].join(', ')})`);
 			k.lines.push(`    private constructor(${privParams})${delegation} {`, `        ${selfBox}[0] = this`, ...body, '    }');
 		} else {
-			k.lines.push(`    constructor(${signature})${delegation} {`, ...body, '    }');
+			k.lines.push(`    ${overloads}constructor(${signature})${delegation} {`, ...body, '    }');
 		}
 	},
 

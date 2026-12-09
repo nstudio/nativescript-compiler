@@ -405,24 +405,27 @@ export const nativeCallsMethods = {
 		const propType = m[1] === 'set' ? c.params[0] : c.ret;
 		const hasGetterIn = (cls: JavaClass, n: string) => cls.methods.some((x) => (n.startsWith('is') ? x.name === n : x.name === `get${m[2]}`) && !(x.access & (ACC_PROTECTED | ACC_PRIVATE)) && methodTypes(x.descriptor).params.length === 0 && methodTypes(x.descriptor).ret === propType);
 		const hasSetterIn = (cls: JavaClass) => cls.methods.some((x) => x.name === `set${m[2]}` && !(x.access & (ACC_PROTECTED | ACC_PRIVATE)) && methodTypes(x.descriptor).ret === 'V' && methodTypes(x.descriptor).params.length === 1 && methodTypes(x.descriptor).params[0] === propType);
-		// `@JvmStatic` property on a Kotlin `Companion` (`Purchases.getSharedInstance()` -> `Purchases.sharedInstance`).
+		// `@JvmStatic` property on a Kotlin `Companion` (`Purchases.getSharedInstance()` -> `Purchases.sharedInstance`)
+		// or Kotlin `object` singleton (`AppFonts.setFontsDirectory(dir)` -> `AppFonts.fontsDirectory = dir`).
 		if (c.m.access & ACC_STATIC) {
 			const comp = this.classpath.get(`${c.m.owner}$Companion`);
-			if (comp?.kotlin) {
+			const isKotlinObject = owner.fields.some((f) => f.name === 'INSTANCE' && !!(f.access & ACC_STATIC) && f.descriptor === `L${owner.name};`);
+			const holder = comp?.kotlin ? comp : isKotlinObject ? owner : null;
+			if (holder) {
 				// A Kotlin `var` property always has a getter; setter-only methods (`setOnTokenListener`) are regular functions.
-				if (m[1] === 'set' && !names.some((n) => hasGetterIn(comp, n))) return null;
+				if (m[1] === 'set' && !names.some((n) => hasGetterIn(holder, n))) return null;
 				// A `@JvmStatic fun getInstance()` (like `LoginManager.getInstance()`) is a function, not a property, if `getInstance$annotations` is absent and no matching getter+setter pair exists.
 				const isJvmStaticProp = (n: string) => {
-					const hasPair = hasGetterIn(comp, n) && hasSetterIn(comp);
-					const hasField = owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || comp.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType);
-					const hasPropAnn = comp.kotlinStrings?.has(`${c.m.name}$annotations`);
-					if (m[1] === 'get' && hasField && !hasPair && !hasPropAnn && comp.kotlinStrings?.has(c.m.name)) return false;
+					const hasPair = hasGetterIn(holder, n) && hasSetterIn(holder);
+					const hasField = owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || (holder !== owner && holder.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType));
+					const hasPropAnn = holder.kotlinStrings?.has(`${c.m.name}$annotations`);
+					if (m[1] === 'get' && hasField && !hasPair && !hasPropAnn && holder.kotlinStrings?.has(c.m.name)) return false;
 					return hasPair || hasField;
 				};
 				const found = names.find(isJvmStaticProp);
 				if (found) return found;
-				if (m[1] === 'get' && comp.kotlinStrings?.has(base) && !comp.methods.some((x) => x.name === base) && (comp.kotlinStrings.has(`${c.m.name}$annotations`) || !comp.kotlinStrings.has(c.m.name))) return base;
-				if (m[1] === 'is' && comp.kotlinStrings?.has(`${c.m.name}$annotations`)) return c.m.name;
+				if (m[1] === 'get' && holder.kotlinStrings?.has(base) && !holder.methods.some((x) => x.name === base) && (holder.kotlinStrings.has(`${c.m.name}$annotations`) || !holder.kotlinStrings.has(c.m.name))) return base;
+				if (m[1] === 'is' && holder.kotlinStrings?.has(`${c.m.name}$annotations`)) return c.m.name;
 			}
 			return null;
 		}

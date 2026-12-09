@@ -164,6 +164,9 @@ export const placementMethods = {
 		// `(m ??= new Map()).set(k, { … })`).
 		const literal = ts.skipOuterExpressions(e);
 		const targetBase = target.replace(/\?$/, '');
+		if (ts.isObjectLiteralExpression(bare) && !this.subst.has(bare) && /^JSRecord<.+>$/.test(targetBase)) {
+			return this.object(bare, undefined, targetBase);
+		}
 		const iface = ts.isObjectLiteralExpression(literal) && !this.subst.has(literal) ? this.appInterfaceList().find((i) => i.name === targetBase) : undefined;
 		if (iface && (this.checker.getContextualType(literal)?.flags ?? 0) & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return this.object(literal as ts.ObjectLiteralExpression, iface.type);
 		const wantedShape = ts.isObjectLiteralExpression(literal) && !this.subst.has(literal) && /^Object_\w+$/.test(targetBase) ? this.shapes.named(targetBase) : undefined;
