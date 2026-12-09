@@ -196,7 +196,8 @@ export const staticCallsMethods = {
 			case 'Promise': {
 				if (method === 'withResolvers') return `${T()}()`;
 				// `return Promise.resolve(x)` where the function declares the promise's type: that type, the value converted to it.
-				const wanted = method === 'resolve' && this.checker.getContextualType(e) ? this.type(this.checker.getContextualType(e)!, e) : method === 'resolve' && ts.isReturnStatement(e.parent) && /^JSPromise<.*>$/.test(this.returnType) ? this.returnType : null;
+				const returnedPromise = method === 'resolve' && ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && /^JSPromise<.*>$/.test(this.returnType) ? this.returnType : null;
+				const wanted = returnedPromise ?? (method === 'resolve' && this.checker.getContextualType(e) ? this.type(this.checker.getContextualType(e)!, e) : null);
 				const t = wanted && /^JSPromise<.*>$/.test(wanted) ? wanted : T();
 				if (method === 'resolve' && t === 'JSPromise<Void>' && arg(0) && undefinedLiteral(arg(0))) return `${t}.resolve(())`;
 				if (method === 'resolve' && arg(0) && isNullish(arg(0))) {

@@ -252,11 +252,14 @@ export const optionalChainsMethods = {
 		if (ts.isPropertyAccessExpression(e) && e.questionDotToken && !this.untypedLinks.has(e) && !this.typeOf(e).endsWith('?') && !isUntyped(spelledType(this.typeOf(e))) && !isUntyped(spelledType(this.typeOf(e.expression))) && (this.typeOf(e.expression).endsWith('?') || this.states.nullishHeld(e.expression))) {
 			const r = e;
 			return () => {
+				const had = this.optionalReads.has(r);
 				this.untypedLinks.add(r);
+				if (!had) this.optionalReads.set(r, false);
 				try {
 					return this.expr(r);
 				} finally {
 					this.untypedLinks.delete(r);
+					if (!had) this.optionalReads.delete(r);
 				}
 			};
 		}
@@ -268,7 +271,8 @@ export const optionalChainsMethods = {
 				return () => {
 					const code = target();
 					if (r.name.text === 'length' && this.isString(r.expression)) {
-						return code.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(code) ? `Optional(Double(${code}.utf16.count))` : `${code}.map { Double($0.utf16.count) }`;
+						const opt = this.marks.isUnwrap(code) ? this.marks.unwrapInner(code)! : code.endsWith('!') ? code.slice(0, -1) : code;
+						return opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt) ? `Optional(Double(${opt}.utf16.count))` : `${opt}.map { Double($0.utf16.count) }`;
 					}
 					// A native method's result inside the chain (`c?.ios?.colorWithAlphaComponent(1)?.CGColor`): Swift continues past a non-optional one with `.`.
 					const link = ts.isCallExpression(r.expression) && ts.isOptionalChain(r.expression) ? this.native.methodReturns(r.expression) : null;

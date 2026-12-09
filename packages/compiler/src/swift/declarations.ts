@@ -1,6 +1,6 @@
 // Declarations as Swift: declaration lists, variables and how they are held, and bindings of destructured values.
 import ts from 'typescript';
-import { functionParts, functionsReferTo, isFunctionType, ident, identPath, isNullish, isOptional, optionalElementsType, optionalType, refersTo, swiftString, throwingGetter, RT } from './syntax.ts';
+import { functionParts, functionsReferTo, isFunctionType, ident, identPath, isNullish, isOptional, optionalElementsType, optionalType, refersTo, splitTopLevel, swiftString, throwingGetter, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { prototypeAlias } from '../semantics/lang.ts';
 import { onlyNullOrPresent } from '../semantics/nullish.ts';
@@ -360,7 +360,8 @@ export const declarationsMethods = {
 					return;
 				}
 				const shapeErasedField = ts.isObjectBindingPattern(name) && !el.initializer && this.shapes.named((_type || this.typeOf(name)).replace(/[?!]$/, ''))?.fields.find((f) => f.name === (el.propertyName ?? el.name).getText())?.type === 'Any?';
-				const untyped = !this.states.nullishHeld(el) && (this.isAny(name) || isUntyped(spelledType(_type)) || /^JSArray<Any\?>[?!]?$/.test(_type) || meets === 'keyed' || shapeErasedField) && !isUntyped(spelledType(t));
+				const tuplePart = isTuple && _type.replace(/[?!]$/, '').startsWith('(') ? splitTopLevel(_type.replace(/[?!]$/, '').slice(1, -1))[k]?.trim() : undefined;
+				const untyped = !this.states.nullishHeld(el) && (this.isAny(name) || isUntyped(spelledType(_type)) || /^JSArray<Any\?>[?!]?$/.test(_type) || meets === 'keyed' || shapeErasedField || (!!tuplePart && isUntyped(spelledType(tuplePart)))) && !isUntyped(spelledType(t));
 				const held = (anyElements && !el.initializer && /^(Double|String|Bool)$/.test(t) && this.states.arrayPiece(el)) || this.states.optionalObjectPiece(el) ? (mutable === 'assign' ? optionalType(t) : this.bindsOptional(el.name, t)) : t;
 				const objKey = ts.isObjectBindingPattern(name) ? (el.propertyName ?? el.name).getText() : null;
 				const shapeFieldT = objKey && !el.initializer ? this.shapes.named((_type || this.typeOf(name)).replace(/[?!]$/, ''))?.fields.find((f) => f.name === objKey)?.type : undefined;

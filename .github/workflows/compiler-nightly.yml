@@ -103,10 +103,11 @@ jobs:
             const file = `conformance-out/diff-kotlin-s${shard}.json`;
             if (!existsSync(file)) process.exit(0);
             const data = JSON.parse(readFileSync(file, "utf8"));
-            const entries = Array.isArray(data) ? data : Object.values(data.results ?? data);
+            const raw = data.kotlin ?? data.results ?? data;
+            const entries = Array.isArray(raw) ? raw : Object.values(raw);
             const counts = {};
             for (const e of entries) {
-              const s = typeof e === "string" ? e : (e?.status ?? "unknown");
+              const s = typeof e === "string" ? e : (e?.result ?? e?.status ?? "unknown");
               counts[s] = (counts[s] ?? 0) + 1;
             }
             const summary = { commit: process.env.GITHUB_SHA, backend: "kotlin", shard: Number(shard), total: entries.length, counts };
@@ -195,10 +196,11 @@ jobs:
             const file = `conformance-out/diff-swift-s${shard}.json`;
             if (!existsSync(file)) process.exit(0);
             const data = JSON.parse(readFileSync(file, "utf8"));
-            const entries = Array.isArray(data) ? data : Object.values(data.results ?? data);
+            const raw = data.swift ?? data.results ?? data;
+            const entries = Array.isArray(raw) ? raw : Object.values(raw);
             const counts = {};
             for (const e of entries) {
-              const s = typeof e === "string" ? e : (e?.status ?? "unknown");
+              const s = typeof e === "string" ? e : (e?.result ?? e?.status ?? "unknown");
               counts[s] = (counts[s] ?? 0) + 1;
             }
             const summary = { commit: process.env.GITHUB_SHA, backend: "swift", shard: Number(shard), total: entries.length, counts };
@@ -265,7 +267,7 @@ jobs:
 
       - name: Run Test262 Kotlin shard ${{ matrix.shard }}/4
         env:
-          NS_TEST262_BUILD: test262-out
+          NS_TEST262_BUILD: ${{ github.workspace }}/test262-out
           NS_TEST262_MIN_FREE_GB: '4'
         run: |
           mkdir -p test262-out
@@ -281,14 +283,18 @@ jobs:
 
   test262-swift:
     name: Test262 Swift shard ${{ matrix.shard }}/4 (macOS)
+    needs: [swift-conformance]
     if: >-
-      github.event_name == 'schedule' ||
-      inputs.run_test262 == true ||
-      contains(github.event.pull_request.labels.*.name, 'test262')
+      always() && (
+        github.event_name == 'schedule' ||
+        inputs.run_test262 == true ||
+        contains(github.event.pull_request.labels.*.name, 'test262')
+      )
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         shard: [1, 2, 3, 4]
     steps:
@@ -322,7 +328,7 @@ jobs:
 
       - name: Run Test262 Swift shard ${{ matrix.shard }}/4
         env:
-          NS_TEST262_BUILD: test262-out
+          NS_TEST262_BUILD: ${{ github.workspace }}/test262-out
           NS_TEST262_MIN_FREE_GB: '4'
         run: |
           mkdir -p test262-out
@@ -371,7 +377,7 @@ jobs:
       - name: Merge shards and evaluate baseline ratchet
         id: ratchet
         env:
-          NS_TEST262_BUILD: test262-merged
+          NS_TEST262_BUILD: ${{ github.workspace }}/test262-merged
         run: |
           mkdir -p test262-merged
           set +e

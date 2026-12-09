@@ -41,7 +41,10 @@ export const typeFactsMethods = {
 
 	/** The kit collection an instantiated expression type extends (`JSMap<String, Double>` for `TrackedMap<string, number>`). */
 	instantiatedCollection(this: Translator, e: ts.Expression): string | null {
-		return spellInstantiatedCollection(this.checker.getTypeAtLocation(e), this.checker, (t) => this.type(t, e));
+		const raw = this.checker.getTypeAtLocation(e);
+		const decl = raw.getSymbol()?.valueDeclaration;
+		if (decl && ts.isClassLike(decl) && !decl.getSourceFile().isDeclarationFile && this.erasesGenerics(decl)) return this.collectionBase(decl);
+		return spellInstantiatedCollection(raw, this.checker, (t) => this.type(t, e));
 	},
 
 	/** The collection a receiver's class inherits the member read from it from, where that member is the library's (`touches.splice`, `this[i]`). */
@@ -264,7 +267,7 @@ export const typeFactsMethods = {
 		const t = this.holdingNull(this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl), e);
 		if (ts.isPropertyDeclaration(decl) && prototypeDecorated(this, decl)) return optionalType(t);
 		// A property read on an object literal unified with a conforming app interface whose own property is optional (`ResourcesBySection.resources?`).
-		if (ts.isPropertyAccessExpression(e) && !isOptional(t) && !isUntyped(spelledType(t))) {
+		if (ts.isPropertyAccessExpression(e) && (ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl)) && !isOptional(t) && !isUntyped(spelledType(t))) {
 			const recvName = this.typeOf(e.expression).replace(/[?!]$/, '');
 			const iface = (this.appInterfaces ??= this.appInterfaceList()).find((i) => i.name === recvName);
 			const ifaceProp = iface?.type.getProperty(e.name.text);

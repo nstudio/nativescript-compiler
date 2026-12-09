@@ -16,6 +16,7 @@ import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { globalFunction, globalOp } from '../semantics/apis/globals.ts';
 import { conversionCallThrowing } from '../semantics/apis/operators.ts';
 import { programClassName } from '../semantics/top-names.ts';
+import { nullAs } from './expressions.ts';
 
 export const globalCallsMethods = {
 	/** The new value of a signal, stored by `at` (`checks` as `storeSlot` has it). */
@@ -352,6 +353,10 @@ export const globalCallsMethods = {
 		if (t === 'Boolean') return `(if (${this.expr(e)}) 1.0 else 0.0)`;
 		const native = this.native?.toNumber(e, t);
 		if (native) return native;
+		const keyed = t.endsWith('?') && this.states.unsetNullField(ts.skipOuterExpressions(e)) ? this.states.nullableEntry(e, () => this.expr(e)) : null;
+		if (keyed) return `${RT.jsToNumber}(${keyed})`;
+		if (t === 'Double?' && this.states.nilIsNull(e)) return nullAs(this.expr(e), 'Double');
+		if (t.endsWith('?') && this.states.nilIsNull(e)) return `${RT.jsToNumber}(${RT.jsNulled}(${this.expr(e)}))`;
 		const maybe = this.maybeUndefined(e);
 		if (maybe) return `${RT.jsToNumber}(${maybe})`;
 		return `${RT.jsToNumber}(${this.expr(e)})`;

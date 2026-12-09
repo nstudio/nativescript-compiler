@@ -15,6 +15,7 @@ import { Translator as KotlinTranslator } from '../src/kotlin/translator.ts';
 import { SourceLines } from '../src/program/source-lines.ts';
 import { collectProperties } from '../src/program/properties.ts';
 import { addInterfaces, translateModules, type TranslatedModule } from '../src/swift/app-modules.ts';
+import { withoutRedundantImplicit } from '../src/swift/syntax.ts';
 import { evaluationOrder } from '../src/program/module-order.ts';
 import { addKotlinInterfaces, translateKotlinModules, type KotlinModule } from '../src/kotlin/app-modules.ts';
 import { kotlinToolchain } from './kotlin-toolchain.ts';
@@ -77,6 +78,7 @@ export const SWIFT_MODE = ['-swift-version', '6', '-default-isolation', 'MainAct
  * other flags. `extraFlags` go to swiftc as given (`-wmo`, as release builds compile the kit whole-module).
  */
 export function buildSwiftRuntime(build: string, optimize: Optimize, extraFlags: string[] = []) {
+  build = resolve(build);
   mkdirSync(build, { recursive: true });
   const lib = join(build, 'libNativeScriptKit.a');
   // The sources' paths too: two checkouts' runs may share a build folder, and each must link its own runtime.
@@ -201,7 +203,7 @@ export function translateSwift(roots: string[], out: string, o: SwiftOptions = {
     let file = m.name;
     while (taken.has(file.toLowerCase())) file += '_module';
     taken.add(file.toLowerCase());
-    writeFileSync(join(out, file + '.swift'), SWIFT_HEADER + lines.swift(m.code));
+    writeFileSync(join(out, file + '.swift'), SWIFT_HEADER + lines.swift(withoutRedundantImplicit(m.code)));
   }
   writeFileSync(join(out, '__Objects.swift'), SWIFT_HEADER + translator.shapesCode() + '\n');
   return modules;
@@ -260,6 +262,7 @@ export function swiftMain(modules: TranslatedModule[]): string {
  * Its warning lines go into `warnings` when given.
  */
 export function swiftc(sources: string[], exe: string, build: string, optimize: Optimize, extraFlags: string[] = [], warnings?: string[]): string[] | null {
+  build = resolve(build);
   const r = spawnSync('xcrun', ['swiftc', optimize, ...SWIFT_MODE, ...extraFlags, '-module-name', 'Main', '-I', build, '-L', build, '-lNativeScriptKit', '-o', exe, ...sources], { encoding: 'utf8', maxBuffer: 256 << 20 });
   warnings?.push(...new Set(r.stderr.split('\n').filter((l) => /^\S.*: warning:/.test(l))));
   if (r.status === 0) return null;
@@ -422,6 +425,7 @@ export function kotlinc(sources: string[], out: string, classpath: string[], ext
 
 /** kit-android's runtime as classes in `build`, rebuilt when a source is newer or it was built with other flags. */
 export function buildKotlinRuntime(build: string, extraFlags: string[] = []): string {
+  build = resolve(build);
   const out = join(build, 'kotlin-runtime');
   const stamp = join(out, '.built');
   // As buildSwiftRuntime's: the sources' paths too.

@@ -422,6 +422,7 @@ export const operatorsMethods = {
 	optionalNumberOperand(this: Translator, e: ts.Expression): string | null {
 		const held = ts.isIdentifier(e) ? this.resolve(e) : undefined;
 		if (!((held && this.undefinedVars.get(held) === 'Double?') || this.declaredTypeOf(e) === 'Double?')) return null;
+		if (this.states.nullishRead(e)) return `${RT.jsToNumber}(${this.lvalue(e)}.jsAny)`;
 		const nil = this.states.heldNumberNil(e, () => this.expr(e));
 		if (!('keyed' in nil)) heldLoss('optionalNumberOperand', nil.isNull ? '0' : '.nan', { node: e });
 		return 'keyed' in nil ? `${RT.jsToNumber}(${nil.keyed})` : `(${this.lvalue(e)} ?? ${nil.isNull ? '0' : '.nan'})`;

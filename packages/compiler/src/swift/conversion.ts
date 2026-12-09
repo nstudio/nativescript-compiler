@@ -299,7 +299,7 @@ export const conversionMethods = {
 		// A promise of a value where a promise of any value is wanted (`unzip(): Promise<any>` returning a `Promise<string>`): the same settlement.
 		const settles = /^JSPromise<(.+)>([?!]?)$/.exec(from);
 		if (settles && !isUntyped(spelledType(settles[1])) && /^JSPromise<Any\?>[?!]?$/.test(to)) {
-			if (code.startsWith('JSPromise<Any?>.')) return code;
+			if (/^JSPromise<Any\?>\.(?:resolve|reject|race|any)\(/.test(code)) return code;
 			const widened = `.then { (__v: ${settles[1]}) -> Any? in ${this.convert('__v', settles[1], 'Any?')} }`;
 			return settles[2] ? this.marks.unwrappedIf(`(${code}).map { $0${widened} }`, !to.endsWith('?')) : `(${code})${widened}`;
 		}
@@ -370,9 +370,12 @@ export const conversionMethods = {
 		if (fromShape !== toShape && this.isObjectShape(toShape) && (this.isObjectShape(fromShape) || this.protocols.has(fromShape) || (!!fromClass && this.states.viewedClass(fromClass)))) {
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${this.viewOf(toShape, '$0')} }`, !(isOptional(to) || to.endsWith('!'))) : this.viewOf(toShape, code);
 		}
-		if (!this.library && fromShape !== toShape && this.protocols.has(toShape) && (this.isObjectShape(fromShape) || /^(\w+)<.+>$/.test(fromShape))) {
+		const fromGenericCls = /^(\w+)<.+>$/.exec(fromShape)?.[1];
+		const fromGenericDecl = fromGenericCls ? this.classNamed(fromGenericCls) : undefined;
+		if (!this.library && fromShape !== toShape && this.protocols.has(toShape) && (this.isObjectShape(fromShape) || (!!fromGenericCls && (!fromGenericDecl || !this.conformsToProtocol(fromGenericDecl, toShape))))) {
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${toShape}Object(jsObject: $0) }`, !(isOptional(to) || to.endsWith('!'))) : `${toShape}Object(jsObject: ${code})`;
 		}
+		if (from === 'Any?' && to === 'Any??') return `(${code}.map { $0 as Any? })`;
 		if (isUntyped(spelledType(to))) {
 			const box = this.boxStep(from);
 			if (box.composite === 'void') return from === 'Void' ? `${RT.jsUndefined}(${code})` : code;
@@ -476,7 +479,7 @@ export const conversionMethods = {
 		const pf = /^JSPromise<(.*)>[?!]?$/.exec(from)?.[1],
 			pt = /^JSPromise<(.*)>[?!]?$/.exec(to)?.[1];
 		if (pf && pt && pf !== pt) {
-			if (code.startsWith(`JSPromise<${pt}>.`)) return code;
+			if (/^JSPromise<.*>\.(?:resolve|reject|race|any)\(/.test(code) && code.startsWith(`JSPromise<${pt}>.`)) return code;
 			observers.keep?.('swift', 'promise', from, to, this.currentFile, !!this.library);
 			// An untyped promise is read as the same promise, its reactions in the ticks they would have in JavaScript.
 			if (isUntyped(spelledType(pf)) && !this.lenient && !isOptional(from)) return `${RT.jsPromiseOf}(${code}) { ${pt === 'Void' ? '_ in ()' : this.presentFromAny('$0', pt)} }`;

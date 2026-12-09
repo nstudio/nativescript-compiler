@@ -106,10 +106,10 @@ export const operatorsMethods = {
 			case K.PercentEqualsToken: {
 				const leftAny = this.isAny(e.left) || (!this.library && this.declaredTypeOf(e.left) === 'Any?') || (!this.library && ts.isElementAccessExpression(e.left) && this.declaredTypeOf(e.left.expression)?.replace(/\?$/, '') === 'JSArray<Any?>');
 				if (leftAny) return `${target()} = ${this.toNumber(e.left)} % (${this.toNumber(e.right)})`;
-				return this.heldOptionalNumber(e.left) ? `${target()} = ${this.undefinedAs(this.expr(e.left), 'Double')} % (${this.toNumber(e.right)})` : `${target()} %= ${this.toNumber(e.right)}`;
+				return this.heldOptionalNumber(e.left) ? `${target()} = ${this.heldNumber(e.left)} % (${this.toNumber(e.right)})` : `${target()} %= ${this.toNumber(e.right)}`;
 			}
 			case K.AsteriskAsteriskEqualsToken:
-				return `${target()} = ${RT.jsPow}(${this.heldOptionalNumber(e.left) ? this.undefinedAs(this.expr(e.left), 'Double') : this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`;
+				return `${target()} = ${RT.jsPow}(${this.heldOptionalNumber(e.left) ? this.heldNumber(e.left) : this.isAny(e.left) ? this.toNumber(e.left) : l()}, ${this.toNumber(e.right)})`;
 			case K.QuestionQuestionEqualsToken:
 			case K.BarBarEqualsToken:
 			case K.AmpersandAmpersandEqualsToken: {
@@ -174,7 +174,9 @@ export const operatorsMethods = {
 				// TypeScript types `s ?? 1` as the string `s` is declared; a missing `s` gives the fallback as a string.
 				if (maybe) {
 					const leftMaybe = t === 'Double' && !maybe.endsWith('toDouble()') && ts.isPropertyAccessExpression(ts.skipOuterExpressions(e.left)) && !!this.native?.property(ts.skipOuterExpressions(e.left) as ts.PropertyAccessExpression) ? `${maybe}?.toDouble()` : maybe;
-					return `(${leftMaybe} ?: ${t === 'String' && this.typeOf(e.right) !== 'String' ? this.str(e.right) : this.coerce(e.right, t)})`;
+					const rightT = this.typeOf(e.right);
+					if (t === 'Double' && rightT === 'String') return `(${leftMaybe} ?: ${this.expr(e.right)})`;
+					return `(${leftMaybe} ?: ${t === 'String' && rightT !== 'String' ? this.str(e.right) : this.coerce(e.right, t)})`;
 				}
 				const member = ts.skipOuterExpressions(e.left, ts.OuterExpressionKinds.Parentheses);
 				const untyped = t === this.typeOf(member) ? this.untypedMemberRead(member) : null;

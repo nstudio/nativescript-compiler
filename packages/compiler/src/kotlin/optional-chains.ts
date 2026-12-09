@@ -2,7 +2,7 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { cast, earlyBacking, ident, isFunctionType, isNullable, kotlinString, optionalType, safeCast, RT } from './syntax.ts';
+import { cast, earlyBacking, ident, isFunctionType, isNullable, kotlinString, optionalType, safeCast, scriptPrimitive, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, isEnumObject, receiverCell, receiverSlot } from '../semantics/placement.ts';
 import { nullableTypeNode, uncheckedMatch } from '../semantics/lang.ts';
@@ -118,11 +118,16 @@ export const optionalChainsMethods = {
 		}
 		if (ts.isIdentifier(e)) {
 			const sym = this.resolve(e);
-			if (sym && this.undefinedVars.has(sym)) return ident(e.text);
+			const rawHeld = (sym && this.undefinedVars.get(sym)) ?? this.declaredTypeOf(e);
+			const narrowUntyped = (code: string) => {
+				const t = this.typeOf(e);
+				return isUntyped(spelledType(rawHeld)) && !isUntyped(spelledType(t)) && !scriptPrimitive(t) ? this.fromAny(code, optionalType(t)) : code;
+			};
+			if (sym && this.undefinedVars.has(sym)) return narrowUntyped(ident(e.text));
 			if (this.states.narrowedMissing(e) && !this.rawNames.has(e)) {
 				this.rawNames.add(e);
 				try {
-					return this.expr(e);
+					return narrowUntyped(this.expr(e));
 				} finally {
 					this.rawNames.delete(e);
 				}

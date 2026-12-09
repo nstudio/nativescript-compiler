@@ -35,6 +35,8 @@ export interface AsyncCtx {
 	cont?: string;
 	/** In a generator: what its body suspends through (`yield`), and whether it is async. */
 	generator?: 'sync' | 'async';
+	/** In a generator: the yielded element type in the target language. */
+	element?: string;
 }
 
 /** An awaited value's type, of `await x?.m()` of an untyped `x`, that the optional call leaves untyped: nothing or any value. */
@@ -242,6 +244,7 @@ export class AsyncLowering {
 			next: null,
 			onError: s.asyncError(cap),
 			generator: isAsync ? 'async' : 'sync',
+			element,
 			ret: (v) => s.generatorReturn(cap, v),
 		};
 		const prelude = t.paramPrelude(fn);
@@ -459,7 +462,9 @@ export class AsyncLowering {
 		const x = this.s;
 		const i = t.indent;
 		if (!ctx.generator) throw t.error(a, 'yield outside a generator');
-		const operand = a.asteriskToken ? t.delegateIteration(a.expression!, ctx.generator === 'async') : a.expression ? `${t.tryPrefix(a.expression)}${t.coerce(a.expression, this.s.untypedType)}` : x.undefinedValue;
+		// A Swift tuple element (`Generator<[K, V]>`): preserve the tuple rather than boxing it into a JSArray as `Any?` coercion would.
+		const yieldTarget = ctx.element && ctx.element.startsWith('(') && !ctx.element.includes('->') ? ctx.element : this.s.untypedType;
+		const operand = a.asteriskToken ? t.delegateIteration(a.expression!, ctx.generator === 'async') : a.expression ? `${t.tryPrefix(a.expression)}${t.coerce(a.expression, yieldTarget)}` : x.undefinedValue;
 		const v = t.fresh('__t');
 		const type = t.typeOf(a);
 		setSubst(a, type === t.syntax.voidType ? v : t.resumedValue(v, type));

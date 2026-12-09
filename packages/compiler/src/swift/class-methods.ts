@@ -225,12 +225,13 @@ export const classMethodsMethods = {
 		// Over a runtime collection (`JSMap`/`JSSet`) open method: emit `override`, bridging through `kitOverride` if throwing or signature differs.
 		const colInfo = k.collection && !isStatic(m) ? collectionBaseInfo(cls, this.checker) : null;
 		const overridesCollection = !!colInfo && COLLECTION_OVERRIDE_METHODS[colInfo.kind].includes(n);
-		if (overridesCollection && (this.throwsInfo.fn(m) || (n === 'get' && !this.returnTypeOf(m).endsWith('?') && this.returnTypeOf(m) !== 'Any?'))) {
-			const inner = k.collection!.replace(/^JS(?:Map|Set)<(.*)>$/, '$1');
-			const [kType, vType] = colInfo.kind === 'Map' ? splitTopLevel(inner) : [inner, ''];
+		const colInner = overridesCollection ? k.collection!.replace(/^JS(?:Map|Set)<(.*)>$/, '$1') : '';
+		const [kType, vType] = overridesCollection && colInfo.kind === 'Map' ? splitTopLevel(colInner) : [colInner, ''];
+		const colGetRet = vType ? `${vType}?` : '';
+		if (overridesCollection && (this.throwsInfo.fn(m) || (n === 'get' && this.returnTypeOf(m) !== colGetRet))) {
 			const colMember =
 				n === 'get'
-					? { kind: 'func' as const, static: false, params: `_ key: ${kType}`, type: optionalType(vType), throws: false }
+					? { kind: 'func' as const, static: false, params: `_ key: ${kType}`, type: colGetRet, throws: false }
 					: n === 'set'
 						? { kind: 'func' as const, static: false, params: `_ key: ${kType}, _ value: ${vType}`, type: k.collection!, throws: false }
 						: n === 'add'

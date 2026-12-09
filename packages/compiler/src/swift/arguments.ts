@@ -127,7 +127,10 @@ export const argumentsMethods = {
 
 	/** A left-out argument in its slot. */
 	missingArgument(this: Translator, slot: ParamSlot): string {
-		if (slot.missing === 'empty') return slot.target === 'Void' || slot.target === '()' ? '()' : isOptional(slot.target) || isUntyped(spelledType(slot.target)) ? 'nil' : (this.undefinedValue(slot.target) ?? 'nil');
+		if (slot.missing === 'empty') {
+			const optionalParam = !!slot.decl && ts.isParameter(slot.decl) && (!!slot.decl.questionToken || !!slot.decl.initializer);
+			return slot.target === 'Void' || slot.target === '()' ? '()' : optionalParam || isOptional(slot.target) || isUntyped(spelledType(slot.target)) ? 'nil' : (this.undefinedValue(slot.target) ?? 'nil');
+		}
 		return this.undefinedValue(slot.target) ?? 'nil';
 	},
 

@@ -9,7 +9,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, availableParallelism, tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { buildKotlinRuntime, buildSwiftRuntime, kotlinc, kotlinStdlib, swiftc, translateKotlin, translateSwift, SWIFT_HEADER } from '../native-build.ts';
@@ -19,8 +19,8 @@ import { COLUMNS, columnOf, WRONG_OUTPUT_KINDS, wrongOutputKind, type Column } f
 const COMMIT = 'd53ebc8b1931d9f1541e43d59650776e4b766248';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const cache = process.env.NS_TEST262_CACHE ?? join(homedir(), '.cache/ns-test262');
-const build = process.env.NS_TEST262_BUILD ?? join(tmpdir(), 'ns-test262');
+const cache = resolve(process.env.NS_TEST262_CACHE ?? join(homedir(), '.cache/ns-test262'));
+const build = resolve(process.env.NS_TEST262_BUILD ?? join(tmpdir(), 'ns-test262'));
 const argv = process.argv.slice(2);
 const flag = (name: string) => argv.includes(name);
 const values = (name: string) => argv.flatMap((a, i) => (a === name && argv[i + 1] ? [argv[i + 1]] : []));
@@ -103,10 +103,13 @@ function test262(entries: string[]): string {
   const extracted = new Set<string>(existsSync(stamp) ? JSON.parse(readFileSync(stamp, 'utf8')) : []);
   const missing = entries.filter((e) => !extracted.has(e));
   if (missing.length) {
-    // GNU tar treats `--wildcards` paths without globs strictly and rejects bare directory names;
-    // extract literal paths without `--wildcards` and glob patterns with `--wildcards` on Linux.
-    const plain = missing.filter((e) => !e.includes('*'));
-    const globbed = missing.filter((e) => e.includes('*'));
+    // GNU tar treats `--wildcards` paths without globs strictly, and also fails with
+    // "Not found in archive" when a child path is listed alongside an ancestor directory
+    // that already matches it (first-match semantics). Deduplicate covered child paths first.
+    const unique = [...new Set(missing.map((e) => e.replace(/\/+$/, '')))].sort();
+    const roots = unique.filter((e) => !unique.some((p) => p !== e && e.startsWith(`${p}/`)));
+    const plain = roots.filter((e) => !e.includes('*'));
+    const globbed = roots.filter((e) => e.includes('*'));
     for (const [flags, list] of [[[], plain], [process.platform === 'linux' ? ['--wildcards'] : [], globbed]] as const) {
       if (!list.length) continue;
       const r = spawnSync('tar', ['-xzf', tarball, '-C', cache, ...flags, ...list.map((e) => `test262-${COMMIT}/test/${e}`)], { encoding: 'utf8' });

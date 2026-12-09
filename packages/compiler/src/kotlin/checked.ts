@@ -59,6 +59,9 @@ export const checkedMethods = {
 	/** A number Kotlin holds as `Double?` though declared present (a variable lenient code leaves unset, a field of a shape read
 	 *  from JSON): undefined until assigned, so an operation on it reads NaN. */
 	heldOptionalNumber(this: Translator, e: ts.Expression): boolean {
-		return this.typeOf(e) === 'Double' && this.declaredTypeOf(e) === 'Double?';
+		const t = this.typeOf(e);
+		if (t !== 'Double' && t !== 'Double?') return false;
+		const sym = ts.isIdentifier(e) ? this.resolve(e) : undefined;
+		return this.declaredTypeOf(e) === 'Double?' || (!!sym && this.undefinedVars.get(sym) === 'Double?');
 	},
 };

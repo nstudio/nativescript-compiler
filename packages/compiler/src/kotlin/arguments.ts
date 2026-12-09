@@ -204,12 +204,13 @@ export const argumentsMethods = {
 			const s = this.missingSlot(e, params[k], k, missing);
 			if (!s) break;
 			const pd = params[k].valueDeclaration;
+			const optionalParam = !!pd && ts.isParameter(pd) && (!!pd.questionToken || !!pd.initializer);
 			out.push(
 				s.missing === 'empty' && s.target === 'Unit'
 					? 'Unit'
 					: pd && this.states.nullishHeld(pd)
 						? 'JSNullish.Undefined'
-						: !isNullable(s.target) && !isUntyped(spelledType(s.target))
+						: !optionalParam && !isNullable(s.target) && !isUntyped(spelledType(s.target))
 							? (this.zero(s.target) ?? `${RT.jsUncheckedNull}<${s.target}>()`)
 							: 'null',
 			);
@@ -234,15 +235,16 @@ export const argumentsMethods = {
 			}
 		}
 		// A subclass method overriding a base method with fewer parameters (`sub.foo()` over `base.foo(x)`) is padded in Kotlin
-		// with the base's trailing parameters (which cannot have defaults on an override): pass `null` for those omitted args.
+		// with the base's trailing parameters (which cannot have defaults on an override): pass `null`/zero only for trailing
+		// parameters that `decl` itself omits and `root` does not give a Kotlin default value to.
 		if (!missing && restAt < 0 && decl && ts.isMethodDeclaration(decl) && !isStatic(decl) && !decl.getSourceFile().isDeclarationFile) {
 			const root = rootMethod(decl, this.checker);
-			if (root !== decl && root.parameters.length > out.length) {
+			if (root !== decl && root.parameters.length > decl.parameters.length && root.parameters.length > out.length) {
 				for (let k = out.length; k < root.parameters.length; k++) {
 					const rp = root.parameters[k];
-					if (rp.dotDotDotToken) break;
+					if (rp.dotDotDotToken || k < decl.parameters.length || rp.initializer || rp.questionToken) break;
 					const rt = this.paramType(rp);
-					out.push(rp.initializer ? this.coerce(rp.initializer, rt) : isNullable(rt) ? 'null' : (this.zero(rt) ?? 'null'));
+					out.push(this.states.nullishHeld(rp) ? 'JSNullish.Undefined' : isNullable(rt) || this.states.mayBeNull(rp) ? 'null' : (this.zero(rt) ?? 'null'));
 				}
 			}
 		}

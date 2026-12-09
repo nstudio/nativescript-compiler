@@ -235,6 +235,7 @@ export const declarationsMethods = {
 			if (d.initializer && !lowered && !isNullable(t) && t !== 'Any' && !isUntyped(spelledType(t)) && (((this.pluginFiles.has(d.getSourceFile().fileName) || this.lenient || this.lenientApp) && isNullableInit(d.initializer)) || (!this.library && this.states.nilKept(d.initializer)))) {
 				const sym = this.checker.getSymbolAtLocation(d.name);
 				if (sym) this.nullableDecls.add(sym);
+				this.noteNullVar(d);
 				return `${i}${constant ? 'val' : 'var'} ${name}: ${optionalType(t)} = ${this.stored(d.initializer, d, optionalType(t))}`;
 			}
 			// A plugin's object variable that code assigns again (`parent = parent.parent` until there is none): nullable as well.

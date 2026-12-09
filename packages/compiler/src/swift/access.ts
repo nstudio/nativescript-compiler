@@ -201,6 +201,10 @@ export const accessMethods = {
 			// The chain goes on (`group?.items[i]`): through the optional.
 			const p = e.parent;
 			if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === e && ts.isOptionalChain(p)) return maybeChain;
+			if (this.optionalReads.has(e)) {
+				this.optionalReads.set(e, true);
+				return maybeChain;
+			}
 			return this.undefinedAs(`(${maybeChain})`, this.typeOf(e));
 		}
 		const kit = isWriteTarget(e) || this.untypedThis.has(target) ? null : this.core.augmentedRead(e);
@@ -239,8 +243,9 @@ export const accessMethods = {
 			if (!e.questionDotToken && !ts.isOptionalChain(e)) return `Double(${this.expr(target)}!.utf16.count)`;
 			// A chain's string its member holds present (`d?.name`): `.map` inside the chain would map its characters.
 			const code = this.expr(target);
-			if (code.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(code)) return `Double(${code}.utf16.count)`;
-			return `${openSwiftChain(code) && !isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) ? `(${code})` : code}.map { Double($0.utf16.count) }`;
+			const opt = this.marks.isUnwrap(code) ? this.marks.unwrapInner(code)! : code.endsWith('!') ? code.slice(0, -1) : code;
+			if (opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt)) return `Double(${opt}.utf16.count)`;
+			return `${openSwiftChain(opt) && !isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) ? `(${opt})` : opt}.map { Double($0.utf16.count) }`;
 		}
 		if (this.isAny(target)) {
 			const t = this.typeOf(e);
@@ -345,11 +350,17 @@ export const accessMethods = {
 			if (value) return value;
 		}
 		const read = this.narrowed(e, this.marks.memberOf(recv ?? this.expr(target), chainedAnyCast ? '?.' : dot, this.readMember(e)));
-		if ((chainedAnyCast || dot === '?.') && !isWriteTarget(e) && !this.optionalReads.has(e)) {
+		if ((chainedAnyCast || dot === '?.') && !isWriteTarget(e)) {
 			const rt = this.typeOf(e);
 			const chained = ts.isOptionalChain(e.parent) && (e.parent as ts.PropertyAccessExpression | ts.CallExpression).expression === e;
-			if (!chained && !isOptional(rt) && !isUntyped(spelledType(rt)) && ['String', 'Double', 'Bool'].includes(rt)) {
-				return this.undefinedAs(`(${read})`, rt);
+			if (!chained && !isOptional(rt) && !isUntyped(spelledType(rt))) {
+				if (this.optionalReads.has(e)) {
+					this.optionalReads.set(e, true);
+					return read;
+				}
+				if (['String', 'Double', 'Bool'].includes(rt)) {
+					return this.undefinedAs(`(${read})`, rt);
+				}
 			}
 		}
 		return read;
