@@ -102,6 +102,17 @@ export const optionalChainsMethods = {
 		if (ts.isCallExpression(e) && this.libMayBeUndefined(e)) return () => this.rawRead(e);
 		// `a?.b()` whose result TypeScript types present: Swift's chain gives an optional.
 		if (ts.isCallExpression(e) && ts.isOptionalChain(e) && !['Any?', 'Void'].includes(this.typeOf(e)) && !isOptional(this.typeOf(e))) return () => this.rawRead(e);
+		// `a?.b` in non-strict app code (`strictNullChecks: false`) whose result TypeScript types present (`window?.rootViewController`): Swift's chain gives an optional.
+		if (this.lenientApp && ts.isPropertyAccessExpression(e) && ts.isOptionalChain(e) && !this.optionalReads.has(e) && !isUntyped(spelledType(this.typeOf(e))) && this.typeOf(e) !== 'Void' && !isOptional(this.typeOf(e))) {
+			return () => {
+				this.optionalReads.set(e, false);
+				try {
+					return this.native.readOptional(e, () => this.expr(e));
+				} finally {
+					this.optionalReads.delete(e);
+				}
+			};
+		}
 		// `a?.b() as T`: undefined where the chain stops, whatever the assertion says.
 		if (ts.isAsExpression(e) && ts.isOptionalChain(e.expression) && !this.typeOf(e).endsWith('?') && this.typeOf(e) !== 'Never' && this.isObjectRef(e)) {
 			const inner = e.expression;
@@ -183,7 +194,10 @@ export const optionalChainsMethods = {
 				const narrowed = this.typeOf(r).replace(/[?!]$/, '');
 				if (/^JSArray<Any\?>[?!]?$/.test(this.typeOf(r.expression)) && narrowed !== 'Any' && (this.isObjectRef(r) || ['Double', 'String', 'Bool'].includes(narrowed))) return `((${code} ?? nil) as? ${narrowed})`;
 				const elem = /^JSArray<(.*)>([?!]?)$/.exec(this.typeOf(r.expression))?.[1];
-				return this.typeOf(r).endsWith('?') || (!!elem && isOptional(elem)) || q ? this.marks.orNil(code) : code;
+				const arrExpr = ts.isCallExpression(r.expression) && ts.isPropertyAccessExpression(r.expression.expression) && ['sort', 'reverse', 'slice', 'filter', 'concat'].includes(r.expression.expression.name.text) ? r.expression.expression.expression : r.expression;
+				const declArr = ts.isIdentifier(arrExpr) ? this.resolve(arrExpr)?.valueDeclaration : undefined;
+				const optEl = (!!elem && isOptional(elem)) || (!!declArr && this.states.optionalElements(declArr));
+				return this.typeOf(r).endsWith('?') || optEl || q ? this.marks.orNil(code) : code;
 			};
 		}
 		if (ts.isIdentifier(e)) {
@@ -254,7 +268,7 @@ export const optionalChainsMethods = {
 				return () => {
 					const code = target();
 					if (r.name.text === 'length' && this.isString(r.expression)) {
-						return code.endsWith('?? "")') ? `Optional(Double(${code}.utf16.count))` : `${code}.map { Double($0.utf16.count) }`;
+						return code.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(code) ? `Optional(Double(${code}.utf16.count))` : `${code}.map { Double($0.utf16.count) }`;
 					}
 					// A native method's result inside the chain (`c?.ios?.colorWithAlphaComponent(1)?.CGColor`): Swift continues past a non-optional one with `.`.
 					const link = ts.isCallExpression(r.expression) && ts.isOptionalChain(r.expression) ? this.native.methodReturns(r.expression) : null;
@@ -438,6 +452,6 @@ export const optionalChainsMethods = {
 		const name = ts.isPropertyAccessExpression(callee) ? callee.name : ts.isIdentifier(callee) ? callee : null;
 		const d = name && this.resolve(name)?.valueDeclaration;
 		// A program interface's or shape's method is a function field or a protocol requirement: neither has defaults.
-		return !!d && !d.getSourceFile().isDeclarationFile && (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isMethodSignature(d));
+		return !!d && !d.getSourceFile().isDeclarationFile && (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d) || ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isMethodSignature(d));
 	},
 };

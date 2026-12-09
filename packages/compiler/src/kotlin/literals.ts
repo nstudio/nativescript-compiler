@@ -23,7 +23,7 @@ export const literalsMethods = {
 		// A spread's length is known only when it runs: no tuple.
 		if (context && !(context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !(this.checker.isTupleType(context) && e.elements.some(ts.isSpreadElement))) {
 			const c = this.heldElements(e, this.type(context, e)).replace(/\?$/, '');
-			if (isKit(spelledType(c), 'JSArray') || c.startsWith('Pair<') || c.startsWith('Triple<') || !e.elements.length) t = c;
+			if (isKit(spelledType(c), 'JSArray') || c.startsWith('Pair<') || c.startsWith('Triple<') || (!e.elements.length && (c === 'JSMatch' || /^JSIterator</.test(c)))) t = c;
 			// Where an array or other kinds of value go (`data: string[][] | string`): that array.
 			const arrays = arrayUnionArms(context, this.checker);
 			if (c === 'Any' && arrays.length === 1) t = this.type(arrays[0], e);
@@ -102,7 +102,9 @@ export const literalsMethods = {
 				}
 				const iter = this.iterable(x.expression);
 				const items = `(${iter}).toList()`;
-				const srcEl = iter.startsWith(`${RT.jsIteratorOf}(`) ? 'Any?' : this.elementTypeOf(x.expression);
+				const spreadBare = ts.skipOuterExpressions(x.expression, ts.OuterExpressionKinds.Parentheses);
+				const spreadShapeT = !this.library && ts.isPropertyAccessExpression(spreadBare) ? this.shapeOrInterfaceFieldType(spreadBare.expression, spreadBare.name.text) : undefined;
+				const srcEl = iter.startsWith(`${RT.jsIteratorOf}(`) ? 'Any?' : /^JSArray<Any\?>\??$/.test(spreadShapeT ?? '') ? 'Any?' : this.elementTypeOf(x.expression);
 				parts.push(spreadElementNeedsMap(srcEl, el, (n) => this.isShapeType(n), !!this.library) ? `${items}.map { ${this.fromAny('it', el)} }` : items);
 			} else if (ts.isOmittedExpression(x)) throw this.error(x, 'an array hole', 'array-hole');
 			else run.push(place(this.placement, x, this.elementSlot(e, el)(x)));
@@ -358,7 +360,7 @@ export const literalsMethods = {
 					const prev = missing ? (given.get(f.name) ?? 'null') : null;
 					const srcFieldT = !this.library ? this.shapeOrInterfaceFieldType(p.expression, f.name) : undefined;
 					const optField = srcFieldT ? isNullable(srcFieldT) : !!(sp.flags & ts.SymbolFlags.Optional) && isNullable(f.type);
-					const readField = (raw: string) => (srcFieldT && srcFieldT === optionalType(f.type) && !isNullable(f.type) ? this.undefinedAs(raw, f.type) : raw);
+					const readField = (raw: string) => (srcFieldT && srcFieldT !== f.type ? (isUntyped(spelledType(srcFieldT)) ? this.fromAny(raw, f.type) : srcFieldT === optionalType(f.type) && !isNullable(f.type) ? this.undefinedAs(raw, f.type) : this.convert(raw, srcFieldT, f.type)) : raw);
 					given.set(f.name, prev !== null ? (prev === 'null' && !f.type.endsWith('?') ? readField(`(${readSrc} ?: ${RT.jsObjectRequired}()).${ident(f.name)}`) : prev === 'null' ? `(${readSrc})?.${ident(f.name)}` : `((${readSrc})?.${ident(f.name)} ?: ${prev})`) : optField && given.has(f.name) ? `(${readSrc}.${ident(f.name)} ?: ${given.get(f.name)})` : readField(`${readSrc}.${ident(f.name)}`));
 				}
 			} else if (ts.isMethodDeclaration(p)) {

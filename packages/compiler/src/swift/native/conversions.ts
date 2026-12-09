@@ -87,17 +87,22 @@ export const nativeConversionsMethods = {
 		if (b === 'CGBitmapInfo' && base(source) === 'CGImageAlphaInfo') {
 			return optional(source) ? `(${t.expr(e)}).map { CGBitmapInfo(rawValue: $0.rawValue) }${optional(target) ? '' : ' ?? CGBitmapInfo()'}` : `CGBitmapInfo(rawValue: ${t.expr(e)}.rawValue)`;
 		}
+		// `NSString` bridged to Swift `String`.
+		if (base(source) === 'NSString' && b === 'String') return optional(source) ? (optional(target) ? `(${t.expr(e)} as String?)` : `((${t.expr(e)} as String?) ?? "")`) : `(${t.expr(e)} as String)`;
 		// An untyped value where Swift takes a string: a missing one reads as empty, as Objective-C reads nil; anything else as its string.
-		if (isUntyped(spelledType(source)) && b === 'String') return optional(target) ? `${RT.jsNativeString}(${t.expr(e)})` : `${RT.jsStringOrEmpty}(${t.expr(e)})`;
+		const idDecl = ts.isIdentifier(e) ? t.resolve(e)?.valueDeclaration : undefined;
+		const srcUntyped = isUntyped(spelledType(source)) || isUntyped(spelledType(t.declaredTypeOf(e) ?? '')) || (!!idDecl && ts.isParameter(idDecl) && isUntyped(spelledType(t.paramType(idDecl))));
+		if (srcUntyped && b === 'String') return optional(target) ? `${RT.jsNativeString}(${t.expr(e)})` : `${RT.jsStringOrEmpty}(${t.expr(e)})`;
 		// An object where a protocol is taken (`recognizer.delegate = navigationController`, `app.delegate = currentDelegate`): Objective-C asks the object whether it conforms.
-		if (/^any [A-Z]\w*$/.test(b) && (isUntyped(spelledType(source)) || (/^[A-Z][\w.]*[?!]?$/.test(source) && !this.isEnumType(base(source)) && !this.isStructType(base(source)) && !['Double', 'String', 'Bool'].includes(base(source))))) return this.asProtocol(e, source, target, b, `(${t.expr(e)} as? ${b})${optional(target) ? '' : '!'}`);
+		if (/^any [A-Z]\w*$/.test(b) && (srcUntyped || (/^[A-Z][\w.]*[?!]?$/.test(source) && !this.isEnumType(base(source)) && !this.isStructType(base(source)) && !['Double', 'String', 'Bool'].includes(base(source))))) return this.asProtocol(e, source, target, b, `(${t.expr(e)} as? ${b})${optional(target) ? '' : '!'}`);
 		// An untyped value where Swift takes a BOOL: its truthiness, as the runtime marshals it.
-		if (isUntyped(spelledType(source)) && b === 'Bool') return `${RT.jsTruthy}(${t.expr(e)})`;
+		if (srcUntyped && b === 'Bool') return `${RT.jsTruthy}(${t.expr(e)})`;
 		// A boolean or string held optional (declared `boolean | undefined`) where Swift takes one: a missing one as Objective-C reads nil.
 		if (!optional(target) && (b === 'Bool' || b === 'String') && source === `${b}?`) return `(${t.expr(e)} ?? ${b === 'Bool' ? 'false' : '""'})`;
-		// A dispatch queue, which TypeScript types as NSObject: the queue, cast.
-		if (base(source) === 'NSObject' && (b === 'DispatchQueue' || base(this.unalias(b)) === 'DispatchQueue')) {
-			return optional(target) ? this.t.marks.castCode(t.expr(e), b, 'as?') : this.t.marks.castCode(t.expr(e), b, 'as!');
+		// A dispatch queue, which TypeScript types as NSObject or `any`: the queue, cast.
+		if ((base(source) === 'NSObject' || isUntyped(spelledType(source))) && (b === 'DispatchQueue' || base(this.unalias(b)) === 'DispatchQueue')) {
+			const val = isUntyped(spelledType(source)) ? `${RT.jsFlat}(${t.expr(e)})` : t.expr(e);
+			return optional(target) ? this.t.marks.castCode(val, b, 'as?') : this.t.marks.castCode(val, b, 'as!');
 		}
 		// An ArrayBuffer or a typed array where Swift takes bytes: a copy of them, or their address, as the iOS runtime passes them.
 		if (b === 'Data' && BUFFER_SOURCE.test(source)) return `${RT.jsNativeData}(${t.expr(e)})`;
@@ -105,8 +110,8 @@ export const nativeConversionsMethods = {
 			const bytes = b === 'UnsafeRawPointer' ? `${RT.jsNativeBytes}(${t.expr(e)})` : `${RT.jsNativeBytes}(${t.expr(e)}).map { UnsafeMutableRawPointer(mutating: $0) }`;
 			return this.t.marks.unwrappedIf(bytes, !optional(target));
 		}
-		const bytePtr = /^Unsafe(Mutable)?Pointer<(UInt8|Int8)>$/.exec(b);
-		if (bytePtr && BUFFER_SOURCE.test(source)) {
+		const bytePtr = /^Unsafe(Mutable)?Pointer<(UInt8|Int8|CChar)>$/.exec(b);
+		if (bytePtr && (BUFFER_SOURCE.test(source) || isUntyped(spelledType(source)))) {
 			const bound = `${RT.jsNativeBytes}(${t.expr(e)}).map { $0.assumingMemoryBound(to: ${bytePtr[2]}.self) }`;
 			const ptr = bytePtr[1] ? `${bound}.map { UnsafeMutablePointer(mutating: $0) }` : bound;
 			return this.t.marks.unwrappedIf(ptr, !optional(target));
@@ -164,6 +169,11 @@ export const nativeConversionsMethods = {
 				return `(${t.expr(e)}).map { ${make('$0')} }${optional(target) ? '' : ` ?? ${fallback}`}`;
 			}
 			return make(t.expr(e));
+		}
+		// An optional or leniently-implicit native enum (`UIView.ContentMode?` from a lenient helper) into a non-optional enum slot.
+		if (!optional(target) && this.isEnumType(b) && (source === `${b}?` || (source === b && t.lenient))) {
+			const code = t.expr(e);
+			if (source === `${b}?` || t.marks.rootImplicit(code)) return `(${code})!`;
 		}
 		// An untyped value where Swift takes a native enum or option set: the number the runtime marshals.
 		if (isUntyped(spelledType(source)) && this.isEnumType(b)) return this.enumFromNumber(`${RT.jsToNumber}(${t.expr(e)})`, b);
@@ -244,6 +254,7 @@ export const nativeConversionsMethods = {
 		// A value the typings say may be null (`selectedViewController`) where Swift takes one: unwrapped, as the runtime would pass nil to a nonnull parameter.
 		if (!optional(target) && optional(source) && base(source) === b && !['Any', 'Double', 'String', 'Bool'].includes(b)) return this.t.marks.unwrappedCode(t.expr(e));
 		// An object that may be missing where Swift takes any value: passed as it is held, nil included, as the runtime passes it.
+		if (b === 'Any' && this.isEnumType(base(source))) return optional(source) ? `(${t.expr(e)}?.rawValue as Any)` : `${t.expr(e)}.rawValue`;
 		if (b === 'Any' && !optional(target) && (optional(source) || t.lenientRef(source) !== source)) return `(${t.expr(e)} as Any)`;
 		// An unchecked cast (`token as never` / `x as any`) passed where Swift takes `Data`: bridge dynamically if it actually holds `Data`.
 		if (unchecked && b === 'Data' && base(source) !== 'Data') return optional(target) ? `((${t.expr(e)} as Any) as? Data)` : `(((${t.expr(e)} as Any) as? Data) ?? Data())`;
@@ -399,6 +410,12 @@ export const nativeConversionsMethods = {
 			const to = tsType.replace(/\?$/, '');
 			return optional(tsType) ? `(${code} as? ${to})` : `(${code} as! ${to})`;
 		}
+		// An Objective-C generic class with concrete type argument (`PHFetchResult<PHAsset>`) where TypeScript holds the erased generic (`PHFetchResult<AnyObject>`).
+		const gm = /^([A-Z]\w*)<(.+)>$/.exec(b),
+			tm = /^([A-Z]\w*)<AnyObject>$/.exec(base(tsType));
+		if (gm && tm && gm[1] === tm[1] && gm[2] !== 'AnyObject') {
+			return optional(tsType) ? `((${code} as AnyObject?) as? ${tm[0]})` : `((${code} as AnyObject) as! ${tm[0]})`;
+		}
 		// Lenient code: a native object that may be nil is held as script holds null, unwrapped only where used.
 		if (swiftType.endsWith('?') && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) return this.absentAs(code, tsType);
 		return code;
@@ -430,10 +447,18 @@ export const nativeConversionsMethods = {
 		const throws = t.throwsInfo.fn(fn);
 		const call = `(${body})(${names.map((n) => n).join(', ')})`;
 		const ret = sig[2].trim();
-		const result = ret === 'Void' ? (throws ? `${RT.jsReport} { try ${call} }` : `${call}`) : throws ? `${RT.jsReportedOrZero} { try ${call} }` : call;
-		// Script's number where the block returns another numeric type (`CGFloat`).
+		const fnRet = t.returnTypeOf(fn);
 		const returned = t.checker.getSignatureFromDeclaration(fn)?.getReturnType();
-		const inner = NUMBERS.has(ret) && ret !== 'Double' && returned && returned.flags & ts.TypeFlags.NumberLike ? integral(result, ret) : result;
+		const rawCall = throws ? `try ${call}` : call;
+		const converted =
+			ret === 'Void'
+				? rawCall
+				: this.isEnumType(base(ret)) && (fnRet === 'Double' || isUntyped(spelledType(fnRet)))
+					? this.enumFromNumber(fnRet === 'Double' ? rawCall : `${RT.jsToNumber}(${rawCall})`, base(ret))
+					: NUMBERS.has(ret) && ret !== 'Double' && returned && returned.flags & ts.TypeFlags.NumberLike
+						? integral(rawCall, ret)
+						: this.toSwiftValue(rawCall, fnRet, ret);
+		const inner = ret === 'Void' ? (throws ? `${RT.jsReport} { ${converted} }` : converted) : throws ? `${RT.jsReportedOrZero} { ${converted} }` : converted;
 		const run = `${binds.join('; ')}${binds.length ? '; ' : ''}${ret === 'Void' ? inner : `return ${inner}`}`;
 		return `${posted(ret, params) ? RT.jsEnter : RT.jsEnterAwaiting} { (${swiftParams.join(', ')}) -> ${ret} in ${run} }`;
 	},
@@ -505,6 +530,7 @@ export const nativeConversionsMethods = {
 	blockParam(this: NativeAPI, code: string, swiftType: SwiftType, tsType: string): string {
 		const b = base(swiftType);
 		if (NUMBERS.has(b) && tsType === 'Double') return b === 'Double' ? code : `Double(${code})`;
+		if (this.isEnumType(b) && tsType.replace(/[?!]$/, '') === 'Double') return optional(swiftType) ? `${code}.map { Double($0.rawValue) }` : `Double(${code}.rawValue)`;
 		// A block handed to the block (`completion([UIMenuElement])`) where TypeScript types it otherwise (`(items: any[]) => void`): called with its arguments converted.
 		const plain = swiftType.replace(/^@escaping\s+/, '').trim();
 		if (functionParts(plain) && functionParts(tsType) && plain !== tsType) return this.t.convert(code, plain, tsType);
@@ -519,6 +545,10 @@ export const nativeConversionsMethods = {
 			if (tsType.endsWith('?')) return this.t.marks.castCode(code, tb, 'as?');
 			// Lenient code holds the parameter optional.
 			return this.t.lenient && this.t.lenientRef(tb) !== tb ? this.t.marks.castCode(code, tb, 'as?', true) : this.t.marks.castCode(code, tb, 'as!');
+		}
+		// An Objective-C `id` (`Any?`) block parameter where TypeScript annotated a specific type (`NSParagraphStyle`, etc.).
+		if (isUntyped(spelledType(swiftType)) && !isUntyped(spelledType(tsType))) {
+			return this.t.fromAny(code, tsType);
 		}
 		if (optional(swiftType) && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) return this.absentAs(code, tsType);
 		return code;

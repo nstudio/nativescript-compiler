@@ -54,9 +54,71 @@ export interface DoctorOptions {
 	preflight?: boolean;
 }
 
+/** Built-in compile-time flags injected automatically by NativeScript's Vite and webpack bundlers. */
+const BUILTIN_BUNDLER_DEFINES = ['__DEV__', '__IOS__', '__ANDROID__', '__APPLE__', '__VISIONOS__', '__UI_USE_XML_PARSER__', '__UI_USE_EXTERNAL_RENDERER__'];
+
+/** Statically scans Vite / webpack config files in `projectDir` for compile-time `define` / `DefinePlugin` keys. */
+export function discoverBundlerDefines(projectDir: string): Set<string> {
+	const defined = new Set<string>(BUILTIN_BUNDLER_DEFINES);
+	const candidates = [
+		'vite.config.ts',
+		'vite.config.mts',
+		'vite.config.mjs',
+		'vite.config.js',
+		'vite.config.cjs',
+		'webpack.config.ts',
+		'webpack.config.mjs',
+		'webpack.config.js',
+		'webpack.config.cjs',
+	];
+	const recordKey = (key: string) => {
+		defined.add(key);
+		const stripped = /^(?:global|globalThis|window|self)\.(.+)$/.exec(key)?.[1];
+		if (stripped) defined.add(stripped);
+	};
+	const collectObject = (obj: ts.ObjectLiteralExpression, prefix = '') => {
+		for (const prop of obj.properties) {
+			if (!ts.isPropertyAssignment(prop)) continue;
+			const rawKey = ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name) ? prop.name.text : null;
+			if (!rawKey) continue;
+			const full = prefix ? `${prefix}.${rawKey}` : rawKey;
+			const init = ts.skipParentheses(prop.initializer);
+			if (ts.isObjectLiteralExpression(init)) {
+				collectObject(init, full);
+			} else {
+				recordKey(full);
+			}
+		}
+	};
+	const visit = (node: ts.Node) => {
+		if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) && node.name.text === 'define') {
+			const init = ts.skipParentheses(node.initializer);
+			if (ts.isObjectLiteralExpression(init)) collectObject(init);
+		} else if ((ts.isNewExpression(node) || ts.isCallExpression(node)) && node.arguments?.length) {
+			const callee = node.expression;
+			const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
+			if (name === 'DefinePlugin' || name === 'define') {
+				const arg0 = ts.skipParentheses(node.arguments[0]);
+				if (ts.isObjectLiteralExpression(arg0)) collectObject(arg0);
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	for (const file of candidates) {
+		const full = join(projectDir, file);
+		if (!existsSync(full)) continue;
+		try {
+			const sf = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true);
+			visit(sf);
+		} catch {}
+	}
+	return defined;
+}
+
 function runAppPreflight(projectDir: string, appFiles: readonly string[]): DoctorPreflightSummary {
-	const tsFiles = appFiles.filter((f) => /\.[cm]?tsx?$/.test(f) && !f.endsWith('.d.ts'));
+	const tsFiles = appFiles.filter((f) => /\.[cm]?tsx?$/.test(f) && !f.endsWith('.d.ts') && !/\.(?:spec|test)\.[cm]?tsx?$/.test(f) && !/(?:^|[\\/])__tests__[\\/]/.test(f));
 	if (!tsFiles.length) return { filesScanned: 0, findings: [], byId: {} };
+	const declFiles = appFiles.filter((f) => f.endsWith('.d.ts'));
 	let compilerOptions: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, skipLibCheck: true, noEmit: true, allowJs: true, jsx: ts.JsxEmit.Preserve };
 	const tsconfig = join(projectDir, 'tsconfig.json');
 	if (existsSync(tsconfig)) {
@@ -68,10 +130,11 @@ function runAppPreflight(projectDir: string, appFiles: readonly string[]): Docto
 			}
 		} catch {}
 	}
-	const program = ts.createProgram(tsFiles, compilerOptions);
+	const program = ts.createProgram([...tsFiles, ...declFiles], compilerOptions);
 	const appSet = new Set(tsFiles.map((f) => resolve(f)));
 	const sources = program.getSourceFiles().filter((sf) => !sf.isDeclarationFile && appSet.has(resolve(sf.fileName)));
-	const findings = preflight(program.getTypeChecker(), sources);
+	const definedNames = discoverBundlerDefines(projectDir);
+	const findings = preflight(program.getTypeChecker(), sources, undefined, undefined, undefined, definedNames);
 	const byId: Record<string, number> = {};
 	for (const f of findings) byId[f.id] = (byId[f.id] ?? 0) + 1;
 	return { filesScanned: sources.length, findings, byId };

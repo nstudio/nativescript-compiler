@@ -73,9 +73,10 @@ public enum JSPrototypes {
         p.isClassPrototype = true
         table[id] = p
         owners[ObjectIdentifier(p)] = cls
+        let declaredSymbols = p.ownSymbolIds
         tableLock.unlock()
         p.jsPrototype = class_getSuperclass(cls).map { of($0) } ?? objectPrototype
-        markHasEntries()
+        markHasEntries(symbolIds: declaredSymbols)
         return p
     }
 
@@ -97,7 +98,8 @@ public enum JSPrototypes {
             p.isClassPrototype = true
         }
         tableLock.unlock()
-        markEntriesAndInvalidate()
+        let sid = jsSymbolId(key)
+        markEntriesAndInvalidate(symbolId: sid >= 0 ? sid : nil)
     }
 
     /// The prototype a built-in kind of value has (`Array.prototype`), its own object.
@@ -167,6 +169,15 @@ public enum JSPrototypes {
 
     /// `holding`, with the generation of the prototypes' keys it holds for; nil where no cache may keep it.
     private static func lookup(_ cls: AnyClass, _ key: String) -> (holding: JSHolding, generation: Int?) {
+        let sid = jsSymbolId(key)
+        if sid >= 0 {
+            holdersLock.lock()
+            if !hasEntries || !prototypeSymbols.contains(sid) {
+                holdersLock.unlock()
+                return (JSHolding(holder: nil, getter: nil, setter: nil), nil)
+            }
+            holdersLock.unlock()
+        }
         let id = JSClassKey(cls: ObjectIdentifier(cls), key: JSPropertyKey(key))
         holdersLock.lock()
         if !hasEntries {
@@ -240,26 +251,31 @@ public enum JSPrototypes {
 
     /// What `holding` found for a class and key, kept until any class's prototype gains, loses or redefines a key.
     private static var holders: [JSClassKey: JSHolding] = [:]
+    /// Symbol IDs known to exist on at least one class prototype: any other symbol key skips prototype walks and cache pollution.
+    private static var prototypeSymbols: Set<Int32> = []
     private static var holdersGeneration = 0
     private static var hasEntries = false
     private static let holdersLock = JSUnfairLock()
 
-    private static func markHasEntries() {
+    private static func markHasEntries(symbolIds: ContiguousArray<Int32> = []) {
         holdersLock.lock()
         hasEntries = true
+        for sid in symbolIds { prototypeSymbols.insert(sid) }
         holdersLock.unlock()
     }
 
-    private static func markEntriesAndInvalidate() {
+    private static func markEntriesAndInvalidate(symbolId: Int32? = nil) {
         holdersLock.lock()
         hasEntries = true
+        if let sid = symbolId { prototypeSymbols.insert(sid) }
         holders.removeAll()
         holdersGeneration &+= 1
         holdersLock.unlock()
     }
 
-    static func prototypeKeysChanged() {
+    static func prototypeKeysChanged(symbolId: Int32? = nil) {
         holdersLock.lock()
+        if let sid = symbolId { prototypeSymbols.insert(sid) }
         holders.removeAll()
         holdersGeneration &+= 1
         holdersLock.unlock()
@@ -457,6 +473,22 @@ public func jsExpandoSet(_ object: JSExpando, _ key: String, _ value: Any?) {
     if !jsIsSymbolKey(key) {
         if let ordered = object as? JSKeyOrdered, ordered.jsOrder != nil { ordered.jsKeyMade(key) }
         if let made = object as? JSKeysMade, made.jsMade != nil { jsMadeAgain(&made.jsMade, key) }
+    }
+}
+
+/// `jsExpandoSet` of a site's key: reuses the site's cached prototype holding instead of hashing `(cls, key)` on every write.
+public func jsExpandoSet(_ object: JSExpando, _ site: JSReadSite, _ value: Any?) {
+    do {
+        if let own = object.jsExpando, try own.setIfPresent(site.key, value, receiver: object) {
+            return
+        }
+        if let setter = JSPrototypes.holding(type(of: object), site).setter { return try setter(object, value) }
+    } catch { jsReportUncaught(jsCaught(error)); return }
+    if object.jsExpando == nil { object.jsExpando = JSObject() }
+    object.jsExpando!.defineNewOwn(site.key, value)
+    if !jsIsSymbolKey(site.key) {
+        if let ordered = object as? JSKeyOrdered, ordered.jsOrder != nil { ordered.jsKeyMade(site.key) }
+        if let made = object as? JSKeysMade, made.jsMade != nil { jsMadeAgain(&made.jsMade, site.key) }
     }
 }
 

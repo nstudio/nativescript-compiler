@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { CoreApi, FrameworkAdapter, TemplateBehaviour } from '@nstudio/nativescript-compiler/adapter-api';
 import { angularComponents, angularDirectives, angularPipes, angularRoutes, angularRouteTree, componentsOf, declarableSource, declarablesIn, hostedComponents, routedComponents, selectorElements, type HostedComponent, type Packages, type ViewQuery } from './angular.ts';
 import { angularLibraries, libraryDirectives, registeredElements } from './angular-libraries.ts';
+import { pruneUnreachableComponents, selectorTokens, stripPrunedRefs, type DiscoveredComponent } from './prune.ts';
 import { refuseBaseUses } from './component-bases.ts';
 import { useCore } from './core-api.ts';
 import { angularEntryModule, kotlinRouteConfig, swiftRouteConfig } from './entry.ts';
@@ -69,7 +70,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const { sources, entry, entryText, appDir, platform } = app;
       const packages: Packages = app.packageDir ? (pkg) => app.packageDir!(pkg) : app.nodeModules;
       // The Angular components of plugins the app imports (`<package>/angular`), compiled from their source with the app's.
-      const libraries = angularLibraries(sources, packages, app.plugins, app.replacedPackages);
+      const libraries = angularLibraries(sources, packages, app.plugins, app.replacedPackages, platform);
       sources.push(...libraries);
       const selectors = new Map<string, string>();
       const selectorCandidates = new Map<string, { name: string; file: string }[]>();
@@ -80,6 +81,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const componentContentQueries = new Map<string, { file: string; queries: ViewQuery[] }>();
       const componentInputs = new Map<string, Set<string>>();
       const componentValueAccessors = new Set<string>();
+      const discoveredComponents: DiscoveredComponent[] = [];
       for (const f of sources) {
         const text = read(f);
         const found = componentsOf(f, text);
@@ -92,6 +94,8 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
           }
           usedComponentNames.add(unique);
           componentUniqueNames.set(`${f}\0${c.name}`, unique);
+          const tok = c.selector ? selectorTokens(c.selector) : { tags: [], attrs: [] };
+          discoveredComponents.push({ name: c.name, file: resolve(f), tags: tok.tags, attrs: tok.attrs, template: c.template ?? '' });
           for (const tag of c.selector ? selectorElements(c.selector) : []) {
             selectors.set(tag, unique);
             const list = selectorCandidates.get(tag) ?? [];
@@ -130,22 +134,32 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
       const routesFile = tree ? undefined : sources.find((f) => /Routes\b/.test(read(f)) && /component:/.test(read(f)));
       const { routes, initial } = routesFile ? angularRoutes(read(routesFile), routesFile) : { routes: [], initial: '/' };
       const routeFiles = new Set([...(tree?.files ?? []), ...(routesFile ? [routesFile] : [])]);
+      let root = /bootstrapApplication\(\s*(\w+)/.exec(entryText)?.[1] ?? '';
+      const appModule = /bootstrapModule\(\s*(\w+)/.exec(entryText)?.[1];
+      if (!root && appModule) {
+        const declaring = sources.map(read).find((t) => new RegExp(`class\\s+${appModule}\\b`).test(t));
+        root = (declaring && /bootstrap:\s*\[\s*(\w+)/.exec(declaring)?.[1]) ?? '';
+      }
+      if (!root) throw new Error(`${entry}: no bootstrapApplication(Component) or bootstrapModule(AppModule) with a bootstrap component`);
+      const routed = new Set(tree ? routedComponents(tree.routes) : routes.map((r) => r.component));
+      const { prunedFiles, prunedNames } = pruneUnreachableComponents(sources, entry, entryText, root, routed, routeFiles, discoveredComponents, read);
+      const liveSources = prunedFiles.size ? sources.filter((f) => !prunedFiles.has(resolve(f))) : sources;
       // Tags the entry registers too (`registerElement('Glass', …)` in main.ts, before the app bootstraps).
-      const elements = registeredElements([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], packages);
+      const elements = registeredElements([...(entry && !liveSources.includes(entry) ? [entry] : []), ...liveSources], packages);
       // Angular 22 checks with zone.js only when the app provides it (`provideZoneChangeDetection`, or @nativescript/angular's
       // `provideNativeScriptNgZone`, which is `_internalProvideZoneChangeDetection` with its own NgZone) and not `provideZonelessChangeDetection`.
-      const texts = [entryText, ...sources.map(read)];
+      const texts = [entryText, ...liveSources.map(read)];
       const zone = texts.some((t) => /\bprovide(ZoneChangeDetection|NativeScriptNgZone)\(/.test(t)) && !texts.some((t) => /\bprovideZonelessChangeDetection\(/.test(t));
       // The pipes templates name: the app's and its libraries' `@Pipe` classes, published Angular library pipes (`ɵɵPipeDeclaration`), and @angular/common's.
-      const pipes = angularPipes([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], read, packages);
+      const pipes = angularPipes([...(entry && !liveSources.includes(entry) ? [entry] : []), ...liveSources], read, packages);
       // The app's own directives, and those of the plugins' Angular entries compiled as their source: a library's whose
       // components compile with the app's are written against the view internals a compiled template replaces.
-      const pluginDirectives = libraryDirectives([...(entry && !sources.includes(entry) ? [entry] : []), ...sources], packages, app.plugins, app.replacedPackages, libraries, read);
-      const directives = [...angularDirectives(sources.filter((f) => !libraries.includes(f)), read), ...pluginDirectives.directives];
+      const pluginDirectives = libraryDirectives([...(entry && !liveSources.includes(entry) ? [entry] : []), ...liveSources], packages, app.plugins, app.replacedPackages, libraries, read);
+      const directives = [...angularDirectives(liveSources.filter((f) => !libraries.includes(f)), read), ...pluginDirectives.directives];
       // What each NgModule declares, imports and exports: a component's directives are those in its scope.
       const ngModuleNames = new Map([...pluginDirectives.modules, ...sources.flatMap((f) => [...declarablesIn(f, read(f), !libraries.includes(f)).modules])]);
       const runtimeModule = join(appDir, COMMON_MODULE);
-      refuseBaseUses(sources, undefined, app.aliased);
+      refuseBaseUses(liveSources, undefined, app.aliased);
       const uniqueElements = new Map<string, { name: string; alias: string; from: string }>();
       const usedElementAliases = new Set<string>();
       const aliasOf = (e: { name: string; from: string }) => {
@@ -160,7 +174,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         return alias;
       };
       for (const [, e] of elements) if (e.from !== '@nativescript/core') aliasOf(e);
-      const components = sources.flatMap((f) => {
+      const components = liveSources.flatMap((f) => {
         const text = read(f);
         const compiled = angularComponents(f, text, selectorsFor(f, text), { platform, pipes, runtimeModule, directives, ngModules: ngModuleNames, hosts, componentSlots, componentContentQueries, componentInputs, componentValueAccessors, aliased: app.aliased, elements: new Map([...elements].map(([tag, e]) => [tag, e.from === '@nativescript/core' ? e.name : aliasOf(e)])), elementMeta: new Map([...elements].flatMap(([tag, e]) => (e.meta === undefined || (e.meta === null && e.fromApp) ? [] : [[tag, e.meta] as const]))) });
         for (const c of compiled) {
@@ -172,7 +186,6 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         }
         return compiled;
       });
-      const routed = new Set(tree ? routedComponents(tree.routes) : routes.map((r) => r.component));
       for (const c of components) c.page = routed.has(c.name);
       const overrides = new Map<string, string>();
       // The classes of registered tags, imported where the build can reach them: route files, which only configure, are not compiled.
@@ -188,7 +201,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         const registrations = withMeta.map(([tag, e]) => `registerElement(${JSON.stringify(tag)}, () => ${aliasOf(e)}, ${e.metaCode});`).join('\n');
         overrides.set(file, `${imports}\n${registrations ? registrations + '\n' : ''}export function $elements(): any[] { return [${[...uniqueElements.values()].map((u) => `new ${u.alias}()`).join(', ')}]; }\n`);
       }
-      const modules = [...sources.filter((f) => !routeFiles.has(f) && !components.some((c) => c.file === f.replace(/\.ts$/, '.release.ts'))), ...(nonCoreElements.length ? [join(appDir, '__elements.release.ts')] : [])];
+      const modules = [...liveSources.filter((f) => !routeFiles.has(f) && !components.some((c) => c.file === f.replace(/\.ts$/, '.release.ts'))), ...(nonCoreElements.length ? [join(appDir, '__elements.release.ts')] : [])];
       // Route files only configure and are not compiled; their guards are, each file's in a module of its own.
       (tree?.guards ?? []).forEach((g, i) => {
         const file = join(appDir, `__routes${i}.release.ts`);
@@ -200,10 +213,18 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         modules.push(runtimeModule);
       }
       // `@Pipe` and `@Directive` classes without their decorators, made through the `$create` that injects their constructor's parameters.
+      // Also strip NgModule `declarations`/`exports` and barrel re-exports referencing pruned unreachable components.
       for (const f of modules) {
         if (overrides.has(f)) continue;
-        const declarable = declarableSource(f, read(f));
-        if (declarable) overrides.set(f, declarable);
+        let text = read(f);
+        let changed = false;
+        if (prunedFiles.size) {
+          const stripped = stripPrunedRefs(f, text, prunedFiles, prunedNames, app.aliased);
+          if (stripped !== null) { text = stripped; changed = true; }
+        }
+        const declarable = declarableSource(f, text);
+        if (declarable) { text = declarable; changed = true; }
+        if (changed) overrides.set(f, text);
       }
       // The entry's own statements (an app delegate, a keyboard setup) run after the modules it imports, the bootstrap call aside.
       const entryModule = angularEntryModule(entry, entryText, routeFiles, components, app.aliased);
@@ -211,13 +232,6 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         overrides.set(entry, entryModule);
         modules.push(entry);
       }
-      let root = /bootstrapApplication\(\s*(\w+)/.exec(entryText)?.[1] ?? '';
-      const appModule = /bootstrapModule\(\s*(\w+)/.exec(entryText)?.[1];
-      if (!root && appModule) {
-        const declaring = sources.map(read).find((t) => new RegExp(`class\\s+${appModule}\\b`).test(t));
-        root = (declaring && /bootstrap:\s*\[\s*(\w+)/.exec(declaring)?.[1]) ?? '';
-      }
-      if (!root) throw new Error(`${entry}: no bootstrapApplication(Component) or bootstrapModule(AppModule) with a bootstrap component`);
       const hasComponentOutlet = (() => {
         const visit = (nodes: readonly { kind: string; children?: unknown[]; body?: unknown[]; branches?: { body: unknown[] }[]; fallback?: unknown[]; slots?: Record<string, unknown[]> }[]): boolean =>
           nodes.some((n) =>

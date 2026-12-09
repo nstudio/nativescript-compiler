@@ -8,7 +8,7 @@ import { accessedDeclaration } from '../semantics/lang.ts';
 import { equalOption } from '../semantics/signals.ts';
 import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { hasModifier, implementationOf, isAppDeclarationFile, isLibDeclaration, isWorkerGlobalCall, shadowedByMember, isWriteTarget } from '../semantics/ast.ts';
-import { isShimDeclaration } from '../program/core-facts.ts';
+import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import type { SignalEquality } from '../api/adapter-api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -134,6 +134,7 @@ export const globalCallsMethods = {
 			// `Error('x')` constructs as `new Error('x')` does; so does `Array(n)`.
 			if (ERRORS[name]) return this.errorValue(name, e.arguments);
 			if (name === 'getComputedStyle') return `kotlin.run { ${arg(0) ? `${this.coerce(arg(0), 'Any?')}; ` : ''}JSObject("getPropertyValue" to JSFunction { "" }) }`;
+			if (name === 'fetch' && (!decl || isLibDeclaration(decl) || isCoreDeclaration(decl))) return `org.nativescript.kit.jsFetch(${arg(0) ? this.coerce(arg(0), 'Any?') : 'null'}, ${arg(1) ? this.coerce(arg(1), 'Any?') : 'null'})`;
 			if (name === 'Array' && isLibGlobal(this, callee as ts.Identifier)) return this.arrayConstruct(e, this.typeOf(e), e.arguments);
 			// `RegExp(re)` without flags is `re` itself; otherwise it constructs as `new RegExp` does.
 			if (name === 'RegExp' && decl && isLibDeclaration(decl)) return e.arguments.length === 1 && this.isRegExp(e.arguments[0]) ? this.expr(e.arguments[0]) : this.regExpConstruct(e.arguments, true);
@@ -175,10 +176,17 @@ export const globalCallsMethods = {
 				else if (!isNullable(want) && this.declaredTypeOf(a) === optionalType(want)) args[k] = this.asserted(args[k]);
 			});
 		}
-		const call = `${nullable || this.isAsserted(fn) ? `(${this.unasserted(fn)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : fn}(${args.join(', ')})`;
+		const typeArgs = !isFunctionValue && !nullable && !this.isAsserted(fn) && (!varDecl || ts.isFunctionDeclaration(varDecl)) ? this.unconstrainedGenericTypeArgs(e) : '';
+		const call = `${nullable || this.isAsserted(fn) ? `(${this.unasserted(fn)} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : `${fn}${typeArgs}`}(${args.join(', ')})`;
 		const impl = declared && ts.isFunctionDeclaration(declared) ? implementationOf(declared) : null;
+		const implRet = impl ? this.returnTypeOf(impl) : null;
 		const rt = this.typeOf(e);
-		const result = impl && isUntyped(spelledType(this.returnTypeOf(impl))) && rt !== 'Unit' && !isUntyped(spelledType(rt)) ? this.fromAnyCode(call, rt, true) : call;
+		const result =
+			implRet && isUntyped(spelledType(implRet)) && rt !== 'Unit' && !isUntyped(spelledType(rt))
+				? this.fromAnyCode(call, rt, true)
+				: implRet && /^JSArray<.+>\??$/.test(implRet) && /^(Pair|Triple)<.+>\??$/.test(rt)
+					? this.convert(call, implRet, rt)
+					: call;
 		return this.library ? this.fromPluginCall(e, result) : this.lenientResult(e, result);
 	},
 
@@ -211,6 +219,50 @@ export const globalCallsMethods = {
 		const t = this.computedType(m.initializer as ts.CallExpression);
 		const memo = ident(`${name}__memo`);
 		return [`    private val ${memo}: Memo<${t}> = ${this.memo(fn, t, '    ')}`, `    val ${ident(name)}: ${t}`, `        get() = ${memo}.value`];
+	},
+
+	/**
+	 * Explicit Kotlin type arguments (`<T1, T2>`) for a call to a compiled generic function or method
+	 * when any kept Kotlin type parameter is unconstrained by its emitted Kotlin parameter types
+	 * (e.g. `function h<T>(Ctor: new () => T): T`, where `Ctor` erases to `Any?`).
+	 */
+	unconstrainedGenericTypeArgs(this: Translator, e: ts.CallExpression): string {
+		if (this.library) return '';
+		const sig = this.checker.getResolvedSignature(e);
+		const rawDecl = sig?.getDeclaration();
+		if (!rawDecl || ts.isJSDocSignature(rawDecl) || rawDecl.getSourceFile().isDeclarationFile) return '';
+		const decl = implementationOf(rawDecl) ?? rawDecl;
+		if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return '';
+		if (!decl.body || this.pluginFiles.has(decl.getSourceFile().fileName)) return '';
+		const allParams = decl.typeParameters;
+		if (!allParams?.length) return '';
+		if (rawDecl !== decl && (rawDecl.typeParameters?.length ?? 0) !== allParams.length) return '';
+		const keptIndices: number[] = [];
+		for (let i = 0; i < allParams.length; i++) {
+			if (!this.erasesTypeParameter(allParams[i])) keptIndices.push(i);
+		}
+		if (!keptIndices.length) return '';
+		const emittedParams = decl.parameters.map((p) => this.paramType(p));
+		const unconstrained = keptIndices.some((i) => {
+			const re = new RegExp(`\\b${allParams[i].name.text}\\b`);
+			return !emittedParams.some((pt) => re.test(pt));
+		});
+		if (!unconstrained) return '';
+		const resolved = (this.checker as ts.TypeChecker & { getTypeArgumentsForResolvedSignature?(s: ts.Signature): readonly ts.Type[] | undefined }).getTypeArgumentsForResolvedSignature?.(sig!);
+		const out: string[] = [];
+		for (const i of keptIndices) {
+			const argType = resolved?.[i] ?? (e.typeArguments?.[i] ? this.checker.getTypeFromTypeNode(e.typeArguments[i]) : undefined);
+			if (!argType) return '';
+			let kt = this.type(argType, e);
+			const tp = allParams[i];
+			const bound = tp.constraint && this.classConstraint(tp) ? this.type(this.checker.getTypeFromTypeNode(tp.constraint), tp).replace(/\?$/, '') : '';
+			if (bound && bound !== 'Any') {
+				if (kt === 'Any?') kt = bound;
+				else if (kt.endsWith('?')) kt = kt.slice(0, -1);
+			}
+			out.push(kt);
+		}
+		return `<${out.join(', ')}>`;
 	},
 
 	/** A generic function compiled with its type parameters erased (`loadCache<T>`): its result as this call instantiates it; kept, a number result bound by its value alone as a number (`bindsByResult`). */

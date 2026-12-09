@@ -40,6 +40,9 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     if (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles)) return injectedToken(t, token, p, tokenDecl);
     refuseTypingsOnlyToken(t, tokenDecl, token, p);
     const raw = `Injector.inject(${t.coerce(injectArg, 'Any?')}${optional ? ', JSObject("optional" to true)' : ''})`;
+    if (optional && p.initializer && pt !== 'Any?' && !core.kotlin.isNullable(pt)) {
+      return `(${t.fromAny(raw, `${pt}?`)} ?: ${t.coerce(p.initializer, pt)})`;
+    }
     const targetType = optional && pt !== 'Any?' && !core.kotlin.isNullable(pt) ? `${pt}?` : pt;
     return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
   }
@@ -55,6 +58,9 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     if (tokenDecl && ts.isClassDeclaration(tokenDecl)) {
       refuseTypingsOnlyToken(t, tokenDecl, token, p);
       const raw = `Injector.inject(${token}::class.java${optional ? ', JSObject("optional" to true)' : ''})`;
+      if (optional && p.initializer && pt !== 'Any?' && !core.kotlin.isNullable(pt)) {
+        return `(${t.fromAny(raw, `${pt}?`)} ?: ${t.coerce(p.initializer, pt)})`;
+      }
       const targetType = optional && pt !== 'Any?' && !core.kotlin.isNullable(pt) ? `${pt}?` : pt;
       return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
     }
@@ -193,6 +199,22 @@ function methodCall(t: Translator, owner: string, method: string, e: ts.CallExpr
     const a = e.arguments[0];
     return `${t.expr(target)}.emit(${a ? (value && value !== 'Void' && value !== 'Unit' ? t.coerce(a, value) : t.expr(a)) : ''})`;
   }
+  if ((owner === 'OutputEmitterRef' || owner === 'EventEmitter') && method === 'pipe') {
+    const obsType = t.typeOf(e).replace(/\?$/, '');
+    if (obsType && obsType !== 'Any' && obsType !== 'Any?' && obsType !== 'Unit') {
+      const wrapped = `${obsType}(fun(__s: Any?): Any? { return ${t.expr(target)}.subscribe(__s) })`;
+      if (!e.arguments.length) return wrapped;
+      const pipeSym = t.checker.getNonNullableType(t.checker.getTypeAtLocation(e)).getProperty('pipe');
+      const pipeRest = pipeSym?.declarations
+        ?.filter(ts.isMethodDeclaration)
+        .map((d) => d.parameters.find((p) => !!p.dotDotDotToken))
+        .find(Boolean);
+      const restEl = pipeRest ? /^JSArray<(.*)>$/.exec(t.typeOf(pipeRest.name))?.[1] : undefined;
+      const elType = restEl ?? `(${obsType}) -> ${obsType}`;
+      const ops = e.arguments.map((a) => t.coerce(a, elType));
+      return `${wrapped}.pipe(JSArray<${elType}>(listOf<${elType}>(${ops.join(', ')})))`;
+    }
+  }
   if (owner === 'Injector' && method === 'get' && e.arguments[0]) {
     const rawArg0 = forwardRefTarget(e.arguments[0]);
     const raw = `${t.expr(target)}.get(${t.coerce(rawArg0, 'Any?')}${e.arguments[1] ? `, ${t.coerce(e.arguments[1], 'Any?')}` : ''}${e.arguments[2] ? `, ${t.coerce(e.arguments[2], 'Any?')}` : ''})`;
@@ -222,7 +244,7 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
     EnvironmentInjector: { type: 'Injector', shim: true },
     // kit-android's NativeDialogService takes its config as script gives it.
     NativeDialogConfig: { type: 'Any?', shim: true },
-    ...Object.fromEntries(['NativeDialogRef', 'NativeDialogService', 'DestroyRef', 'Injector', 'InjectionToken', 'ErrorHandler', 'NgZone', 'HttpClient', 'ChangeDetectorRef', 'PurePipeCache', 'NodeInjector', 'ElementRef', 'SimpleChange',
+    ...Object.fromEntries(['NativeDialogRef', 'NativeDialogService', 'DestroyRef', 'Injector', 'InjectionToken', 'ErrorHandler', 'NgZone', 'HttpClient', 'HttpBackend', 'ChangeDetectorRef', 'PurePipeCache', 'NodeInjector', 'ElementRef', 'SimpleChange',
       'TeardownHandle', 'NavigationEnd', 'NavigationStart', 'NavigationCancel', 'NavigationError', 'RoutesRecognized', 'ResolveStart', 'ResolveEnd',
       'HttpParams', 'HttpHeaders', 'HttpResponse', 'HttpErrorResponse', 'HttpRequest', 'HttpContext', 'HttpContextToken',
       'ParamMap', 'UrlSegment', 'UrlTree', 'DefaultUrlSerializer', 'ActivatedRouteSnapshot',
@@ -254,7 +276,7 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
   },
   componentStatics(t, cls) {
     const ngImports = standaloneImports(cls, t.checker, t.compiles);
-    return ngImports ? [`        val jsNgImports: Any? by lazy { jsArrayOf<Any?>(${ngImports.map((e) => t.coerce(e, 'Any?')).join(', ')}) }`] : [];
+    return ngImports ? [`        val jsNgImports: Any? by kotlin.lazy { jsArrayOf<Any?>(${ngImports.map((e) => t.coerce(e, 'Any?')).join(', ')}) }`] : [];
   },
   componentAsValue: (t, cls, type) => {
     const info = t.components.get(cls.name!.text);
@@ -277,7 +299,7 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
     const ident = core.kotlin.ident;
     const members: string[] = [];
     const role = injectableRole(cls, t.pluginFiles);
-    if (role === 'based' || role === 'root' || isPluginInjectable(cls, t.pluginFiles)) {
+    if (role === 'based' || role === 'root' || role === 'service' || isPluginInjectable(cls, t.pluginFiles)) {
       const ctor = cls.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
       const made = `${ident(name)}(${(ctor?.parameters ?? []).map((p) => t.constructorParameter(p)).join(', ')})`;
       members.push(`        val ${injectableShared(cls, t.pluginFiles, t.checker)}: ${ident(name)} get() = AppInjector.service(${ident(name)}::class.java) { ${made} }`);
@@ -289,8 +311,8 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
     if (ngModule) {
       const ctor = cls.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
       members.push(
-        `        override val jsNgImports: Any? by lazy { jsArrayOf<Any?>(${ngModule.imports.map((e) => t.coerce(e, 'Any?')).join(', ')}) }`,
-        `        override val jsNgProviders: Any? by lazy { ${ngModule.providers ? t.coerce(ngModule.providers, 'Any?') : 'null'} }`,
+        `        override val jsNgImports: Any? by kotlin.lazy { jsArrayOf<Any?>(${ngModule.imports.map((e) => t.coerce(e, 'Any?')).join(', ')}) }`,
+        `        override val jsNgProviders: Any? by kotlin.lazy { ${ngModule.providers ? t.coerce(ngModule.providers, 'Any?') : 'null'} }`,
         `        override fun jsNgConstruct(): Any? = ${ident(name)}(${(ctor?.parameters ?? []).map((p) => t.constructorParameter(p)).join(', ')})`,
       );
     }

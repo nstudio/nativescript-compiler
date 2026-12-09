@@ -88,6 +88,21 @@ public func jsPropertyKey(_ value: Any?) -> String {
 @inline(__always)
 public func jsIsSymbolKey(_ key: String) -> Bool { key.utf8.first == 0 }
 
+/// Parses the positive integer ID of a `JSSymbol.key` (`"\u{0}@@<id>"`), or returns -1 for any other key.
+@inline(__always)
+func jsSymbolId(_ key: String) -> Int32 {
+    let utf8 = key.utf8
+    guard utf8.count >= 4 else { return -1 }
+    var it = utf8.makeIterator()
+    guard it.next() == 0, it.next() == 0x40, it.next() == 0x40 else { return -1 }
+    var n: Int32 = 0
+    while let b = it.next() {
+        guard b >= 0x30 && b <= 0x39 else { return -1 }
+        n = n &* 10 &+ Int32(b - 0x30)
+    }
+    return n > 0 ? n : -1
+}
+
 /// An object with symbol-keyed properties, which print after its other keys.
 @MainActor
 public protocol JSSymbolKeyed: AnyObject {

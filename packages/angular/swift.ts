@@ -40,6 +40,10 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     }
     refuseTypingsOnlyToken(t, tokenDecl, token, p);
     const raw = `Injector.inject(${t.coerce(injectArg, 'Any?')}${optional ? ', JSObject([("optional", true)])' : ''})`;
+    if (optional && p.initializer && pt !== 'Any?' && !swift.isOptional(pt)) {
+      const optT = swift.isFunctionType(pt) ? `(${pt})?` : `${pt.replace(/!$/, '')}?`;
+      return `(${t.fromAny(raw, optT)} ?? ${t.coerce(p.initializer, pt)})`;
+    }
     const targetType = optional && pt !== 'Any?' && !swift.isOptional(pt) ? (swift.isFunctionType(pt) ? `(${pt})?` : `${pt.replace(/!$/, '')}?`) : pt;
     return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
   }
@@ -58,6 +62,10 @@ function parameterInject(t: Translator, p: ts.ParameterDeclaration): string | un
     if (tokenDecl && ts.isClassDeclaration(tokenDecl)) {
       refuseTypingsOnlyToken(t, tokenDecl, token, p);
       const raw = `Injector.inject(${token}.self${optional ? ', JSObject([("optional", true)])' : ''})`;
+      if (optional && p.initializer && pt !== 'Any?' && !swift.isOptional(pt)) {
+        const optT = swift.isFunctionType(pt) ? `(${pt})?` : `${pt.replace(/!$/, '')}?`;
+        return `(${t.fromAny(raw, optT)} ?? ${t.coerce(p.initializer, pt)})`;
+      }
       const targetType = optional && pt !== 'Any?' && !swift.isOptional(pt) ? (swift.isFunctionType(pt) ? `(${pt})?` : `${pt.replace(/!$/, '')}?`) : pt;
       return targetType === 'Any?' ? raw : t.fromAny(raw, targetType);
     }
@@ -76,7 +84,10 @@ function injection(t: Translator, call: ts.CallExpression, given: ts.Expression,
   const optArg = call.arguments.length > 1 ? call.arguments[1] : undefined;
   const optFlag = (k: string) => !!optArg && ts.isObjectLiteralExpression(optArg) && optArg.properties.some((p) => ts.isPropertyAssignment(p) && p.name.getText() === k && p.initializer.kind === ts.SyntaxKind.TrueKeyword);
   const skipShortcut = !!optArg && (!ts.isObjectLiteralExpression(optArg) || optFlag('skipSelf') || optFlag('self') || optFlag('host'));
-  if (!skipShortcut && (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles))) return injectedToken(t, token, call, tokenDecl);
+  if (!skipShortcut && (KIT_TOKENS.includes(token) || isInjectableClass(tokenDecl, t.pluginFiles))) {
+    const code = injectedToken(t, token, call, tokenDecl);
+    return optFlag('optional') ? `Optional(${code})` : code;
+  }
   if (!KIT_TOKENS.includes(token)) refuseTypingsOnlyToken(t, tokenDecl, token, call);
   const raw = made(t.coerce(rawArg0, 'Any?'));
   const type = t.typeOf(call);
@@ -211,6 +222,22 @@ function methodCall(t: Translator, owner: string, method: string, e: ts.CallExpr
     const a = e.arguments[0];
     return `${t.expr(target)}.emit(${a ? (value && value !== 'Void' && value !== 'Unit' ? t.coerce(a, value) : t.expr(a)) : ''})`;
   }
+  if ((owner === 'OutputEmitterRef' || owner === 'EventEmitter') && method === 'pipe') {
+    const obsType = t.typeOf(e).replace(/[?!]$/, '');
+    if (obsType && obsType !== 'Any' && obsType !== 'Any?' && obsType !== 'Void') {
+      const wrapped = `${obsType}({ (__s: Any?) -> Any? in ${t.expr(target)}.subscribe(__s) })`;
+      if (!e.arguments.length) return wrapped;
+      const pipeSym = t.checker.getNonNullableType(t.checker.getTypeAtLocation(e)).getProperty('pipe');
+      const pipeRest = pipeSym?.declarations
+        ?.filter(ts.isMethodDeclaration)
+        .map((d) => d.parameters.find((p) => !!p.dotDotDotToken))
+        .find(Boolean);
+      const restEl = pipeRest ? /^JSArray<(.*)>$/.exec(t.typeOf(pipeRest.name))?.[1] : undefined;
+      const elType = restEl ?? `(${obsType}) throws -> ${obsType}`;
+      const ops = e.arguments.map((a) => t.coerce(a, elType));
+      return `${wrapped}.pipe(JSArray<${elType}>([${ops.join(', ')}]))`;
+    }
+  }
   if (owner === 'Injector' && method === 'get' && e.arguments[0]) {
     const rawArg0 = forwardRefTarget(e.arguments[0]);
     const tokTarget = ts.isExpressionWithTypeArguments(rawArg0) ? rawArg0.expression : rawArg0;
@@ -236,7 +263,7 @@ function methodCall(t: Translator, owner: string, method: string, e: ts.CallExpr
 
 /** A source base class the injector also makes, whose `shared` this class's overrides: each class has its own root instance. */
 function injectableBase(t: Translator, cls: ts.ClassLikeDeclaration): boolean {
-  for (let b = t.sourceBase(cls); b; b = t.sourceBase(b)) if (ts.isClassDeclaration(b) && (['based', 'root'].includes(injectableRole(b, t.pluginFiles) ?? '') || isPluginInjectable(b, t.pluginFiles))) return true;
+  for (let b = t.sourceBase(cls); b; b = t.sourceBase(b)) if (ts.isClassDeclaration(b) && (['based', 'root', 'service'].includes(injectableRole(b, t.pluginFiles) ?? '') || isPluginInjectable(b, t.pluginFiles))) return true;
   return false;
 }
 
@@ -271,9 +298,13 @@ function ngModuleStatics(t: Translator, cls: ts.ClassDeclaration, name: string, 
   const ctor = cls.members.find((m): m is ts.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
   const args = (ctor?.parameters ?? []).map((p) => t.constructorParameter(p));
   const throwsInit = /^\s*(?:override )?(?:convenience )?init\(.*\) throws/m.test(code) || (ctor?.parameters ?? []).some((p) => t.throwsInfo.injects(p));
+  const importsCode = `JSArray<Any?>([${def.imports.map((e) => t.coerce(e, 'Any?')).join(', ')}])`;
+  const importsThrows = def.imports.some((e) => t.throwsInfo.expr(e)) || /\btry\s/.test(importsCode);
+  const providersCode = def.providers ? t.coerce(def.providers, 'Any?') : 'nil';
+  const providersThrows = (!!def.providers && t.throwsInfo.expr(def.providers)) || /\btry\s/.test(providersCode);
   return [
-    `    static let jsNgImports: Any? = JSArray<Any?>([${def.imports.map((e) => t.coerce(e, 'Any?')).join(', ')}])`,
-    `    static let jsNgProviders: Any? = ${def.providers ? t.coerce(def.providers, 'Any?') : 'nil'}`,
+    importsThrows ? `    static var jsNgImports: Any? { jsReported { try ${importsCode} } }` : `    static let jsNgImports: Any? = ${importsCode}`,
+    providersThrows ? `    static var jsNgProviders: Any? { jsReported { try ${providersCode} } }` : `    static let jsNgProviders: Any? = ${providersCode}`,
     `    static func jsNgConstruct() throws -> Any? { ${core.swift.tryIf(throwsInit, `${name}(${args.join(', ')})`)} }`,
   ];
 }
@@ -287,7 +318,7 @@ export const swiftHooks: TranslatorHooks<Translator> = {
     RouterExtensions: { type: 'Router', shim: true },
     EnvironmentInjector: { type: 'Injector', shim: true },
     ...Object.fromEntries(['RxObservable', 'RxSubject', 'RxBehaviorSubject', 'RxReplaySubject'].map((n) => [n, { type: `${n}<$0>`, shim: true }])),
-    ...Object.fromEntries(['NativeDialogRef', 'NativeDialogService', 'DestroyRef', 'Injector', 'InjectionToken', 'ErrorHandler', 'NgZone', 'HttpClient', 'ChangeDetectorRef', 'PurePipeCache', 'NodeInjector', 'ElementRef', 'SimpleChange',
+    ...Object.fromEntries(['NativeDialogRef', 'NativeDialogService', 'DestroyRef', 'Injector', 'InjectionToken', 'ErrorHandler', 'NgZone', 'HttpClient', 'HttpBackend', 'ChangeDetectorRef', 'PurePipeCache', 'NodeInjector', 'ElementRef', 'SimpleChange',
       'TeardownHandle', 'NavigationEnd', 'NavigationStart', 'NavigationCancel', 'NavigationError', 'RoutesRecognized', 'ResolveStart', 'ResolveEnd',
       'KitHttpClient', 'KitActivatedRoute', 'KitRouter', 'KitNativeDialogRef', 'KitNativeDialogService',
       'HttpParams', 'HttpHeaders', 'HttpResponse', 'HttpErrorResponse', 'HttpRequest', 'HttpContext', 'HttpContextToken',
@@ -309,7 +340,10 @@ export const swiftHooks: TranslatorHooks<Translator> = {
   /** A standalone component's imports as its root-view injector reads them, evaluated once as the decorator is. */
   componentStatics(t, cls) {
     const ngImports = standaloneImports(cls, t.checker, t.compiles);
-    return ngImports ? [`    static let jsNgImports: Any? = JSArray<Any?>([${ngImports.map((e) => t.coerce(e, 'Any?')).join(', ')}])`] : [];
+    if (!ngImports) return [];
+    const code = `JSArray<Any?>([${ngImports.map((e) => t.coerce(e, 'Any?')).join(', ')}])`;
+    const throws = ngImports.some((e) => t.throwsInfo.expr(e)) || /\btry\s/.test(code);
+    return [throws ? `    static var jsNgImports: Any? { jsReported { try ${code} } }` : `    static let jsNgImports: Any? = ${code}`];
   },
   componentAsValue: (t, cls, type) => {
     const info = t.components.get(cls.name!.text);

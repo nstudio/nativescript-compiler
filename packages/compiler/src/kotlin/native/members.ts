@@ -125,8 +125,9 @@ export const nativeMembersMethods = {
 		// Library mode and plugins: a Java class the typings lack (`org.nativescript.widgets.Async.File`), found on the classpath, as
 		// NativeScript's runtime finds it. A plugin's own typings are a type-check aid its package may not carry (an ignored `typings/`).
 		const lenient = this.t.library || this.t.pluginFiles.has(e.getSourceFile().fileName);
-		const nativePackage = !root || (!!(root.flags & ts.SymbolFlags.Namespace) && !!root.declarations?.every((d) => this.isNativeDeclaration(d)));
-		const missing = lenient && nativePackage && !this.t.resolve(e) && !(ts.isPropertyAccessExpression(e) && this.t.resolve(e.name));
+		const nativePackage = !root || (!!(root.flags & ts.SymbolFlags.Namespace) && !!root.declarations?.every((d) => d.getSourceFile().isDeclarationFile || this.isNativeDeclaration(d)));
+		const targetSym = this.t.resolve(e);
+		const missing = lenient && nativePackage && !(targetSym && (targetSym.flags & ts.SymbolFlags.Class)) && !(ts.isPropertyAccessExpression(e) && this.t.resolve(e.name) && (this.t.resolve(e.name)!.flags & ts.SymbolFlags.Class));
 		if (!missing && !nativeRoot && (!ambient || !(this.t.checker.getTypeAtLocation(x).flags & ts.TypeFlags.Any))) return null;
 		segs.unshift(x.text);
 		for (let k = segs.length - 1; k >= 1; k--) {

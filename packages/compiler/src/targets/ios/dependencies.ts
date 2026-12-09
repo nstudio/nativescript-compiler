@@ -34,7 +34,7 @@ export interface SwiftPackage {
  * earlier plugin do not take. A local path is the app's; a plugin's path that
  * is not there is the plugin's own.
  */
-export function swiftPackages(app: string, stubbed: ReadonlySet<string> = new Set()): SwiftPackage[] {
+export function swiftPackages(app: string, stubbed: ReadonlySet<string> = new Set(), extraPlugins: readonly { name: string; dir: string }[] = []): SwiftPackage[] {
 	const declared = (dir: string) => (readConfig(dir).ios as { SPMPackages?: Record<string, unknown>[] } | undefined)?.SPMPackages ?? [];
 	const out: SwiftPackage[] = [];
 	const read = (dir: string, plugin: string | null) => {
@@ -67,7 +67,7 @@ export function swiftPackages(app: string, stubbed: ReadonlySet<string> = new Se
 		}
 	};
 	read(app, null);
-	for (const p of productionPlugins(app, 'ios', stubbed)) read(p.dir, p.name);
+	for (const p of productionPlugins(app, 'ios', stubbed, extraPlugins)) read(p.dir, p.name);
 	return out;
 }
 
@@ -126,10 +126,10 @@ const NS_BASE_PODFILE = 'NSPodfileBase';
  * `nested` targets (the project's static libraries) inherit every pod, so
  * plugin Swift that imports a pod compiles after it. Null when no Podfile.
  */
-export function podfile(o: { app: string; name: string; deploymentTarget: string; nested?: string[]; extensions?: string[]; stubbed?: ReadonlySet<string> }): string | null {
+export function podfile(o: { app: string; name: string; deploymentTarget: string; nested?: string[]; extensions?: string[]; stubbed?: ReadonlySet<string>; extraPlugins?: readonly { name: string; dir: string }[] }): string | null {
 	const res = join(appResourcesDir(o.app), 'iOS');
 	const appPodfile = join(res, 'Podfile');
-	const files = [...productionPlugins(o.app, 'ios', o.stubbed).map((p) => ({ module: p.name, file: join(p.dir, 'platforms', 'ios', 'Podfile') })), { module: NS_BASE_PODFILE, file: appPodfile }].filter((f) => existsSync(f.file));
+	const files = [...productionPlugins(o.app, 'ios', o.stubbed, o.extraPlugins).map((p) => ({ module: p.name, file: join(p.dir, 'platforms', 'ios', 'Podfile') })), { module: NS_BASE_PODFILE, file: appPodfile }].filter((f) => existsSync(f.file));
 	if (!files.length) return null;
 	const overridden = readConfig(o.app).overridePods && existsSync(appPodfile) ? podsOf(readFileSync(appPodfile, 'utf8')) : [];
 	const hooks: string[] = [];
@@ -258,8 +258,8 @@ const SCRATCH_TARGET = 'NSDependencies';
  * the app target's dependencies, the pods by the same Podfile) and extracts
  * each module's symbol graph from what that build leaves.
  */
-export function iosDependencies(o: { app: string; packages: SwiftPackage[]; deploymentTarget: string; say: (m: string) => void; stubbed?: ReadonlySet<string> }): Dependencies {
-	const pods = podfile({ app: o.app, name: SCRATCH_TARGET, deploymentTarget: o.deploymentTarget, stubbed: o.stubbed });
+export function iosDependencies(o: { app: string; packages: SwiftPackage[]; deploymentTarget: string; say: (m: string) => void; stubbed?: ReadonlySet<string>; extraPlugins?: readonly { name: string; dir: string }[] }): Dependencies {
+	const pods = podfile({ app: o.app, name: SCRATCH_TARGET, deploymentTarget: o.deploymentTarget, stubbed: o.stubbed, extraPlugins: o.extraPlugins });
 	if (!o.packages.length && !pods) return { modules: [], searchArgs: () => [], classes: {}, clangModules: [], dispose: () => {} };
 	const key = dependencyKey(o.packages, pods);
 	let built: Built | null = null;

@@ -22,6 +22,7 @@ export const ACC_BRIDGE = 0x40,
 	ACC_INTERFACE = 0x200,
 	ACC_ABSTRACT = 0x400,
 	ACC_SYNTHETIC = 0x1000,
+	ACC_ANNOTATION = 0x2000,
 	ACC_ENUM = 0x4000;
 
 export interface JavaMember {

@@ -172,8 +172,10 @@ export const builtinMethods = {
 				// Library mode: map's result is the element type the call gives, so a function value can be adapted to it.
 				// So is `map<U>(…)`'s, whose U the callback's results are held as, and one of a function held untyped (a union of function types).
 				const literal = ts.isArrowFunction(f) || ts.isFunctionExpression(f);
+				const fnParts0 = !literal ? functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1')) : null;
+				const hasSingleRest = !!fnParts0 && fnParts0.params.length === 1 && /^JSArray</.test(fnParts0.params[0]) && !element.startsWith('JSArray<');
 				const mapped =
-					name === 'map' && ((!literal && (this.library || this.isAny(f))) || !!e.typeArguments?.length)
+					name === 'map' && ((!literal && (this.library || this.isAny(f) || hasSingleRest)) || !!e.typeArguments?.length)
 						? this.typeOf(e)
 								.replace(/\?$/, '')
 								.replace(/^JSArray<(.*)>$/, '$1')
@@ -580,7 +582,8 @@ export const builtinMethods = {
 		// A promise of an optional chain (`this.hud?.animate(…).catch(…)`): the chain's undefined passes through.
 		const t = `${this.expr(target)}${this.typeOf(target).endsWith('?') || (ts.isOptionalChain(e) && ts.isOptionalChain(target)) ? '?' : ''}`;
 		const [f, g] = e.arguments;
-		const value = t.startsWith('JSPromise.allAny(') ? 'JSArray<Any?>' : this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
+		const directAllAny = ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'all' && t.startsWith('JSPromise.allAny(');
+		const value = directAllAny ? 'JSArray<Any?>' : this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		const result = this.typeOf(e).replace(/^JSPromise<(.*)>\??$/, '$1');
 		switch (promiseMember(name)?.op) {
 			case 'then': {

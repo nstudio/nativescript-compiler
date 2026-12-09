@@ -8,7 +8,7 @@ import { lookupClass, lookupMember } from './native/sdk.ts';
 import type { NativeMethod } from './native/sdk.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import type { StructuralFacts } from '../semantics/conversion.ts';
-import { boundNames, hasModifier, isLibDeclaration, isPureComposite, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, isPureComposite, isWriteTarget, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { enteredGuard, onMainThread } from './native/bridging.ts';
 import { givenBy, onlyNullOrPresent, refusedStatements } from '../semantics/nullish.ts';
 import { intersectionAliasMembers, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
@@ -95,7 +95,7 @@ export const modulesMethods = {
 					continue;
 				}
 				if (ts.isImportDeclaration(st) || ts.isExportDeclaration(st) || ts.isExportAssignment(st)) continue;
-				if (hasModifier(st, ts.SyntaxKind.DeclareKeyword)) continue;
+				if (hasModifier(st, ts.SyntaxKind.DeclareKeyword) && !ts.isInterfaceDeclaration(st) && !ts.isTypeAliasDeclaration(st)) continue;
 				// An interface merged into a class of its name only types it: the class is the declaration.
 				if (ts.isInterfaceDeclaration(st) && this.checker.getSymbolAtLocation(st.name)?.flags! & ts.SymbolFlags.Class) continue;
 				// Types, which a plugin's values reached may name though nothing reaches them as values: emitted where used.
@@ -314,7 +314,7 @@ export const modulesMethods = {
 		const owner = this.declOwner;
 		this.declOwner = path.replace(/^NativeScriptKit\./, '');
 		for (const st of md.body.statements) {
-			if (hasModifier(st, ts.SyntaxKind.DeclareKeyword)) continue;
+			if (hasModifier(st, ts.SyntaxKind.DeclareKeyword) && !ts.isInterfaceDeclaration(st) && !ts.isTypeAliasDeclaration(st)) continue;
 			// A namespace's interfaces are the module's: a class of the interface's name.
 			if (ts.isInterfaceDeclaration(st)) {
 				this.registerInterface(this.topName(st, st.name.text), md.getSourceFile().fileName, this.interfaceMembers(st));
@@ -489,15 +489,16 @@ export const modulesMethods = {
 		if (!this.appModule || !decl || ts.isSourceFile(decl)) return name;
 		const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
 		if (!ts.isSourceFile(statement.parent)) return name;
-		if (ts.isFunctionDeclaration(decl) && SWIFT_GLOBAL_FUNCTIONS.has(name) && !decl.getSourceFile().isDeclarationFile) return `${this.appModule}.${name}`;
+		const mod = isCoreDeclaration(decl) ? 'NativeScriptKit' : this.appModule;
+		if (ts.isFunctionDeclaration(decl) && SWIFT_GLOBAL_FUNCTIONS.has(name) && !decl.getSourceFile().isDeclarationFile) return `${mod}.${name}`;
 		for (let n: ts.Node | undefined = at.parent; n; n = n.parent) {
-			if (ts.isFunctionLike(n) && n.parameters.some((p) => ts.isIdentifier(p.name) && ident(p.name.text) === name && p !== decl)) return `${this.appModule}.${name}`;
-			if (ts.isBlock(n) && n.statements.some((st) => ts.isVariableStatement(st) && st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && ident(d.name.text) === name && d !== decl))) return `${this.appModule}.${name}`;
+			if (ts.isFunctionLike(n) && n.parameters.some((p) => ts.isIdentifier(p.name) && ident(p.name.text) === name && p !== decl)) return `${mod}.${name}`;
+			if (ts.isBlock(n) && n.statements.some((st) => ts.isVariableStatement(st) && st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && ident(d.name.text) === name && d !== decl))) return `${mod}.${name}`;
 			// A class's member of the name (`Status = Status`): inside the class, Swift reads the bare name as the member.
-			if (ts.isClassLike(n) && n.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === name)) return `${this.appModule}.${name}`;
+			if (ts.isClassLike(n) && n.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === name)) return `${mod}.${name}`;
 			if (!ts.isModuleBlock(n)) continue;
 			const shadows = n.statements.some((st) => (ts.isFunctionDeclaration(st) || ts.isModuleDeclaration(st) || ts.isEnumDeclaration(st) ? st.name?.getText() === name : ts.isVariableStatement(st) && st.declarationList.declarations.some((d) => d.name.getText() === name)));
-			if (shadows) return `${this.appModule}.${name}`;
+			if (shadows) return `${mod}.${name}`;
 		}
 		return name;
 	},
@@ -524,7 +525,11 @@ export const modulesMethods = {
 			return ts.isModuleBlock(decl.parent) && !own.includes('.') ? `${this.namespacePath(decl.parent.parent)}.${ident(own)}` : identPath(own);
 		}
 		if (ts.isModuleDeclaration(decl)) return this.namespacePath(decl);
-		return this.qualifiedDecl(decl, target!.name) ?? this.unshadowed(e, decl, this.marks.pureCode(ident(this.topName(decl, target!.name))));
+		const ref = this.qualifiedDecl(decl, target!.name) ?? this.unshadowed(e, decl, this.marks.pureCode(ident(this.topName(decl, target!.name))));
+		if (ts.isVariableDeclaration(decl) && this.facts.tdzBindings().has(decl) && !(decl.parent.flags & ts.NodeFlags.Const) && !isWriteTarget(e)) {
+			return this.marks.tryCode(`__tdz_get_${ref.replace(/^.*\./, '').replace(/`/g, '')}()`);
+		}
+		return ref;
 	},
 
 	/** Whether evaluating `e` early (Swift initializes globals lazily) cannot be observed. */
@@ -575,7 +580,14 @@ export const modulesMethods = {
 			return;
 		}
 		if (members.some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
-		this.interfaces.set(name, { file, code: () => this.objectClass(name, this.interfaceFields(members), null) });
+		this.interfaces.set(name, {
+			file,
+			code: () => {
+				const fields = this.interfaceFields(members);
+				this.interfaceFieldsCache.set(name, fields);
+				return this.objectClass(name, fields, null);
+			},
+		});
 	},
 
 	// shapeOrInterfaceFieldType is installed from semantics/lowering-methods.ts
@@ -706,7 +718,7 @@ export const modulesMethods = {
 		for (const m of methods) {
 			const found = [...protocols.map((p) => ({ module: p!.module, js: p!.js })), { module: baseClass.module, js: baseClass.js }].map((owner) => lookupMember(owner.module, owner.js, m, false)).find((x): x is NativeMethod => !!x && x.kind === 'method');
 			if (!found) continue;
-			const params = found.params.map((t, k) => `${found.labels[k] ?? '_'} __a${k}: ${t}`).join(', ');
+			const params = found.params.map((t, k) => `${found.labels[k] ?? '_'} __a${k}: ${found.escaping?.includes(k) && /->/.test(t) ? `@escaping ${t}` : t}`).join(', ');
 			declared.push([found.swift, { kind: 'func', params, type: found.returns }]);
 			const call = this.marks.tryCode(`${RT.jsCallExtended}(self, jsMethods, ${swiftString(m)}, [${found.params.map((_, k) => `${RT.jsFromNative}(__a${k})`).join(', ')}])`);
 			const result = found.returns === 'Void' ? `${RT.jsReport} { _ = ${call} }` : `return ${RT.jsReported} { ${nativeResult(call, found.returns)} } ?? ${nativeZero(found.returns)}`;

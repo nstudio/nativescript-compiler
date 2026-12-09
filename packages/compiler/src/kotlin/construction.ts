@@ -177,6 +177,9 @@ export const constructionMethods = {
 			}
 			if (isUntyped(spelledType(t)) && this.library) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 			if (isUntyped(spelledType(t)) && (this.core?.has(name) || name === 'FormData')) return `${name}(${this.args(e).join(', ')})`;
+			if (name === 'URLSearchParams' && (!held || held.getSourceFile().isDeclarationFile)) return `JSURLSearchParams(${(e.arguments ?? []).map((a) => this.coerce(a, 'Any?')).join(', ')})`;
+			if (name === 'Blob' && (!held || held.getSourceFile().isDeclarationFile)) return `JSBlob(${(e.arguments ?? []).map((a) => this.coerce(a, 'Any?')).join(', ')})`;
+			if (this.isDomGlobal(callee)) return `${RT.jsNew}(${this.expr(callee)}${this.untypedArgs(e)})`;
 			if (isUntyped(spelledType(t))) return `${RT.jsNew}(${this.coerce(callee, 'Any?')}${this.untypedArgs(e)})`;
 			return `${t}(${this.args(e).join(', ')})`;
 		}

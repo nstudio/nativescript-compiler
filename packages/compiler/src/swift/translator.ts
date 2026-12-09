@@ -74,6 +74,8 @@ export class Translator implements AsyncTranslator {
 		this.optionalReads.set(e, true);
 		return true;
 	}
+	/** Non-identifier fixed-length tuple spread expressions hoisted to local bindings around the enclosing call. */
+	spreadBindings: { name: string; code: string; throws: boolean }[] | null = null;
 	/** The names of the type parameters the translated code declares. */
 	genericNames = new Set<string>();
 	/** Generic app classes instantiated with `any`/`unknown`/`never` (cached once per translator). */
@@ -491,6 +493,7 @@ export class Translator implements AsyncTranslator {
 	/** Whether the build compiles a class of the program's sources: a plugin file's only where it is reached. */
 	compiles = (decl: ts.ClassDeclaration): boolean => {
 		const file = decl.getSourceFile().fileName;
+		if (!this.sourceFiles.some((sf) => sf.fileName === file)) return false;
 		return !this.pluginFiles.has(file) || !this.reach || (this.reach.modules.has(file) && this.reach.keeps(decl));
 	};
 

@@ -48,6 +48,18 @@ export const callsMethods = {
 	},
 
 	callExpr(this: Translator, e: ts.CallExpression): string {
+		if (e.arguments.some(ts.isSpreadElement) && this.spreadBindings === null) {
+			const bindings: { name: string; code: string }[] = [];
+			this.spreadBindings = bindings;
+			let result: string;
+			try {
+				result = this.callExpr(e);
+			} finally {
+				this.spreadBindings = null;
+			}
+			if (!bindings.length) return result;
+			return `kotlin.run { ${bindings.map((b) => `val ${b.name} = ${b.code}`).join('; ')}; ${result} }`;
+		}
 		const callee = e.expression;
 		if (ts.isPropertyAccessExpression(callee) && !callee.questionDotToken && !e.questionDotToken) {
 			const continued = this.continuedChain(e, callee.expression, () => this.callExpr(e));
@@ -64,7 +76,7 @@ export const callsMethods = {
 		if (
 			e.arguments.length === 1 &&
 			((ts.isPropertyAccessExpression(callee) && callee.name.text === 'require' && ts.isIdentifier(callee.expression) && ['global', 'globalThis'].includes(callee.expression.text)) ||
-				(ts.isIdentifier(callee) && callee.text === 'require' && !(this.resolve(callee)?.declarations ?? []).some((d) => !d.getSourceFile().isDeclarationFile && !(ts.isFunctionDeclaration(d) && !d.body) && !hasModifier(d, ts.SyntaxKind.DeclareKeyword))))
+				(ts.isIdentifier(callee) && (callee.text === 'require' || callee.text === '__non_webpack_require__') && !(this.resolve(callee)?.declarations ?? []).some((d) => !d.getSourceFile().isDeclarationFile && !(ts.isFunctionDeclaration(d) && !d.body) && !hasModifier(d, ts.SyntaxKind.DeclareKeyword))))
 		)
 			return `${RT.jsRequire}(${this.coerce(e.arguments[0], 'Any?')})`;
 		// A generic lambda (`const find = <T extends View>(name) => …`), its type parameters erased to their constraints: its result as this call types it.
@@ -230,9 +242,9 @@ export const callsMethods = {
 			if (libGlobal) return this.staticCall(libGlobal, method, e);
 			// `object.hasOwnProperty(key)`, Object.prototype's.
 			if (method === 'hasOwnProperty' && e.arguments.length === 1 && this.resolve(callee.name)?.declarations?.every((d) => isLibDeclaration(d))) return `${RT.jsHasOwn}(${this.coerce(target, 'Any?')}, ${this.propertyKey(e.arguments[0])})`;
-			// Core's `timer` module imported whole (`timer.setTimeout(…)`): the runtime's timers.
+			// Core's `timer` or `utils` module imported whole (`timer.setTimeout(…)`, `Utils.setInterval(…)`): the runtime's timers.
 			const timers = ts.isIdentifier(target) ? this.resolve(target)?.declarations?.[0] : undefined;
-			if (timers && ts.isSourceFile(timers) && /[\\/]timer[\\/]index(\.d)?(\.android)?\.ts$/.test(timers.fileName) && ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'].includes(method)) {
+			if (timers && ts.isSourceFile(timers) && /[\\/](?:timer|utils)[\\/]index(\.d)?(\.android)?\.ts$/.test(timers.fileName) && ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'].includes(method)) {
 				const Name = RT[globalOp(method as NamedGlobal)];
 				const a = e.arguments;
 				return method.startsWith('set') ? `${Name}(${this.callback(a[0])}, ${a[1] ? this.toNumber(a[1]) : '0.0'})` : `${Name}(${a[0] ? this.coerce(a[0], 'Double?') : 'null'})`;
@@ -285,10 +297,11 @@ export const callsMethods = {
 			// An untyped field holding a function (`private _resolve;`, `_loader: Function`), or a multi-arity interface method (`NodeBuffer.from`), called as script calls it.
 			const memberDecl = this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration;
 			const multiArity = !!memberDecl && ts.isMethodSignature(memberDecl) && !isLibDeclaration(memberDecl) && ts.isInterfaceDeclaration(memberDecl.parent) && isMultiArityMethodMember(memberDecl, callee.name.text, memberDecl.parent.members);
-			const untypedField = this.library || this.holdsFunctionObject(callee) || this.isAny(callee) || multiArity ? memberDecl : undefined;
+			const calleeDeclaredAny = !this.library && this.declaredTypeOf(callee) === 'Any?';
+			const untypedField = this.library || this.holdsFunctionObject(callee) || this.isAny(callee) || calleeDeclaredAny || multiArity ? memberDecl : undefined;
 			// A namespace's const among them, reached through an alias of the namespace.
 			const namespaceConst = !!untypedField && ts.isVariableDeclaration(untypedField) && ts.isModuleBlock(untypedField.parent.parent.parent);
-			if (untypedField && (multiArity || ((ts.isPropertyDeclaration(untypedField) || ts.isPropertySignature(untypedField) || namespaceConst) && this.isAny(callee)))) {
+			if (untypedField && (multiArity || ((ts.isPropertyDeclaration(untypedField) || ts.isPropertySignature(untypedField) || namespaceConst) && (this.isAny(callee) || calleeDeclaredAny)))) {
 				const code = `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
@@ -457,7 +470,8 @@ export const callsMethods = {
 			const member = this.checker.getSymbolAtLocation(callee.name);
 			const receiverCode = checked ?? (q === '!!' ? this.present(this.expr(target), method, target) : `${this.expr(target)}${q ? '?' : ''}`);
 			const memberCode = `${receiverCode}.${member && this.isCompiledMethod(member) ? this.compiledMethodIdent(member, named) : ident(named)}`;
-			let call = `${optionalFn ? `(${memberCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : memberCode}(${args.join(', ')})`;
+			const typeArgs = !optionalFn && member && this.isCompiledMethod(member) ? this.unconstrainedGenericTypeArgs(e) : '';
+			let call = `${optionalFn ? `(${memberCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : `${memberCode}${typeArgs}`}(${args.join(', ')})`;
 			if (named === 'get' && args.length === 1 && !optionalFn) this.marks.marked(call, { op: 'entry', of: this.marks.valueOf(receiverCode), key: this.marks.valueOf(args[0]) });
 			// Library mode: `ref.get()` read on, as if the object were there (script throws reading a member of undefined).
 			if (/^JSWeakRef</.test(this.typeOf(target)) && ['get', 'deref'].includes(method) && !q && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !e.parent.questionDotToken) call = this.present(call, e.parent.name.text);
@@ -511,6 +525,9 @@ export const callsMethods = {
 			};
 			const setterDecl = property && holder && ts.isClassLike(holder) ? findSetter(holder) : undefined;
 			if (property && !this.library && holder && ts.isClassDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && !setterDecl) {
+				if (callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
+					return `${RT.jsCall}(super.jsGet((${this.expr(callee.argumentExpression)} as JSSymbol).key)${this.untypedArgs(e)})`;
+				}
 				return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, (${this.expr(callee.argumentExpression)} as JSSymbol).key${this.untypedArgs(e)})`;
 			}
 			if (property) {

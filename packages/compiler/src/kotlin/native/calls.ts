@@ -247,7 +247,7 @@ export const nativeCallsMethods = {
 				}
 			: undefined;
 		const args = this.argList(e, e.arguments, chosen, candidates, typeVar);
-		let target = r.isStatic ? this.kotlinValueName(chosen.m.owner, e) : this.target(callee.expression, callee);
+		let target = r.isStatic ? (chosen.m.owner === 'java/lang/String' ? 'java.lang.String' : this.kotlinValueName(chosen.m.owner, e)) : this.target(callee.expression, callee);
 		// Receiver held as a wider class (or widened `Any?` accessor like `nativeViewProtected`) than script types it: cast to the method's owner.
 		const cast = /\bas ([a-z][\w.]*\.[A-Z][\w.]*)\??\)(!!| \?: jsCannot\w+\("[^"]*"\)\))?$/.exec(target)?.[1];
 		const holder = !r.isStatic ? (cast ?? this.t.typeOf(callee.expression).replace(/\?$/, '')) : '';
@@ -405,24 +405,27 @@ export const nativeCallsMethods = {
 		const propType = m[1] === 'set' ? c.params[0] : c.ret;
 		const hasGetterIn = (cls: JavaClass, n: string) => cls.methods.some((x) => (n.startsWith('is') ? x.name === n : x.name === `get${m[2]}`) && !(x.access & (ACC_PROTECTED | ACC_PRIVATE)) && methodTypes(x.descriptor).params.length === 0 && methodTypes(x.descriptor).ret === propType);
 		const hasSetterIn = (cls: JavaClass) => cls.methods.some((x) => x.name === `set${m[2]}` && !(x.access & (ACC_PROTECTED | ACC_PRIVATE)) && methodTypes(x.descriptor).ret === 'V' && methodTypes(x.descriptor).params.length === 1 && methodTypes(x.descriptor).params[0] === propType);
-		// `@JvmStatic` property on a Kotlin `Companion` (`Purchases.getSharedInstance()` -> `Purchases.sharedInstance`).
+		// `@JvmStatic` property on a Kotlin `Companion` (`Purchases.getSharedInstance()` -> `Purchases.sharedInstance`)
+		// or Kotlin `object` singleton (`AppFonts.setFontsDirectory(dir)` -> `AppFonts.fontsDirectory = dir`).
 		if (c.m.access & ACC_STATIC) {
 			const comp = this.classpath.get(`${c.m.owner}$Companion`);
-			if (comp?.kotlin) {
+			const isKotlinObject = owner.fields.some((f) => f.name === 'INSTANCE' && !!(f.access & ACC_STATIC) && f.descriptor === `L${owner.name};`);
+			const holder = comp?.kotlin ? comp : isKotlinObject ? owner : null;
+			if (holder) {
 				// A Kotlin `var` property always has a getter; setter-only methods (`setOnTokenListener`) are regular functions.
-				if (m[1] === 'set' && !names.some((n) => hasGetterIn(comp, n))) return null;
+				if (m[1] === 'set' && !names.some((n) => hasGetterIn(holder, n))) return null;
 				// A `@JvmStatic fun getInstance()` (like `LoginManager.getInstance()`) is a function, not a property, if `getInstance$annotations` is absent and no matching getter+setter pair exists.
 				const isJvmStaticProp = (n: string) => {
-					const hasPair = hasGetterIn(comp, n) && hasSetterIn(comp);
-					const hasField = owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || comp.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType);
-					const hasPropAnn = comp.kotlinStrings?.has(`${c.m.name}$annotations`);
-					if (m[1] === 'get' && hasField && !hasPair && !hasPropAnn && comp.kotlinStrings?.has(c.m.name)) return false;
+					const hasPair = hasGetterIn(holder, n) && hasSetterIn(holder);
+					const hasField = owner.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType) || (holder !== owner && holder.fields.some((f) => (f.name === n || f.name === `${n}$delegate`) && f.descriptor === propType));
+					const hasPropAnn = holder.kotlinStrings?.has(`${c.m.name}$annotations`);
+					if (m[1] === 'get' && hasField && !hasPair && !hasPropAnn && holder.kotlinStrings?.has(c.m.name)) return false;
 					return hasPair || hasField;
 				};
 				const found = names.find(isJvmStaticProp);
 				if (found) return found;
-				if (m[1] === 'get' && comp.kotlinStrings?.has(base) && !comp.methods.some((x) => x.name === base) && (comp.kotlinStrings.has(`${c.m.name}$annotations`) || !comp.kotlinStrings.has(c.m.name))) return base;
-				if (m[1] === 'is' && comp.kotlinStrings?.has(`${c.m.name}$annotations`)) return c.m.name;
+				if (m[1] === 'get' && holder.kotlinStrings?.has(base) && !holder.methods.some((x) => x.name === base) && (holder.kotlinStrings.has(`${c.m.name}$annotations`) || !holder.kotlinStrings.has(c.m.name))) return base;
+				if (m[1] === 'is' && holder.kotlinStrings?.has(`${c.m.name}$annotations`)) return c.m.name;
 			}
 			return null;
 		}
@@ -502,8 +505,8 @@ export const nativeCallsMethods = {
 		try {
 			return this.resolveOverload(candidates, args, node, owner, name);
 		} catch (e) {
-			// So is a plugin's, written against NativeScript's runtime choosing them.
-			const reflective = this.t.library || this.t.pluginFiles.has(node.getSourceFile().fileName);
+			// So is a plugin's, or an app call passing an untyped (`any`) argument where NativeScript's runtime picks the overload.
+			const reflective = this.t.library || this.t.pluginFiles.has(node.getSourceFile().fileName) || args.some((a) => this.t.isAny(a));
 			if (reflective && candidates.length && e instanceof Refusal && (/\((ambiguous between|no Java overload takes)/.test(e.message) || /with a spread argument/.test(e.message))) return null;
 			// Package-private Java constructors in plugins (e.g. TikTok SDK events): invoke reflectively via jsNew.
 			if (reflective && !candidates.length && name === '<init>' && !!this.classpath.get(owner)?.methods.some((m) => m.name === '<init>')) return null;

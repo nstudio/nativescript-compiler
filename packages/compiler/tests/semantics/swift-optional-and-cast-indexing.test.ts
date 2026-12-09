@@ -61,3 +61,37 @@ test('Swift .call() on a method asserted to a narrower arity invokes the method 
 	assert.doesNotMatch(swift, /adapting\(.*fillText\)/, `must not wrap fillText in a narrower-arity adapting closure:\n${swift}`);
 	assert.match(swift, /FunctionCell_String_Double_Double_DoubleOpt_to_Void[\s\S]*\.f\(text, x, y, nil\)/, `expected 4-param fillText closure matching padded args:\n${swift}`);
 });
+
+test('Swift toNumber on narrowed optional number property of Any? interface uses jsGet instead of .prop', () => {
+	const file = '/app/main.ts';
+	const dts = '/app/types.d.ts';
+	const options: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		strict: true,
+		noEmit: true,
+	};
+	const dtsSrc = `export interface Options { width?: number; height?: number; duration?: number; }\n`;
+	const mainSrc = `
+		import type { Options } from './types';
+		export function ratio(options: Options, gcd: number): number {
+			if (options.width && options.height) {
+				return options.width / gcd;
+			}
+			return options.duration ? options.duration / 1000 : 4;
+		}
+	`;
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) =>
+		name === file ? ts.createSourceFile(name, mainSrc, version, true)
+		: name === dts ? ts.createSourceFile(name, dtsSrc, version, true)
+		: readLib(name, version);
+	host.fileExists = (name) => name === file || name === dts || ts.sys.fileExists(name);
+	const program = ts.createProgram([file, dts], { ...options, strict: false }, host);
+	const sf = program.getSourceFile(file)!;
+	const swift = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+	assert.doesNotMatch(swift, /\boptions\.(width|height|duration)\b/, `must not emit direct .prop on Any? interface parameter:\n${swift}`);
+	assert.match(swift, /jsGet\(options, "width"\)/, `expected jsGet(options, "width"):\n${swift}`);
+	assert.match(swift, /jsGet\(options, "duration"\)/, `expected jsGet(options, "duration"):\n${swift}`);
+});

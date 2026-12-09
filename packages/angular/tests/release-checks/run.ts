@@ -1879,6 +1879,8 @@ export function openSheet(dialogs: NativeDialogService, cmp: any, config?: Nativ
   check(!directive("level = input.required<number>();"), "a directive's required signal input compiles");
   {
     const dirs = angularDirectives(['/app/d.directive.ts'], () => "import { Directive, input } from '@angular/core';\n@Directive({ selector: '[dim]' })\nexport class Dim { dim = input(1); on = input(false, { alias: 'enabled' }); }\n");
+    const concatDirs = angularDirectives(['/app/c.directive.ts'], () => "import { Directive } from '@angular/core';\n@Directive({ selector: 'A[ngModel],' + 'a[ngModel]' })\nexport class ConcatDir {}\n");
+    check(concatDirs.length === 1 && concatDirs[0].selector === 'A[ngModel],a[ngModel]', 'a directive selector written as a static string concatenation compiles');
     const used = JSON.stringify(angularComponent('/app/c.component.ts', "import { Component } from '@angular/core';\nimport { Dim } from './d.directive';\n@Component({ selector: 'C', imports: [Dim], template: `<Label [dim]=\"n\" [enabled]=\"true\"></Label>` })\nexport class C { n = 2; }\n", new Map(), { directives: dirs }));
     check(used.includes('.dim.$assign($v)') && used.includes('.on.$assign($v)'), "a template sets a directive's signal input through the signal, by its alias");
   }
@@ -1941,6 +1943,15 @@ export function openSheet(dialogs: NativeDialogService, cmp: any, config?: Nativ
   check(!extended, `component providers on a derived class compile${extended ? `: ${extended}` : ''}`);
   const ngModule = "import { NgModule } from '@angular/core';\n@NgModule({ declarations: [], providers: [{ provide: 'API', useValue: '/api' }] })\nexport class AppModule {}\n";
   check(!thrown(() => declarablesIn('/app/app.module.ts', ngModule, true)) && !thrown(() => declarablesIn('/lib/lib.module.ts', ngModule)), "an app NgModule's providers are read with its imports, as a library's are");
+  {
+    const aMod = declarablesIn('/app/a.module.ts', "import { NgModule } from '@angular/core';\nconst MODULES = [FormsModule];\nconst COMPONENTS = [CompA];\n@NgModule({ imports: [...MODULES], declarations: [...COMPONENTS], exports: [...MODULES, ...COMPONENTS] })\nexport class ModA {}\n", true);
+    const bMod = declarablesIn('/app/b.module.ts', "import { NgModule } from '@angular/core';\nconst MODULES = [CommonModule];\n@NgModule({ imports: [...MODULES] })\nexport class ModB {}\n", true);
+    check(aMod.modules.get('ModA')?.includes('FormsModule') && aMod.modules.get('ModA')?.includes('CompA') && !aMod.modules.has('MODULES') && bMod.modules.get('ModB')?.includes('CommonModule') && !bMod.modules.get('ModB')?.includes('FormsModule'), 'unexported local arrays spread into @NgModule expand cleanly without colliding across files');
+  }
+  {
+    const forVars = thrown(() => angularComponent('/app/list.component.ts', "import { Component } from '@angular/core';\n@Component({ selector: 'L', template: '<Label *ngFor=\"let x of items; first as f; last as l; count as c\" [text]=\"f ? c : l\"></Label>' })\nexport class L { items: string[] = []; }\n", new Map()));
+    check(!forVars, `*ngFor first/last/count template variables compile${forVars ? `: ${forVars}` : ''}`);
+  }
 
   const dir = mkdtempSync(join(tmpdir(), 'ns-release-checks-ng-routes-'));
   try {
@@ -2024,6 +2035,15 @@ export const routes = [
     const followed = (() => { try { return routedComponents(angularRouteTree(w('src/main.ts', "import { routes } from './app.routes';\nprovideNativeScriptRouter(routes);\n"), (f) => readFileSync(f, 'utf8'))!.routes); } catch { return []; } });
     w('src/app.routes.ts', "import { Home } from './home';\nconst more = [{ path: 'more', component: Home }];\nexport const routes = [{ path: '', children: more }];\n");
     check(followed().join() === 'Home', "a route's children named by a constant are followed");
+    {
+      w('src/lazy.component.ts', 'export class LazyComp {}\n');
+      w('src/lazy.module.ts', "import { NgModule } from '@angular/core';\nimport { NativeScriptRouterModule } from '@nativescript/angular';\nimport { LazyComp } from './lazy.component';\nconst routes = [{ path: '', component: LazyComp }];\n@NgModule({ imports: [NativeScriptRouterModule.forChild(routes)] })\nexport class LazyModule {}\n");
+      w('src/app-routing.module.ts', "import { NgModule } from '@angular/core';\nimport { NativeScriptRouterModule } from '@nativescript/angular';\nimport { Home } from './home';\nconst routes = [{ path: '', component: Home }, { path: 'lazy', loadChildren: () => import('./lazy.module').then((m) => m.LazyModule) }];\n@NgModule({ imports: [NativeScriptRouterModule.forRoot(routes, { paramsInheritanceStrategy: 'emptyOnly' })], exports: [NativeScriptRouterModule] })\nexport class AppRoutingModule {}\n");
+      w('src/app.module.ts', "import { NgModule } from '@angular/core';\nimport { AppRoutingModule } from './app-routing.module';\n@NgModule({ imports: [AppRoutingModule] })\nexport class AppModule {}\n");
+      const mainNg = w('src/main-ng.ts', "import { AppModule } from './app.module';\nrunNativeScriptAngularApp({ appModuleBootstrap: () => platformNativeScript().bootstrapModule(AppModule) });\n");
+      const ngTree = angularRouteTree(mainNg, (f) => readFileSync(f, 'utf8'))!;
+      check(!!ngTree && routedComponents(ngTree.routes).join() === 'Home,LazyComp', `NgModule bootstrapModule -> forRoot -> loadChildren forChild routes follow (${ngTree ? routedComponents(ngTree.routes).join() : 'null'})`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

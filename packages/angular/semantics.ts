@@ -6,7 +6,7 @@ export const isStatic = (m: ts.Node): boolean => ts.canHaveModifiers(m) && !!ts.
 export const hasModifier = (n: ts.Node, kind: ts.SyntaxKind): boolean => ts.canHaveModifiers(n) && !!ts.getModifiers(n)?.some((m) => m.kind === kind);
 
 /** Tokens the kit provides an instance of (`inject(Router)`); any other is the app's service or the injector's. */
-export const KIT_TOKENS = ['RouterExtensions', 'ActivatedRoute', 'Page', 'DestroyRef', 'ChangeDetectorRef', 'ElementRef', 'NativeDialogRef', 'NativeDialogService', 'Router', 'HttpClient', 'Injector', 'EnvironmentInjector', 'NgZone', 'ErrorHandler', 'Location', 'ViewContainerRef', 'TemplateRef', 'ApplicationRef', 'PendingTasks', 'Renderer2', 'RendererFactory2'];
+export const KIT_TOKENS = ['RouterExtensions', 'ActivatedRoute', 'Page', 'DestroyRef', 'ChangeDetectorRef', 'ElementRef', 'NativeDialogRef', 'NativeDialogService', 'Router', 'HttpClient', 'HttpBackend', 'DomSanitizer', 'Title', 'Meta', 'Injector', 'EnvironmentInjector', 'NgZone', 'ErrorHandler', 'Location', 'ViewContainerRef', 'TemplateRef', 'ApplicationRef', 'PendingTasks', 'Renderer2', 'RendererFactory2'];
 
 /** The code giving a kit token's instance where it is not the token class's own `shared`, per back end. */
 export const INJECTION_TOKENS: Record<string, { swift: string; kotlin: string }> = {

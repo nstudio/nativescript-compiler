@@ -121,7 +121,8 @@ export const namesMethods = {
 		const top = sym?.valueDeclaration;
 		const topLevel = !!top && (ts.isFunctionDeclaration(top) ? ts.isSourceFile(top.parent) : ts.isVariableDeclaration(top) && ts.isVariableStatement(top.parent.parent) && ts.isSourceFile(top.parent.parent.parent));
 		const cls = ts.findAncestor(e, ts.isClassLike);
-		const qualified = this.appModule && topLevel && cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref) ? `${this.appModule}.${ref}` : !this.library && ref === 'time' && sym?.declarations?.some((d) => isCoreDeclaration(d)) ? 'NativeScriptKit.time' : ref;
+		const inKit = isCoreDeclaration(top) || isLibDeclaration(top) || !!sym?.declarations?.some((d) => isCoreDeclaration(d) || isLibDeclaration(d));
+		const qualified = this.appModule && topLevel && cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref) ? `${inKit ? 'NativeScriptKit' : this.appModule}.${ref}` : !this.library && ref === 'time' && sym?.declarations?.some((d) => isCoreDeclaration(d)) ? 'NativeScriptKit.time' : ref;
 		if (top && ts.isVariableDeclaration(top) && this.facts.tdzBindings().has(top) && !(top.parent.flags & ts.NodeFlags.Const) && !isWriteTarget(e)) {
 			return this.narrowed(e, `__tdz_get_${ref.replace(/^.*\./, '').replace(/`/g, '')}()`);
 		}

@@ -38,9 +38,11 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
     private var own: JSObject?
 
     /// The closure key this object is registered under, when it boxes a typed closure (`jsBoxedFunction`).
-    var identityKey: JSFunctionKey?
+    nonisolated(unsafe) var identityKey: JSFunctionKey?
     /// The function this object is, to `===`, when not itself: a class's method, boxed from one receiver's method value.
     var identity: AnyObject?
+    /// The typed `FunctionCell` struct originally boxed into this function object, enabling O(1) zero-wrapper unboxing back to the same Swift closure type.
+    public var typedCell: Any?
 
     public init(_ name: String, _ length: Int, constructible: Bool = false, _ body: @escaping JSMethod) {
         self.name = name
@@ -49,7 +51,7 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
         self.body = body
     }
 
-    isolated deinit {
+    nonisolated deinit {
         if let identityKey { JSFunctionIdentity.forget(identityKey) }
     }
 
@@ -165,7 +167,7 @@ public func jsArgumentList(_ list: Any?) throws -> [Any?] {
 /// The two words alone don't tell closures apart: the linker folds identical code, so every closure
 /// that compiles to the same instructions with no captures (each empty one) has the same words,
 /// whatever its type. A box made for one type's arguments must never answer for another type.
-public struct JSFunctionKey: Hashable {
+public nonisolated struct JSFunctionKey: Hashable, Sendable {
     let code: UInt
     let context: UInt
     let type: ObjectIdentifier
@@ -191,7 +193,7 @@ public final class JSFunctionAlias {
         case none
     }
     let target: Target
-    var key: JSFunctionKey?
+    nonisolated(unsafe) var key: JSFunctionKey?
 
     /// A typed view of an untyped function value: the function object itself is the identity.
     public init(of source: Any?) {
@@ -207,7 +209,7 @@ public final class JSFunctionAlias {
 
     public init(declaration: JSFunctionDeclaration) { target = .object(declaration) }
 
-    isolated deinit {
+    nonisolated deinit {
         if let key { JSFunctionIdentity.forget(key) }
     }
 }
@@ -235,10 +237,10 @@ enum JSFunctionIdentity {
         }
     }
 
-    static let lock = JSUnfairLock()
-    static var table: [JSFunctionKey: Slot] = [:]
+    nonisolated static let lock = JSUnfairLock()
+    nonisolated(unsafe) static var table: [JSFunctionKey: Slot] = .init()
 
-    static func forget(_ key: JSFunctionKey) {
+    nonisolated static func forget(_ key: JSFunctionKey) {
         lock.lock()
         if let slot = table[key], slot.alias == nil, slot.box == nil { table[key] = nil }
         lock.unlock()
@@ -291,6 +293,7 @@ public func jsBoxedFunction<Cell>(_ cell: Cell, _ make: () -> JSFunctionObject) 
     }
     JSFunctionIdentity.lock.unlock()
     let box = make()
+    box.typedCell = cell
     // Kept under the key the closure stands for (an adapter's, the function it adapts), which the box keeps alive through it.
     JSFunctionIdentity.lock.lock()
     let at: JSFunctionKey

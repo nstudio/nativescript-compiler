@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import { CodeMarks } from '../semantics/marks.ts';
 import { parseNativeType } from '../semantics/types.ts';
 import { SWIFT_RUNTIME as RT } from '../semantics/runtime.ts';
-import { balanced } from './syntax.ts';
+import { balanced, openSwiftChain } from './syntax.ts';
 
 /**
  * The Swift translation's marks: also which code leads with its own `try`, so a `try` before code that holds it is
@@ -95,7 +95,8 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `target = value`, a statement. */
 	assignedCode(target: string, value: string, targetThrows = false): string {
-		return this.leading(this.marked(`${target} = ${value}`, { op: 'assign', target, value: this.valueOf(value), targetThrows }), target);
+		const lhsThrows = targetThrows || target.includes(`${RT.jsUnwrap}(`);
+		return this.leading(this.marked(`${target} = ${value}`, { op: 'assign', target, value: this.valueOf(value), targetThrows: lhsThrows }), target);
 	}
 
 	/** A statement that is its own block (`if c { … }`, `do { … }`), placing inside it the `try`s it needs. */
@@ -122,9 +123,10 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `code!`. */
 	unwrappedCode(code: string): string {
-		if (this.isUnwrap(code) || code.endsWith('!') || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
+		if (this.isUnwrap(code) || code.endsWith('!') || /\bas!\s+[^)]+\)$/.test(code) || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
 		heldLoss('unwrappedCode', '!');
-		return this.leading(this.marked(`${code}!`, { op: 'unwrap', of: this.valueOf(code) }), code);
+		const target = openSwiftChain(code) ? `(${code})` : code;
+		return this.leading(this.marked(`${target}!`, { op: 'unwrap', of: this.valueOf(code) }), code);
 	}
 
 	/** `code!` where `yes`, else code. */

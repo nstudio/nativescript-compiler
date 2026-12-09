@@ -486,13 +486,6 @@ export function flattenComponent(path: string, text: string, name: string, read:
     if (baseBody) ts.forEachChild(baseBody, visit);
     return found;
   })();
-  /** `name` read as `this.name`, for the component's parameter properties read where only fields are. */
-  const asFields = (n: ts.Node, names: Set<string>): Edit[] => {
-    const e: Edit[] = [];
-    const visit = (x: ts.Node) => { if (ts.isIdentifier(x) && isReference(x) && names.has(x.text)) e.push({ start: x.getStart(), end: x.getEnd(), text: `this.${x.text}` }); ts.forEachChild(x, visit); };
-    visit(n);
-    return e;
-  };
   const initName = `$init_${base.name}`;
   let initCall: string | undefined;
   let ownCtorText: string | undefined;
@@ -501,19 +494,42 @@ export function flattenComponent(path: string, text: string, name: string, read:
     const ps = params.map((p) => `${p.name.getText()}${p.questionToken ? '?' : ''}${p.type ? `: ${fromBase(p.type, [], false)}` : ''}${p.initializer ? ` = ${fromBase(p.initializer, [], false)}` : ''}`);
     const prelude = paramProps.map((p) => `this.${p.name.getText()} = ${p.name.getText()};`);
     const args = superCall?.arguments ?? ([] as unknown as ts.NodeArray<ts.Expression>);
+    const ctorExtraEdits: Edit[] = [];
+    const promotedLocals: string[] = [];
     if (sensitive) {
       // Run as a field, between the base's fields and the component's, as TypeScript runs `super(…)`.
       const ownParams = ownCtor.parameters.map((p) => p.name.getText());
       const props = new Set(ownCtor.parameters.filter((p) => (ts.getModifiers(p) ?? []).length).map((p) => p.name.getText()));
-      const bad = args.flatMap((a) => [...namesRead(a, ownParams)]).find((x) => !props.has(x));
+      const neededPlain = new Set(args.flatMap((a) => [...namesRead(a, ownParams)]).filter((x) => !props.has(x)));
+      const promotedMap = new Map<string, string>();
+      for (const p of ownCtor.parameters) {
+        if (!ts.isIdentifier(p.name) || !neededPlain.has(p.name.text)) continue;
+        const fieldName = `$p_${base.name}_${p.name.text}`;
+        promotedMap.set(p.name.text, fieldName);
+        ctorExtraEdits.push({ start: p.name.getStart(), end: p.name.getEnd(), text: `private readonly ${fieldName}` });
+        promotedLocals.push(`const ${p.name.text} = this.${fieldName};`);
+      }
+      const bad = [...neededPlain].find((x) => !promotedMap.has(x));
       if (bad) throw unsupported(where(superCall!), `${C}'s field initializers reading this, with super(…) given its constructor's parameter ${bad},`);
-      const argText = args.map((a) => fromOwn(a, asFields(a, props), false));
+      const superArgEdits = (a: ts.Expression): Edit[] => {
+        const e: Edit[] = [];
+        const visit = (x: ts.Node) => {
+          if (ts.isIdentifier(x) && isReference(x)) {
+            if (props.has(x.text)) e.push({ start: x.getStart(), end: x.getEnd(), text: `this.${x.text}` });
+            else if (promotedMap.has(x.text)) e.push({ start: x.getStart(), end: x.getEnd(), text: `this.${promotedMap.get(x.text)}` });
+          }
+          ts.forEachChild(x, visit);
+        };
+        visit(a);
+        return e;
+      };
+      const argText = args.map((a) => fromOwn(a, superArgEdits(a), false));
       initCall = `  private readonly $${base.name}_ready = this.${initName}(${argText.join(', ')});`;
     }
     pieces.push(`  ${initName}(${ps.join(', ')}): boolean ${bodyText(prelude)}`);
     const first = ownCtor.body!.statements[0];
-    const replaced = (sensitive ? '' : `this.${initName}(${(superCall?.arguments ?? []).map((a) => fromOwn(a, [], false)).join(', ')});`) + (assigned.length ? ' ' + assigned.join(' ') : '');
-    ownCtorText = fromOwn(ownCtor, superCall ? [{ start: first.getStart(), end: first.getEnd(), text: replaced }] : []);
+    const replaced = (promotedLocals.length ? promotedLocals.join(' ') + ' ' : '') + (sensitive ? '' : `this.${initName}(${(superCall?.arguments ?? []).map((a) => fromOwn(a, [], false)).join(', ')});`) + (assigned.length ? ' ' + assigned.join(' ') : '');
+    ownCtorText = fromOwn(ownCtor, [...ctorExtraEdits, ...(superCall ? [{ start: first.getStart(), end: first.getEnd(), text: replaced }] : [])]);
   } else if (work) {
     // Angular injects the base constructor's parameters into a component that declares no constructor.
     const sig = `constructor(${params.map((p) => fromBase(p, [], false)).join(', ')})`;

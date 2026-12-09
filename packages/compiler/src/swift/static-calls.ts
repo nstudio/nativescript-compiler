@@ -152,6 +152,8 @@ export const staticCallsMethods = {
 					const made = `${RT.jsArrayConstruct}(${this.restArgument(e, arg(1), 'JSArray<Any?>')}.storage)`;
 					return T() === 'JSArray<Any?>' ? made : this.fromAny(this.marks.castCode(made, 'Any', 'as'), T());
 				}
+				// Android's `Array.create(javaType, length)` in cross-platform files (dead on iOS): never runs on Apple.
+				if (method === 'create' && e.arguments.length === 2) return `JSArray<Any?>()`;
 				break;
 			case 'Number':
 				// A number that may be undefined (one an untrusted value was placed in) is none of these.
@@ -210,9 +212,10 @@ export const staticCallsMethods = {
 					if (ts.isArrayLiteralExpression(src)) return this.promiseCombinator(method, src, t);
 					// A variable as Swift holds it, which may be untyped where TypeScript narrowed what it was filled with.
 					const typed = /^JSArray<JSPromise<(.*)>>$/.exec((ts.isIdentifier(src) ? this.declaredTypeOf(src) : null) ?? this.typeOf(src));
-					if (typed) return `JSPromise<${typed[1]}>.${method}(${this.expr(src)})`;
+					const resultElem = method === 'all' ? /^JSPromise<JSArray<(.*)>>[?!]?$/.exec(t)?.[1] : undefined;
+					if (typed && (!resultElem || typed[1] === resultElem)) return `JSPromise<${typed[1]}>.${method}(${this.expr(src)})`;
 					// An array of untyped values (`const toClose = []`): the dynamic combinator, its result read as TypeScript types it.
-					const code = `JSPromise<Any?>.${method}(${this.coerce(src, 'JSArray<Any?>')})`;
+					const code = `JSPromise<Any?>.${method}(${this.presentCode(this.coerce(src, 'JSArray<Any?>'), 'JSArray<Any?>')})`;
 					const made = method === 'all' ? 'JSPromise<JSArray<Any?>>' : method === 'allSettled' ? 'JSPromise<JSArray<JSObject>>' : 'JSPromise<Any?>';
 					return t === made ? code : method === 'all' ? this.untypedAll(src, t) : this.convert(code, made, t);
 				}
@@ -284,7 +287,7 @@ export const staticCallsMethods = {
 	untypedAll(this: Translator, src: ts.Expression, result: string): string {
 		const to = result.replace(/[?!]$/, '').slice(10, -1);
 		const value = to === 'JSArray<Any?>' ? 'JSArray<Any?>(__v)' : this.fromAny('(JSArray<Any?>(__v) as Any?)', to);
-		return `JSPromise<Any?>.all(${this.coerce(src, 'JSArray<Any?>')}, as: { (__v: [Any?]) -> ${to} in ${value} })`;
+		return `JSPromise<Any?>.all(${this.presentCode(this.coerce(src, 'JSArray<Any?>'), 'JSArray<Any?>')}, as: { (__v: [Any?]) -> ${to} in ${value} })`;
 	},
 
 	/** `Promise.all([a, b])` and friends over a literal list, which TypeScript types as a tuple. */
@@ -295,7 +298,12 @@ export const staticCallsMethods = {
 			const xt = this.typeOf(x);
 			if (isKit(spelledType(xt.replace(/\?$/, '')), 'JSPromise')) {
 				const code = this.expr(x);
-				if (xt.endsWith('?') || ts.isOptionalChain(x)) return `(${code} ?? JSPromise<${values[k]}>.resolve(${values[k] === 'Void' ? '()' : 'nil'}))`;
+				if (xt.endsWith('?') || ts.isOptionalChain(x)) {
+					const v = values[k];
+					if (v === 'Void' || isOptional(v) || isUntyped(spelledType(v))) return `(${code} ?? JSPromise<${v}>.resolve(${v === 'Void' ? '()' : 'nil'}))`;
+					const ov = optionalType(v);
+					return `((${code}).map { $0.then { $0 as ${ov} } } ?? JSPromise<${ov}>.resolve(nil))`;
+				}
 				return code;
 			}
 			return `JSPromise<${values[k]}>.resolve(${this.expr(x)})`;
@@ -304,7 +312,8 @@ export const staticCallsMethods = {
 		const tuple = result.replace(/^JSPromise<(.*)>$/, '$1');
 		const toTuple = (element: string) => `.then { (__a: JSArray<${element}>) -> ${tuple} in (${values.map((_, k) => `__a[${k}]`).join(', ')}) }`;
 		if (method === 'all') {
-			if (values.length >= 2 && values.length <= 4) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
+			if (values.length >= 2 && values.length <= 4 && tuple.startsWith('(')) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
+			if (values.length >= 2 && values.length <= 4 && /^JSArray<Any\?>$/.test(tuple)) return `JSPromise<Any?>.all(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))`;
 			if (values.length === 1) {
 				const el = /^JSArray<(.*)>$/.exec(tuple)?.[1];
 				if (!el) return `${promise(list.elements[0], 0)}`;

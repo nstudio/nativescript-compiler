@@ -37,6 +37,41 @@ export function nonSuperStatements(ctor: ts.ConstructorDeclaration | undefined):
 	return (ctor?.body?.statements ?? []).filter((s) => !(ts.isExpressionStatement(s) && ts.isCallExpression(s.expression) && s.expression.expression.kind === ts.SyntaxKind.SuperKeyword));
 }
 
+/**
+ * Finds `this` keywords inside arrow functions nested within `args` (e.g. `super(() => this.x)` or
+ * `super({ onTick: () => this.tick() })`). Non-arrow functions and nested classes bind their own `this` and are skipped.
+ */
+export function thisInSuperClosures(args: readonly ts.Expression[]): ts.Node[] {
+	const found: ts.Node[] = [];
+	const visit = (n: ts.Node, inArrow: boolean): void => {
+		if (n.kind === ts.SyntaxKind.ThisKeyword) {
+			if (inArrow) found.push(n);
+			return;
+		}
+		if (ts.isArrowFunction(n)) {
+			ts.forEachChild(n, (c) => visit(c, true));
+			return;
+		}
+		if (ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n) || ts.isClassLike(n)) {
+			return;
+		}
+		ts.forEachChild(n, (c) => visit(c, inArrow));
+	};
+	for (const a of args) visit(a, false);
+	return found;
+}
+
+/** Temporarily binds `nodes` to `replacement` in `subst` for the duration of `fn`, always cleaning up in `finally`. */
+export function withNodeSubst<T>(subst: Map<ts.Node, string>, nodes: readonly ts.Node[], replacement: string | null, fn: () => T): T {
+	if (!replacement || !nodes.length) return fn();
+	for (const n of nodes) subst.set(n, replacement);
+	try {
+		return fn();
+	} finally {
+		for (const n of nodes) subst.delete(n);
+	}
+}
+
 /** The `extends` heritage entry of a class, if any. */
 export function extendsHeritage(cls: ts.ClassLikeDeclaration): ts.ExpressionWithTypeArguments | undefined {
 	return cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
@@ -485,4 +520,25 @@ export function isPureComposite(
 	if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && isPureGlobalCall(e.expression)) return e.arguments.every((a) => pure(a));
 	if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ['Map', 'Set'].includes(e.expression.text)) return !e.arguments?.length || e.arguments.every((a) => pure(a));
 	return null;
+}
+
+/** Whether a call's returned promise is neither awaited, discarded (`expr;` / `void expr;`), nor returned as-is. */
+export function isUnawaitedValueUse(e: ts.CallExpression): boolean {
+	const p = ts.walkUpParenthesizedExpressions(e.parent);
+	return !ts.isAwaitExpression(p) && !ts.isExpressionStatement(p) && !(ts.isVoidExpression(p) && ts.isExpressionStatement(p.parent));
+}
+
+/** Default argument expressions for calling a callback value `e` with no arguments (rest params get an empty array, others their zero/nullish value). */
+export function zeroCallbackArgs(
+	e: ts.Expression,
+	checker: ts.TypeChecker,
+	spellParam: (t: ts.Type) => string,
+	restValue: (pt: string) => string,
+	emptyValue: (pt: string) => string,
+): string[] {
+	const sig = checker.getTypeAtLocation(e).getCallSignatures()[0];
+	return (sig?.getParameters() ?? []).map((p) => {
+		const pt = spellParam(checker.getTypeOfSymbolAtLocation(p, e));
+		return p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken ? restValue(pt) : emptyValue(pt);
+	});
 }

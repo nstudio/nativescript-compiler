@@ -43,6 +43,10 @@ export const declarationsMethods = {
 			// Swift cannot always see that every path assigns a value TypeScript left undeclared (a switch without a default).
 			if (!d.initializer) return `${i}var ${name}: ${lowered || t.endsWith('?') || this.zero(t) === null ? this.deferred(t) : t}`;
 			const initBare = ts.skipOuterExpressions(d.initializer);
+			if (!d.type && (ts.isArrowFunction(initBare) || ts.isFunctionExpression(initBare)) && isFunctionType(t)) {
+				const ct = this.closureType(initBare);
+				if (ct !== t) t = ct;
+			}
 			if ((ts.isArrowFunction(initBare) || ts.isFunctionExpression(initBare)) && refersTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
 				return `${i}var ${name}: ${this.deferred(t)}\n${i}${name} = ${this.stored(d.initializer, d, t)}`;
 			}
@@ -107,7 +111,10 @@ export const declarationsMethods = {
 				const object = c?.op === 'implicit' && !c.cell && !c.chained ? c.of.code : null;
 				return `${i}${binding} ${name}: ${t} = ${this.tryPrefix(d.initializer)}${object ?? value}`;
 			}
-			const held = this.lenient && t.startsWith('[') && this.marks.rootImplicit(value) ? `${t}?` : this.lenientRef(t);
+			const matchOpt = t === 'JSMatch' && new RegExp(`^(?:try )?${RT.jsMatch}\\(`).test(value);
+			const held = (this.lenient && t.startsWith('[') && this.marks.rootImplicit(value)) || (t.startsWith('[') && !t.endsWith('?') && value === 'nil') || matchOpt ? `${t}?` : this.lenientRef(t);
+			const varSym = held !== t && ((t.startsWith('[') && value === 'nil') || matchOpt) ? this.checker.getSymbolAtLocation(d.name) : undefined;
+			if (varSym) this.undefinedVars.set(varSym, held);
 			return `${i}${binding} ${name}: ${held} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), value)}`;
 		}
 		const tmp = this.fresh('__d');
@@ -238,10 +245,15 @@ export const declarationsMethods = {
 	destructured(this: Translator, name: ts.BindingName, init: ts.Expression): string {
 		const js = this.patternIterated(name, init) ? this.patternIteration(init) : null;
 		if (!js) {
-			const value = this.coerce(init, this.typeOf(init));
+			let destrType = this.typeOf(init);
+			if (!this.library && ts.isArrayBindingPattern(name) && ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression) && ['splice', 'slice', 'filter', 'concat'].includes(init.expression.name.text)) {
+				const recvT = (this.declaredTypeOf(init.expression.expression) ?? this.typeOf(init.expression.expression)).replace(/[?!]$/, '');
+				if (/^JSArray<.+>\?$/.test(recvT) || /^JSArray<.+\?>$/.test(recvT)) destrType = recvT;
+			}
+			const value = this.coerce(init, destrType);
 			// What the kit holds optional though the declarations say present (`getActualSize()`): JavaScript's TypeError destructuring undefined.
-			if (ts.isObjectBindingPattern(name) && this.marks.isUnwrap(value) && !this.lenient && this.core.swiftKitNil(init)) return `: ${this.typeOf(init)} = try ${this.required(init, this.marks.unwrapInner(value)!)}`;
-			return `: ${this.typeOf(init)} = ${this.marks.tryBefore(this.tryPrefix(init), value)}`;
+			if (ts.isObjectBindingPattern(name) && this.marks.isUnwrap(value) && !this.lenient && this.core.swiftKitNil(init)) return `: ${destrType} = try ${this.required(init, this.marks.unwrapInner(value)!)}`;
+			return `: ${destrType} = ${this.marks.tryBefore(this.tryPrefix(init), value)}`;
 		}
 		const rest = (name as ts.ArrayBindingPattern).elements.some((el) => ts.isBindingElement(el) && el.dotDotDotToken);
 		return ` = try ${rest ? `JSArray(${js}.jsCollect())` : `${js}.jsTake(${(name as ts.ArrayBindingPattern).elements.length})`}`;

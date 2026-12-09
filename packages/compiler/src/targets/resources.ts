@@ -131,22 +131,28 @@ export function localFilePackages(dir: string): Map<string, string> {
  * package.json, in the order the dependency tree reaches them, less those the
  * build stubs (`stubbed`).
  */
-export function productionPlugins(app: string, platform: 'ios' | 'android', stubbed: ReadonlySet<string> = new Set()): { name: string; dir: string }[] {
+export function productionPlugins(app: string, platform: 'ios' | 'android', stubbed: ReadonlySet<string> = new Set(), extraPlugins: readonly { name: string; dir: string }[] = []): { name: string; dir: string }[] {
 	const out: { name: string; dir: string }[] = [];
 	const seen = new Set<string>();
 	const replaced = pluginReplacements(app, platform);
 	const queue: { from: string; deps: Record<string, string> }[] = [{ from: app, deps: JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies ?? {} }];
+	const visit = (name: string, dir: string) => {
+		if (stubbed.has(name) || replaced[name] || seen.has(dir)) return;
+		seen.add(dir);
+		if (!existsSync(join(dir, 'package.json'))) return;
+		const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+		if (pkg.nativescript) out.push({ name, dir });
+		queue.push({ from: dir, deps: pkg.dependencies ?? {} });
+	};
+	for (const extra of extraPlugins) visit(extra.name, extra.dir);
 	while (queue.length) {
 		const { from, deps } = queue.shift()!;
 		for (const [name, spec] of Object.entries(deps)) {
 			// A plugin the app replaces or the build stubs brings none of its native pieces, nor its own dependencies'.
 			if (stubbed.has(name) || replaced[name]) continue;
 			const dir = locatePackage(from, name, spec);
-			if (!dir || seen.has(dir)) continue;
-			seen.add(dir);
-			const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-			if (pkg.nativescript) out.push({ name, dir });
-			queue.push({ from: dir, deps: pkg.dependencies ?? {} });
+			if (!dir) continue;
+			visit(name, dir);
 		}
 	}
 	return out;

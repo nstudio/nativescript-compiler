@@ -182,6 +182,24 @@ final class JSOrderedSlots<Key, Value> {
     @usableFromInline static var empty: Int { -1 }
     @usableFromInline static var removed: Int { -2 }
 
+    /// Compile-time specialized key checks: fold to constants when `JSMap`/`JSSet` is specialized in the caller.
+    @inlinable @inline(__always) static var isNumberKey: Bool {
+        MemoryLayout<Key>.size == MemoryLayout<Double>.size && _isPOD(Key.self) && Key.self == Double.self
+    }
+
+    @inlinable @inline(__always) static var isStringKey: Bool {
+        MemoryLayout<Key>.size == MemoryLayout<String>.size && !_isPOD(Key.self) && Key.self == String.self
+    }
+
+    @inlinable @inline(__always) static func numberHash(_ d: Double) -> Int {
+        let bits: UInt64 = d.isNaN ? Double.nan.bitPattern : (d == 0 ? 0 : d.bitPattern)
+        return JSCollectionKey.mix(bits)
+    }
+
+    @inlinable @inline(__always) static func stringHash(_ s: String) -> Int {
+        JSCollectionKey.mix(JSCollectionKey.fold(s))
+    }
+
     @usableFromInline init() {}
 
     /// The table index holding `key`'s position, or nil.
@@ -197,9 +215,237 @@ final class JSOrderedSlots<Key, Value> {
         }
     }
 
+    @inlinable @inline(never) func growAndInsertNumber(_ d: Double, _ hash: Int, _ value: Value) {
+        compactIfNeeded()
+        if (slots.count + 1) * 4 > table.count * 3 { rebuild(capacity: max(8, (live + 1) * 2)) }
+        let mask = table.count - 1
+        var i = hash & mask
+        while table[i] >= 0 { i = (i + 1) & mask }
+        let norm: Double = d == 0 ? 0.0 : d
+        table[i] = slots.count
+        slots.append(Entry(key: unsafeBitCast(norm, to: Key.self), value: value))
+        hashes.append(hash)
+        live += 1
+    }
+
+    @_specialize(where Key == Double, Value == Double)
+    @_specialize(where Key == Double, Value == Void)
+    @_specialize(where Key == Double, Value == Any?)
+    @inlinable func findNumber(_ d: Double) -> Int? {
+        guard !table.isEmpty else { return nil }
+        let hash = Self.numberHash(d)
+        let mask = table.count - 1
+        var i = hash & mask
+        while true {
+            let position = table[i]
+            if position == Self.empty { return nil }
+            if position >= 0, hashes[position] == hash {
+                if MemoryLayout<Int>.size == 8 { return position }
+                let stored = unsafeBitCast(slots[position]!.key, to: Double.self)
+                let a = d.isNaN ? Double.nan.bitPattern : (d == 0 ? 0 : d.bitPattern)
+                let b = stored.isNaN ? Double.nan.bitPattern : (stored == 0 ? 0 : stored.bitPattern)
+                if a == b { return position }
+            }
+            i = (i + 1) & mask
+        }
+    }
+
+    @_specialize(where Key == Double, Value == Double)
+    @_specialize(where Key == Double, Value == Void)
+    @_specialize(where Key == Double, Value == Any?)
+    @inlinable func setNumber(_ d: Double, _ value: Value) -> Bool {
+        let hash = Self.numberHash(d)
+        if !table.isEmpty {
+            let mask = table.count - 1
+            var i = hash & mask
+            var firstRemoved = -1
+            while true {
+                let position = table[i]
+                if position == Self.empty {
+                    if (slots.count + 1) * 4 <= table.count * 3 && !(slots.count >= 16 && slots.count - live > live) {
+                        let target = firstRemoved >= 0 ? firstRemoved : i
+                        let norm: Double = d == 0 ? 0.0 : d
+                        table[target] = slots.count
+                        slots.append(Entry(key: unsafeBitCast(norm, to: Key.self), value: value))
+                        hashes.append(hash)
+                        live += 1
+                        return true
+                    }
+                    break
+                }
+                if position == Self.removed {
+                    if firstRemoved < 0 { firstRemoved = i }
+                } else if hashes[position] == hash {
+                    slots[position]!.value = value
+                    return false
+                }
+                i = (i + 1) & mask
+            }
+        }
+        growAndInsertNumber(d, hash, value)
+        return true
+    }
+
+    @_specialize(where Key == Double, Value == Double)
+    @_specialize(where Key == Double, Value == Void)
+    @_specialize(where Key == Double, Value == Any?)
+    @inlinable func removeNumber(_ d: Double) -> Bool {
+        guard !table.isEmpty else { return false }
+        let hash = Self.numberHash(d)
+        let mask = table.count - 1
+        var i = hash & mask
+        while true {
+            let position = table[i]
+            if position == Self.empty { return false }
+            if position >= 0, hashes[position] == hash {
+                slots[position] = nil
+                table[i] = Self.removed
+                live -= 1
+                return true
+            }
+            i = (i + 1) & mask
+        }
+    }
+
+    @inlinable @inline(never) func growAndInsertString(_ s: String, _ hash: Int, _ value: Value) {
+        compactIfNeeded()
+        if (slots.count + 1) * 4 > table.count * 3 { rebuild(capacity: max(8, (live + 1) * 2)) }
+        let mask = table.count - 1
+        var i = hash & mask
+        while table[i] >= 0 { i = (i + 1) & mask }
+        table[i] = slots.count
+        slots.append(Entry(key: unsafeBitCast(s, to: Key.self), value: value))
+        hashes.append(hash)
+        live += 1
+    }
+
+    @_specialize(where Key == String, Value == Double)
+    @_specialize(where Key == String, Value == String)
+    @_specialize(where Key == String, Value == Void)
+    @_specialize(where Key == String, Value == Any?)
+    @inlinable func findString(_ s: String) -> Int? {
+        guard !table.isEmpty else { return nil }
+        let hash = Self.stringHash(s)
+        let mask = table.count - 1
+        var i = hash & mask
+        while true {
+            let position = table[i]
+            if position == Self.empty { return nil }
+            if position >= 0, hashes[position] == hash, jsStringEquals(unsafeBitCast(slots[position]!.key, to: String.self), s) { return position }
+            i = (i + 1) & mask
+        }
+    }
+
+    @_specialize(where Key == String, Value == Double)
+    @_specialize(where Key == String, Value == String)
+    @_specialize(where Key == String, Value == Void)
+    @_specialize(where Key == String, Value == Any?)
+    @inlinable func setString(_ s: String, _ value: Value) -> Bool {
+        let hash = Self.stringHash(s)
+        if !table.isEmpty {
+            let mask = table.count - 1
+            var i = hash & mask
+            var firstRemoved = -1
+            while true {
+                let position = table[i]
+                if position == Self.empty {
+                    if (slots.count + 1) * 4 <= table.count * 3 && !(slots.count >= 16 && slots.count - live > live) {
+                        let target = firstRemoved >= 0 ? firstRemoved : i
+                        table[target] = slots.count
+                        slots.append(Entry(key: unsafeBitCast(s, to: Key.self), value: value))
+                        hashes.append(hash)
+                        live += 1
+                        return true
+                    }
+                    break
+                }
+                if position == Self.removed {
+                    if firstRemoved < 0 { firstRemoved = i }
+                } else if hashes[position] == hash, jsStringEquals(unsafeBitCast(slots[position]!.key, to: String.self), s) {
+                    slots[position]!.value = value
+                    return false
+                }
+                i = (i + 1) & mask
+            }
+        }
+        growAndInsertString(s, hash, value)
+        return true
+    }
+
+    @_specialize(where Key == String, Value == Double)
+    @_specialize(where Key == String, Value == String)
+    @_specialize(where Key == String, Value == Void)
+    @_specialize(where Key == String, Value == Any?)
+    @inlinable func removeString(_ s: String) -> Bool {
+        guard !table.isEmpty else { return false }
+        let hash = Self.stringHash(s)
+        let mask = table.count - 1
+        var i = hash & mask
+        while true {
+            let position = table[i]
+            if position == Self.empty { return false }
+            if position >= 0, hashes[position] == hash, jsStringEquals(unsafeBitCast(slots[position]!.key, to: String.self), s) {
+                slots[position] = nil
+                table[i] = Self.removed
+                live -= 1
+                return true
+            }
+            i = (i + 1) & mask
+        }
+    }
+
     @inlinable func find(_ key: JSCollectionKey) -> Int? { find(key, key.hash) }
 
     @inlinable func find(_ key: JSCollectionKey, _ hash: Int) -> Int? { bucket(key, hash).map { table[$0] } }
+
+    @inlinable func findTyped(_ key: Key) -> Int? {
+        if Self.isNumberKey { return findNumber(unsafeBitCast(key, to: Double.self)) }
+        if Self.isStringKey { return findString(unsafeBitCast(key, to: String.self)) }
+        return find(JSCollectionKey.of(key))
+    }
+
+    @inlinable func setTyped(_ key: Key, _ value: Value) -> Bool {
+        if Self.isNumberKey { return setNumber(unsafeBitCast(key, to: Double.self), value) }
+        if Self.isStringKey { return setString(unsafeBitCast(key, to: String.self), value) }
+        let hashKey = JSCollectionKey.of(key)
+        let hash = hashKey.hash
+        if let position = find(hashKey, hash) {
+            update(at: position, value)
+            return false
+        }
+        append(hashKey, hash, jsNormalizedKey(key), value)
+        return true
+    }
+
+    @inlinable func removeTyped(_ key: Key) -> Bool {
+        if Self.isNumberKey { return removeNumber(unsafeBitCast(key, to: Double.self)) }
+        if Self.isStringKey { return removeString(unsafeBitCast(key, to: String.self)) }
+        return remove(JSCollectionKey.of(key))
+    }
+
+    func findAny(_ key: Any?) -> Int? {
+        if Self.isNumberKey {
+            guard let flat = jsFlat(key), let d = jsNumeric(flat) else { return nil }
+            return findNumber(d)
+        }
+        if Self.isStringKey {
+            guard let s = jsFlat(key) as? String else { return nil }
+            return findString(s)
+        }
+        return find(JSCollectionKey.of(any: key))
+    }
+
+    func removeAny(_ key: Any?) -> Bool {
+        if Self.isNumberKey {
+            guard let flat = jsFlat(key), let d = jsNumeric(flat) else { return false }
+            return removeNumber(d)
+        }
+        if Self.isStringKey {
+            guard let s = jsFlat(key) as? String else { return false }
+            return removeString(s)
+        }
+        return remove(JSCollectionKey.of(any: key))
+    }
 
     @inlinable func entry(at position: Int) -> Entry { slots[position]! }
 
@@ -277,14 +523,15 @@ final class JSOrderedSlots<Key, Value> {
         var compacted: [Entry?] = []
         var compactedKeys: [JSCollectionKey] = []
         var compactedHashes: [Int] = []
+        let keepKeys = !Self.isNumberKey && !Self.isStringKey
         compacted.reserveCapacity(live * 2)
-        compactedKeys.reserveCapacity(live * 2)
+        if keepKeys { compactedKeys.reserveCapacity(live * 2) }
         compactedHashes.reserveCapacity(live * 2)
         for (position, slot) in slots.enumerated() {
             remap[position] = compacted.count
             if let slot {
                 compacted.append(slot)
-                compactedKeys.append(keys[position])
+                if keepKeys { compactedKeys.append(keys[position]) }
                 compactedHashes.append(hashes[position])
             }
         }
@@ -294,7 +541,7 @@ final class JSOrderedSlots<Key, Value> {
             if let cursor = weak.cursor { cursor.position = remap[min(cursor.position, slots.count)] }
         }
         slots = compacted
-        keys = compactedKeys
+        if keepKeys { keys = compactedKeys }
         hashes = compactedHashes
         rebuild(capacity: max(8, live * 2))
     }
@@ -320,49 +567,63 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
         jsTracker != nil ? jsReactive(value) : value
     }
 
-    open func get(_ key: Key) -> Value? {
+    @_specialize(exported: true, where Key == Double, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == String)
+    @_specialize(exported: true, where Key == Double, Value == Any?)
+    @_specialize(exported: true, where Key == String, Value == Any?)
+    @inlinable open func get(_ key: Key) -> Value? {
         jsTracker?.track()
-        guard let position = table.find(JSCollectionKey.of(key)) else { return nil }
+        guard let position = table.findTyped(key) else { return nil }
         return read(table.entry(at: position).value)
     }
 
+    @_specialize(exported: true, where Key == Double, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == String)
+    @_specialize(exported: true, where Key == Double, Value == Any?)
+    @_specialize(exported: true, where Key == String, Value == Any?)
     @discardableResult
-    open func set(_ key: Key, _ value: Value) -> JSMap<Key, Value> {
-        let hashKey = JSCollectionKey.of(key)
-        let hash = hashKey.hash
-        if let position = table.find(hashKey, hash) {
-            table.update(at: position, value)
-        } else {
-            table.append(hashKey, hash, jsNormalizedKey(key), value)
-        }
+    @inlinable open func set(_ key: Key, _ value: Value) -> JSMap<Key, Value> {
+        _ = table.setTyped(key, value)
         jsTracker?.trigger()
         return self
     }
 
-    open func has(_ key: Key) -> Bool {
+    @_specialize(exported: true, where Key == Double, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == String)
+    @_specialize(exported: true, where Key == Double, Value == Any?)
+    @_specialize(exported: true, where Key == String, Value == Any?)
+    @inlinable open func has(_ key: Key) -> Bool {
         jsTracker?.track()
-        return table.find(JSCollectionKey.of(key)) != nil
+        return table.findTyped(key) != nil
     }
 
+    @_specialize(exported: true, where Key == Double, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == Double)
+    @_specialize(exported: true, where Key == String, Value == String)
+    @_specialize(exported: true, where Key == Double, Value == Any?)
+    @_specialize(exported: true, where Key == String, Value == Any?)
     @discardableResult
-    open func delete(_ key: Key) -> Bool {
-        guard table.remove(JSCollectionKey.of(key)) else { return false }
+    @inlinable open func delete(_ key: Key) -> Bool {
+        guard table.removeTyped(key) else { return false }
         jsTracker?.trigger()
         return true
     }
 
-    open func clear() {
+    @inlinable open func clear() {
         guard table.live > 0 || !table.slots.isEmpty else { return }
         table.removeAll()
         jsTracker?.trigger()
     }
 
-    open var size: Double {
+    @inlinable open var size: Double {
         jsTracker?.track()
         return Double(table.live)
     }
 
-    open func forEach(_ body: (Value, Key) throws -> Void) rethrows {
+    @inlinable open func forEach(_ body: (Value, Key) throws -> Void) rethrows {
         jsTracker?.track()
         let cursor = table.makeCursor()
         while let entry = table.next(cursor) { try body(read(entry.value), entry.key) }
@@ -412,13 +673,13 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     open func jsAnyGet(_ key: Any?) -> Any? {
         jsTracker?.track()
-        guard let position = table.find(JSCollectionKey.of(key)) else { return nil }
+        guard let position = table.findAny(key) else { return nil }
         return jsFlat(read(table.entry(at: position).value))
     }
 
     open func jsAnyHas(_ key: Any?) -> Bool {
         jsTracker?.track()
-        return table.find(JSCollectionKey.of(key)) != nil
+        return table.findAny(key) != nil
     }
 
     open func jsAnySet(_ key: Any?, _ value: Any?) throws {
@@ -442,7 +703,7 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
     }
 
     open func jsAnyDelete(_ key: Any?) -> Bool {
-        guard table.remove(JSCollectionKey.of(key)) else { return false }
+        guard table.removeAny(key) else { return false }
         jsTracker?.trigger()
         return true
     }
@@ -504,41 +765,44 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
         jsTracker != nil ? jsReactive(value) : value
     }
 
+    @_specialize(exported: true, where Element == Double)
+    @_specialize(exported: true, where Element == String)
     @discardableResult
-    open func add(_ value: Element) -> JSSet<Element> {
-        let hashKey = JSCollectionKey.of(value)
-        let hash = hashKey.hash
-        if table.find(hashKey, hash) == nil {
-            table.append(hashKey, hash, jsNormalizedKey(value), ())
+    @inlinable open func add(_ value: Element) -> JSSet<Element> {
+        if table.setTyped(value, ()) {
             jsTracker?.trigger()
         }
         return self
     }
 
-    open func has(_ value: Element) -> Bool {
+    @_specialize(exported: true, where Element == Double)
+    @_specialize(exported: true, where Element == String)
+    @inlinable open func has(_ value: Element) -> Bool {
         jsTracker?.track()
-        return table.find(JSCollectionKey.of(value)) != nil
+        return table.findTyped(value) != nil
     }
 
+    @_specialize(exported: true, where Element == Double)
+    @_specialize(exported: true, where Element == String)
     @discardableResult
-    open func delete(_ value: Element) -> Bool {
-        guard table.remove(JSCollectionKey.of(value)) else { return false }
+    @inlinable open func delete(_ value: Element) -> Bool {
+        guard table.removeTyped(value) else { return false }
         jsTracker?.trigger()
         return true
     }
 
-    open func clear() {
+    @inlinable open func clear() {
         guard table.live > 0 || !table.slots.isEmpty else { return }
         table.removeAll()
         jsTracker?.trigger()
     }
 
-    open var size: Double {
+    @inlinable open var size: Double {
         jsTracker?.track()
         return Double(table.live)
     }
 
-    open func forEach(_ body: (Element) throws -> Void) rethrows {
+    @inlinable open func forEach(_ body: (Element) throws -> Void) rethrows {
         jsTracker?.track()
         let cursor = table.makeCursor()
         while let entry = table.next(cursor) { try body(read(entry.key)) }
@@ -579,7 +843,7 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
 
     open func jsAnyHas(_ value: Any?) -> Bool {
         jsTracker?.track()
-        return table.find(JSCollectionKey.of(value)) != nil
+        return table.findAny(value) != nil
     }
 
     open func jsAnyAdd(_ value: Any?) throws {
@@ -595,7 +859,7 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
     }
 
     open func jsAnyDelete(_ value: Any?) -> Bool {
-        guard table.remove(JSCollectionKey.of(value)) else { return false }
+        guard table.removeAny(value) else { return false }
         jsTracker?.trigger()
         return true
     }

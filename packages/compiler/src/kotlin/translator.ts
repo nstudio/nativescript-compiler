@@ -108,6 +108,26 @@ export class Translator implements AsyncTranslator {
 	extendedDecls = new Set<ts.Node>();
 	/** Mixin extension properties already emitted in this package (`Target.prop`), avoiding duplicate Kotlin declarations across `.common`/`.android` files. */
 	emittedMixinProps = new Set<string>();
+	/** Non-identifier fixed-length tuple spread expressions hoisted to local bindings around the enclosing call. */
+	spreadBindings: { name: string; code: string }[] | null = null;
+	/** Static methods reassigned via `Cls.method = fn`, cached lazily per program. */
+	private _reassignedStaticMethods: Set<ts.MethodDeclaration> | null = null;
+	reassignedStaticMethods(): Set<ts.MethodDeclaration> {
+		if (this._reassignedStaticMethods) return this._reassignedStaticMethods;
+		const set = new Set<ts.MethodDeclaration>();
+		const scan = (n: ts.Node) => {
+			if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left)) {
+				const sym = this.checker.getSymbolAtLocation(n.left.name);
+				for (const d of sym?.declarations ?? []) {
+					if (ts.isMethodDeclaration(d) && d.body && ts.getModifiers(d)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)) set.add(d);
+				}
+			}
+			ts.forEachChild(n, scan);
+		};
+		for (const sf of this.sourceFiles) if (!sf.isDeclarationFile) scan(sf);
+		this._reassignedStaticMethods = set;
+		return set;
+	}
 	/** Calls handled directly by a framework hook (`globalCall` / `methodCall`), which already return their target Kotlin type. */
 	hookedCalls = new Set<ts.CallExpression>();
 	classExprs = new ClassExprRegistry();
@@ -416,6 +436,7 @@ export class Translator implements AsyncTranslator {
 	/** Whether the build compiles a class of the program's sources: a plugin file's only where it is reached. */
 	compiles = (decl: ts.ClassDeclaration): boolean => {
 		const file = decl.getSourceFile().fileName;
+		if (!this.sourceFiles.some((sf) => sf.fileName === file)) return false;
 		return !this.pluginFiles.has(file) || !this.reach || (this.reach.modules.has(file) && this.reach.keeps(decl));
 	};
 
@@ -556,7 +577,7 @@ export class Translator implements AsyncTranslator {
 			untypedRead: (code, target) => this.fromAnyCode(code, target, this.lenient),
 			untypedRoot: (e, code) => (!this.library && (this.isShapeType(this.typeOf(e).replace(/\?$/, '')) || functionValueCall(e, (n) => this.resolve(n)) || typedButHeldUntyped(this.checker, e, this.typeOf(e))) && untypedContext(this.checker, e) && !this.marks.isOp(code, 'identity') ? this.marks.marked(`${RT.jsIdentity}(${code})`, { op: 'identity' }) : code),
 			cells: {
-				jsAny: (name) => `${name}.jsAny`,
+				jsAny: (name, optional) => `${name}${optional ? '?' : ''}.jsAny`,
 				present: (name, key) => `${name}.present(${kotlinString(key)})`,
 				type: (_target, _into, code) => `JSNullish.of(${code})`,
 				upcast: (_target, code) => code,

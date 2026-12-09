@@ -92,27 +92,48 @@ function withTransitiveNativeAndroid(sources: PluginSource[], app?: string): Plu
 	if (app) {
 		const appJava = join(app, 'App_Resources', 'Android', 'src', 'main', 'java');
 		const appPkgPath = join(app, 'package.json');
-		if (existsSync(appJava) && existsSync(appPkgPath)) {
+		if (existsSync(appPkgPath)) {
 			const imported = new Set<string>();
-			const scanJava = (d: string) => {
-				for (const e of readdirSync(d, { withFileTypes: true })) {
-					const p = join(d, e.name);
-					if (e.isDirectory()) scanJava(p);
-					else if (/\.(?:kt|java)$/.test(e.name)) {
-						for (const m of readFileSync(p, 'utf8').matchAll(/^\s*import\s+([a-zA-Z_][\w.]*)/gm)) imported.add(m[1]);
+			if (existsSync(appJava)) {
+				const scanJava = (d: string) => {
+					for (const e of readdirSync(d, { withFileTypes: true })) {
+						const p = join(d, e.name);
+						if (e.isDirectory()) scanJava(p);
+						else if (/\.(?:kt|java)$/.test(e.name)) {
+							for (const m of readFileSync(p, 'utf8').matchAll(/^\s*import\s+([a-zA-Z_][\w.]*)/gm)) imported.add(m[1]);
+						}
 					}
-				}
-			};
-			scanJava(appJava);
-			if (imported.size) {
+				};
+				scanJava(appJava);
+			}
+			// Companion native-only sub-plugins (e.g. `@nativescript/mlkit-barcode-scanning` & `@nativescript/mlkit-text-recognition`
+			// paired with `@nativescript/mlkit-core`, sharing a repo or `-core` prefix and loaded via `Class.forName` at runtime).
+			const corePrefixes = new Set<string>();
+			const sourceRepos = new Set<string>();
+			for (const s of sources) {
+				if (s.name.endsWith('-core')) corePrefixes.add(s.name.slice(0, -'-core'.length) + '-');
 				try {
-					const deps = Object.keys(JSON.parse(readFileSync(appPkgPath, 'utf8')).dependencies ?? {});
-					for (const dep of deps) {
-						if (seen.has(dep) || dep === '@nativescript/core') continue;
-						const depDir = resolveDep(app, dep);
-						const platDir = depDir ? join(depDir, 'platforms', 'android') : null;
-						if (!depDir || !platDir || !existsSync(platDir)) continue;
-						const providesImported = (() => {
+					const r = JSON.parse(readFileSync(join(s.dir, 'package.json'), 'utf8')).repository;
+					const url = typeof r === 'string' ? r : r?.url;
+					if (url) sourceRepos.add(url.replace(/^git\+|\.git$/g, ''));
+				} catch {}
+			}
+			try {
+				const deps = Object.keys(JSON.parse(readFileSync(appPkgPath, 'utf8')).dependencies ?? {});
+				for (const dep of deps) {
+					if (seen.has(dep) || dep === '@nativescript/core') continue;
+					const depDir = resolveDep(app, dep);
+					const platDir = depDir ? join(depDir, 'platforms', 'android') : null;
+					if (!depDir || !platDir || !existsSync(platDir)) continue;
+					let depPkg: { version?: string; nativescript?: unknown; repository?: string | { url?: string } } = {};
+					try {
+						depPkg = JSON.parse(readFileSync(join(depDir, 'package.json'), 'utf8'));
+					} catch {}
+					const depRepo = (typeof depPkg.repository === 'string' ? depPkg.repository : depPkg.repository?.url)?.replace(/^git\+|\.git$/g, '');
+					const isCompanionPlugin = !!depPkg.nativescript && (([...corePrefixes].some((p) => dep.startsWith(p))) || (!!depRepo && sourceRepos.has(depRepo)));
+					const providesImported =
+						imported.size > 0 &&
+						(() => {
 							const checkDir = (d: string): boolean => {
 								for (const e of readdirSync(d, { withFileTypes: true })) {
 									const p = join(d, e.name);
@@ -132,19 +153,14 @@ function withTransitiveNativeAndroid(sources: PluginSource[], app?: string): Plu
 							};
 							return checkDir(platDir);
 						})();
-						if (providesImported) {
-							seen.add(dep);
-							let version = '0.0.0';
-							try {
-								version = JSON.parse(readFileSync(join(depDir, 'package.json'), 'utf8')).version ?? version;
-							} catch {}
-							const added: PluginSource = { ...(sources[0] ?? ({} as PluginSource)), name: dep, version, dir: depDir };
-							out.push(added);
-							queue.push(added);
-						}
+					if (isCompanionPlugin || providesImported) {
+						seen.add(dep);
+						const added: PluginSource = { ...(sources[0] ?? ({} as PluginSource)), name: dep, version: depPkg.version ?? '0.0.0', dir: depDir };
+						out.push(added);
+						queue.push(added);
 					}
-				} catch {}
-			}
+				}
+			} catch {}
 		}
 	}
 	while (queue.length) {
@@ -252,7 +268,8 @@ export function pluginNativeAndroid(sources: PluginSource[], options: AndroidPlu
 	const sharedRepos = [...new Set(includes.flatMap((i) => i.repositories))];
 	// A cached AAR is rebuilt when a dependency it declares is not in Gradle's cache: the translation reads its classes from there.
 	const stale = libraries.filter((l) => !existsSync(l.aar) || l.include?.dependencies.some((d) => !inGradleCache(d.coords)));
-	if (stale.length || fetches.length) buildLibraries([...stale, ...fetches], options, sharedDeps, sharedRepos);
+	const cachedArchives = [...archives, ...libraries.filter((l) => !stale.includes(l) && existsSync(l.aar)).map((l) => l.aar)];
+	if (stale.length || fetches.length) buildLibraries([...stale, ...fetches], options, sharedDeps, sharedRepos, cachedArchives);
 	const builtNames = new Set(libraries.map((l) => basename(l.aar)));
 	const seenShipped = new Set<string>();
 	const dedupedArchives = archives.filter((a) => {
@@ -340,12 +357,50 @@ function inGradleCache(coords: string): boolean {
 }
 
 /** One Gradle build of every library not in the cache, a subproject each, with the kit's wrapper. */
-function buildLibraries(libraries: Library[], options: AndroidPluginOptions, sharedDeps: PluginNativeAndroid['dependencies'] = [], sharedRepos: string[] = []) {
+function buildLibraries(libraries: Library[], options: AndroidPluginOptions, sharedDeps: PluginNativeAndroid['dependencies'] = [], sharedRepos: string[] = [], sharedArchives: string[] = []) {
 	const cache = options.cache ?? DEFAULT_CACHE;
 	mkdirSync(cache, { recursive: true });
 	const root = mkdtempSync(join(cache, '.build-'));
 	try {
 		const q = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+		// Extract classes.jar from prebuilt/cached sibling plugin AARs (and keep plain jars) so plugin libraries
+		// that compile against another plugin's native classes (e.g. ui-label -> text) resolve them via compileOnly.
+		const depJars: string[] = [];
+		const depJarDir = join(root, '.dep-jars');
+		for (const archive of [...new Set(sharedArchives)]) {
+			if (!existsSync(archive)) continue;
+			if (archive.endsWith('.jar')) {
+				depJars.push(archive);
+			} else if (archive.endsWith('.aar')) {
+				mkdirSync(depJarDir, { recursive: true });
+				const outJar = join(depJarDir, `dep-${depJars.length}.jar`);
+				try {
+					const bytes = execFileSync('unzip', ['-p', archive, 'classes.jar'], { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+					if (bytes.length) {
+						writeFileSync(outJar, bytes);
+						depJars.push(outJar);
+					}
+				} catch {
+					// AAR without classes.jar (resources-only)
+				}
+			}
+		}
+		const pkgDepsOf = (dir: string): Set<string> => {
+			const out = new Set<string>();
+			const p = join(dir, 'package.json');
+			if (!existsSync(p)) return out;
+			try {
+				const pkg = JSON.parse(readFileSync(p, 'utf8'));
+				for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+					if (pkg[field] && typeof pkg[field] === 'object') for (const k of Object.keys(pkg[field])) out.add(k);
+				}
+			} catch {
+				// ignore malformed package.json
+			}
+			return out;
+		};
+		const indexByName = new Map<string, number>();
+		libraries.forEach((l, i) => indexByName.set(l.source.name, i));
 		writeFileSync(
 			join(root, 'settings.gradle'),
 			`pluginManagement {
@@ -371,6 +426,14 @@ ${libraries.map((_, i) => `include ':p${i}'\n`).join('')}`,
 			mkdirSync(main, { recursive: true });
 			writeFileSync(join(main, 'AndroidManifest.xml'), l.manifest);
 			for (const set of l.sourceSets) cpSync(set, join(main, set.split(/[/\\]/).pop()!), { recursive: true });
+			const siblingProjects = [...pkgDepsOf(l.source.dir)]
+				.map((name) => indexByName.get(name))
+				.filter((j): j is number => j !== undefined && j !== i);
+			const depLines = [
+				...sharedDeps.map((d) => `    implementation ${d.platform ? `platform(${q(d.coords)})` : q(d.coords)}`),
+				...siblingProjects.map((j) => `    compileOnly project(':p${j}')`),
+				...(depJars.length ? [`    compileOnly files(${depJars.map(q).join(', ')})`] : []),
+			];
 			writeFileSync(
 				join(project, 'build.gradle'),
 				`${l.include?.imports.join('\n') ?? ''}
@@ -401,7 +464,7 @@ repositories {
 ${sharedRepos.map((r) => `    maven { url = ${q(r)} }`).join('\n')}
 }
 
-${sharedDeps.length ? `dependencies {\n${sharedDeps.map((d) => `    implementation ${d.platform ? `platform(${q(d.coords)})` : q(d.coords)}`).join('\n')}\n}\n` : ''}
+${depLines.length ? `dependencies {\n${depLines.join('\n')}\n}\n` : ''}
 ${l.include?.libraryBlocks.join('\n\n') ?? ''}
 `,
 			);
@@ -1023,6 +1086,30 @@ export function parseIncludeGradle(text: string): IncludeGradle {
 				i++;
 				expect('punct', '(');
 				expect('punct', ')');
+				return;
+			}
+			// Local path variables and guards inside `repositories { ... }` used solely to configure `flatDir { dirs ... }`
+			// (e.g. plugins locating `@nativescript/core/platforms/android` for local AAR lookup).
+			if (is(s, 'id', 'def')) {
+				while (!is(peek(), 'nl') && !is(peek(), 'punct', ';') && !is(peek(), 'punct', '}') && !is(peek(), 'end')) i++;
+				return;
+			}
+			if (is(s, 'id', 'if') && is(peek(1), 'punct', '(')) {
+				i += 2;
+				for (let depth = 1; depth > 0; i++) {
+					const t = peek();
+					if (is(t, 'end')) unsupported(t);
+					if (is(t, 'punct', '(')) depth++;
+					else if (is(t, 'punct', ')')) depth--;
+				}
+				skipBreaks();
+				skipBlock();
+				return;
+			}
+			if (is(s, 'id', 'flatDir') && nextSignificant(tokens, i + 1)?.text === '{') {
+				i++;
+				skipBreaks();
+				skipBlock();
 				return;
 			}
 			if (!is(s, 'id', 'maven')) unsupported(s);

@@ -31,6 +31,10 @@ export interface NativeMethod {
 	mainActor?: boolean;
 	/** A protocol's optional requirement: called through the protocol type as `m!(…)`. */
 	optional?: boolean;
+	/** Marked `@available(swift 1000.0)` in a Swift module: Objective-C-only API, invoked via ObjC runtime dispatch. */
+	objcOnly?: boolean;
+	/** Sibling Objective-C overloads sharing the same JS name (`getUser` vs `getUser:`) with different arities. */
+	overloads?: NativeMethod[];
 }
 export interface NativeProperty {
 	kind: 'property';

@@ -5,6 +5,8 @@ import { implementedOptionalMembers, replaceableMethod } from '../semantics/shap
 import { isStatic } from '../semantics/throws.ts';
 import { accessedDeclaration, implementedInterfaces, intersectionAliasMembers } from '../semantics/lang.ts';
 import { hasModifier } from '../semantics/ast.ts';
+import { jsAssignedOwnFields } from '../semantics/classes.ts';
+import { isUntyped, spelledType } from '../semantics/types.ts';
 import type { Translator } from './translator.ts';
 
 export const membersMethods = {
@@ -63,12 +65,22 @@ export const membersMethods = {
 		return null;
 	},
 
-	/** A member's Swift name as `e` reaches it: a shadowing static's own name (see `staticName`). */
+	/** A member's Swift name as `e` reaches it: a shadowing static's own name (see `staticName`) or a `.js` own field shadowing a typed Kit member. */
 	memberName(this: Translator, e: ts.PropertyAccessExpression): string {
 		const decl = this.resolve(e.name)?.valueDeclaration;
 		const gated = decl && this.gatedFields.get(decl);
 		if (gated) this.requireAvailability(gated);
-		return ident((decl && ts.isClassElement(decl) && this.staticName(decl)) || e.name.text);
+		const renamed = decl && ts.isClassElement(decl) ? this.staticName(decl) : null;
+		if (renamed) return ident(renamed);
+		if (!this.library && decl && (ts.isBinaryExpression(decl) || ts.isPropertyAccessExpression(decl)) && /\.[cm]?js$/.test(decl.getSourceFile().fileName)) {
+			const cls = ts.findAncestor(decl, ts.isClassLike);
+			const kitRoot = cls ? this.kitRootOf(cls) : null;
+			const kit = kitRoot ? this.core.kitMember(kitRoot, e.name.text) : null;
+			if (cls && kit?.kind === 'var' && !isUntyped(spelledType(kit.type)) && jsAssignedOwnFields(cls, this.checker).includes(e.name.text)) {
+				return ident(`${e.name.text}__${(cls.name?.text ?? 'class').replace(/\W/g, '_')}`);
+			}
+		}
+		return ident(e.name.text);
 	},
 
 	/** A read's member: the throwing body of a getter that has one (`throwingBodyOf`), called, or the member. */

@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readNames, type KitMember, type KitType } from '../kit/kit-index.ts';
+import { splitTopLevel } from './syntax.ts';
 import { KIT_ANDROID } from '../driver/paths.ts';
 import type { AdapterKit } from '../api/adapter-api.ts';
 import { buildCache } from '../program/build-caches.ts';
@@ -90,7 +91,7 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 		const stack: { type: KitType | null; depth: number; companion: boolean; path?: string }[] = [];
 		let depth = 0;
 		for (const line of text.split('\n')) {
-			const decl = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*((?:(?:open|abstract|final|data|sealed|enum|inner|private|internal|protected|public)\s+)*)(class|object|interface)\s+(\w+)(?:<[^>]*>)?(?:\s*(?:internal\s+|private\s+)?(?:constructor\s*)?\([^)]*\))?(?:\s*:\s*([\w.]+))?/.exec(line);
+			const decl = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*((?:(?:open|abstract|final|data|sealed|enum|inner|private|internal|protected|public)\s+)*)(class|object|interface)\s+(\w+)(?:<[^>]*>)?(?:\s*(?:internal\s+|private\s+)?(?:constructor\s*)?\(([^)]*)\))?(?:\s*:\s*([\w.]+))?/.exec(line);
 			const companion = /^\s*companion\s+object\b/.test(line);
 			if ((decl || companion) && line.includes('{')) {
 				if (companion) {
@@ -98,7 +99,8 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 				} else {
 					const isPublic = !/\b(private|internal|protected)\b/.test(decl![1]);
 					const name = decl![3];
-					const base = decl![2] === 'class' && decl![4] ? decl![4] : null;
+					const ctorParams = decl![4];
+					const base = decl![2] === 'class' && decl![5] ? decl![5] : null;
 					const outer = [...stack].reverse().find((x) => !x.companion)?.path;
 					const existing = types.get(name) ?? null;
 					let type: KitType | null = null;
@@ -124,7 +126,17 @@ export function kotlinKitIndex(sources: string | string[]): Map<string, KitType>
 					if (type && decl![2] === 'object') (type as KitType & { object?: boolean }).object = true;
 					if (type && decl![2] === 'interface') (type as KitType & { iface?: boolean }).iface = true;
 					if (type && fNorm.includes('/generated/kotlin/')) type.core = true;
+					if (type && !existing && fNorm.includes('/kit-android/') && !fNorm.includes('/kit-android/src/')) type.adapter = true;
 					if (type && decl![2] === 'class' && /\b(open|abstract)\b/.test(decl![1])) type.open = true;
+					// Primary constructor `val`/`var` properties (`class HttpRequest(method: String, val url: String, ...)`).
+					if (type && ctorParams) {
+						for (const rawParam of splitTopLevel(ctorParams)) {
+							const p = rawParam.trim();
+							if (/\b(private|internal|protected)\b/.test(p)) continue;
+							const pm = /\b(val|var)\s+`?(\w+)`?\s*:\s*([^=]+)/.exec(p);
+							if (pm) add(type, pm[2], { kind: 'var', static: false, type: pm[3].trim(), ...(pm[1] === 'var' ? { mutable: true } : {}) });
+						}
+					}
 					stack.push({ type: isPublic ? type : null, depth, companion: false, path: outer ? `${outer}.${name}` : name });
 				}
 			} else {

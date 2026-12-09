@@ -558,15 +558,22 @@ export function typeParameterLibraryIntersection(t: ts.IntersectionType, ledger:
 	return [...t.types].reverse().find((u) => !!libraryType(u.getSymbol()?.name ?? '', u.getSymbol(), ledger));
 }
 
-/** Whether `e` has a type-parameter type (`T extends Record<...>` / `T extends readonly X[]`) indexed dynamically via `jsGet`/`jsSet`. */
+/** Whether `e` has a type-parameter type (`T extends Record<...>` / `T extends readonly X[]` / unconstrained `T` narrowed to `T & {}`) indexed dynamically via `jsGet`/`jsSet`. */
 export function isIndexableTypeParameter(e: ts.Expression, checker: ts.TypeChecker): boolean {
-	const t = checker.getNonNullableType(checker.getTypeAtLocation(e));
-	return !!(t.flags & ts.TypeFlags.TypeParameter);
+	const raw = checker.getTypeAtLocation(e);
+	if (raw.flags & ts.TypeFlags.TypeParameter) return true;
+	const t = checker.getNonNullableType(raw);
+	return !!(t.flags & ts.TypeFlags.TypeParameter) || (t.isIntersection() && t.types.some((u) => !!(u.flags & ts.TypeFlags.TypeParameter)));
 }
 
 /** A container's element of type `t`: a function element is held untyped where the ledger says so. */
 export function heldElement(t: NativeType, s: Spelling, ledger: Ledger): NativeType {
 	return ledger.functionElementsUntyped && t.kind === 'function' && t.head === undefined && !t.implicit ? untyped(s) : t;
+}
+
+/** Whether a nullish-coalescing expression has a void (`Void`/`Unit`) result or LHS that must stay untyped `Any?` rather than collapsing `undefined` to a non-null unit value. */
+export function isVoidCoalesce(resultType: string, leftType: string): boolean {
+	return resultType === 'Void' || leftType === 'Void' || resultType === 'Unit' || leftType === 'Unit';
 }
 
 const KINDS: Record<string, NativeKind> = {
@@ -696,7 +703,11 @@ function splitTop(s: string): string[] {
 export function eventDataTypeLiteral(t: ts.Type, checker: ts.TypeChecker): boolean {
 	const props = t.getProperties();
 	if (!props.length || !props.every((p) => p.name === 'eventName' || p.name === 'object' || p.name === 'value')) return false;
-	return !!t.getSymbol()?.declarations?.every((d) => ts.isTypeLiteralNode(d) || (ts.isObjectLiteralExpression(d) && !!checker.getContextualType(d)));
+	const decls = t.getSymbol()?.declarations;
+	if (!decls?.every((d) => ts.isTypeLiteralNode(d) || (ts.isObjectLiteralExpression(d) && !!checker.getContextualType(d)))) return false;
+	if (props.some((p) => p.name === 'eventName' || p.name === 'object')) return true;
+	// `{ value: T }` alone is only EventData when used as the single parameter of an event handler, not e.g. `trackBy(index, item: { value: string })`.
+	return decls.every((d) => ts.isTypeLiteralNode(d) && ts.isParameter(d.parent) && ts.isFunctionLike(d.parent.parent) && d.parent.parent.parameters.length === 1 && d.parent.parent.parameters[0] === d.parent);
 }
 
 /**

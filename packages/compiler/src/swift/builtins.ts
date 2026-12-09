@@ -344,6 +344,16 @@ export const builtinMethods = {
 						const body = this.marks.tryIf(throwing, `(${this.fn(callback)})(${isUntyped(spelledType(el)) && isUntyped(spelledType(heldType(held.params[0].replace(/^@escaping /, '')))) && !isOptional(held.params[0]) ? this.presentFromAny('__e', held.params[0].replace(/^@escaping /, '')) : this.convert('__e', el, held.params[0])})`);
 						return `${t}.${name}({ (__e: ${el}) ${throwing ? 'throws ' : ''}-> ${want} in ${want === 'Void' ? (held.result === 'Void' ? body : `_ = ${body}`) : `return ${this.convert(body, held.result, want!)}`} })`;
 					}
+					if (isLiteral && name === 'forEach') {
+						const cbRet = this.returnTypeOf(callback);
+						if (cbRet !== 'Void') {
+							const arity = Math.max(1, Math.min(3, callback.parameters.length));
+							const params = ['__e', '__i', '__a'].slice(0, arity);
+							const types = [el, 'Double', `JSArray<${el}>`];
+							const throwing = this.throwsInfo.fn(callback);
+							return `${t}.forEach({ (${params.map((p, k) => `${p}: ${types[k]}`).join(', ')}) ${throwing ? 'throws ' : ''}-> Void in _ = ${throwing ? 'try ' : ''}(${this.fn(callback)})(${params.join(', ')}) })`;
+						}
+					}
 					if (isLiteral && name === 'map') {
 						const mapOut = /^JSArray<(.*)>[?!]?$/.exec(this.typeOf(e))?.[1];
 						const cbRet = this.returnTypeOf(callback);
@@ -519,7 +529,8 @@ export const builtinMethods = {
 			case 'trimEnd':
 				return `${RT.jsTrimEnd}(${t})`;
 			case 'split': {
-				if (untyped) return `${RT.jsSplit}(${t}, ${this.unsetGroups(e) ? 'untypedKeepingUnset' : 'untyped'}: ${untyped}, ${opt(1)})`;
+				const splitUntyped = untyped ?? (a[0] && /\bas Any\?\)$/.test(a[0]) ? a[0] : undefined);
+				if (splitUntyped) return `${RT.jsSplit}(${t}, ${this.unsetGroups(e) ? 'untypedKeepingUnset' : 'untyped'}: ${splitUntyped}, ${opt(1)})`;
 				const call = `${RT.jsSplit}(${t}, ${a[0] ?? 'nil'}, ${opt(1)})`;
 				return this.unsetGroups(e) ? this.convert(call, 'JSArray<String>', 'JSArray<String?>') : call;
 			}
@@ -711,13 +722,7 @@ export const builtinMethods = {
 		const targetOpt = targetT.endsWith('?') || (ts.isCallExpression(target) && (this.calledType(target) ?? '').endsWith('?'));
 		const t = `${this.expr(target)}${targetOpt ? (ts.isOptionalChain(target) ? '?' : '!') : ''}`;
 		const [f, g] = e.arguments;
-		let value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
-		if (value === 'JSArray<Any?>' && ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'all' && target.arguments[0]) {
-			const src = target.arguments[0];
-			const srcType = (ts.isIdentifier(src) ? this.declaredTypeOf(src) : null) ?? this.typeOf(src);
-			const typed = /^JSArray<JSPromise<(.*)>>$/.exec(srcType);
-			if (typed) value = `JSArray<${typed[1]}>`;
-		}
+		const value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		switch (promiseMember(name)?.op) {
 			case 'then': {
 				const adopt = (f && returnsPromise(this, f)) || (g && returnsPromise(this, g));
@@ -739,12 +744,24 @@ export const builtinMethods = {
 					const call = this.marks.tryCode(`${this.fn(f)}(${arg})`);
 					onFulfilled = `{ (__v: ${value}) throws -> ${targetRes} in ${targetRes === 'Void' ? `_ = ${call}` : `return ${this.convert(call, own.result, targetRes)}`} }`;
 				} else if (own && !adopt && (own.rest >= 0 || (value === 'Void' && own.params.length && own.params[0] !== 'Void'))) onFulfilled = this.coerce(f, `(${value}) throws -> ${own.result}`);
-				// A handler declaring the type of what an untyped promise settles with (`.then((r: Item) => …)` of a `Promise<any>`): it takes the value untyped, read as that type.
-				const declared = f && !ignores && isUntyped(spelledType(value)) && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length ? this.closureParamType(f.parameters[0]) : undefined;
-				if (declared && !isUntyped(spelledType(declared)) && !(f as ts.ArrowFunction).parameters[0].dotDotDotToken) {
+				// An untyped function value (`.then(resolve)` where `resolve: Any?`): call dynamically.
+				if (f && !nullFulfilled && !ts.isArrowFunction(f) && !ts.isFunctionExpression(f) && this.isAny(f)) {
+					const res = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1');
+					const targetRes = res && !res.startsWith('JSPromise<') ? res : 'Any?';
+					const call = this.marks.tryCode(`${RT.jsCall}(${this.expr(f)}${value === 'Void' ? '' : ', __v'})`);
+					onFulfilled = `{ (${value === 'Void' ? '_: Void' : `__v: ${value}`}) throws -> ${targetRes} in ${targetRes === 'Void' ? `_ = ${call}` : `return ${this.fromAnyCode(call, targetRes, true)}`} }`;
+				}
+				// A handler declaring a parameter type different from what the promise settles with (`.then((r: Item) => …)` of a `Promise<any>`, `.then((r: any[]) => …)` of a `Promise<Item[]>`, or `.then((r: any[][]) => …)` of `Promise<any[]>`): adapt the settled value.
+				const declared = f && !ignores && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length && !f.parameters[0].dotDotDotToken ? this.closureParamType(f.parameters[0]) : undefined;
+				if (declared && isUntyped(spelledType(value)) && !isUntyped(spelledType(declared))) {
 					const ret = this.closureResult(f as ts.ArrowFunction).target;
 					const call = this.marks.tryCode(`(${onFulfilled})(${this.fromAnyCode('__v', declared, true)})`);
 					onFulfilled = `{ (__v: Any?) throws -> ${ret} in ${ret === 'Void' ? call : `return ${call}`} }`;
+				} else if (declared && !isUntyped(spelledType(value)) && declared.replace(/!$/, '') !== value.replace(/!$/, '') && /^JSArray<.+>[?!]?$/.test(declared) && /^JSArray<.+>[?!]?$/.test(value)) {
+					const ret = this.closureResult(f as ts.ArrowFunction).target;
+					const adaptedVal = value.replace(/[?!]$/, '') === 'JSArray<Any?>' ? this.arrayOf('__v', declared.replace(/[?!]$/, '').slice(8, -1)) : this.convert('__v', value, declared);
+					const call = this.marks.tryCode(`(${onFulfilled})(${adaptedVal})`);
+					onFulfilled = `{ (__v: ${value}) throws -> ${ret} in ${ret === 'Void' ? call : `return ${call}`} }`;
 				}
 				// A handler giving nothing where the chain is of any value (`const p: Promise<unknown> = q.then(() => {})`): undefined.
 				if (f && !adopt && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && this.closureResult(f).target === 'Void' && /^JSPromise<Any\?>[?!]?$/.test(this.typeOf(e)) && !(ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && this.returnType === 'JSPromise<Void>')) {
@@ -786,14 +803,28 @@ export const builtinMethods = {
 					.replace(/[?!]$/, '')
 					.replace(/^JSPromise<(.*)>$/, '$1');
 				const adopt = returnsPromise(this, f);
-				if (result === value) return `${t}.${adopt ? 'catchAdopt' : 'catch'}(${this.rejectionHandler(f, ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? undefined : value, value)})`;
+				if (result === value) {
+					const fRet = ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? this.returnTypeOf(f) : undefined;
+					if (!adopt && fRet && fRet !== value && fRet !== 'Never') {
+						const rawHandler = this.rejectionHandler(f, undefined, value);
+						const call = this.marks.tryCode(`(${rawHandler})(__reason)`);
+						return `${t}.catch({ (__reason: Any?) throws -> ${value} in return ${this.convert(call, fRet, value)} })`;
+					}
+					return `${t}.${adopt ? 'catchAdopt' : 'catch'}(${this.rejectionHandler(f, ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? (fRet === 'Never' ? value : undefined) : value, value)})`;
+				}
 				// The fulfilled value passes through as the wider type the catch handler's result makes.
 				// A promise of undefined passes undefined (`Promise<void>`'s catch giving `number | void`).
 				const passed = value === 'Void' && (isOptional(result) || isUntyped(spelledType(result))) ? 'nil' : '__value';
 				const pass = `{ (__value: ${value}) -> ${adopt ? `JSPromise<${result}>` : result} in ${value === 'Never' ? 'switch __value {}' : adopt ? `JSPromise<${result}>.resolve(${passed})` : `return ${passed}`} }`;
-				// A handler returning nothing settles the wider promise with undefined.
+				// A handler returning nothing settles the wider promise with undefined; one returning Any? or a narrower type is converted to `result`.
 				const handlerResult = this.checker.getTypeAtLocation(f).getCallSignatures()[0]?.getReturnType();
-				const handler = !adopt && handlerResult && handlerResult.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined) && result.endsWith('?') ? `{ (__reason: Any?) throws -> ${result} in try (${this.rejectionHandler(f)})(__reason); return nil }` : this.rejectionHandler(f);
+				const fRet = ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? this.returnTypeOf(f) : undefined;
+				const handler =
+					!adopt && handlerResult && handlerResult.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined) && result.endsWith('?')
+						? `{ (__reason: Any?) throws -> ${result} in try (${this.rejectionHandler(f)})(__reason); return nil }`
+						: !adopt && fRet && fRet !== result && fRet !== 'Never' && !isUntyped(spelledType(result))
+							? `{ (__reason: Any?) throws -> ${result} in return ${this.convert(this.marks.tryCode(`(${this.rejectionHandler(f)})(__reason)`), fRet, result)} }`
+							: this.rejectionHandler(f);
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}(${pass}, ${handler})`;
 			}
 			case 'finally':

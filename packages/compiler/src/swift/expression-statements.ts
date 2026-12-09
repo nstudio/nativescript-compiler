@@ -225,8 +225,10 @@ export const exprStatementsMethods = {
 					return this.marks.tryBefore(ts.isIdentifier(target) ? '' : this.tryPrefix(target), `${this.lvalue(target)} = ${nullish ?? (read !== value && isOptional(want) ? this.convert(read, readType, want) : value)}`);
 				})
 				.filter(Boolean);
-			// Typed as the tuple, so a literal takes its element's type (`[start, length] = [center, 0]`: 0 as a Double, not an Int).
-			return this.marks.blockCode(`do { let ${tmp}${tuple ? `: ${this.typeOf(e.right)}` : ''} = ${this.marks.tryBefore(this.tryPrefix(e.right), this.expr(e.right))}; ${assigns.join('; ')} }`);
+			// Typed as the tuple, so a literal takes its element's type (`[start, length] = [center, 0]`: 0 as a Double, not an Int),
+			// unless an element is held untyped (`Any?`) in JS while TypeScript narrowed it.
+			const tupleUntyped = tuple && ts.isArrayLiteralExpression(e.right) && e.right.elements.some((el) => isUntyped(spelledType(this.declaredTypeOf(el) ?? '')));
+			return this.marks.blockCode(`do { let ${tmp}${tuple && !tupleUntyped ? `: ${this.typeOf(e.right)}` : ''} = ${this.marks.tryBefore(this.tryPrefix(e.right), this.expr(e.right))}; ${assigns.join('; ')} }`);
 		}
 		if (ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) {
 			const step = e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : e.operator === ts.SyntaxKind.MinusMinusToken ? '-' : null;

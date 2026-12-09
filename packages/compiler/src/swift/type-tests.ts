@@ -131,6 +131,13 @@ export const typeTestsMethods = {
 		if (ts.isIdentifier(read) && !isUntyped(spelledType(t)) && !this.subst.has(read) && isUntyped(spelledType(this.declaredTypeOf(read)))) return code(`${RT.jsTypeof}(${this.refName(read)})`);
 		// A class, held by its name or typed as one (`typeof View`): a constructor, which is a function.
 		if (!(callable.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && callable.getConstructSignatures().length && !isUntyped(spelledType(t)) && !t.endsWith('?')) return known('function');
+		// An ambient native class declared in `.d.ts` (e.g. an optional CocoaPod like `TKListView`) that is not present in any loaded SDK or Pod module: `"undefined"` at runtime.
+		if (ts.isIdentifier(read) && /^[A-Z]/.test(read.text) && !this.library) {
+			const sym = this.resolve(read);
+			if (sym?.declarations?.length && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile) && !sym.declarations.some((d) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName)) && !this.native.symbolModule(sym) && !this.native.globalNative(read.text) && !this.coreClass(read.text)) {
+				return known('undefined');
+			}
+		}
 		const base = t.replace(/\?$/, '');
 		if (base === 'Void') return known('undefined');
 		const type = base === 'Double' ? 'number' : base === 'String' ? 'string' : base === 'Bool' ? 'boolean' : base === 'JSSymbol' ? 'symbol' : base === 'JSBigInt' ? 'bigint' : base.includes('->') ? 'function' : base === 'Any' ? null : 'object';

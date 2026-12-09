@@ -6,7 +6,7 @@ import type { ClassParts } from './class-declaration.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { hasModifier, thisNodes } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { inheritsPropertyDecl, programBase, prototypeDecorated } from '../semantics/classes.ts';
+import { inheritsPropertyDecl, jsAssignedOwnFields, jsAssignedStaticFields, programBase, prototypeDecorated } from '../semantics/classes.ts';
 import { literalKey } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { writtenFlag } from '../semantics/states/lenient.ts';
@@ -20,18 +20,36 @@ export const classFieldsMethods = {
 			const n = (p.name as ts.Identifier).text;
 			const narrower = this.isAny(p.name) ? interfaceFields.get(n) : undefined;
 			// Lenient code: the property holds what the parameter may (null or undefined), as its declaration does.
-			const t = narrower && !isUntyped(spelledType(narrower)) ? optionalType(narrower) : this.states.mayBeNull(p) ? optionalType(this.typeOf(p.name)) : this.typeOf(p.name);
+			let t = narrower && !isUntyped(spelledType(narrower)) ? optionalType(narrower) : this.states.mayBeNull(p) ? optionalType(this.typeOf(p.name)) : this.typeOf(p.name);
+			const baseProp = this.redeclaredField(p);
+			if (baseProp && !hasModifier(baseProp, ts.SyntaxKind.AbstractKeyword)) {
+				if (plugin) {
+					const sym = c.getSymbolAtLocation(p.name);
+					if (sym) this.nullableDecls.add(sym);
+				}
+				continue;
+			}
+			// An abstract or uninitialized base field emitted nullable in Kotlin widens an overriding parameter property to match.
+			if (overridden.has(n) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit') {
+				let widened = false;
+				for (let b = k.appBase; b; b = programBase(b, this.checker)) {
+					const bm = b.members.find((x): x is ts.PropertyDeclaration => ts.isPropertyDeclaration(x) && (literalKey(x.name, this.checker) ?? x.name.getText()) === n);
+					if (bm) {
+						widened = (!bm.initializer && !isNullable(this.typeOf(bm.name))) || !!bm.questionToken || isNullable(this.typeOf(bm.name));
+						break;
+					}
+					if (implementedOptionalMembers(b, this.checker).some((om) => om.name.text === n)) {
+						widened = true;
+						break;
+					}
+				}
+				if (widened) t = optionalType(t);
+			}
 			if (t !== this.typeOf(p.name)) {
 				const sym = c.getSymbolAtLocation(p.name);
 				if (sym) this.nullableDecls.add(sym);
 			}
 			if (narrower && !isUntyped(spelledType(narrower))) k.narrowedParams.set(p, t);
-			// A package's property a base class declares already (a package's `AsapAction.scheduler`) is the base's, read as this one's type.
-			if (plugin && this.redeclaredField(p)) {
-				const sym = c.getSymbolAtLocation(p.name);
-				if (sym) this.nullableDecls.add(sym);
-				continue;
-			}
 			// A property a subclass may override needs a value of its own before the constructor runs.
 			lines.push(`    ${this.memberMods(k, n)}${open || overridden.has(n) ? this.deferredDeclaration(ident(n), t) : `var ${ident(n)}: ${t}`}`);
 			fields.push({ name: n, type: t });
@@ -171,11 +189,13 @@ export const classFieldsMethods = {
 		if (prototypeDecorated(this, m)) {
 			// The decorators run where the module defines the class.
 			if (!ts.isSourceFile(cls.parent) && !ts.isModuleBlock(cls.parent) && !(ts.isClassDeclaration(cls) && this.capturesNothing(cls))) throw this.error(m, 'a field decorator in a class declared inside a function', 'decorator');
-			const kt = isUntyped(spelledType(t)) || isNullable(t) ? t : optionalType(t);
+			const kitProp = k.overridden.has(n) && k.kitRoot ? this.core?.kitMember(k.kitRoot, n)?.type?.trim() : undefined;
+			const kt = kitProp ?? (isUntyped(spelledType(t)) || isNullable(t) ? t : optionalType(t));
 			const dsym = c.getSymbolAtLocation(m.name);
-			if (dsym && kt !== t) this.nullableDecls.add(dsym);
+			if (dsym && kt !== t && isNullable(kt)) this.nullableDecls.add(dsym);
 			const own = `__own_${n.replace(/\W/g, '_')}`;
-			lines.push(`    private var ${own}: ${kt} = null`, `    private var ${own}_set = false`, `    ${this.memberMods(k, n)}var ${ident(n)}: ${kt}`, `        get() = if (${own}_set) ${own} else ${this.fromAnyCode(`JSPrototypes.value(this.javaClass, ${kotlinString(n)}, this)`, kt, true)}`, `        set(value) { val set = JSPrototypes.setter(this.javaClass, ${kotlinString(n)}); if (set != null) set(this, value) else { ${own} = value; ${own}_set = true } }`);
+			const initVal = isNullable(kt) || isUntyped(spelledType(kt)) ? 'null' : (this.zero(kt) ?? `${RT.jsUncheckedNull}<${kt}>()`);
+			lines.push(`    private var ${own}: ${kt} = ${initVal}`, `    private var ${own}_set = false`, `    ${this.memberMods(k, n)}var ${ident(n)}: ${kt}`, `        get() = if (${own}_set) ${own} else ${this.fromAnyCode(`JSPrototypes.value(this.javaClass, ${kotlinString(n)}, this)`, kt, true)}`, `        set(value) { val set = JSPrototypes.setter(this.javaClass, ${kotlinString(n)}); if (set != null) set(this, value) else { ${own} = value; ${own}_set = true } }`);
 			if (m.initializer) {
 				this.indent = '        ';
 				lines.push('    init {', `        this.${ident(n)} = ${this.stored(m.initializer, m, t)}`, '    }');
@@ -288,7 +308,7 @@ export const classFieldsMethods = {
 		if (m.initializer || isStatic(m) || m.getSourceFile().isDeclarationFile || !ts.isClassLike(m.parent) || isNullable(t) || isUntyped(spelledType(t)) || t === 'Unit') return false;
 		const cls = m.parent;
 		// Component and service classes emit fields via `componentMembers`, not `ownFieldCode`.
-		if ((cls.name && this.components.has(cls.name.text)) || (ts.isClassDeclaration(cls) && !!this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service')) return false;
+		if ((cls.name && this.components.has(cls.name.text)) || (ts.isClassDeclaration(cls) && !!this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.extendedDecls.has(cls) && !(cls.name && this.extended.has(cls.name.text)))) return false;
 		const n = literalKey(m.name, this.checker) ?? m.name.getText();
 		const readEarly = !this.library && !cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) && !this.facts.definiteFields(cls).has(m) && this.deferredDeclaration('x', t).startsWith('lateinit ');
 		const lateSetter = this.keySetter(cls, n).length > 0 && this.deferredDeclaration('x', t).startsWith('lateinit ');
@@ -321,6 +341,10 @@ export const classFieldsMethods = {
 				}
 				return false;
 			})();
+		if (baseWidensField && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit') {
+			t = optionalType(t);
+			if (sym) this.nullableDecls.add(sym);
+		}
 		if ((plugin || readEarly || lateSetter || (!m.initializer && chainedThrough(cls, n))) && (nullInit || !m.initializer) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit' && (!overridden.has(n) || baseWidensField)) {
 			// Unset (or `null`) in code checked without strictNullChecks: nullable, unwrapped where it is read.
 			if (sym) this.nullableDecls.add(sym);
@@ -359,6 +383,14 @@ export const classFieldsMethods = {
 				k.fields.push({ name: n, type: t });
 				k.lines.push(`    ${overridden.has(n) ? 'override ' : this.subclassFields(cls).has(n) ? 'open ' : ''}var ${ident(n)}: ${t} = null`, ...this.keySetter(cls, n));
 			}
+		for (const n of jsAssignedOwnFields(cls, this.checker)) {
+			if (k.fields.some((f) => f.name === n)) continue;
+			k.fields.push({ name: n, type: 'Any?' });
+			k.lines.push(`    ${overridden.has(n) ? 'override ' : this.subclassFields(cls).has(n) ? 'open ' : ''}var ${ident(n)}: Any? = null`, ...this.keySetter(cls, n));
+		}
+		for (const n of jsAssignedStaticFields(cls, this.checker)) {
+			k.statics.push(`        @JvmField var ${ident(n)}: Any? = null`);
+		}
 	},
 
 	fieldDocsCode(this: Translator, k: ClassParts): void {

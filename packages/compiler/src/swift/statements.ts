@@ -445,6 +445,14 @@ export const statementsMethods = {
 			if (a.generator === 'async') return `${i}${this.lowering.returnIn(a, e)}\n${i}return`;
 			return `${i}${a.ret(...this.loweredReturn(e, slot))}\n${i}return`;
 		}
+		const promiseInner = !this.library ? /^JSPromise<(.+)>[?!]?$/.exec(slot.target)?.[1] : undefined;
+		if (promiseInner) {
+			const et = this.typeOf(e).replace(/[?!]$/, '');
+			if (!et.startsWith('JSPromise<') && !isUntyped(spelledType(et)) && et !== 'Never') {
+				const resolved = promiseInner === 'Void' ? `JSPromise<Void>.resolve(())` : `JSPromise<${promiseInner}>.resolve(${this.marks.tryBefore(this.tryPrefix(e), this.coerce(e, promiseInner))})`;
+				return `${i}return ${resolved}`;
+			}
+		}
 		return `${i}return ${this.marks.tryBefore(this.tryPrefix(e), place(this.placement, e, slot))}`;
 	},
 };

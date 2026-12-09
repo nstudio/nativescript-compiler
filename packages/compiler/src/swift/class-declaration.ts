@@ -10,7 +10,7 @@ import { UNKEYED, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../
 import { droppedProtocolMemberNames, initializedNull, membersReadThroughInterfaces } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprScriptName, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
+import { classExprScriptName, cssTypeOf, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -91,8 +91,8 @@ export const classDeclMethods = {
 		const name = explicitName ?? (ts.isModuleBlock(cls.parent) ? cls.name!.text : this.topName(cls, cls.name!.text));
 		// Before any member: the function cells their code makes are generic in the type parameters they name.
 		this.generics(cls);
-		// A service's translation reads nothing by name: one whose objects script reads through an interface is a class like any other.
-		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.readThroughUnconformed(cls, (i) => this.protocols.has(i)).size) return this.framework.hooks.serviceClass(this, cls, name);
+		// A service's translation reads nothing by name: one whose objects script reads through an interface, or that is subclassed, is a class like any other.
+		if (ts.isClassDeclaration(cls) && this.framework.hooks.serviceClass && this.framework.classRole(cls, this.pluginFiles) === 'service' && !this.extendedDecls.has(cls) && !(cls.name && this.extended.has(cls.name.text)) && !this.readThroughUnconformed(cls, (i) => this.protocols.has(i)).size && !cls.members.some((m) => ts.isSetAccessorDeclaration(m) && this.setterTakesAny(m))) return this.framework.hooks.serviceClass(this, cls, name);
 		const k = this.classParts(cls, name);
 		this.conversionMembers(k);
 		this.parameterPropertyFields(k);
@@ -200,9 +200,8 @@ export const classDeclMethods = {
 	cssTypeMember(this: Translator, k: ClassParts): void {
 		// A view class's type selector: its `@CSSType` name, else its class name, as core's `cssType` falls back to `typeName`.
 		if (k.isView) {
-			const cssType = (ts.getDecorators(k.cls) ?? []).map((d) => d.expression).find((e): e is ts.CallExpression => ts.isCallExpression(e) && e.expression.getText() === 'CSSType');
-			const typeName = cssType && ts.isStringLiteralLike(cssType.arguments[0]) ? cssType.arguments[0].text : k.name;
-			k.lines.push(`    override var cssType: String { get { ${swiftString(typeName)} } set {} }`);
+			const { name } = cssTypeOf(k.cls, k.name);
+			k.lines.push(`    override var cssType: String { get { ${swiftString(name)} } set {} }`);
 			this.declare('cssType', { kind: 'var', mods: 'override ', type: 'String' });
 		}
 	},

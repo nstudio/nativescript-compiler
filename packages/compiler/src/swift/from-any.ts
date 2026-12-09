@@ -42,12 +42,13 @@ export const fromAnyMethods = {
 
 	fromAnyCodeValue(this: Translator, input: string | Value, type: string, orZero = false, checked = false): Value {
 		const code = this.marks.valued(input).code;
-		const zero = this.zero(type);
+		const clean = type.replace(/!$/, '');
+		const zero = this.zero(clean);
 		// An array of another element type (`[CssProperty, unknown][]` read as `[any, any][]`) is no Swift cast: its elements are read, undefined giving none.
-		if (orZero && /^JSArray<.*>$/.test(type)) return this.fromAnyValue(input, type);
+		if (orZero && /^JSArray<.*>$/.test(clean)) return this.fromAnyValue(input, clean);
 		// An untyped string, number or boolean is converted as JavaScript converts it where it is used, never refused.
-		if (orZero && ['String', 'Double', 'Bool'].includes(type)) return this.fromAnyValue(input, type);
-		if (orZero && zero && zero !== 'nil' && !type.endsWith('?')) return this.marks.valued(this.marks.leading(`((${code} as? ${type}) ?? ${zero})`, code));
+		if (orZero && ['String', 'Double', 'Bool'].includes(clean)) return this.fromAnyValue(input, clean);
+		if (orZero && zero && zero !== 'nil' && !clean.endsWith('?')) return this.marks.valued(this.marks.leading(`((${code} as? ${clean}) ?? ${zero})`, code));
 		// Lenient code converts a string, number or boolean as JavaScript would; a cast to any other type still throws where it fails.
 		const saved = this.throwingCast;
 		this.throwingCast = checked && this.lenient;

@@ -8,7 +8,7 @@ import type { Translator } from './translator.ts';
 import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr, templateParts, isSelf } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
 import { notedField } from '../semantics/shapes.ts';
-import { inScopeTypeParamCast, isWriteTarget } from '../semantics/ast.ts';
+import { inScopeTypeParamCast, isUnawaitedValueUse, isWriteTarget } from '../semantics/ast.ts';
 import { assertsNullable, convertedRead } from '../semantics/states/predicates.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { optionalContext } from '../semantics/spelled.ts';
@@ -81,7 +81,8 @@ export const expressionsMethods = {
 		const code = this.expr(e);
 		// An object read with an unwrap (`this.page!`) tests whether it is there.
 		if (this.marks.isUnwrap(code) && this.isObjectRef(e)) return `${RT.jsTruthy}(${this.marks.unwrapInner(code)!} as Any?)`;
-		return this.heldTruthy(e, code) ?? `${RT.jsTruthy}(${code})`;
+		const typeRef = ts.isIdentifier(e) && !code.endsWith('.self') && (this.isNamespace(e) || !!(this.resolve(e)?.flags! & (ts.SymbolFlags.Class | ts.SymbolFlags.ValueModule | ts.SymbolFlags.NamespaceModule)));
+		return this.heldTruthy(e, code) ?? `${RT.jsTruthy}(${typeRef ? `${code}.self` : code})`;
 	},
 
 	expr(this: Translator, e: ts.Expression): string {
@@ -145,13 +146,14 @@ export const expressionsMethods = {
 			const declared = this.declaredTypeOf(a.left) ?? this.typeOf(a.left);
 			const t = this.lenientRef(declared) !== declared ? optionalType(declared) : declared;
 			const exprType = this.typeOf(a);
-			const rt = isUntyped(spelledType(t)) && !isUntyped(spelledType(exprType)) && exprType !== 'Void' ? exprType : t;
-			const retType = this.lenientRef(rt) !== rt ? optionalType(rt) : rt;
+			const unwrapAssigned = t === optionalType(exprType) && !isOptional(this.typeOf(a.right)) && !isUntyped(spelledType(exprType)) && exprType !== 'Void';
+			const rt = (isUntyped(spelledType(t)) || unwrapAssigned) && !isUntyped(spelledType(exprType)) && exprType !== 'Void' ? exprType : t;
+			const retType = !unwrapAssigned && this.lenientRef(rt) !== rt ? optionalType(rt) : rt;
 			const tp = this.tryPrefix(a);
 			const write = this.binary(a);
 			const tdzRaw = /^__tdz_set_([A-Za-z0-9_]+)\(/.exec(write)?.[1];
 			const leftRead = tdzRaw ? this.marks.tryCode(`__tdz_get_${tdzRaw}()`) : this.expr(a.left);
-			const retVal = rt !== t ? this.fromAnyCode(leftRead, rt, true) : leftRead;
+			const retVal = unwrapAssigned ? this.marks.unwrappedCode(leftRead) : rt !== t ? this.fromAnyCode(leftRead, rt, true) : leftRead;
 			const retThrows = tp || /\btry\b/.test(retVal);
 			return `({ () ${retThrows ? 'throws ' : ''}-> ${retType} in ${tp}${write}; return ${retVal} }())`;
 		}
@@ -362,7 +364,7 @@ export const expressionsMethods = {
 			const tupleBindingNonOpt = !!tupleElType && !tupleElType.endsWith('?');
 			const bindingNonOpt = tupleBindingNonOpt || (!!bindingName && !this.undefinedVars.has(sym!) && !this.states.optionalBinding(bindingName) && !this.typeOf(bindingName).endsWith('?'));
 			const errorStack = ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'stack' && (this.typeOf(e.expression.expression).replace(/[?!]$/, '') === 'JSError' || this.isErrorObject(e.expression.expression));
-			return this.typeOf(e.expression).endsWith('?') && (!declT || declT.endsWith('?')) && !bindingNonOpt && !this.isAny(e.expression) && inner !== 'nil' && !errorStack && !/\.fromScript\(/.test(inner) ? this.marks.unwrappedCode(inner) : inner;
+			return this.typeOf(e.expression).endsWith('?') && (!declT || declT.endsWith('?')) && !bindingNonOpt && !this.isAny(e.expression) && inner !== 'nil' && !errorStack && !/\.fromScript\(/.test(inner) ? this.marks.unwrappedCode(ts.isOptionalChain(e.expression) ? `(${inner})` : inner) : inner;
 		}
 		if (ts.isPropertyAccessExpression(e)) {
 			if (this.functionObjectOf(e)) return this.propertyRead(e);
@@ -374,8 +376,7 @@ export const expressionsMethods = {
 		}
 		if (ts.isElementAccessExpression(e)) return this.elementAccess(e);
 		if (ts.isCallExpression(e)) {
-			const p = ts.walkUpParenthesizedExpressions(e.parent);
-			if (this.lenientApp && !ts.isAwaitExpression(p) && !ts.isExpressionStatement(p) && !this.states.returnedAsIs(e) && this.states.lenientAsyncCall(e)) throw this.error(e, 'the promise of a non-strict async function that may give null or undefined, used other than by `await`,');
+			if (this.lenientApp && isUnawaitedValueUse(e) && !this.states.returnedAsIs(e) && this.states.lenientAsyncCall(e)) throw this.error(e, 'the promise of a non-strict async function that may give null or undefined, used other than by `await`,');
 			return this.undefinedResult(e, this.erasedResult(e, this.call(e)));
 		}
 		if (ts.isNewExpression(e)) return this.newExpr(e);

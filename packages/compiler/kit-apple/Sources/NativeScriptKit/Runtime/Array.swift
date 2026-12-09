@@ -48,10 +48,16 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     @usableFromInline final var standingFor: JSArrayProtocol?
     /// Indices that are holes in non-Double/non-String arrays (`new Array(n)`, `delete a[i]`, extended `length`); nil for dense arrays.
     @usableFromInline final var jsHoles: Set<Int>?
+    /// True only once a hole sentinel (`jsHoleNumber`/`jsHoleString`) may exist in `held`; dense arrays skip sentinel bit-pattern checks on every read.
+    @usableFromInline final var mayHaveHoles = false
     public final var jsTracker: JSTracker?
 
     public init() { held = [] }
     public init(_ elements: [Element]) { held = elements }
+    @usableFromInline init(_ elements: [Element], mayHaveHoles: Bool) {
+        held = elements
+        self.mayHaveHoles = mayHaveHoles
+    }
     public required init(arrayLiteral elements: Element...) { held = elements }
 
     /// Whether an array of this element type can be a view: an untyped one (`Any?`), or one of class references (an
@@ -211,7 +217,9 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
             }
             let start = storage.count
             storage.append(contentsOf: repeatElement(hole, count: n - start))
-            if !JSArray.holdsNumbers && !JSArray.holdsStrings {
+            if JSArray.holdsNumbers || JSArray.holdsStrings {
+                mayHaveHoles = true
+            } else {
                 var holes = jsHoles ?? Set<Int>()
                 for idx in start..<n { holes.insert(idx) }
                 jsHoles = holes
@@ -236,9 +244,9 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
             return elementOther(i)
         }
         guard let k = Int(exactly: i), k >= 0, k < held.count else { return index(i) == nil ? nonIndexed(i) : nil }
-        if jsHoles?.contains(k) == true { return nil }
+        if !JSArray.holdsNumbers && !JSArray.holdsStrings && jsHoles?.contains(k) == true { return nil }
         let e = jsTracker == nil ? held[k] : jsReactive(held[k])
-        return JSArray.isHole(e) ? nil : e
+        return (mayHaveHoles && JSArray.isHole(e)) ? nil : e
     }
 
     /// `element(i)` past the elements this array holds: a view's element, a key outside the indexes, or undefined.
@@ -291,7 +299,9 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
                 let start = held.count
                 let hole = JSArray.hole
                 held.append(contentsOf: repeatElement(hole ?? newValue, count: i - start))
-                if hole == nil || (!JSArray.holdsNumbers && !JSArray.holdsStrings) {
+                if JSArray.holdsNumbers || JSArray.holdsStrings {
+                    mayHaveHoles = true
+                } else if hole == nil || (!JSArray.holdsNumbers && !JSArray.holdsStrings) {
                     var holes = jsHoles ?? Set<Int>()
                     for idx in start..<i { holes.insert(idx) }
                     jsHoles = holes
@@ -301,6 +311,19 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
                 outOfRange(i)
             }
             trigger()
+        }
+        _modify {
+            if !JSArray.viewable && jsTracker == nil && i >= 0 && i < held.count {
+                if !JSArray.holdsNumbers && !JSArray.holdsStrings && jsHoles != nil {
+                    jsHoles?.remove(i)
+                    if jsHoles?.isEmpty == true { jsHoles = nil }
+                }
+                yield &held[i]
+            } else {
+                var val = self[i]
+                defer { self[i] = val }
+                yield &val
+            }
         }
     }
 
@@ -335,7 +358,9 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
             let start = held.count
             let hole = JSArray.hole
             held.append(contentsOf: repeatElement(hole ?? newValue, count: i - start))
-            if hole == nil || (!JSArray.holdsNumbers && !JSArray.holdsStrings) {
+            if JSArray.holdsNumbers || JSArray.holdsStrings {
+                mayHaveHoles = true
+            } else if hole == nil || (!JSArray.holdsNumbers && !JSArray.holdsStrings) {
                 var holes = jsHoles ?? Set<Int>()
                 for idx in start..<i { holes.insert(idx) }
                 jsHoles = holes
@@ -358,6 +383,19 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         set {
             guard let k = index(i) else { return setNonIndexed(i, newValue) }
             self[k] = newValue
+        }
+        _modify {
+            if !JSArray.viewable && jsTracker == nil, let k = Int(exactly: i), k >= 0 && k < held.count {
+                if !JSArray.holdsNumbers && !JSArray.holdsStrings && jsHoles != nil {
+                    jsHoles?.remove(k)
+                    if jsHoles?.isEmpty == true { jsHoles = nil }
+                }
+                yield &held[k]
+            } else {
+                var val = self[i]
+                defer { self[i] = val }
+                yield &val
+            }
         }
     }
 
@@ -625,18 +663,20 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         let s = jsRelativeIndex(start, length)
         let e = end.map { jsRelativeIndex($0, length) } ?? length
         guard s < e else { return JSArray() }
-        return JSArray(jsTracker == nil ? Array(storage[s..<e]) : (s..<e).map(read))
+        return JSArray(jsTracker == nil ? Array(storage[s..<e]) : (s..<e).map(read), mayHaveHoles: mayHaveHoles)
     }
 
     /// `array.concat(other, ...)` with array arguments, spread one level.
     public final func concat(_ first: JSArray<Element>, _ rest: JSArray<Element>...) -> JSArray<Element> {
         track()
         var out = storage
+        var holes = mayHaveHoles
         for array in [first] + rest {
             array.track()
+            if array.mayHaveHoles { holes = true }
             out += array.storage
         }
-        return JSArray(out)
+        return JSArray(out, mayHaveHoles: holes)
     }
 
     /// `array.concat(item, ...)` with element arguments. In a `JSArray<Any?>` an argument that is
@@ -657,26 +697,26 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
                 out.append(item)
             }
         }
-        return JSArray(out)
+        return JSArray(out, mayHaveHoles: mayHaveHoles)
     }
 
     /// `array.toReversed()`.
     public final func toReversed() -> JSArray<Element> {
         track()
-        return JSArray(storage.reversed())
+        return JSArray(storage.reversed(), mayHaveHoles: mayHaveHoles)
     }
 
     /// `array.toSorted()`.
-    public final func toSorted() -> JSArray<Element> { JSArray(elements).sort() }
+    public final func toSorted() -> JSArray<Element> { JSArray(elements, mayHaveHoles: mayHaveHoles).sort() }
 
     /// `array.toSorted(compare)`.
     public final func toSorted(_ compare: (Element, Element) throws -> Double) rethrows -> JSArray<Element> {
-        try JSArray(elements).sort(compare)
+        try JSArray(elements, mayHaveHoles: mayHaveHoles).sort(compare)
     }
 
     /// `array.toSorted(compare)` with a comparator that may be undefined.
     public final func toSorted(_ compare: ((Element, Element) throws -> Double)?) rethrows -> JSArray<Element> {
-        try JSArray(elements).sort(compare)
+        try JSArray(elements, mayHaveHoles: mayHaveHoles).sort(compare)
     }
 
     // MARK: Search
@@ -1143,7 +1183,9 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         }
         guard index >= 0, index < held.count, let hole = JSArray.hole else { return }
         held[index] = hole
-        if !JSArray.holdsNumbers && !JSArray.holdsStrings {
+        if JSArray.holdsNumbers || JSArray.holdsStrings {
+            mayHaveHoles = true
+        } else {
             var holes = jsHoles ?? Set<Int>()
             holes.insert(index)
             jsHoles = holes
@@ -1182,12 +1224,23 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         if let source = shared { return try source.jsSetElements(values) }
         var elements: [Element] = []
         elements.reserveCapacity(values.count)
+        var sawHole = false
         for value in values {
-            guard let element: Element = jsConverted(value) ?? (value == nil ? JSArray.hole : nil) ?? JSArray.holding(value) else {
+            let converted: Element? = jsConverted(value)
+            let element: Element
+            if let c = converted {
+                element = c
+            } else if value == nil, let hole = JSArray.hole {
+                element = hole
+                sawHole = true
+            } else if let heldVal = JSArray.holding(value) {
+                element = heldVal
+            } else {
                 throw JSException(JSTypeError("Cannot store \(jsTypeof(value)) in an array of \(Element.self)"))
             }
             elements.append(element)
         }
+        if sawHole && (JSArray.holdsNumbers || JSArray.holdsStrings) { mayHaveHoles = true }
         storage = elements
         trigger()
     }

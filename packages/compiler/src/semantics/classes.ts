@@ -870,3 +870,189 @@ export function overloadInstantiatedParam(sig: ts.Signature | undefined, impl: t
 	const resolved = sig?.getParameters()[k];
 	return resolved && implTypes.some((t) => new RegExp(`\\b${t}\\b`).test(pt)) ? resolved : undefined;
 }
+
+/**
+ * Own instance fields assigned via `this.prop = ...` in a JavaScript (`.js`/`.mjs`) class that have no explicit
+ * PropertyDeclaration/Accessor/Method on `cls` and are not inherited from any base class's type.
+ */
+export function jsAssignedOwnFields(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecker): string[] {
+	const fn = cls.getSourceFile().fileName;
+	if (!/\.m?js$/.test(fn)) return [];
+	const ownDeclared = new Set<string>();
+	for (const m of cls.members) {
+		if (isStatic(m)) continue;
+		if (m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) ownDeclared.add(m.name.text);
+		if (ts.isConstructorDeclaration(m)) {
+			for (const p of m.parameters) {
+				if (ts.isIdentifier(p.name) && ts.isParameterPropertyDeclaration(p, m)) ownDeclared.add(p.name.text);
+			}
+		}
+	}
+	const heritage = cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+	const baseType = heritage ? checker.getTypeAtLocation(heritage) : undefined;
+	const hasBaseProp = (name: string): boolean => {
+		if (!baseType) return false;
+		if (checker.getPropertyOfType(baseType, name)) return true;
+		for (let b = programBase(cls, checker); b; b = programBase(b, checker)) {
+			if (b.members.some((m) => !isStatic(m) && m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) && m.name.text === name)) return true;
+		}
+		return false;
+	};
+	const found: string[] = [];
+	const seen = new Set<string>();
+	const addProp = (prop: string) => {
+		if (!seen.has(prop) && !ownDeclared.has(prop) && !hasBaseProp(prop)) {
+			seen.add(prop);
+			found.push(prop);
+		}
+	};
+	const instanceReadProps = new Set<string>();
+	const thisAliases = new Set<string>();
+	const isThisOrAlias = (expr: ts.Expression): boolean => expr.kind === ts.SyntaxKind.ThisKeyword || (ts.isIdentifier(expr) && thisAliases.has(expr.text));
+	const visit = (n: ts.Node): void => {
+		if (n !== cls && ts.isClassLike(n)) return;
+		if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer?.kind === ts.SyntaxKind.ThisKeyword) {
+			thisAliases.add(n.name.text);
+		}
+		if (n !== cls && (ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n))) {
+			// Inside a nested function closure, `this` is rebound, but captured `const _this = this` aliases still refer to the outer class instance.
+			const visitNested = (c: ts.Node): void => {
+				if (ts.isClassLike(c)) return;
+				if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(c.left) && ts.isIdentifier(c.left.expression) && thisAliases.has(c.left.expression.text)) {
+					addProp(c.left.name.text);
+				}
+				ts.forEachChild(c, visitNested);
+			};
+			if (thisAliases.size) ts.forEachChild(n, visitNested);
+			return;
+		}
+		if (
+			ts.isBinaryExpression(n) &&
+			n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			ts.isPropertyAccessExpression(n.left) &&
+			isThisOrAlias(n.left.expression)
+		) {
+			addProp(n.left.name.text);
+		} else if (
+			ts.isPropertyAccessExpression(n) &&
+			isThisOrAlias(n.expression) &&
+			!(ts.isCallExpression(n.parent) && n.parent.expression === n)
+		) {
+			instanceReadProps.add(n.name.text);
+		}
+		ts.forEachChild(n, visit);
+	};
+	for (const m of cls.members) {
+		if (isStatic(m)) continue;
+		thisAliases.clear();
+		ts.forEachChild(m, visit);
+	}
+	// Static factory methods (e.g. `static initWithOwner(owner) { var d = Cls.new(); d._owner = owner; return d; }`)
+	// may initialize JS instance fields on a freshly allocated instance before instance methods read `this._owner`.
+	if (instanceReadProps.size) {
+		const visitStatic = (n: ts.Node): void => {
+			if (
+				ts.isBinaryExpression(n) &&
+				n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+				ts.isPropertyAccessExpression(n.left) &&
+				instanceReadProps.has(n.left.name.text)
+			) {
+				addProp(n.left.name.text);
+			}
+			ts.forEachChild(n, visitStatic);
+		};
+		for (const m of cls.members) {
+			if (isStatic(m)) ts.forEachChild(m, visitStatic);
+		}
+	}
+	return found;
+}
+
+/**
+ * In untyped JS plugin classes, static fields lazily assigned inside static methods (`this._hasCamera = true`)
+ * or via `Cls._cache = ...` have no static field declaration. Collects them so Kotlin/Swift declare static vars.
+ */
+export function jsAssignedStaticFields(cls: ts.ClassLikeDeclaration, _checker: ts.TypeChecker): string[] {
+	const fn = cls.getSourceFile().fileName;
+	if (!/\.m?js$/.test(fn)) return [];
+	const ownStatic = new Set<string>();
+	for (const m of cls.members) {
+		if (!isStatic(m)) continue;
+		if (m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) ownStatic.add(m.name.text);
+	}
+	const clsName = cls.name?.text;
+	const found: string[] = [];
+	const seen = new Set<string>();
+	const addProp = (prop: string) => {
+		if (prop !== 'prototype' && !seen.has(prop) && !ownStatic.has(prop)) {
+			seen.add(prop);
+			found.push(prop);
+		}
+	};
+	const visitStatic = (n: ts.Node): void => {
+		if (n !== cls && (ts.isClassLike(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n))) return;
+		if (
+			ts.isBinaryExpression(n) &&
+			n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			ts.isPropertyAccessExpression(n.left) &&
+			(n.left.expression.kind === ts.SyntaxKind.ThisKeyword || (!!clsName && ts.isIdentifier(n.left.expression) && n.left.expression.text === clsName))
+		) {
+			addProp(n.left.name.text);
+		}
+		ts.forEachChild(n, visitStatic);
+	};
+	const visitByClassName = (n: ts.Node): void => {
+		if (n !== cls && ts.isClassLike(n)) return;
+		if (
+			ts.isBinaryExpression(n) &&
+			n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			ts.isPropertyAccessExpression(n.left) &&
+			!!clsName &&
+			ts.isIdentifier(n.left.expression) &&
+			n.left.expression.text === clsName
+		) {
+			addProp(n.left.name.text);
+		}
+		ts.forEachChild(n, visitByClassName);
+	};
+	for (const m of cls.members) {
+		if (isStatic(m)) ts.forEachChild(m, visitStatic);
+		else if (clsName) ts.forEachChild(m, visitByClassName);
+	}
+	return found;
+}
+
+/** Whether a non-static base method parameter is overridden by a subclass whose parameter at the same position is untyped (`Any?`), requiring the base's parameter to widen to `Any?`. */
+export function hasUntypedOverrideParam(
+	p: ts.ParameterDeclaration,
+	library: unknown,
+	extendedDecls: ReadonlySet<ts.Node>,
+	descendants: (cls: ts.ClassLikeDeclaration) => readonly ts.ClassLikeDeclaration[],
+	isParamUntyped: (p: ts.ParameterDeclaration) => boolean,
+): boolean {
+	if (library || p.dotDotDotToken || (ts.isIdentifier(p.name) && p.name.text === 'this')) return false;
+	const m = p.parent;
+	if (!ts.isMethodDeclaration(m) || !m.body || isStatic(m) || !ts.isIdentifier(m.name) || !ts.isClassLike(m.parent) || m.getSourceFile().isDeclarationFile) return false;
+	const cls = m.parent;
+	if (!extendedDecls.has(cls)) return false;
+	const k = m.parameters.indexOf(p);
+	if (k < 0 || isParamUntyped(p)) return false;
+	const mName = m.name.text;
+	return descendants(cls).some((sub) => {
+		const ov = sub.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && !!x.body && !isStatic(x) && ts.isIdentifier(x.name) && x.name.text === mName);
+		const op = ov?.parameters[k];
+		return !!op && !op.dotDotDotToken && isParamUntyped(op);
+	});
+}
+
+/** Whether `e` accesses a `.js` class property synthesized by `jsAssignedOwnFields` / `jsAssignedStaticFields` (no `PropertyDeclaration`, emitted as `Any?`). */
+export function isJsSynthesizedField(e: ts.Expression, decl: ts.Declaration, library: unknown): boolean {
+	return !library && ts.isPropertyAccessExpression(e) && (ts.isBinaryExpression(decl) || ts.isPropertyAccessExpression(decl)) && /\.[cm]?js$/.test(decl.getSourceFile().fileName);
+}
+
+/** A view class's `@CSSType('...')` decorator call, if present, and its lowercased CSS type selector name. */
+export function cssTypeOf(cls: ts.ClassLikeDeclaration, fallback: string): { decorated: boolean; name: string } {
+	const cssType = (ts.getDecorators(cls) ?? []).map((d) => d.expression).find((e): e is ts.CallExpression => ts.isCallExpression(e) && e.expression.getText() === 'CSSType');
+	const raw = cssType && ts.isStringLiteralLike(cssType.arguments[0]) ? cssType.arguments[0].text : fallback;
+	return { decorated: !!cssType, name: raw.toLowerCase() };
+}

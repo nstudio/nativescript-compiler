@@ -74,8 +74,8 @@ const LOGICAL_ASSIGN_OPS: Partial<Record<ts.SyntaxKind, LogicalAssignSymbol>> = 
 export function planRelational(op: ts.SyntaxKind, leftString: boolean, rightString: boolean, dynamicOperand: boolean): RelationalPlan | null {
 	const sym = RELATIONAL_OPS[op];
 	if (!sym) return null;
-	if (leftString && rightString) return { kind: 'string', op: sym };
 	if (dynamicOperand) return { kind: 'dynamic', op: sym };
+	if (leftString && rightString) return { kind: 'string', op: sym };
 	return { kind: 'numeric', op: sym };
 }
 

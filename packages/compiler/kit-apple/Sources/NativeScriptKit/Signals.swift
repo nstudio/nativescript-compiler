@@ -999,6 +999,7 @@ public final class Emitter<T> {
     public func on(_ handler: @escaping (T) -> Void) { handlers.append(Handler(handler)) }
     public func emit(_ value: T) { for h in handlers { h.fn(value) } }
     public func next(_ value: T) { emit(value) }
+    public var observed: Bool { !handlers.isEmpty }
 
     @discardableResult
     public func subscribe(_ next: @escaping (T) -> Void) -> TeardownHandle {

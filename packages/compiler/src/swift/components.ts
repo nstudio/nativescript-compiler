@@ -5,6 +5,7 @@ import { resultSlot } from '../semantics/placement.ts';
 import type { ResultSlot } from '../semantics/placement.ts';
 import { capturesThis, escapingParam, ident, isFunctionType, isMethodValue, isOptional, metatype, nullishType, optionalType, swiftString, throwingGetter, throwingSetter, withoutThenables, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
+import { zeroCallbackArgs } from '../semantics/ast.ts';
 import { equalOption, isReadonlySignalProperty } from '../semantics/signals.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
 import { extendsHeritage, hasModifier, nonAccessorProps, nonSuperStatements } from '../semantics/ast.ts';
@@ -106,8 +107,13 @@ export const componentMethods = {
 		const resolvers = ts.isIdentifier(e) ? this.resolvers.get(this.resolve(e)!) : undefined;
 		if (resolvers) return resolvers.type === 'Void' ? `{ ${resolvers.name}.resolve() }` : `{ ${resolvers.name}.resolve(${this.zero(resolvers.type) ?? 'nil'}) }`;
 		// A function value is called with nothing, as the timer calls it: each parameter undefined.
-		const sig = this.checker.getTypeAtLocation(e).getCallSignatures()[0];
-		const pads = (sig?.getParameters() ?? []).map((p) => (this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e) === 'Void' ? '()' : 'nil'));
+		const pads = zeroCallbackArgs(
+			e,
+			this.checker,
+			(t) => this.type(t, e),
+			(pt) => (/^JSArray</.test(pt) ? `${pt}()` : 'JSArray<Any?>()'),
+			(pt) => (pt === 'Void' ? '()' : isOptional(pt) || isUntyped(spelledType(pt)) ? 'nil' : (this.zero(pt) ?? 'nil')),
+		);
 		return `{ ${RT.jsReport} { try ${this.expr(e)}(${pads.join(', ')}) } }`;
 	},
 
@@ -193,8 +199,15 @@ export const componentMethods = {
 						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, `unset: ${swiftString(unset)}`, 'identity')}`);
 						continue;
 					}
-					propParams.push(`${ident(name)}: ${t}${given === undefined ? '' : ` = ${given}`}`);
-					propInits.push(`        self.${ident(name)} = ${this.newSignal(t, ident(name), 'identity')}`);
+					const defaultArg = m.initializer && ts.isCallExpression(m.initializer) ? m.initializer.arguments[0] : undefined;
+					if (given !== undefined && defaultArg && this.throwsInfo.expr(defaultArg)) {
+						fieldThrows = true;
+						propParams.push(`${ident(name)}: ${optionalType(t)} = nil`);
+						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, `try (${ident(name)} ?? ${given.replace(/^try\s+/, '')})`, 'identity')}`);
+					} else {
+						propParams.push(`${ident(name)}: ${t}${given === undefined ? '' : ` = ${given}`}`);
+						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, ident(name), 'identity')}`);
+					}
 					continue;
 				}
 				if (field && 'lines' in field) {
@@ -365,7 +378,17 @@ export const componentMethods = {
 		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === name);
 		if (!m) return null;
 		const t = this.returnTypeOf(m);
-		return isUntyped(spelledType(t)) ? t : (/^JSArray<(.*)>\??$/.exec(t)?.[1] ?? null);
+		if (isUntyped(spelledType(t))) return t;
+		const el = /^JSArray<(.*)>\??$/.exec(t)?.[1] ?? null;
+		if (el && ['String?', 'Double?', 'Bool?'].includes(el)) {
+			// When `heldElements` widened a non-null TS primitive array (`string[]` -> `JSArray<String?>`), ForEach row methods still take the non-optional primitive.
+			const sig = this.checker.getSignatureFromDeclaration(m);
+			const retType = sig ? this.checker.getNonNullableType(sig.getReturnType()) : null;
+			const tsEl = retType ? this.checker.getIndexTypeOfType(retType, ts.IndexKind.Number) : undefined;
+			const nullableTsEl = !!tsEl && tsEl.isUnion() && tsEl.types.some((u) => !!(u.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
+			if (tsEl && !nullableTsEl) return `!${el}`;
+		}
+		return el;
 	},
 
 	/** A child component's input conversion: `JSNullish<T>` inputs, or binding values whose Swift type differs from the child input's `Signal<T>`. */

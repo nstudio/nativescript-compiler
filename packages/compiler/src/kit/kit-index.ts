@@ -1,4 +1,4 @@
-import { adapterRuntimeFiles, mergedManifest, paramsText, readKitManifest, runtimeFiles, runtimeSurface, type KitManifest, type ManifestMember } from './manifest.ts';
+import { adapterDeclaredTypes, adapterRuntimeFiles, mergedManifest, paramsText, readKitManifest, runtimeFiles, runtimeSurface, type KitManifest, type ManifestMember } from './manifest.ts';
 
 /** A public member of a kit type, as the kit declares it. */
 export interface KitMember {
@@ -32,6 +32,8 @@ export interface KitType {
 	outer?: string;
 	/** Generated from @nativescript/core, not only the kit's hand-written runtime. */
 	core?: boolean;
+	/** Added by a framework adapter's kit fragment (not @nativescript/core). */
+	adapter?: boolean;
 	/** A class the kit declares open (Swift `open`, Kotlin `open` or `abstract`): one an app may subclass. */
 	open?: boolean;
 }
@@ -48,7 +50,14 @@ export const KIT_GLOBALS = '';
  */
 export function kitIndex(kitSources: string, adapterApple: string | undefined, exclude: RegExp | null = null): Map<string, KitType> {
 	const manifest = (!exclude && readKitManifest(kitSources, adapterApple)) || mergedManifest({ types: {}, globals: {} }, runtimeSurface(kitSources, [...runtimeFiles(kitSources, exclude), ...adapterRuntimeFiles(adapterApple)]));
-	return manifestIndex(manifest);
+	const index = manifestIndex(manifest);
+	if (adapterApple) {
+		for (const name of adapterDeclaredTypes(adapterApple)) {
+			const entry = index.get(name);
+			if (entry && !entry.core) entry.adapter = true;
+		}
+	}
+	return index;
 }
 
 const indexes = new WeakMap<KitManifest, Map<string, KitType>>();

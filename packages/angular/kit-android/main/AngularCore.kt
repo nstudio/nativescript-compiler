@@ -612,6 +612,7 @@ fun importProvidersFrom(vararg modules: Any?): Any? {
 
 val PLATFORM_ID = InjectionToken("PLATFORM_ID", JSObject("factory" to { "browser" }))
 val APP_INITIALIZER = InjectionToken("APP_INITIALIZER")
+val APP_BASE_HREF = InjectionToken("appBaseHref")
 val ENVIRONMENT_INITIALIZER = InjectionToken("ENVIRONMENT_INITIALIZER")
 
 fun isPlatformBrowser(platformId: Any?): Boolean = jsToString(platformId) == "browser"

@@ -394,3 +394,287 @@ class FormData : JSDynamic {
     override fun jsSet(key: String, value: Any?) {}
     override fun jsHasMember(key: String): Boolean = false
 }
+
+private val fetchExecutor = java.util.concurrent.Executors.newCachedThreadPool()
+
+/** WinterTC `fetch(input, init?)` over `java.net.HttpURLConnection`, resolving to a Response-shaped JSObject. */
+fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
+    val flatInput = jsBox(input)
+    val urlStr = if (flatInput is String) flatInput else jsToString(jsGetOptional(flatInput, "url") ?: flatInput)
+    val opts = jsBox(init)
+    val method = (jsGetOptional(opts, "method")?.let { if (jsIsNullish(it)) null else jsToString(it) }
+        ?: (if (flatInput !is String) jsGetOptional(flatInput, "method")?.let { if (jsIsNullish(it)) null else jsToString(it) } else null)
+        ?: "GET").uppercase()
+    val rawHeaders = jsGetOptional(opts, "headers") ?: (if (flatInput !is String) jsGetOptional(flatInput, "headers") else null)
+    val body = jsGetOptional(opts, "body") ?: (if (flatInput !is String) jsGetOptional(flatInput, "body") else null)
+    val headerMap = linkedMapOf<String, String>()
+    val boxedHeaders = jsBox(rawHeaders)
+    if (boxedHeaders != null && !jsIsNullish(boxedHeaders)) {
+        if (boxedHeaders is JSArray<*>) {
+            for (entry in boxedHeaders.storage) {
+                val e = jsBox(entry)
+                val k = jsGetOptional(e, "0")
+                val v = jsGetOptional(e, "1")
+                if (k != null && !jsIsNullish(k)) headerMap[jsToString(k)] = if (v == null || jsIsNullish(v)) "" else jsToString(v)
+            }
+        } else {
+            val forEachFn = jsGetOptional(boxedHeaders, "forEach")
+            if (jsTypeof(forEachFn) == "function") {
+                jsCall(forEachFn, jsFunction(2) { a ->
+                    val v = a.getOrNull(0)
+                    val k = a.getOrNull(1)
+                    if (k != null && !jsIsNullish(k)) headerMap[jsToString(k)] = if (v == null || jsIsNullish(v)) "" else jsToString(v)
+                    null
+                })
+            } else {
+                for (k in jsKeysOf(boxedHeaders)) {
+                    val v = jsGetOptional(boxedHeaders, k)
+                    if (v != null && !jsIsNullish(v)) headerMap[k] = jsToString(v)
+                }
+            }
+        }
+    }
+    val bodyBytes: ByteArray? = when {
+        body == null || jsIsNullish(body) -> null
+        body is String -> body.toByteArray(Charsets.UTF_8)
+        body is JSBufferSource -> bytesOf(body)
+        else -> jsToString(body).toByteArray(Charsets.UTF_8)
+    }
+    val realm = JSRealm.current()
+    val resolvers = JSPromiseWithResolvers<Any?>()
+    fetchExecutor.execute {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            val connUrl = java.net.URL(urlStr)
+            conn = (connUrl.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = true
+                connectTimeout = 30_000
+                readTimeout = 30_000
+                for ((k, v) in headerMap) setRequestProperty(k, v)
+                if (bodyBytes != null && method != "GET" && method != "HEAD") {
+                    doOutput = true
+                    outputStream.use { it.write(bodyBytes) }
+                }
+            }
+            val statusCode = conn.responseCode
+            val statusText = conn.responseMessage ?: ""
+            val finalUrl = conn.url?.toString() ?: urlStr
+            val respHeaders = linkedMapOf<String, String>()
+            for ((k, vals) in conn.headerFields) {
+                if (k != null && !vals.isNullOrEmpty()) respHeaders[k.lowercase()] = vals.joinToString(", ")
+            }
+            val stream = try {
+                if (statusCode >= 400) conn.errorStream ?: conn.inputStream else conn.inputStream
+            } catch (_: Throwable) {
+                conn.errorStream
+            }
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            fun makeHeadersObj(): JSObject = JSObject(
+                "get" to jsFunction(1) { a ->
+                    val name = a.getOrNull(0)?.let { jsToString(it).lowercase() } ?: return@jsFunction JSNull
+                    respHeaders[name] ?: JSNull
+                },
+                "has" to jsFunction(1) { a ->
+                    val name = a.getOrNull(0)?.let { jsToString(it).lowercase() } ?: return@jsFunction false
+                    respHeaders.containsKey(name)
+                },
+                "forEach" to jsFunction(1) { a ->
+                    val cb = a.getOrNull(0)
+                    for ((k, v) in respHeaders) jsCall(cb, v, k)
+                    null
+                },
+            )
+            fun makeResponse(): JSObject = JSObject(
+                "ok" to (statusCode in 200..299),
+                "status" to statusCode.toDouble(),
+                "statusText" to statusText,
+                "url" to finalUrl,
+                "redirected" to (finalUrl != urlStr),
+                "type" to "basic",
+                "headers" to makeHeadersObj(),
+                "text" to jsFunction(0) { _ -> JSPromise.resolve<Any?>(String(bytes, Charsets.UTF_8)) },
+                "json" to jsFunction(0) { _ ->
+                    try {
+                        JSPromise.resolve<Any?>(jsJSONParse(String(bytes, Charsets.UTF_8)))
+                    } catch (e: Throwable) {
+                        JSPromise.reject<Any?>(e)
+                    }
+                },
+                "arrayBuffer" to jsFunction(0) { _ -> JSPromise.resolve<Any?>(bufferOf(bytes.copyOf())) },
+                "bytes" to jsFunction(0) { _ -> JSPromise.resolve<Any?>(uint8ArrayOf(bytes.copyOf())) },
+                "clone" to jsFunction(0) { _ -> makeResponse() },
+            )
+            val response = makeResponse()
+            realm.later { resolvers.resolve(response) }
+        } catch (t: Throwable) {
+            realm.later { resolvers.reject(JSError(t.message ?: t.toString())) }
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+    return resolvers.promise
+}
+
+/** WinterTC `URLSearchParams`: query-string builder and reader. */
+class JSURLSearchParams(init: Any? = null) : JSDynamic {
+    private val entries = mutableListOf<Pair<String, String>>()
+
+    init {
+        when (val v = jsBox(init)) {
+            null, JSNull -> {}
+            is String -> {
+                val raw = if (v.startsWith("?")) v.substring(1) else v
+                if (raw.isNotEmpty()) {
+                    for (part in raw.split("&")) {
+                        if (part.isEmpty()) continue
+                        val eq = part.indexOf('=')
+                        val k = if (eq >= 0) part.substring(0, eq) else part
+                        val valPart = if (eq >= 0) part.substring(eq + 1) else ""
+                        entries.add(jsDecodeURIComponent(k.replace('+', ' ')) to jsDecodeURIComponent(valPart.replace('+', ' ')))
+                    }
+                }
+            }
+            is JSURLSearchParams -> entries.addAll(v.entries)
+            is JSArray<*> -> {
+                for (item in v.storage) {
+                    val pair = jsBox(item) as? JSArray<*> ?: continue
+                    if (pair.storage.size >= 2) {
+                        entries.add(jsToString(pair.storage[0]) to jsToString(pair.storage[1]))
+                    }
+                }
+            }
+            else -> {
+                for (k in jsKeysOf(v)) {
+                    val pv = jsGetOptional(v, k)
+                    entries.add(k to jsToString(pv))
+                }
+            }
+        }
+    }
+
+    fun append(name: String, value: Any?) { entries.add(name to jsToString(value)) }
+    fun set(name: String, value: Any?) {
+        val v = jsToString(value)
+        val idx = entries.indexOfFirst { it.first == name }
+        if (idx >= 0) {
+            entries[idx] = name to v
+            var i = entries.size - 1
+            while (i > idx) {
+                if (entries[i].first == name) entries.removeAt(i)
+                i--
+            }
+        } else {
+            entries.add(name to v)
+        }
+    }
+    fun delete(name: String) { entries.removeAll { it.first == name } }
+    fun get(name: String): String? = entries.firstOrNull { it.first == name }?.second
+    fun getAll(name: String): JSArray<String> = JSArray(entries.filter { it.first == name }.map { it.second }.toMutableList())
+    fun has(name: String): Boolean = entries.any { it.first == name }
+    fun sort() { entries.sortBy { it.first } }
+    fun keys(): JSArray<String> = JSArray(entries.map { it.first }.toMutableList())
+    fun values(): JSArray<String> = JSArray(entries.map { it.second }.toMutableList())
+    fun entryPairs(): JSArray<JSArray<String>> = JSArray(entries.map { JSArray(mutableListOf(it.first, it.second)) }.toMutableList())
+    fun forEach(cb: Any?) { for ((k, v) in entries) jsCall(cb, v, k, this) }
+
+    override fun toString(): String = entries.joinToString("&") { (k, v) ->
+        "${jsEncodeURIComponent(k).replace("%20", "+")}=${jsEncodeURIComponent(v).replace("%20", "+")}"
+    }
+
+    override val jsKeys: List<String> get() = emptyList()
+    override val jsClassName: String? get() = "URLSearchParams"
+    override fun jsGet(key: String): Any? = when (key) {
+        "append" -> jsFunction(2) { a -> append(jsToString(a.getOrNull(0)), a.getOrNull(1)); null }
+        "set" -> jsFunction(2) { a -> set(jsToString(a.getOrNull(0)), a.getOrNull(1)); null }
+        "delete" -> jsFunction(1) { a -> delete(jsToString(a.getOrNull(0))); null }
+        "get" -> jsFunction(1) { a -> get(jsToString(a.getOrNull(0))) ?: JSNull }
+        "getAll" -> jsFunction(1) { a -> getAll(jsToString(a.getOrNull(0))) }
+        "has" -> jsFunction(1) { a -> has(jsToString(a.getOrNull(0))) }
+        "sort" -> jsFunction(0) { _ -> sort(); null }
+        "keys" -> jsFunction(0) { _ -> keys() }
+        "values" -> jsFunction(0) { _ -> values() }
+        "entries" -> jsFunction(0) { _ -> entryPairs() }
+        "forEach" -> jsFunction(1) { a -> forEach(a.getOrNull(0)); null }
+        "toString" -> jsFunction(0) { _ -> toString() }
+        "size" -> entries.size.toDouble()
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+}
+
+class JSBlob(parts: Any? = null, options: Any? = null) : JSDynamic {
+    private val data: ByteArray
+    val type: String = jsGetOptional(options, "type")?.let { if (it == JSNull) "" else jsToString(it).lowercase() } ?: ""
+    val size: Double get() = data.size.toDouble()
+
+    init {
+        val out = java.io.ByteArrayOutputStream()
+        if (parts is JSArray<*>) {
+            for (part in parts.storage) {
+                when (val p = jsBox(part)) {
+                    null, JSNull -> {}
+                    is JSBlob -> out.write(p.data)
+                    is JSBufferSource -> out.write(bytesOf(p))
+                    else -> out.write(jsToString(p).toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+        data = out.toByteArray()
+    }
+
+    fun text(): JSPromise<String> = JSPromise.resolve(String(data, Charsets.UTF_8))
+    fun arrayBuffer(): JSPromise<JSArrayBuffer> = JSPromise.resolve(bufferOf(data.copyOf()))
+    fun bytes(): JSPromise<JSUint8Array> = JSPromise.resolve(uint8ArrayOf(data.copyOf()))
+    fun slice(start: Double? = null, end: Double? = null, contentType: String? = null): JSBlob {
+        val len = data.size
+        val s = (start?.toInt() ?: 0).let { if (it < 0) (len + it).coerceAtLeast(0) else it.coerceAtMost(len) }
+        val e = (end?.toInt() ?: len).let { if (it < 0) (len + it).coerceAtLeast(0) else it.coerceAtMost(len) }
+        val sliced = if (e > s) data.copyOfRange(s, e) else ByteArray(0)
+        return JSBlob(jsArrayOf<Any?>(uint8ArrayOf(sliced)), jsObjectOf("type" to (contentType ?: "")))
+    }
+
+    override val jsKeys: List<String> get() = listOf("size", "type")
+    override val jsClassName: String? get() = "Blob"
+    override fun jsGet(key: String): Any? = when (key) {
+        "size" -> size
+        "type" -> type
+        "text" -> jsFunction(0) { _ -> text() }
+        "arrayBuffer" -> jsFunction(0) { _ -> arrayBuffer() }
+        "bytes" -> jsFunction(0) { _ -> bytes() }
+        "slice" -> jsFunction(3) { a ->
+            slice(a.getOrNull(0)?.let { jsToNumber(it) }, a.getOrNull(1)?.let { jsToNumber(it) }, a.getOrNull(2)?.let { jsToString(it) })
+        }
+        else -> null
+    }
+    override fun jsSet(key: String, value: Any?) {}
+}
+
+val jsMath: JSObject by lazy {
+    jsObjectOf(
+        "PI" to Math.PI,
+        "E" to Math.E,
+        "LN2" to kotlin.math.ln(2.0),
+        "LN10" to kotlin.math.ln(10.0),
+        "LOG2E" to 1.0 / kotlin.math.ln(2.0),
+        "LOG10E" to kotlin.math.log10(Math.E),
+        "SQRT2" to kotlin.math.sqrt(2.0),
+        "SQRT1_2" to kotlin.math.sqrt(0.5),
+        "floor" to jsFunction(1) { a -> Math.floor(jsToNumber(a.getOrNull(0))) },
+        "ceil" to jsFunction(1) { a -> Math.ceil(jsToNumber(a.getOrNull(0))) },
+        "round" to jsFunction(1) { a -> jsRound(jsToNumber(a.getOrNull(0))) },
+        "trunc" to jsFunction(1) { a -> jsTrunc(jsToNumber(a.getOrNull(0))) },
+        "abs" to jsFunction(1) { a -> Math.abs(jsToNumber(a.getOrNull(0))) },
+        "sign" to jsFunction(1) { a -> kotlin.math.sign(jsToNumber(a.getOrNull(0))) },
+        "sqrt" to jsFunction(1) { a -> Math.sqrt(jsToNumber(a.getOrNull(0))) },
+        "pow" to jsFunction(2) { a -> Math.pow(jsToNumber(a.getOrNull(0)), jsToNumber(a.getOrNull(1))) },
+        "min" to jsFunction(2) { a -> jsMathMin(*a.map { jsToNumber(it) }.toDoubleArray()) },
+        "max" to jsFunction(2) { a -> jsMathMax(*a.map { jsToNumber(it) }.toDoubleArray()) },
+        "sin" to jsFunction(1) { a -> Math.sin(jsToNumber(a.getOrNull(0))) },
+        "cos" to jsFunction(1) { a -> Math.cos(jsToNumber(a.getOrNull(0))) },
+        "tan" to jsFunction(1) { a -> Math.tan(jsToNumber(a.getOrNull(0))) },
+        "log" to jsFunction(1) { a -> Math.log(jsToNumber(a.getOrNull(0))) },
+        "exp" to jsFunction(1) { a -> Math.exp(jsToNumber(a.getOrNull(0))) },
+        "random" to jsFunction(0) { _ -> Math.random() },
+    )
+}

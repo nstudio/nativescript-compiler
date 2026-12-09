@@ -11,9 +11,12 @@ const viewInternals = (text: string) => /\b(ViewContainerRef|DetachedContainer)\
  * The folder of a plugin's Angular entry (`<package>/angular`) in its source, beside its main module's source. A package
  * that is its TypeScript source (a workspace package an app links) has no built main: its source is the package.
  */
-function angularSourceDir(pkg: string, modulesDir: Packages, plugins: PluginSources, sources: string[]): string | undefined {
+function angularSourceDir(pkg: string, modulesDir: Packages, plugins: PluginSources, sources: string[], platform?: 'ios' | 'android'): string | undefined {
   const dir = packagePath(modulesDir, pkg);
-  const main = dir ? ['index.ios.js', 'index.js', 'index.ios.ts', 'index.android.ts', 'index.ts'].map((x) => join(dir, x)).find(existsSync) : undefined;
+  const candidates = platform === 'android'
+    ? ['index.android.js', 'index.ios.js', 'index.js', 'index.android.ts', 'index.ios.ts', 'index.ts']
+    : ['index.ios.js', 'index.android.js', 'index.js', 'index.ios.ts', 'index.android.ts', 'index.ts'];
+  const main = dir ? candidates.map((x) => join(dir, x)).find(existsSync) : undefined;
   if (!dir || !main) return undefined;
   plugins.get(dir);
   const mainSource = plugins.sourceOf(main);
@@ -25,7 +28,7 @@ function angularSourceDir(pkg: string, modulesDir: Packages, plugins: PluginSour
 }
 
 /** The TypeScript of each `<package>/angular` entry the app imports, from the plugin's source beside its main module. */
-export function angularLibraries(sources: string[], modulesDir: Packages, plugins: PluginSources, replaced: ReadonlySet<string>): string[] {
+export function angularLibraries(sources: string[], modulesDir: Packages, plugins: PluginSources, replaced: ReadonlySet<string>, platform?: 'ios' | 'android'): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const f of sources) {
@@ -35,7 +38,7 @@ export function angularLibraries(sources: string[], modulesDir: Packages, plugin
       // an Angular wrapper of its own compiled.
       if (seen.has(m[2]) || core.stubbedPlugins.has(m[2]) || replaced.has(m[2])) continue;
       seen.add(m[2]);
-      const angular = angularSourceDir(m[2], modulesDir, plugins, sources);
+      const angular = angularSourceDir(m[2], modulesDir, plugins, sources, platform);
       // A wrapper written against Angular's view internals (ElementRef, ViewContainerRef) has no components of its own the build reads.
       if (!angular) continue;
       const components = new Map<string, string>();

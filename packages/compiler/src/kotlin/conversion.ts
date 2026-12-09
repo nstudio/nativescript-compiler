@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { accessorKey, cast, EMPTY_READ, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, lambda, optionalType, safeCast, splitTopLevel, RT } from './syntax.ts';
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
-import { WELL_KNOWN_SYMBOL_KEYS, holdsNil, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, resultShapeNamed } from '../semantics/shapes.ts';
+import { WELL_KNOWN_SYMBOL_KEYS, fastJsonPlan, holdsNil, inPlanOrder, madeBitIn, memberKeysOf, memberOf, renderFastJsonSteps, shapePlanOfShape, resultShapeNamed } from '../semantics/shapes.ts';
 import type { ShapePlan } from '../semantics/shapes.ts';
 import { codeStoreSlot, placeCode } from '../semantics/placement.ts';
 import { needsDeepRecordRead } from '../semantics/conversion.ts';
@@ -45,8 +45,9 @@ export const conversionMethods = {
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
 		const through = new Set(this.library || symbolic ? [] : fields.filter((f) => !jvmField(f) && this.membersSetLater().has(f.name)).map((f) => f.name));
 		const own = (f: ShapeField) => tracked.has(f.name) || through.has(f.name);
+		const fastJSON = !symbolic && !view && fields.length > 0 && !fields.some((f) => f.name === 'toJSON') && !fields.some((f) => f.accessor);
 		const params = [...fields, ...allFields.filter((f) => f.symbol)].map((f) => (view ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : loose(f) ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : `${own(f) ? '' : `${modifiers(f)}var `}${ident(memberOf(f))}: ${f.type}${holdsNil(heldOf(spelledType(f.type))) ? ' = null' : ''}`));
-		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
+		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
 		const writes = (f: ShapeField) => (through.has(f.name) ? `; jsWriteThrough(${kotlinString(f.name)})` : '');
 		// Library mode: a class-typed field a caller fills with another class's object (core's application as an event's `object`): none.
 		// A string, number or boolean the object lacks (parsed JSON missing a field) reads as its zero, as on iOS.
@@ -136,6 +137,32 @@ export const conversionMethods = {
 			members.splice(at(`    override fun jsSet(key: String, value: Any?) {`) + 1, 0, '        jsRoot?.let { it.jsSet(key, value); return }');
 		}
 		lines.push(...members);
+		if (fastJSON) {
+			const canFast = ['jsOrder == null', 'jsExtra == null', ...(optional.length ? ['jsNulls == null', 'jsUnset == null'] : [])].join(' && ');
+			const steps = renderFastJsonSteps(fastJsonPlan(fields, (f) => f.type, 'Boolean'), {
+				open: ['        val __out = writer.out'],
+				openDynamic: [`        __out.append('{')`, '        var __first = true'],
+				markInit: '        var __m = 0',
+				close: `        __out.append('}')`,
+				staticPrefix: (item, idx) => kotlinString(idx === 0 ? `{${item.keyLit}:` : `,${item.keyLit}:`),
+				dynamicPrefix: (item) => `if (__first) ${kotlinString(`${item.keyLit}:`)} else ${kotlinString(`,${item.keyLit}:`)}`,
+				emitItem: (item, p, dyn, done) => {
+					const ref = `this.${ident(item.member)}`;
+					switch (item.kind) {
+						case 'number': return `        __out.append(${p}); writer.appendNumber(${ref})${done}`;
+						case 'string': return `        __out.append(${p}); writer.appendString(${ref})${done}`;
+						case 'bool': return `        __out.append(${p}); writer.appendBool(${ref})${done}`;
+						case 'opt-number': return `        ${ref}?.let { __out.append(${p}); writer.appendNumber(it)${done} }`;
+						case 'opt-string': return `        ${ref}?.let { __out.append(${p}); writer.appendString(it)${done} }`;
+						case 'opt-bool': return `        ${ref}?.let { __out.append(${p}); writer.appendBool(it)${done} }`;
+						case 'num-array': return dyn ? `        __m = __out.length; if (!writer.appendNumbersIfPlain(${p}, ${ref})) writer.writeField(${p}, ${kotlinString(item.name)}, ${ref}); if (__out.length != __m) __first = false` : `        if (!writer.appendNumbersIfPlain(${p}, ${ref})) writer.writeField(${p}, ${kotlinString(item.name)}, ${ref})`;
+						case 'str-array': return dyn ? `        __m = __out.length; if (!writer.appendStringsIfPlain(${p}, ${ref})) writer.writeField(${p}, ${kotlinString(item.name)}, ${ref}); if (__out.length != __m) __first = false` : `        if (!writer.appendStringsIfPlain(${p}, ${ref})) writer.writeField(${p}, ${kotlinString(item.name)}, ${ref})`;
+						default: return dyn ? `        __m = __out.length; writer.writeField(${p}, ${kotlinString(item.name)}, ${ref}); if (__out.length != __m) __first = false` : `        writer.writeField(${p}, ${kotlinString(item.name)}, ${ref})`;
+					}
+				},
+			});
+			lines.push(`    override val jsCanFastJSON: Boolean get() = ${canFast}`, '    override fun jsWriteJSONFast(writer: JSJSONFastWriter): Boolean {', '        if (!jsCanFastJSON) return false', ...steps, '        return true', '    }');
+		}
 		lines.push('}');
 		return lines.join('\n');
 	},

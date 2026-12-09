@@ -121,6 +121,15 @@ const SHIMS: Record<string, string> = {
       clone(update?: any): HttpRequest<any>;
     }
     export declare const HTTP_INTERCEPTORS: import('@angular/core').InjectionToken<any[]>;
+    export declare const APP_BASE_HREF: import('@angular/core').InjectionToken<string>;
+    export declare enum HttpEventType {
+      Sent = 0,
+      UploadProgress = 1,
+      ResponseHeader = 2,
+      DownloadProgress = 3,
+      Response = 4,
+      User = 5,
+    }
     export declare enum HttpStatusCode {
       Continue = 100,
       SwitchingProtocols = 101,
@@ -244,7 +253,7 @@ const SHIMS: Record<string, string> = {
       /** A route guard of the route registered under \`route\`, called with Angular's arguments for its kind. */
       addGuard(route: number, kind: string, guard: (a: any, b: any, c: any, d: any) => any): void;
     }
-    export declare class KitNativeDialogRef { static readonly current: KitNativeDialogRef; readonly data: any; close(result?: any): void; afterClosed(): RxObservable<any> }
+    export declare class KitNativeDialogRef { static readonly current: KitNativeDialogRef; readonly data: any; close(result?: any): void; beforeClosed(): RxObservable<any>; afterClosed(): RxObservable<any> }
     export declare class KitNativeDialogService { static readonly shared: KitNativeDialogService; open(component: any, config?: any): KitNativeDialogRef }
     export declare function kitGenerateNativeScriptView(component: any, options?: any): { firstNativeLikeView: any; ref: any };
     /** A component's own injector, from its @Component providers: classes, and { provide, useClass | useValue | useFactory | useExisting }. */
@@ -272,7 +281,20 @@ const SHIMS: Record<string, string> = {
     }
     export declare function isPlatformBrowser(platformId: Object): boolean;
     export declare function isPlatformServer(platformId: Object): boolean;
-    export { formatDate } from '@angular#common-runtime';
+    export {
+      formatDate,
+      DatePipe,
+      DecimalPipe,
+      PercentPipe,
+      CurrencyPipe,
+      UpperCasePipe,
+      LowerCasePipe,
+      TitleCasePipe,
+      SlicePipe,
+      JsonPipe,
+      KeyValuePipe,
+    } from '@angular#common-runtime';
+    export { APP_BASE_HREF } from '@angular#kit';
     export declare const DOCUMENT: import('@angular/core').InjectionToken<typeof globalThis extends { document: infer D } ? D : any>;
     export declare const IMAGE_CONFIG: import('@angular/core').InjectionToken<any>;
     export declare const CommonModule: any;
@@ -287,16 +309,6 @@ const SHIMS: Record<string, string> = {
     export declare const NgTemplateOutlet: any;
     export declare const NgComponentOutlet: any;
     export declare const AsyncPipe: any;
-    export declare const DatePipe: any;
-    export declare const DecimalPipe: any;
-    export declare const PercentPipe: any;
-    export declare const CurrencyPipe: any;
-    export declare const UpperCasePipe: any;
-    export declare const LowerCasePipe: any;
-    export declare const TitleCasePipe: any;
-    export declare const SlicePipe: any;
-    export declare const JsonPipe: any;
-    export declare const KeyValuePipe: any;
   `,
   '@angular/common/http': `
     import type { Observable } from 'rxjs';
@@ -309,6 +321,7 @@ const SHIMS: Record<string, string> = {
       HttpErrorResponse,
       HttpRequest,
       HTTP_INTERCEPTORS,
+      HttpEventType,
       HttpStatusCode,
       withInterceptors,
       withInterceptorsFromDi,
@@ -325,6 +338,7 @@ const SHIMS: Record<string, string> = {
       HttpErrorResponse,
       HttpRequest,
       HTTP_INTERCEPTORS,
+      HttpEventType,
       HttpStatusCode,
       withInterceptors,
       withInterceptorsFromDi,
@@ -333,10 +347,12 @@ const SHIMS: Record<string, string> = {
       HttpClientModule,
     };
     export interface HttpHandler { handle(req: HttpRequest<any>): Observable<any> }
+    export declare class HttpBackend implements HttpHandler { handle(req: HttpRequest<any>): Observable<any> }
     export interface HttpInterceptor { intercept(req: HttpRequest<any>, next: HttpHandler): Observable<any> }
     export type HttpInterceptorFn = (req: HttpRequest<any>, next: (req: HttpRequest<any>) => Observable<any>) => Observable<any>;
     export type HttpEvent<T = any> = HttpResponse<T>;
     export declare class HttpClient {
+      constructor(handler?: HttpHandler);
       request<T = any>(first: string | HttpRequest<any>, url?: string, options?: any): Observable<T>;
       get<T = any>(url: string, options?: { headers?: Record<string, string> | HttpHeaders; params?: Record<string, any> | HttpParams; responseType?: 'json'; observe?: any; context?: HttpContext }): Observable<T>;
       get(url: string, options: { headers?: Record<string, string> | HttpHeaders; params?: Record<string, any> | HttpParams; responseType: 'text'; observe?: any; context?: HttpContext }): Observable<string>;
@@ -361,7 +377,7 @@ const SHIMS: Record<string, string> = {
     export interface InputSignal<T> { (): T; $assign(value: T): void }
     export interface InputSignalWithTransform<T, TransformT> extends InputSignal<T> {}
     export interface ModelSignal<T> extends WritableSignal<T> { $assign(value: T): void; subscribe(fn: (value: T) => void): TeardownHandle }
-    export interface OutputEmitterRef<T> { emit(value: T): void; subscribe(fn: (value: T) => void): TeardownHandle }
+    export interface OutputEmitterRef<T> { emit(value: T): void; next(value: T): void; readonly observed: boolean; subscribe(fn: (value: T) => void): TeardownHandle }
     export interface OutputRef<T> { subscribe(fn: (value: T) => void): TeardownHandle }
     export declare function signal<T>(value: T, options?: CreateSignalOptions<T>): WritableSignal<T>;
     export declare function computed<T>(fn: () => T, options?: CreateComputedOptions<T>): Signal<T>;
@@ -736,7 +752,7 @@ const SHIMS: Record<string, string> = {
     export declare function provideNativeScriptNgZone(options?: any): any;
     export declare function bootstrapApplication(component: any, options?: any): Promise<any>;
     export type NativeDialogConfig<D = any> = { data?: D; nativeOptions?: any; [key: string]: any };
-    export declare class NativeDialogRef<T = any, R = any> { readonly componentInstance: T; close(result?: R): void; afterClosed(): Observable<R | undefined> }
+    export declare class NativeDialogRef<T = any, R = any> { readonly componentInstance: T; close(result?: R): void; beforeClosed(): Observable<R | undefined>; afterClosed(): Observable<R | undefined> }
     export declare class NativeDialogService { open<T = any, D = any, R = any>(component: any, config?: NativeDialogConfig<D>): NativeDialogRef<T, R>; closeAll(): void }
     export { NativeDialogService as NativeDialog };
     export declare const NativeScriptCommonModule: any;
@@ -750,6 +766,35 @@ const SHIMS: Record<string, string> = {
     export declare const RouterOutlet: any;
     export declare const NSRouterLink: any;
     export declare const NSRouterLinkActive: any;
+    export declare class BaseValueAccessor<TView = any> {
+      view: TView;
+      onChange: (value: any) => void;
+      onTouched: () => void;
+      constructor(view: TView);
+      registerOnChange(fn: (_: any) => void): void;
+      registerOnTouched(fn: () => void): void;
+      setDisabledState(isDisabled: boolean): void;
+      normalizeValue(value: any): any;
+    }
+  `,
+  '@angular/platform-browser': `
+    export type SafeValue = any;
+    export type SafeHtml = any;
+    export type SafeStyle = any;
+    export type SafeScript = any;
+    export type SafeUrl = any;
+    export type SafeResourceUrl = any;
+    export declare class DomSanitizer {
+      sanitize(context: any, value: any): string | null;
+      bypassSecurityTrustHtml(value: string): SafeHtml;
+      bypassSecurityTrustStyle(value: string): SafeStyle;
+      bypassSecurityTrustScript(value: string): SafeScript;
+      bypassSecurityTrustUrl(value: string): SafeUrl;
+      bypassSecurityTrustResourceUrl(value: string): SafeResourceUrl;
+    }
+    export declare const BrowserModule: any;
+    export declare class Title { getTitle(): string; setTitle(newTitle: string): void }
+    export declare class Meta { addTag(tag: any): any; updateTag(tag: any): any; removeTag(attrSelector: string): void }
   `,
 };
 
@@ -778,6 +823,7 @@ export const modules: ModuleRules = {
   fallbackShims: { rxjs: RXJS },
   substitutions: {
     ...Object.fromEntries(['@angular/common/http', '@angular/core/rxjs-interop', '@angular/router', '@nativescript/angular'].map((m) => [m, { file: RX_FILE, sourcesOnly: true }])),
+    '@angular/platform-browser': { file: join(RUNTIME, 'angular.ts') },
     '@angular#common-runtime': { file: join(RUNTIME, 'angular.ts') },
     '@angular#rx': { file: RX_FILE, sourcesOnly: true, otherwise: '@angular#kit' },
     // Its controls are read untyped as often as typed (`form.get('name').value`).

@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { NONISOLATED_DEINIT, functionParts, ident, initOrder, isFunctionType, isOptional, label, metatype, optionalType, swiftString, RT, lenientReader } from './syntax.ts';
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
-import { WELL_KNOWN_SYMBOL_KEYS, holdsNil, holdsNilOrUnwrapped, isFunctionHeld, isPropertyField, inPlanOrder, madeBitIn, memberKeysOf, memberOf, shapePlanOfShape, spelledOptional, resultShapeNamed, type ShapePlan } from '../semantics/shapes.ts';
+import { WELL_KNOWN_SYMBOL_KEYS, fastJsonPlan, holdsNil, holdsNilOrUnwrapped, isFunctionHeld, isPropertyField, inPlanOrder, madeBitIn, memberKeysOf, memberOf, renderFastJsonSteps, shapePlanOfShape, spelledOptional, resultShapeNamed, type ShapePlan } from '../semantics/shapes.ts';
 import { heldOf, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { abstractField, programBase } from '../semantics/classes.ts';
@@ -153,54 +153,28 @@ export const objectClassesMethods = {
 		lines.push(...members);
 		if (fastJSON) {
 			const canFast = ['jsOrder == nil', 'jsExtra == nil', ...(nullable.length ? ['jsNulls == nil'] : []), ...(optional.length ? ['jsUnset == nil'] : [])].join(' && ');
-			const safe = (f: ShapeField) => ['Double', 'String', 'Bool'].includes(this.shapeHeld(f));
-			const guaranteedFirst = safe(fields[0]);
-			const steps: string[] = [];
-			if (guaranteedFirst) {
-				fields.forEach((f, idx) => {
-					const h = this.shapeHeld(f);
-					const opt = h.endsWith('?');
-					const base = h.replace(/[?!]$/, '');
-					const ref = `self.${ident(memberOf(f))}`;
-					const keyLit = JSON.stringify(f.name);
-					const prefix = idx === 0 ? `{${keyLit}:` : `,${keyLit}:`;
-					if (!opt && h === 'Double') steps.push(`        out.appendJSONLiteral(${swiftString(prefix)}); out.appendJSONNumber(${ref})`);
-					else if (!opt && h === 'String') steps.push(`        out.appendJSONLiteral(${swiftString(prefix)}); out.appendJSONString(${ref})`);
-					else if (!opt && h === 'Bool') steps.push(`        out.appendJSONLiteral(${swiftString(prefix)}); out.appendJSONBool(${ref})`);
-					else if (opt && base === 'Double') steps.push(`        if let __v = ${ref} { out.appendJSONLiteral(${swiftString(prefix)}); out.appendJSONNumber(__v) }`);
-					else if (opt && base === 'String') steps.push(`        if let __v = ${ref} { out.appendJSONLiteral(${swiftString(prefix)}); out.appendJSONString(__v) }`);
-					else if (opt && base === 'Bool') steps.push(`        if let __v = ${ref} { out.appendJSONLiteral(${swiftString(prefix)}); out.appendJSONBool(__v) }`);
-					else if (base === 'JSArray<Double>') steps.push(`        if !out.appendJSONNumbersIfPlain(${swiftString(prefix)}, ${ref}) { try writeField(${swiftString(prefix)}, ${swiftString(f.name)}, ${ref}) }`);
-					else if (base === 'JSArray<String>') steps.push(`        if !out.appendJSONStringsIfPlain(${swiftString(prefix)}, ${ref}) { try writeField(${swiftString(prefix)}, ${swiftString(f.name)}, ${ref}) }`);
-					else steps.push(`        try writeField(${swiftString(prefix)}, ${swiftString(f.name)}, ${ref})`);
-				});
-				steps.push('        out.appendJSONLiteral("}")');
-			} else {
-				steps.push('        out.appendJSONLiteral("{")');
-				steps.push('        var __first = true');
-				const needsMark = fields.some((f) => !['Double', 'String', 'Bool'].includes(this.shapeHeld(f).replace(/\?$/, '')));
-				if (needsMark) steps.push('        var __m = 0');
-				for (const f of fields) {
-					const h = this.shapeHeld(f);
-					const opt = h.endsWith('?');
-					const base = h.replace(/[?!]$/, '');
-					const ref = `self.${ident(memberOf(f))}`;
-					const keyLit = JSON.stringify(f.name);
-					const p0 = `${keyLit}:`;
-					const p1 = `,${keyLit}:`;
-					const pExpr = `__first ? ${swiftString(p0)} : ${swiftString(p1)}`;
-					if (!opt && h === 'Double') steps.push(`        out.appendJSONLiteral(${pExpr}); out.appendJSONNumber(${ref}); __first = false`);
-					else if (!opt && h === 'String') steps.push(`        out.appendJSONLiteral(${pExpr}); out.appendJSONString(${ref}); __first = false`);
-					else if (!opt && h === 'Bool') steps.push(`        out.appendJSONLiteral(${pExpr}); out.appendJSONBool(${ref}); __first = false`);
-					else if (opt && base === 'Double') steps.push(`        if let __v = ${ref} { out.appendJSONLiteral(${pExpr}); out.appendJSONNumber(__v); __first = false }`);
-					else if (opt && base === 'String') steps.push(`        if let __v = ${ref} { out.appendJSONLiteral(${pExpr}); out.appendJSONString(__v); __first = false }`);
-					else if (opt && base === 'Bool') steps.push(`        if let __v = ${ref} { out.appendJSONLiteral(${pExpr}); out.appendJSONBool(__v); __first = false }`);
-					else if (base === 'JSArray<Double>') steps.push(`        __m = out.count; if !out.appendJSONNumbersIfPlain(${pExpr}, ${ref}) { try writeField(${pExpr}, ${swiftString(f.name)}, ${ref}) }; if out.count != __m { __first = false }`);
-					else if (base === 'JSArray<String>') steps.push(`        __m = out.count; if !out.appendJSONStringsIfPlain(${pExpr}, ${ref}) { try writeField(${pExpr}, ${swiftString(f.name)}, ${ref}) }; if out.count != __m { __first = false }`);
-					else steps.push(`        __m = out.count; try writeField(${pExpr}, ${swiftString(f.name)}, ${ref}); if out.count != __m { __first = false }`);
-				}
-				steps.push('        out.appendJSONLiteral("}")');
-			}
+			const steps = renderFastJsonSteps(fastJsonPlan(fields, (f) => this.shapeHeld(f), 'Bool'), {
+				open: [],
+				openDynamic: ['        out.appendJSONLiteral("{")', '        var __first = true'],
+				markInit: '        var __m = 0',
+				close: '        out.appendJSONLiteral("}")',
+				staticPrefix: (item, idx) => swiftString(idx === 0 ? `{${item.keyLit}:` : `,${item.keyLit}:`),
+				dynamicPrefix: (item) => `__first ? ${swiftString(`${item.keyLit}:`)} : ${swiftString(`,${item.keyLit}:`)}`,
+				emitItem: (item, p, dyn, done) => {
+					const ref = `self.${ident(item.member)}`;
+					switch (item.kind) {
+						case 'number': return `        out.appendJSONLiteral(${p}); out.appendJSONNumber(${ref})${done}`;
+						case 'string': return `        out.appendJSONLiteral(${p}); out.appendJSONString(${ref})${done}`;
+						case 'bool': return `        out.appendJSONLiteral(${p}); out.appendJSONBool(${ref})${done}`;
+						case 'opt-number': return `        if let __v = ${ref} { out.appendJSONLiteral(${p}); out.appendJSONNumber(__v)${done} }`;
+						case 'opt-string': return `        if let __v = ${ref} { out.appendJSONLiteral(${p}); out.appendJSONString(__v)${done} }`;
+						case 'opt-bool': return `        if let __v = ${ref} { out.appendJSONLiteral(${p}); out.appendJSONBool(__v)${done} }`;
+						case 'num-array': return dyn ? `        __m = out.count; if !out.appendJSONNumbersIfPlain(${p}, ${ref}) { try writeField(${p}, ${swiftString(item.name)}, ${ref}) }; if out.count != __m { __first = false }` : `        if !out.appendJSONNumbersIfPlain(${p}, ${ref}) { try writeField(${p}, ${swiftString(item.name)}, ${ref}) }`;
+						case 'str-array': return dyn ? `        __m = out.count; if !out.appendJSONStringsIfPlain(${p}, ${ref}) { try writeField(${p}, ${swiftString(item.name)}, ${ref}) }; if out.count != __m { __first = false }` : `        if !out.appendJSONStringsIfPlain(${p}, ${ref}) { try writeField(${p}, ${swiftString(item.name)}, ${ref}) }`;
+						default: return dyn ? `        __m = out.count; try writeField(${p}, ${swiftString(item.name)}, ${ref}); if out.count != __m { __first = false }` : `        try writeField(${p}, ${swiftString(item.name)}, ${ref})`;
+					}
+				},
+			});
 			lines.push(`    var jsCanFastJSON: Bool { ${canFast} }`, '    func jsWriteJSONFast(to out: JSUTF8Buffer, writeField: (StaticString, String, Any?) throws -> Void) throws -> Bool {', '        if !jsCanFastJSON { return false }', ...steps, '        return true', '    }');
 		}
 		lines.push('}');

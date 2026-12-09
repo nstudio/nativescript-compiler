@@ -126,7 +126,7 @@ export const conversionMethods = {
 		const made = `{ (${params.join(', ')}) throws -> ${fn.result} in ${inner} }`;
 		// A closure of exactly this type passes through as it is.
 		if (!cell) return `{ (__f: Any?) -> ${fn.text} in (${RT.jsFlat}(__f) as? ${fn.text}) ?? ${made} }(${code})`;
-		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
+		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; if let __box = ${RT.jsFlat}(__f) as? JSFunctionObject, let __cell = __box.typedCell as? Self { return __cell.f }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
 		return orNil ? this.marks.implicitOf(code, cell, `${name}OrNil`) : `${cell}.${name}(${code})`;
 	},
 
@@ -227,6 +227,18 @@ export const conversionMethods = {
 			code = value.code;
 		if (to.replace(/[?!]$/, '') === 'Double' && /^[A-Z]\w*\.[A-Za-z_]\w*$/.test(code) && this.native.isEnumType(code.split('.')[0])) return `Double(${code}.rawValue)`;
 		if (from === to) return code;
+		// Lenient string-to-number coercion (`params['id']` stored in a `number` field).
+		if ((from === 'String' || from === 'String?') && (to === 'Double' || to === 'Double?')) {
+			if (from === 'String?' && to === 'Double?') return `(${code}).map { ${RT.jsNumberFromString}($0) }`;
+			if (from === 'String?') return `${RT.jsNumberFromString}(${code} ?? "")`;
+			return `${RT.jsNumberFromString}(${code})`;
+		}
+		// A `JSNullish<T>` read into a plain `T` or `T?` slot (e.g. a component setter input): unwrap via `.optional`.
+		const nullishFrom = /^JSNullish<(.+)>[?!]?$/.exec(from);
+		if (nullishFrom && !to.startsWith('JSNullish<')) {
+			const opt = /[?!]$/.test(from) ? `${code}?.optional` : `${code}.optional`;
+			return this.convert(opt, optionalType(nullishFrom[1]), to);
+		}
 		const widened = /^JSArray<([^?>]+)>(\??)$/.exec(from);
 		const widenedTo = /^JSArray<([^?>]+)\?>(\??)$/.exec(to);
 		if (widened && widenedTo && widened[1] === widenedTo[1]) {
@@ -268,6 +280,11 @@ export const conversionMethods = {
 		if (!this.library && isNamed(spelledType(to.replace(/[?!]$/, '')), 'EventData') && !isNamed(spelledType(fromSimple), 'EventData') && !isUntyped(spelledType(from)) && !this.core.extendsKit(fromSimple, 'EventData') && !this.isSubclassOf(fromSimple, 'EventData') && !!(this.classNamed(fromBare) || this.classNamed(fromSimple))) {
 			if (isOptional(to) || this.lenient) return `(${code} as ${fromBare}?).map { EventData(jsObject: $0) }`;
 			return `EventData(jsObject: ${code})`;
+		}
+		// Kit's `EventData` placed into a gesture/event shape (`GestureEventData` -> `Object_...`): view it dynamically.
+		if (!this.library && isNamed(spelledType(fromSimple), 'EventData') && this.isObjectShape(to.replace(/[?!]$/, ''))) {
+			const toShape = to.replace(/[?!]$/, '');
+			return isOptional(from) || from.endsWith('!') || isOptional(to) ? this.marks.unwrappedIf(`(${code} as EventData?).map { ${this.viewOf(toShape, '$0')} }`, !isOptional(to) && !to.endsWith('!')) : this.viewOf(toShape, code);
 		}
 		if (isNamed(spelledType(from), 'JSMatch') && to === 'JSArray<String?>') return `${code}${/[?!]$/.test(from) ? '!' : ''}.values`;
 		const rxFrom = /^Rx(?:Observable|Subject|BehaviorSubject|ReplaySubject)<(.+)>[?!]?$/.exec(from)?.[1],
@@ -402,7 +419,9 @@ export const conversionMethods = {
 		if (f && g && (f.params.length <= g.params.length || (this.pluginFiles.size > 0 && f.params.slice(g.params.length).every((p) => isOptional(p.replace(/^@escaping /, '')) || isUntyped(spelledType(p.replace(/^@escaping /, ''))) || /^JSArray<Any\?>$/.test(p.replace(/^@escaping /, '')))))) {
 			const params = g.params.map((p, k) => `__q${k}: ${escapingParam(p)}`);
 			// A function taking the arguments as a rest (`(...args) => void`) where one of fixed parameters is wanted: those from the rest's start, as its array.
-			const element = f.rest >= 0 && g.rest < 0 ? /^JSArray<(.*)>$/.exec(f.params[f.rest])?.[1] : undefined;
+			// Skip packing when `g` already passes that exact `JSArray<...>` parameter at `f.rest`.
+			const sameRestArray = f.rest >= 0 && g.params.length === f.params.length && g.params[f.rest].replace(/^@escaping /, '') === f.params[f.rest].replace(/^@escaping /, '');
+			const element = f.rest >= 0 && g.rest < 0 && !sameRestArray ? /^JSArray<(.*)>$/.exec(f.params[f.rest])?.[1] : undefined;
 			// Each argument goes where the function's own parameter takes it, inside the call's `try`.
 			const saved = [this.optionalSlot, this.underTry];
 			this.optionalSlot = false;
@@ -462,7 +481,11 @@ export const conversionMethods = {
 			// An untyped promise is read as the same promise, its reactions in the ticks they would have in JavaScript.
 			if (isUntyped(spelledType(pf)) && !this.lenient && !isOptional(from)) return `${RT.jsPromiseOf}(${code}) { ${pt === 'Void' ? '_ in ()' : this.presentFromAny('$0', pt)} }`;
 			const value = pt === 'Void' ? '' : `return ${pf === 'Void' ? 'nil' : isUntyped(spelledType(pf)) ? this.presentFromAny('__v', pt) : this.convert('__v', pf, pt)}`;
-			// Lenient code's promise (or a plugin's, held optional) may be missing: then nothing is chained.
+			// Lenient code's promise (or a plugin's, held optional) may be missing: then nothing is chained unless a non-library target is non-optional.
+			if (!this.library && !isOptional(to)) {
+				const base = isOptional(from) ? `(${code}!)` : this.lenient ? `(${code} as JSPromise<${pf}>?)!` : code;
+				return `${base}.then({ (__v: ${pf}) throws -> ${pt} in ${value} })`;
+			}
 			return `${this.lenient || isOptional(from) ? `(${code} as JSPromise<${pf}>?)?` : code}.then({ (__v: ${pf}) throws -> ${pt} in ${value} })`;
 		}
 		// An untyped array where an array of a type is wanted: its elements converted, in a new array.
@@ -584,6 +607,17 @@ export const conversionMethods = {
 		if (!this.library && /^JSSet<.+>[?!]?$/.test(from) && /^JSSet<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSSet<Any?>')) {
 			const optional = isOptional(from) || from.endsWith('!');
 			return optional ? this.marks.unwrappedIf(`(${code}).map { JSSet<Any?>($0.map { $0 as Any? }) }`, !(isOptional(to) || to.endsWith('!'))) : `JSSet<Any?>(${code}.map { $0 as Any? })`;
+		}
+		// An untyped set where a typed one is wanted (`JSSet<Any?>` -> `JSSet<String>`).
+		const setTo = !this.library && isNamed(spelledType(from), 'JSSet<Any?>') ? /^JSSet<(.+)>[?!]?$/.exec(to)?.[1] : undefined;
+		if (setTo && !isUntyped(spelledType(setTo))) {
+			const el = this.presentFromAnyValue('$0', setTo, true).code;
+			const th = /\btry\b/.test(el);
+			const optional = isOptional(from) || from.endsWith('!');
+			const out = optional
+				? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { JSSet<${setTo}>(${th ? 'try ' : ''}$0.map { ${el} }) }`, !(isOptional(to) || to.endsWith('!')))
+				: `${th ? 'try ' : ''}JSSet<${setTo}>(${th ? 'try ' : ''}${code}.map { ${el} })`;
+			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
 		}
 		// A typed array where an untyped one is wanted (an erased generic's `T[]`): the one array.
 		if (!this.library && /^JSArray<.+>[?!]?$/.test(from) && /^JSArray<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSArray<Any?>')) {

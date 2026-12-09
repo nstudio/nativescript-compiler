@@ -8,7 +8,7 @@ import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
-import { programBase } from '../semantics/classes.ts';
+import { isJsSynthesizedField, programBase } from '../semantics/classes.ts';
 
 export const typeFactsMethods = {
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
@@ -33,6 +33,8 @@ export const typeFactsMethods = {
 		// A member's type is its getter's, for a write as well.
 		const decl = accessedDeclaration(sym);
 		if (!sym || !decl) return null;
+		// A `.js` class property synthesized by `jsAssignedOwnFields` / `jsAssignedStaticFields` has no `PropertyDeclaration` and is emitted as `Any?`.
+		if (isJsSynthesizedField(e, decl, this.library)) return 'Any?';
 		if (!this.library && this.untypedDecls.has(sym)) return 'Any?';
 		// A write into an erased generic member (`points: P[]`) gives it what it holds; reads convert at `property`.
 		const erased = isWriteTarget(e) ? this.erasedMemberType(decl) : null;

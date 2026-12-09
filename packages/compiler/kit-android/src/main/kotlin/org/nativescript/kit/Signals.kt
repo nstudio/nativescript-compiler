@@ -917,6 +917,8 @@ class Emitter<T>(@Suppress("UNUSED_PARAMETER") isAsync: Boolean = false) {
         emit(value)
     }
 
+    val observed: Boolean get() = handlers.isNotEmpty()
+
     fun subscribe(next: (T) -> Unit): TeardownHandle {
         val box = Handler(next)
         handlers.add(box)

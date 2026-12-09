@@ -690,8 +690,14 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
     private var storage: [JSPropertyKey: Any?] = [:]
     private var indexKeys: [UInt32] = []
     private var namedKeys: [String] = []
-    /// How many of `namedKeys` are symbols' keys: a key of a kind the object holds none of is absent without a lookup.
+    /// How many of `namedKeys` are non-standard symbol-prefixed keys (`\0...` that did not come from `JSSymbol`).
     private var symbolKeyCount = 0
+    /// Fast contiguous storage for `JSSymbol` own properties (`\u{0}@@<id>`): Views and Styles store CSS/property
+    /// values under symbol keys without allocating a string-hashed dictionary or hashing UTF-8 bytes per access.
+    private var symIds: ContiguousArray<Int32> = []
+    private var symValues: ContiguousArray<Any?> = []
+    /// Index side-table built lazily only when an object holds more than 16 symbol properties.
+    private var symIndex: [Int32: Int]? = nil
     /// Properties that are accessors or not plain writable, enumerable, configurable data.
     private var slots: [JSPropertyKey: JSPropertySlot] = [:]
     public private(set) var extensible = true
@@ -725,20 +731,43 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
         for (key, value) in zip(keys, values) { define(key, value) }
     }
 
+    @inline(__always)
+    private func findSymbol(_ id: Int32) -> Int? {
+        if let idx = symIndex { return idx[id] }
+        let count = symIds.count
+        var i = 0
+        while i < count {
+            if symIds[i] == id { return i }
+            i &+= 1
+        }
+        return nil
+    }
+
+    /// Symbol IDs currently stored as own properties on this object (used by `JSPrototypes` on class prototypes).
+    var ownSymbolIds: ContiguousArray<Int32> { symIds }
+
     public subscript(key: String) -> Any? {
         get {
             if !slots.isEmpty, let getter = slots[JSPropertyKey(key)]?.get {
                 do { return try getter(self) } catch { jsReportUncaught(jsCaught(error)); return nil }
             }
+            let sid = jsSymbolId(key)
             guard let tracker = jsTracker else {
-                if let value = storage[JSPropertyKey(key)] { return value }
+                if sid >= 0 {
+                    if let pos = findSymbol(sid) { return symValues[pos] }
+                } else if let value = storage[JSPropertyKey(key)] {
+                    return value
+                }
                 if let proto = jsPrototype, !(proto is JSNull) {
                     do { return try (proto as? JSObject).map { try $0.get(key, receiver: self) } ?? jsGet(proto, key) } catch { jsReportUncaught(jsCaught(error)); return nil }
                 }
-                if isGlobal, let cls = NSClassFromString(key) { return cls }
+                if sid < 0, isGlobal, let cls = NSClassFromString(key) { return cls }
                 return nil
             }
             tracker.track()
+            if sid >= 0 {
+                return jsReactiveAny(findSymbol(sid).map { symValues[$0] } ?? nil)
+            }
             return jsReactiveAny(storage[JSPropertyKey(key)] ?? nil)
         }
         set {
@@ -747,7 +776,8 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
                 return
             }
             guard let tracker = jsTracker else { define(key, newValue); return }
-            let old = storage[JSPropertyKey(key)]
+            let sid = jsSymbolId(key)
+            let old: Any?? = sid >= 0 ? findSymbol(sid).map { symValues[$0] } : storage[JSPropertyKey(key)]
             define(key, newValue)
             if let old, jsSameValue(old, newValue) { return }
             tracker.trigger()
@@ -757,7 +787,15 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
     /// `has(key) ? get(key, receiver:) : nil` in one lookup, what a getter throws reported: nil where the key is not the object's own.
     func ownValue(_ key: String, receiver: Any?) -> Any?? {
         jsTracker?.track()
-        if holdsNone(like: key) { return nil }
+        let sid = jsSymbolId(key)
+        if sid >= 0 {
+            guard let pos = findSymbol(sid) else { return nil }
+            if !slots.isEmpty, let slot = slots[JSPropertyKey(key)], slot.isAccessor {
+                do { return .some(try slot.get?(receiver) ?? nil) } catch { jsReportUncaught(jsCaught(error)); return .some(nil) }
+            }
+            return .some(symValues[pos])
+        }
+        if storage.isEmpty { return nil }
         let k = JSPropertyKey(key)
         guard let value = storage[k] else { return nil }
         if !slots.isEmpty, let slot = slots[k], slot.isAccessor {
@@ -768,20 +806,24 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
 
     /// A prototype's property read for an instance: a getter runs with the instance as `this`.
     func get(_ key: String, receiver: Any?) throws -> Any? {
-        let k = JSPropertyKey(key)
-        if !slots.isEmpty, let slot = slots[k] {
+        let sid = jsSymbolId(key)
+        if !slots.isEmpty, let slot = slots[JSPropertyKey(key)] {
             if let getter = slot.get { return try getter(receiver) }
             if slot.isAccessor { return nil }
         }
-        if let value = storage[k] { return value }
+        if sid >= 0 {
+            if let pos = findSymbol(sid) { return symValues[pos] }
+        } else if let value = storage[JSPropertyKey(key)] {
+            return value
+        }
         return try (jsPrototype as? JSObject)?.get(key, receiver: receiver) ?? nil
     }
 
     /// The object of the prototype chain that has `key`, the object itself excluded.
-    private func inheritedHolder(_ key: JSPropertyKey) -> JSObject? {
+    private func inheritedHolder(_ key: JSPropertyKey, symbolId sid: Int32) -> JSObject? {
         var p = jsPrototype as? JSObject
         while let holder = p {
-            if holder.storage[key] != nil { return holder }
+            if sid >= 0 ? holder.findSymbol(sid) != nil : holder.storage[key] != nil { return holder }
             p = holder.jsPrototype as? JSObject
         }
         return nil
@@ -801,7 +843,27 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
 
     /// Updates an already-present own property in one lookup (running its setter or checking writability); returns false if absent.
     func setIfPresent(_ key: String, _ value: Any?, receiver: Any?) throws -> Bool {
-        if holdsNone(like: key) { return false }
+        let sid = jsSymbolId(key)
+        if sid >= 0 {
+            guard let pos = findSymbol(sid) else { return false }
+            if !slots.isEmpty, let slot = slots[JSPropertyKey(key)] {
+                if slot.isAccessor {
+                    guard let setter = slot.set else { throw JSException(JSTypeError("Cannot set property \(key) of #<Object> which has only a getter")) }
+                    try setter(receiver, value)
+                    return true
+                }
+                if !slot.writable { throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of object '#<Object>'")) }
+            }
+            if let tracker = jsTracker {
+                let old = symValues[pos]
+                symValues[pos] = value
+                if !jsSameValue(old, value) { tracker.trigger() }
+            } else {
+                symValues[pos] = value
+            }
+            return true
+        }
+        if storage.isEmpty { return false }
         let k = JSPropertyKey(key)
         guard let idx = storage.index(forKey: k) else { return false }
         if !slots.isEmpty, let slot = slots[k] {
@@ -824,27 +886,37 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
 
     /// Inserts a new plain own property when the caller already verified it is absent and the backing store is extensible.
     func defineNewOwn(_ key: String, _ value: Any?) {
-        define(key, JSPropertyKey(key), value)
+        let sid = jsSymbolId(key)
+        if sid >= 0 {
+            defineSymbol(sid, value)
+        } else {
+            define(key, JSPropertyKey(key), value)
+        }
         jsTracker?.trigger()
     }
 
     /// `object[key] = value` in strict code: a read-only property, a getter without a setter
     /// or a new key on an object that is not extensible throws a TypeError.
     public func put(_ key: String, _ value: Any?) throws {
-        let k = JSPropertyKey(key)
+        let sid = jsSymbolId(key)
         if slots.isEmpty && extensible && jsPrototype == nil && jsTracker == nil {
-            define(key, k, value)
+            if sid >= 0 {
+                defineSymbol(sid, value)
+            } else {
+                define(key, JSPropertyKey(key), value)
+            }
             return
         }
+        let k = JSPropertyKey(key)
         if !slots.isEmpty, let slot = slots[k] {
             if slot.isAccessor {
                 guard let setter = slot.set else { throw JSException(JSTypeError("Cannot set property \(key) of #<Object> which has only a getter")) }
                 return try setter(self, value)
             }
             if !slot.writable { throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of object '#<Object>'")) }
-        } else if storage[k] == nil {
+        } else if (sid >= 0 ? findSymbol(sid) == nil : storage[k] == nil) {
             // OrdinarySet: an inherited accessor runs with this object as `this`; an inherited read-only value refuses.
-            if jsPrototype != nil, let holder = inheritedHolder(k), let inherited = holder.slots[k] {
+            if jsPrototype != nil, let holder = inheritedHolder(k, symbolId: sid), let inherited = holder.slots[k] {
                 if inherited.isAccessor {
                     guard let setter = inherited.set else { throw JSException(JSTypeError("Cannot set property \(key) of #<Object> which has only a getter")) }
                     if isClassPrototype && holder.isClassPrototype {
@@ -852,7 +924,7 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
                             try setter(self, value)
                             return
                         } catch let e as JSException where (e.value as? JSTypeError)?.message == "Illegal invocation" {
-                            define(key, k, value)
+                            if sid >= 0 { defineSymbol(sid, value) } else { define(key, k, value) }
                             return
                         }
                     }
@@ -862,22 +934,28 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
             }
             if !extensible { throw JSException(JSTypeError("Cannot add property \(key), object is not extensible")) }
         }
-        guard let tracker = jsTracker else { define(key, k, value); return }
-        let old = storage[k]
-        define(key, k, value)
+        guard let tracker = jsTracker else {
+            if sid >= 0 { defineSymbol(sid, value) } else { define(key, k, value) }
+            return
+        }
+        let old: Any?? = sid >= 0 ? findSymbol(sid).map { symValues[$0] } : storage[k]
+        if sid >= 0 { defineSymbol(sid, value) } else { define(key, k, value) }
         if let old, jsSameValue(old, value) { return }
         tracker.trigger()
     }
 
     /// `Object.defineProperty(object, key, descriptor)`; attributes the descriptor leaves out are false for a new property.
     public func defineProperty(_ key: String, _ d: JSPropertyDescriptor) throws {
+        let sid = jsSymbolId(key)
         let k = JSPropertyKey(key)
-        let exists = storage[k] != nil
+        let symPos = sid >= 0 ? findSymbol(sid) : nil
+        let exists = sid >= 0 ? symPos != nil : storage[k] != nil
+        let existingVal: Any? = sid >= 0 ? (symPos.map { symValues[$0] } ?? nil) : (storage[k] ?? nil)
         var slot = slots[k] ?? JSPropertySlot(enumerable: exists, writable: exists, configurable: exists)
         if !exists && !extensible { throw JSException(JSTypeError("Cannot define property \(key), object is not extensible")) }
         if exists && !slot.configurable {
             let changes = d.get != nil || d.set != nil || d.configurable == true || (d.enumerable.map { $0 != slot.enumerable } ?? false)
-                || (!slot.writable && (d.writable == true || (d.value.map { !jsSameValue($0, storage[k] ?? nil) } ?? false)))
+                || (!slot.writable && (d.writable == true || (d.value.map { !jsSameValue($0, existingVal) } ?? false)))
             if changes { throw JSException(JSTypeError("Cannot redefine property: \(key)")) }
         }
         if d.get != nil || d.set != nil {
@@ -893,9 +971,14 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
         if let v = d.enumerable { slot.enumerable = v }
         if let v = d.writable { slot.writable = v }
         if let v = d.configurable { slot.configurable = v }
-        define(key, slot.isAccessor ? nil as Any? : (d.value ?? (storage[k] ?? nil)))
+        let nextVal = slot.isAccessor ? nil as Any? : (d.value ?? existingVal)
+        if sid >= 0 {
+            defineSymbol(sid, nextVal)
+        } else {
+            define(key, k, nextVal)
+        }
         slots[k] = slot.isPlain ? nil : slot
-        if isClassPrototype { JSPrototypes.prototypeKeysChanged() }
+        if isClassPrototype { JSPrototypes.prototypeKeysChanged(symbolId: sid >= 0 ? sid : nil) }
         jsTracker?.trigger()
     }
 
@@ -904,22 +987,30 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
 
     /// `Object.getOwnPropertyDescriptor(object, key)`.
     public func descriptor(_ key: String) -> JSObject? {
+        let sid = jsSymbolId(key)
         let k = JSPropertyKey(key)
-        guard storage[k] != nil else { return nil }
+        let stored: Any?
+        if sid >= 0 {
+            guard let pos = findSymbol(sid) else { return nil }
+            stored = symValues[pos]
+        } else {
+            guard let val = storage[k] else { return nil }
+            stored = val
+        }
         let slot = slots[k] ?? JSPropertySlot()
         if slot.isAccessor {
             return JSObject([("get", slot.rawGet ?? (slot.get.map { g in ({ (selfArg: Any?, _: [Any?]) throws -> Any? in try g(selfArg) } as JSMethod) } as Any?)),
                              ("set", slot.rawSet ?? (slot.set.map { s in ({ (selfArg: Any?, a: [Any?]) throws -> Any? in try s(selfArg, jsArg(a, 0)); return nil } as JSMethod) } as Any?)),
                              ("enumerable", slot.enumerable), ("configurable", slot.configurable)])
         }
-        return JSObject([("value", storage[k] ?? nil), ("writable", slot.writable), ("enumerable", slot.enumerable), ("configurable", slot.configurable)])
+        return JSObject([("value", stored), ("writable", slot.writable), ("enumerable", slot.enumerable), ("configurable", slot.configurable)])
     }
 
     /// `Object.freeze`, `Object.seal`, `Object.preventExtensions`.
     public func restrict(sealed: Bool, frozen: Bool) {
         extensible = false
         guard sealed || frozen else { return }
-        for key in indexKeys.map({ String($0) }) + namedKeys {
+        for key in indexKeys.map({ String($0) }) + namedKeys + symIds.map({ "\u{0}@@\($0)" }) {
             var slot = slots[JSPropertyKey(key)] ?? JSPropertySlot()
             slot.configurable = false
             if frozen && !slot.isAccessor { slot.writable = false }
@@ -927,8 +1018,16 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
         }
     }
 
-    public var isSealed: Bool { !extensible && storage.keys.allSatisfy { !(slots[$0] ?? JSPropertySlot()).configurable } }
-    public var isFrozen: Bool { !extensible && storage.keys.allSatisfy { let s = slots[$0] ?? JSPropertySlot(); return !s.configurable && (s.isAccessor || !s.writable) } }
+    public var isSealed: Bool {
+        !extensible
+            && storage.keys.allSatisfy { !(slots[$0] ?? JSPropertySlot()).configurable }
+            && symIds.allSatisfy { !(slots[JSPropertyKey("\u{0}@@\($0)")] ?? JSPropertySlot()).configurable }
+    }
+    public var isFrozen: Bool {
+        !extensible
+            && storage.keys.allSatisfy { let s = slots[$0] ?? JSPropertySlot(); return !s.configurable && (s.isAccessor || !s.writable) }
+            && symIds.allSatisfy { let s = slots[JSPropertyKey("\u{0}@@\($0)")] ?? JSPropertySlot(); return !s.configurable && (s.isAccessor || !s.writable) }
+    }
 
     public func jsAccessorKind(_ key: String) -> String? {
         guard let slot = slots[JSPropertyKey(key)], slot.isAccessor else { return nil }
@@ -937,11 +1036,36 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
 
     /// `Object.getOwnPropertyNames(object)`: string keys, enumerable or not.
     public var ownPropertyNames: [String] {
-        indexKeys.map { String($0) } + namedKeys.filter { !jsIsSymbolKey($0) }
+        let nonSym = symbolKeyCount == 0 ? namedKeys : namedKeys.filter { !jsIsSymbolKey($0) }
+        return indexKeys.isEmpty ? nonSym : indexKeys.map { String($0) } + nonSym
+    }
+
+    private func defineSymbol(_ sid: Int32, _ value: Any?) {
+        if let pos = findSymbol(sid) {
+            symValues[pos] = value
+            return
+        }
+        let pos = symIds.count
+        symIds.append(sid)
+        symValues.append(value)
+        if var idx = symIndex {
+            idx[sid] = pos
+            symIndex = idx
+        } else if pos >= 16 {
+            var idx: [Int32: Int] = Dictionary(minimumCapacity: pos + 8)
+            for j in 0...pos { idx[symIds[j]] = j }
+            symIndex = idx
+        }
+        if isClassPrototype { JSPrototypes.prototypeKeysChanged(symbolId: sid) }
     }
 
     private func define(_ key: String, _ value: Any?) {
-        define(key, JSPropertyKey(key), value)
+        let sid = jsSymbolId(key)
+        if sid >= 0 {
+            defineSymbol(sid, value)
+        } else {
+            define(key, JSPropertyKey(key), value)
+        }
     }
 
     private func define(_ key: String, _ k: JSPropertyKey, _ value: Any?) {
@@ -964,19 +1088,37 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
     /// `key in object` for own keys.
     public func has(_ key: String) -> Bool {
         jsTracker?.track()
-        return !holdsNone(like: key) && storage[JSPropertyKey(key)] != nil
-    }
-
-    @inline(__always)
-    private func holdsNone(like key: String) -> Bool {
-        jsIsSymbolKey(key) ? symbolKeyCount == 0 : indexKeys.isEmpty && namedKeys.count == symbolKeyCount
+        let sid = jsSymbolId(key)
+        if sid >= 0 { return findSymbol(sid) != nil }
+        return !storage.isEmpty && storage[JSPropertyKey(key)] != nil
     }
 
     /// `delete object[key]`.
     @discardableResult
     public func delete(_ key: String) -> Bool {
-        if let slot = slots[JSPropertyKey(key)], !slot.configurable { return false }
-        slots[JSPropertyKey(key)] = nil
+        let sid = jsSymbolId(key)
+        if sid >= 0 {
+            let k = JSPropertyKey(key)
+            if !slots.isEmpty, let slot = slots[k], !slot.configurable { return false }
+            if !slots.isEmpty { slots[k] = nil }
+            guard let pos = findSymbol(sid) else { return true }
+            symIds.remove(at: pos)
+            symValues.remove(at: pos)
+            if symIndex != nil {
+                if symIds.count <= 16 {
+                    symIndex = nil
+                } else {
+                    var rebuilt: [Int32: Int] = Dictionary(minimumCapacity: symIds.count)
+                    for j in 0..<symIds.count { rebuilt[symIds[j]] = j }
+                    symIndex = rebuilt
+                }
+            }
+            if isClassPrototype { JSPrototypes.prototypeKeysChanged() }
+            jsTracker?.trigger()
+            return true
+        }
+        if !slots.isEmpty, let slot = slots[JSPropertyKey(key)], !slot.configurable { return false }
+        if !slots.isEmpty { slots[JSPropertyKey(key)] = nil }
         guard storage.removeValue(forKey: JSPropertyKey(key)) != nil else { return true }
         if isClassPrototype { JSPrototypes.prototypeKeysChanged() }
         if let index = jsArrayIndex(key) {
@@ -992,13 +1134,17 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
     /// `Object.keys(object)` as a Swift array.
     public var keys: [String] {
         jsTracker?.track()
-        let all = indexKeys.map { String($0) } + namedKeys.filter { !jsIsSymbolKey($0) }
+        let nonSym = symbolKeyCount == 0 ? namedKeys : namedKeys.filter { !jsIsSymbolKey($0) }
+        let all = indexKeys.isEmpty ? nonSym : indexKeys.map { String($0) } + nonSym
         return slots.isEmpty ? all : all.filter { slots[JSPropertyKey($0)]?.enumerable ?? true }
     }
 
     public var jsSymbolKeys: [String] {
         jsTracker?.track()
-        return namedKeys.filter(jsIsSymbolKey)
+        if symbolKeyCount == 0 {
+            return symIds.isEmpty ? [] : symIds.map { "\u{0}@@\($0)" }
+        }
+        return symIds.map { "\u{0}@@\($0)" } + namedKeys.filter(jsIsSymbolKey)
     }
 
     public subscript(jsKey key: String) -> Any? {

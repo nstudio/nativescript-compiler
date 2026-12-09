@@ -171,7 +171,7 @@ export function blockType(type: SwiftType): { text: string; params: string[]; re
 	// Attributes (`@escaping`, `@Sendable`, `@MainActor`) do not change how a closure is written.
 	const bare = (x: string) => x.trim().replace(/^(?:@\w+\s*)+/, '');
 	let t = bare(type);
-	if (t.endsWith('?') || t.endsWith('!')) t = t.slice(0, -1);
+	if ((t.endsWith('?') || t.endsWith('!')) && t.startsWith('(') && matching(t, 0) === t.length - 2) t = t.slice(0, -1);
 	while (t.startsWith('(') && matching(t, 0) === t.length - 1) t = bare(t.slice(1, -1));
 	if (!t.startsWith('(')) return null;
 	const close = matching(t, 0);
@@ -222,10 +222,12 @@ export const labeled = (label: string | null, name: string) => (label === name ?
  * the calling thread shared with the main actor; a non-escaping block cannot be handed on, and stays captured.
  */
 export function onMainThread(code: string, ret: string, indent = '', names: string[] = [], types: string[] = []): string {
-	const passed = names.filter((_, k) => !(/->/.test(types[k] ?? '') && !/[?!]\s*$/.test(types[k]) && !/@escaping/.test(types[k])));
+	const kept = names.map((n, k) => ({ n, t: types[k] ?? '' })).filter(({ t }) => !(/->/.test(t) && !/[?!]\s*$/.test(t) && !/@escaping/.test(t)));
+	const passed = kept.map((x) => x.n);
 	if (passed.length > 8) throw new Error(`a native method of ${passed.length} parameters (jsOnMainThread takes at most 8)`);
 	const call = `${RT.jsOnMainThread}${passed.length ? `(${passed.join(', ')})` : ''}`;
-	const head = ret === 'Void' ? (passed.length ? ` ${passed.join(', ')} in` : '') : ` (${passed.join(', ')}) -> ${ret} in`;
+	const typedHead = kept.every((x) => x.t && !x.t.includes('->')) ? `(${kept.map((x) => `${x.n}: ${x.t}`).join(', ')})` : passed.join(', ');
+	const head = ret === 'Void' ? (passed.length ? ` ${typedHead} in` : '') : ` (${kept.every((x) => x.t && !x.t.includes('->')) ? kept.map((x) => `${x.n}: ${x.t}`).join(', ') : passed.join(', ')}) -> ${ret} in`;
 	const lead = ret === 'Void' ? call : `return ${call}`;
 	if (!indent) return `${lead} {${head} ${code} }`;
 	// Re-indented as the closure's body, unless that would change a multi-line string literal.

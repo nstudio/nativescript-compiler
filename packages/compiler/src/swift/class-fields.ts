@@ -6,7 +6,7 @@ import type { ClassParts } from './class-declaration.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { hasModifier, refersToThis } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { inheritsPropertyDecl, overAbstractOnly, prototypeDecorated, readEarly } from '../semantics/classes.ts';
+import { inheritsPropertyDecl, jsAssignedOwnFields, jsAssignedStaticFields, overAbstractOnly, prototypeDecorated, readEarly } from '../semantics/classes.ts';
 import { literalKey } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { writtenFlag } from '../semantics/states/lenient.ts';
@@ -169,6 +169,7 @@ export const classFieldsMethods = {
 		}
 		// A view class narrowing its native view's type (`nativeViewProtected: CHIBasePageControl`) reads the kit's `nativeView`.
 		if (k.isView && !m.initializer && ['nativeViewProtected', 'ios'].includes(m.name.getText())) {
+			if (isUntyped(spelledType(t))) return true;
 			const native = t.replace(/[?!]$/, '');
 			lines.push(`    var ${ident(n)}: ${native}! { nativeView as? ${native} }`);
 			this.declare(n, { kind: 'var', type: `${native}!` });
@@ -268,7 +269,7 @@ export const classFieldsMethods = {
 			const vt = unset ? optionalType(t) : t;
 			this.declare(n, { kind: 'var', type: unset && this.lenient ? this.lenientRef(t) : vt });
 			const site = this.readSite(k, m, n);
-			lines.push(`    var ${ident(n)}: ${unset && this.lenient ? this.lenientRef(t) : vt} {`, `        get { ${this.reportedRead(this.fromAnyCodeValue(`${RT.jsExpandoGet}(self, ${site ?? swiftString(n)})`, vt, true), this.getterSlot(vt))} }`, `        set { ${RT.jsExpandoSet}(self, ${swiftString(n)}, ${this.convert('newValue', vt, 'Any?')}) }`, '    }');
+			lines.push(`    var ${ident(n)}: ${unset && this.lenient ? this.lenientRef(t) : vt} {`, `        get { ${this.reportedRead(this.fromAnyCodeValue(`${RT.jsExpandoGet}(self, ${site ?? swiftString(n)})`, vt, true), this.getterSlot(vt))} }`, `        set { ${RT.jsExpandoSet}(self, ${site ?? swiftString(n)}, ${this.convert('newValue', vt, 'Any?')}) }`, '    }');
 			if (m.initializer) {
 				this.indent = '        ';
 				fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);
@@ -368,5 +369,26 @@ export const classFieldsMethods = {
 				this.declare(n, { kind: 'var', type: t });
 				k.lines.push(`    var ${ident(n)}: ${t}${this.keyObservers(k.cls, n)}`);
 			}
+		for (const n of jsAssignedOwnFields(k.cls, this.checker)) {
+			if (k.fields.some((f) => f.name === n)) continue;
+			if (k.layout.inherited.has(n)) continue;
+			const kitCollision = k.kitRoot ? this.core.kitMember(k.kitRoot, n) : null;
+			if (kitCollision) {
+				// A `.js` subclass assigning its own field whose name collides with an internal/private Kit member of a concrete type:
+				// store it under a class-disambiguated backing field (mirroring `staticName` for `kitRedeclared`) so it neither fails to compile nor corrupts the base property.
+				if (kitCollision.kind !== 'var' || isUntyped(spelledType(kitCollision.type))) continue;
+				const shadow = `${n}__${k.name.replace(/\W/g, '_')}`;
+				this.declare(shadow, { kind: 'var', type: 'Any?' });
+				k.lines.push(`    var ${ident(shadow)}: Any? = nil${this.keyObservers(k.cls, n)}`);
+				continue;
+			}
+			k.fields.push({ name: n, type: 'Any?' });
+			this.declare(n, { kind: 'var', type: 'Any?' });
+			k.lines.push(`    var ${ident(n)}: Any? = nil${this.keyObservers(k.cls, n)}`);
+		}
+		for (const n of jsAssignedStaticFields(k.cls, this.checker)) {
+			this.declare(n, { kind: 'var', mods: 'static ', type: 'Any?' });
+			k.lines.push(`    static var ${ident(n)}: Any? = nil`);
+		}
 	},
 };

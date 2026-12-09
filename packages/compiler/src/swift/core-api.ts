@@ -67,6 +67,11 @@ export class CoreAPI extends KitTypes {
 		return name;
 	}
 
+	/** Whether a kit type came from a framework adapter's fragment (not @nativescript/core). */
+	isAdapterType(name: string): boolean {
+		return !!this.index.get(name)?.adapter;
+	}
+
 	/** The kit type of a core class, if the kit has one. */
 	kitTypeName(name: string): string | null {
 		const k = this.platformClass(name);
@@ -186,9 +191,10 @@ export class CoreAPI extends KitTypes {
 			const meta = held && /^([\w.]+)\.Type$/.exec(held)?.[1];
 			if (meta && this.index.has(meta)) return { name: meta, isStatic: true };
 		}
-		// A shape core's typings declare (`{ unit: 'dip'; value: number }`) that the kit has no type for, or a local variable typed as `typeof coreNamespace`: read as any object is.
+		// A shape core's typings declare (`{ unit: 'dip'; value: number }`) that the kit has no type for (or only an adapter-owned class of the same name, such as Angular's `HttpResponse` vs core's `HttpResponse` interface): read as any object is.
 		if (sym.flags & ts.SymbolFlags.ValueModule) return null;
-		if (!this.index.has(name)) return null;
+		const kitEntry = this.index.get(name);
+		if (!kitEntry || (!(sym.flags & ts.SymbolFlags.Class) && kitEntry.adapter)) return null;
 		return { name, isStatic: false };
 	}
 
@@ -288,13 +294,18 @@ export class CoreAPI extends KitTypes {
 	 * A kit object's code as a receiver: a weak reference's target (`weakRef.get()`, typed present), or what a call Swift has
 	 * as optional gives (`getColor().hex` of a helper returning null), is a TypeError's where it is gone.
 	 */
-	private receiver(e: ts.Expression, key?: string): string {
+	private receiver(e: ts.Expression, key?: string, ownerName?: string): string {
 		const checked = key !== undefined ? this.t.presentTypedReceiver(e) : null;
-		if (checked) return checked;
-		const code = this.t.expr(e);
+		const code = checked ?? this.t.expr(e);
 		// A value the kit holds optional that the read leaves so: JavaScript's TypeError for the member read of it where it is missing.
 		const raw = this.t.marks.unwrapInner(code) ?? code,
 			held = this.t.marks.markOf(raw);
+		const baseType = this.t.typeOf(e).replace(/[?!]$/, '');
+		const castTarget = baseType !== 'Any' && !isUntyped(spelledType(baseType)) && /^[A-Z]\w*$/.test(baseType) ? baseType : ownerName && /^[A-Z]\w*$/.test(ownerName) ? ownerName : null;
+		if (castTarget && (isUntyped(spelledType(this.t.typeOf(e))) || isUntyped(spelledType(this.t.declaredTypeOf(e) ?? '')))) {
+			return `(${RT.jsFlat}(${raw}) as! ${castTarget})`;
+		}
+		if (checked) return checked;
 		if (key !== undefined && this.optionalKitValue(e) && !(held?.op === 'helper' && held.name === 'jsUnwrap')) {
 			return this.t.chainingLoose ? `${raw}?` : `${RT.jsUnwrap}(${raw}, ${JSON.stringify(key)})`;
 		}
@@ -335,7 +346,7 @@ export class CoreAPI extends KitTypes {
 		const owner = this.owner(e.expression) ?? inheritedCoreOwner(e.expression, e.name, this.t.checker, (c) => this.t.kitRootOf(c), (s) => this.t.compiledCounterpart(s));
 		if (!owner || owner.isStatic || (this.isView(owner.name) && this.isViewProperty(owner.name, e.name.text))) return null;
 		if (!augmentedProperty(this.index, owner.name, e.name, this.t.resolve(e.name))) return null;
-		return `${this.receiver(e.expression, e.name.text)}[jsKey: ${JSON.stringify(e.name.text)}]`;
+		return `${this.receiver(e.expression, e.name.text, owner.name)}[jsKey: ${JSON.stringify(e.name.text)}]`;
 	}
 
 	/** A read of `target.name` where target is core-typed, or null when it is not. */
@@ -347,11 +358,13 @@ export class CoreAPI extends KitTypes {
 		if (!owner) return null;
 		const t = this.t;
 		const name = owner.isStatic ? this.kitStaticName(owner.name, e.name.text) : e.name.text;
+		// JavaScript `Class.name` on a core class constructor (`Span.name` -> `"Span"`).
+		if (owner.isStatic && e.name.text === 'name' && !kitMember(this.index, owner.name, 'name')) return JSON.stringify(owner.name.split('__')[0]);
 		// `a?.b`: Swift chains only on an optional, and lenient code types none; as optional, valid for an implicitly unwrapped one too.
 		const tt = t.typeOf(e.expression);
 		const chained = !owner.isStatic && (!!e.questionDotToken || (ts.isOptionalChain(e) && tt.endsWith('?')));
 		const rawRecv = owner.isStatic ? owner.name : chained ? t.expr(e.expression) : '';
-		const recv = owner.isStatic ? owner.name : chained ? (tt.endsWith('?') ? `${rawRecv.endsWith('!') ? rawRecv.slice(0, -1) : rawRecv}?` : `(${rawRecv} as ${tt.replace(/!$/, '')}?)?`) : this.receiver(e.expression, name);
+		const recv = owner.isStatic ? owner.name : chained ? (isUntyped(spelledType(tt)) ? `(${RT.jsFlat}(${rawRecv}) as? ${owner.name})?` : tt.endsWith('?') ? `${rawRecv.endsWith('!') ? rawRecv.slice(0, -1) : rawRecv}?` : `(${rawRecv} as ${tt.replace(/!$/, '')}?)?`) : this.receiver(e.expression, name, owner.name);
 		// Swift's chain, as script's, goes on to what follows (`a?.b.c`), reading the optional.
 		const continued = ts.isOptionalChain(e.parent) && (e.parent as ts.PropertyAccessExpression).expression === e;
 		const inChain = chained || (ts.isOptionalChain(e) && !owner.isStatic);
@@ -441,7 +454,7 @@ export class CoreAPI extends KitTypes {
 		if (!owner) return null;
 		const t = this.t;
 		const name = owner.isStatic ? this.kitStaticName(owner.name, left.name.text) : left.name.text;
-		const recv = owner.isStatic ? owner.name : this.receiver(left.expression, left.name.text);
+		const recv = owner.isStatic ? owner.name : this.receiver(left.expression, left.name.text, owner.name);
 		if (!owner.isStatic && this.isView(owner.name) && (!kitMember(this.index, owner.name, name) || this.isViewProperty(owner.name, name))) {
 			if (!this.isViewProperty(owner.name, name)) {
 				const sym = t.resolve(left.name);
@@ -468,7 +481,7 @@ export class CoreAPI extends KitTypes {
 			if (t.typeOf(value).replace(/[?!]$/, '') === 'String') return `${RT.jsReport} { try ${assigned(`Color(JSArray<Any?>([${t.str(value)}]))`)} }`;
 			return `${RT.jsReport} { try ${assigned(`{ (__v: Any?) throws -> Color? in if let __c = __v as? Color { return __c }; if let __s = __v as? String { return try Color(JSArray<Any?>([__s])) }; return nil }(${t.expr(value)})`)} }`;
 		}
-		return assigned(this.toKit(t.coerce(value, t.typeOf(left)), m.type));
+		return assigned(this.toKit(t.coerce(value, t.typeOf(left)), m.type, t.typeOf(value)));
 	}
 
 	/** A member a mixin class declares: the extension it becomes has it by name. */
@@ -682,8 +695,8 @@ export class CoreAPI extends KitTypes {
 		if (!owner) return null;
 		const t = this.t;
 		const name = e.expression.name.text;
-		// A method the app's own type adds to a core one (`View & { addChild(view: View): void }`): called by name, as script calls it.
-		if (this.addedMember(owner.name, e.expression)) {
+		// A method the app's own type adds to a core one (`View & { addChild(view: View): void }`) or a plugin monkey-patches onto its prototype: called by name, as script calls it.
+		if (this.addedMember(owner.name, e.expression) || (!owner.isStatic && !kitMember(this.index, owner.name, name) && t.pluginFiles.has(e.getSourceFile()?.fileName ?? t.currentFile ?? ''))) {
 			const target = owner.isStatic ? owner.name : t.expr(e.expression.expression);
 			return this.fromKit(`${RT.jsCallMethod}(${target}, ${JSON.stringify(name)}${e.arguments.map((a) => `, ${t.coerce(a, 'Any?')}`).join('')})`, 'Any?', t.typeOf(e));
 		}
@@ -695,7 +708,7 @@ export class CoreAPI extends KitTypes {
 		const untypedChainRecv = ts.isOptionalChain(e.expression) && this.isUntypedMember(e.expression.expression);
 		const chained = !owner.isStatic && (!!e.expression.questionDotToken || (ts.isOptionalChain(e.expression) && (t.typeOf(e.expression.expression).endsWith('?') || untypedChainRecv))) && (t.typeOf(e.expression.expression).endsWith('?') || t.loose(e.expression.expression) || untypedChainRecv);
 		// A namespace of core's by its module (`path.join`), which a local of the name (`path: string`) would shadow.
-		const recv = owner.isStatic ? (/^[a-z]/.test(owner.name) ? `NativeScriptKit.${owner.name}` : owner.name) : chained ? `${t.expr(e.expression.expression)}?` : this.receiver(e.expression.expression, name);
+		const recv = owner.isStatic ? (/^[a-z]/.test(owner.name) ? `NativeScriptKit.${owner.name}` : owner.name) : chained ? (isUntyped(spelledType(t.typeOf(e.expression.expression))) ? `(${RT.jsFlat}(${t.expr(e.expression.expression)}) as? ${owner.name})?` : `${t.expr(e.expression.expression)}?`) : this.receiver(e.expression.expression, name, owner.name);
 		if (name === 'navigate' && kitExtends(this.index, owner.name, 'Frame')) return this.navigate(recv, e);
 		const listener = this.listenerArgs(e, m);
 		// A kit method takes the arguments given; its own defaults stand for the rest.
@@ -713,7 +726,12 @@ export class CoreAPI extends KitTypes {
 		});
 		const packed = !listener && this.matchKitParams(e, kitParams, args);
 		// A rest parameter (`join(...paths)`), which the kit takes as one array.
-		const restAt = (t.checker.getResolvedSignature(e)?.getDeclaration() as ts.SignatureDeclaration | undefined)?.parameters?.findIndex((p) => !!p.dotDotDotToken) ?? -1;
+		// When spreading an `any`-typed argument into an overloaded method (e.g. `ObservableArray.push(...(value as any))`),
+		// TypeScript may pick a non-rest overload even though the kit method accepts a trailing `JSArray<...>` rest parameter.
+		let restAt = (t.checker.getResolvedSignature(e)?.getDeclaration() as ts.SignatureDeclaration | undefined)?.parameters?.findIndex((p) => !!p.dotDotDotToken) ?? -1;
+		if (restAt < 0 && spreadLast && kitParams.length > 0 && /:\s*JSArray<.*>\s*$/.test(kitParams[kitParams.length - 1])) {
+			restAt = kitParams.length - 1;
+		}
 		const restType = restAt >= 0 ? /:\s*(JSArray<.*>)\s*$/.exec(kitParams[restAt] ?? '')?.[1] : undefined;
 		if (restType && !listener && !packed && !e.arguments.some(ts.isSpreadElement) && args.length >= restAt) args.splice(restAt, args.length - restAt, `${restType}([${args.slice(restAt).join(', ')}])`);
 		// Spread arguments into the rest (`path.join(...parts)` or `path.join(base, ...parts)`): packed into the array the kit's rest parameter is.
@@ -771,13 +789,13 @@ export class CoreAPI extends KitTypes {
 			// Not where the kit spreads the rest over parameters of its own (`showModal(_ __b0: Any?, _ __b1: Any?)`).
 			const wholeRest = type === 'JSArray<Any?>' || (isUntyped(spelledType(type)) && k === kitParams.length - 1 && !/^_\s+__b\d/.test(p.trim()));
 			if ((declared?.[k]?.dotDotDotToken && wholeRest) || (k === 0 && kitParams.length === 1 && /^_ __arguments: JSArray<Any\?>$/.test(p.trim()))) {
+				const tail = e.arguments.slice(k);
 				args.splice(
 					k,
 					args.length - k,
-					`JSArray<Any?>([${e.arguments
-						.slice(k)
-						.map((a) => t.coerce(a, 'Any?'))
-						.join(', ')}])`,
+					tail.some(ts.isSpreadElement)
+						? t.packed(tail, 'JSArray<Any?>')
+						: `JSArray<Any?>([${tail.map((a) => t.coerce(a, 'Any?')).join(', ')}])`,
 				);
 				packed = true;
 				return;
@@ -985,9 +1003,10 @@ export class CoreAPI extends KitTypes {
 		}
 		if (ts.isArrayLiteralExpression(e)) return `JSArray<Any?>([${e.elements.map((x) => this.scriptValue(x)).join(', ')}])`;
 		if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
-			// A function core calls back (`closeCallback`) takes script values.
-			const args = e.parameters.map((p, i) => this.t.fromAnyCode(`(${i} < __args.count ? __args[${i}] : nil)`, this.t.typeOf(p)));
-			return `({ (__args: [Any?]) throws -> Any? in _ = try (${this.t.expr(e)})(${args.join(', ')}); return nil } as JSFunction)`;
+			// A function core calls back (`closeCallback`, `itemTemplateSelector`) takes script values and preserves non-void returns.
+			const call = `(${this.t.expr(e)})(${e.parameters.map((p, i) => this.t.fromAnyCode(`(${i} < __args.count ? __args[${i}] : nil)`, this.t.typeOf(p))).join(', ')})`;
+			const swiftRet = this.t.returnTypeOf(e);
+			return `({ (__args: [Any?]) throws -> Any? in ${swiftRet === 'Void' ? `_ = try ${call}; return nil` : `return try ${this.t.convert(call, swiftRet, 'Any?').replace(/^try /, '')}`} } as JSFunction)`;
 		}
 		// A view the kit takes as its class (`open(_ view: View?, …)`), not as a script object.
 		return this.t.coerce(e, kitType && /^[A-Z]\w*\?$/.test(kitType) ? kitType : 'Any?');
@@ -1000,6 +1019,9 @@ export class CoreAPI extends KitTypes {
 		// What the kit generated from core gives untyped (`animate()`'s promise), read as the type the declarations give it.
 		if (isUntyped(spelledType(k)) && !isUntyped(spelledType(tsType)) && tsType !== 'Void') return this.t.fromAnyCode(code, tsType, true);
 		if (k === 'JSArray<Any?>' && /^JSArray<.+>$/.test(tsType) && tsType !== k) return this.t.arrayOf(code, tsType.slice(8, -1));
+		if (/^JSPromise<Any\?>[?!]?$/.test(k) && /^JSPromise<.+>[?!]?$/.test(tsType) && k.replace(/[?!]$/, '') !== tsType.replace(/[?!]$/, '')) {
+			return this.t.convert(code, k, tsType);
+		}
 		// An array of a base class (`Frame._stack()` of FrameBase) that TypeScript types as of a subclass.
 		const ke = /^JSArray<([A-Z]\w*)>[?!]?$/.exec(k)?.[1],
 			te = /^JSArray<([A-Z]\w*)>$/.exec(tsType)?.[1];
@@ -1026,9 +1048,14 @@ export class CoreAPI extends KitTypes {
 		return code;
 	}
 
-	private toKit(code: string, kitType: string): string {
-		const k = kitType.replace(/\?$/, '');
-		return /^(Int|UInt|Int32|UInt32|Int64|UInt64|CGFloat|Float)$/.test(k) ? `${k}(${code})` : code;
+	private toKit(code: string, kitType: string, valueType?: string): string {
+		const k = kitType.replace(/[?!]$/, '');
+		if (/^(Int|UInt|Int32|UInt32|Int64|UInt64|CGFloat|Float)$/.test(k)) return `${k}(${code})`;
+		const vb = valueType?.replace(/[?!]$/, '');
+		if (kitType.endsWith('?') && this.index.has(k) && vb && vb !== k && !this.extendsKit(vb, k) && !this.t.isSubclassOf(vb, k)) {
+			return `(${code} as? ${k})`;
+		}
+		return code;
 	}
 }
 

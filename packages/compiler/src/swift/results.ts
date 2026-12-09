@@ -27,9 +27,22 @@ export const resultsMethods = {
 		if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) && this.returnsMethod(fn)) return 'Any?';
 		if (this.heldReturn(fn)) return 'Any?';
 		const raw = this.heldElements(fn, this.type(this.checker.getSignatureFromDeclaration(fn)!.getReturnType(), fn));
+		// In lenient mode, an unannotated function returning `a || b` where non-strict TS collapsed `Obj || Bool` to `Obj`: widen to `Any?`.
+		if (this.lenient && !fn.type && !isUntyped(spelledType(raw)) && raw !== 'Void' && raw !== 'Bool' && 'body' in fn && fn.body && ts.isBlock(fn.body)) {
+			const rawBare = raw.replace(/[?!]$/, '');
+			const hasUnrelatedOr = fn.body.statements.some((st) => {
+				if (!ts.isReturnStatement(st) || !st.expression) return false;
+				const ex = ts.skipParentheses(st.expression);
+				if (!ts.isBinaryExpression(ex) || ex.operatorToken.kind !== ts.SyntaxKind.BarBarToken) return false;
+				const rb = this.typeOf(ex.right).replace(/[?!]$/, '');
+				return !!rb && rb !== rawBare && !isUntyped(spelledType(rb)) && !isNullish(ex.right) && rb !== 'Never' && !this.isSubclassOf(rawBare, rb) && !this.isSubclassOf(rb, rawBare) && !this.core.extendsKit(rawBare, rb) && !this.core.extendsKit(rb, rawBare);
+			});
+			if (hasUnrelatedOr) return 'Any?';
+		}
 		// An inferred `never` with value returns holds a value; one declared `never` (`unexpected(): never { return this.raise(…) }`) stays Swift's Never.
 		const t = raw === 'Never' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && 'body' in fn && fn.body && ts.isBlock(fn.body) && hasValueReturn(fn.body) ? 'Any?' : raw;
 		if (this.states.lenientAsync(fn)) return t.replace(/^JSPromise<(.*)>$/, (_, v: string) => `JSPromise<${optionalType(v)}>`);
+		if (isAsync(fn) && !('asteriskToken' in fn && fn.asteriskToken) && !isKit(spelledType(t.replace(/[?!]$/, '')), 'JSPromise')) return t === 'Void' ? 'JSPromise<Void>' : `JSPromise<${t}>`;
 		return this.mayReturnUndefined(fn) && t !== 'Void' && !isUntyped(spelledType(t)) && !t.endsWith('?') && !t.endsWith('!') && !isFunctionType(t) ? optionalType(t) : t;
 	},
 
@@ -65,6 +78,11 @@ export const resultsMethods = {
 	 */
 	mayReturnUndefined(this: Translator, fn: ts.SignatureDeclaration): boolean {
 		if (fn.getSourceFile().isDeclarationFile) return false;
+		const hasBody = 'body' in fn && !!fn.body && (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn));
+		const retSig = !this.library && hasBody ? this.checker.getSignatureFromDeclaration(fn)?.getReturnType() : undefined;
+		if (retSig && !retSig.isUnion() && retSig.getSymbol()?.name === 'Promise') {
+			return !isAsync(fn) && this.returnsUndefined(fn as ts.FunctionDeclaration | ts.MethodDeclaration | ts.ArrowFunction | ts.FunctionExpression);
+		}
 		if (this.states.widenedResult(fn)) return true;
 		if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && (this.returnsUnsetElement(fn) || this.states.givesEmptyDefault(fn))) return true;
 		// A non-strict app's function returning null (`return null` from a `Color` helper): optional too.
@@ -144,6 +162,8 @@ export const resultsMethods = {
 	returnsUndefined(this: Translator, fn: ts.FunctionDeclaration | ts.MethodDeclaration | ts.ArrowFunction | ts.FunctionExpression): boolean {
 		let found = this.undefinedReturns.get(fn);
 		if (found !== undefined) return found;
+		// Seed false before visiting the body so recursive/mutually-recursive functions never cycle through typeOf/mayReturnUndefined.
+		this.undefinedReturns.set(fn, false);
 		found = false;
 		const optionalParams = new Set(fn.parameters.filter((p) => p.questionToken && !p.initializer).map((p) => this.checker.getSymbolAtLocation(p.name)));
 		const visit = (n: ts.Node) => {
@@ -168,7 +188,7 @@ export const resultsMethods = {
 			// A non-strict app's signal of an object made with null (`signal<Person>(null)`) reads nil until set.
 			if (this.lenientApp && e && ts.isCallExpression(e) && !e.arguments.length && /^Signal<.+\?>$/.test(this.typeOf(e.expression))) found = true;
 			// An optional parameter, or a local declared without a value, may still be undefined; so may an optional chain.
-			if (!e || isNullish(e) || (!this.library && ts.isOptionalChain(e)) || (ts.isCallExpression(e) && this.typeOf(e) === 'Void') || (ts.isIdentifier(e) && optionalParams.has(this.checker.getSymbolAtLocation(e))) || (local && ts.isVariableDeclaration(local) && (!local.initializer || isNullish(local.initializer)) && ts.findAncestor(local, (n) => n === fn))) found = true;
+			if (!e || isNullish(e) || (!this.library && ts.isOptionalChain(e)) || (ts.isCallExpression(e) && !!(this.checker.getTypeAtLocation(e).flags & ts.TypeFlags.Void)) || (ts.isIdentifier(e) && optionalParams.has(this.checker.getSymbolAtLocation(e))) || (local && ts.isVariableDeclaration(local) && (!local.initializer || isNullish(local.initializer)) && ts.findAncestor(local, (n) => n === fn))) found = true;
 		};
 		visit(fn.body!);
 		this.undefinedReturns.set(fn, found);
@@ -334,7 +354,12 @@ export const resultsMethods = {
 		}
 		// A map's value read where a value of its type is wanted: a missing one as the type reads undefined.
 		if (this.libMayBeUndefined(e) && ts.isPropertyAccessExpression(e.expression) && /^JS(Map|WeakMap)</.test(this.typeOf(e.expression.expression).replace(/[?!]$/, ''))) return this.undefinedAs(code, this.typeOf(e), optionalType(this.typeOf(e)));
-		const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
+		const rawDecl = this.checker.getResolvedSignature(e)?.getDeclaration();
+		// An overloaded method/function's resolved signature points at the overload declaration (no body); its Swift return type comes from the implementation.
+		const decl =
+			rawDecl && !('body' in rawDecl && rawDecl.body) && ts.isMethodDeclaration(rawDecl) && ts.isClassLike(rawDecl.parent)
+				? (rawDecl.parent.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body && m.name.getText() === rawDecl.name.getText() && isStatic(m) === isStatic(rawDecl)) ?? rawDecl)
+				: rawDecl;
 		if (!decl || ts.isJSDocSignature(decl) || !this.mayReturnUndefined(decl) || !this.returnTypeOf(decl).endsWith('?')) return code;
 		const t = this.typeOf(e);
 		if (t.endsWith('?') || isUntyped(spelledType(t))) return code;

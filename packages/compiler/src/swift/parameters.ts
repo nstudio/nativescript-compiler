@@ -3,15 +3,23 @@ import ts from 'typescript';
 import { assignsTo, ident, implicitType, isFunctionType, isOptional, nullishType, optionalType, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { boundNames, hasModifier } from '../semantics/ast.ts';
+import { hasUntypedOverrideParam } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const parametersMethods = {
+	/** Whether a constructor parameter is decorated with `@Optional()` and has no initializer, so DI may pass `nil`. */
+	isOptionalDiParam(this: Translator, p: ts.ParameterDeclaration): boolean {
+		return !this.library && ts.isConstructorDeclaration(p.parent) && !p.initializer && (ts.getDecorators(p) ?? []).some((d) => ts.isCallExpression(d.expression) && ts.isIdentifier(d.expression.expression) && d.expression.expression.text === 'Optional');
+	},
+
 	/** A parameter's Swift type as `params` declares it (an unwrapped optional written as optional, as a function type has it). */
 	paramType(this: Translator, p: ts.ParameterDeclaration): string {
+		if (hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name))))) return 'Any?';
 		const t = this.typeOf(p.name);
+		if (t.replace(/\?$/, '') === 'Void' && !p.type && p.initializer) return 'Any?';
 		if (this.states.nullishHeld(p)) return nullishType(t);
 		if (p.questionToken || (p.initializer && !this.templateParams)) return this.constantDefault(p) && !this.states.defaultPassesNull(p) ? t : optionalType(t);
-		return this.states.mayBeNull(p) ? optionalType(t) : t;
+		return this.isOptionalDiParam(p) || this.states.mayBeNull(p) ? optionalType(t) : t;
 	},
 
 	/**
@@ -95,12 +103,16 @@ export const parametersMethods = {
 				.map((p, k) => {
 					const name = ts.isIdentifier(p.name) ? (p.name.text === 'self' && ts.findAncestor(fn, ts.isClassLike) ? '__param_self' : ident(p.name.text)) : `__p${k}`;
 					if (p.dotDotDotToken) return `${closure ? '' : '_ '}${name}: ${this.typeOf(p.name)}`;
+					if (!closure && hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name))))) {
+						const given = p.questionToken || (p.initializer && !this.templateParams) ? ' = nil' : '';
+						return `_ __w_${name}: Any?${given}`;
+					}
 					let t = this.typeOf(p.name);
 					// An object element's parameter stays as `mayBeNull` spells it (implicitly unwrapped, which takes the optional).
 					if (closure && ts.isIdentifier(p.name) && !p.questionToken && ['Double', 'String', 'Bool'].includes(t) && this.states.optionalBinding(p.name)) return `${name}: ${this.bindsOptional(p.name, t)}`;
 					if (this.states.nullishHeld(p)) return closure ? `${name}: ${nullishType(t)}` : `_ ${name}: ${nullishType(t)}${p.questionToken || p.initializer ? ' = nil' : ''}`;
 					// `accessory: UITabAccessory | null`, checked without strictNullChecks: null still passes; the body reads it unwrapped.
-					if (!closure && this.optionalWidened(p)) t = optionalType(t);
+					if (!closure && (this.optionalWidened(p) || this.isOptionalDiParam(p))) t = optionalType(t);
 					else if (this.states.mayBeNull(p)) t = this.lenient || (closure && (this.protocols.has(t) || t.startsWith('any '))) ? optionalType(t) : implicitType(t);
 					let given = '';
 					if (p.questionToken || (p.initializer && !this.templateParams)) {
@@ -212,6 +224,13 @@ export const parametersMethods = {
 			const assigned = ts.isIdentifier(p.name) && 'body' in fn && !!fn.body && this.needsVar(p.name, this.typeOf(p.name));
 			const pt = this.typeOf(p.name);
 			const untyped = !!p.initializer && (this.isAny(p.initializer) || ((ts.isElementAccessExpression(p.initializer) || ts.isPropertyAccessExpression(p.initializer)) && this.isAny(p.initializer.expression)));
+			if (hasUntypedOverrideParam(p, this.library, this.extendedDecls, (c) => this.throwsInfo.descendants(c), (q) => isUntyped(spelledType(this.typeOf(q.name)))) && ts.isIdentifier(p.name)) {
+				const w = `__w_${name}`;
+				const targetT = p.questionToken && !p.initializer ? optionalType(pt) : pt;
+				const val = p.initializer && !this.templateParams ? `(${RT.jsFlat}(${w}) == nil ? ${this.tryPrefix(p.initializer)}${this.stored(p.initializer, p, pt)} : ${this.fromAnyCode(w, pt, true)})` : this.fromAnyCode(w, targetT, true);
+				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${targetT} = ${val}`);
+				return;
+			}
 			if (p.initializer && !this.templateParams && this.states.nullishHeld(p)) {
 				// Only undefined takes the default: null stays.
 				const nt = nullishType(pt);

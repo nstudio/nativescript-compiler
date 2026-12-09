@@ -687,6 +687,12 @@ public func jsAwait<T>(_ promise: JSPromise<T>?, _ onFulfilled: @escaping (T?) -
     promise.performThen({ onFulfilled($0) }, onRejected)
 }
 
+/// `await p` where `p` is an optional `JSPromise<Void>?` and the continuation takes `Void`.
+public func jsAwait(_ promise: JSPromise<Void>?, _ onFulfilled: @escaping (()) -> Void, _ onRejected: @escaping (Any?) -> Void) {
+    guard let promise else { return jsAwait(value: (), onFulfilled, onRejected) }
+    promise.performThen(onFulfilled, onRejected)
+}
+
 /// `await value` for a value that is not statically a promise: one tick for a plain value; a
 /// promise of any type held dynamically is awaited as itself.
 public func jsAwait<T>(value: T, _ onFulfilled: @escaping (T) -> Void, _ onRejected: @escaping (Any?) -> Void) {

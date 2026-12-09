@@ -144,6 +144,9 @@ export const loopsMethods = {
 		if (isKit(spelledType(t), 'JSMap')) return `${code}.entries()`;
 		if (t === 'JSMatch') return `${code}.values`;
 		if (t.endsWith('?')) return `(${code}!)`;
+		const bare = ts.skipParentheses(e);
+		const shapeField = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
+		if (shapeField && /^JSArray<.+>[?!]$/.test(shapeField)) return `(${code} ?? ${shapeField.slice(0, -1)}())`;
 		return code;
 	},
 

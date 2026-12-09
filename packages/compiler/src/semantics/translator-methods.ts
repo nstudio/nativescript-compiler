@@ -2,7 +2,7 @@
 // questions a translator is asked through `this` (by the front's StateBackend, by adapters through the adapter API).
 import ts from 'typescript';
 import type { StateBackend } from './states/value-states.ts';
-import { constClassExpr, isEventDataSymbol, inheritedMethod, redeclaredField, rootMethod, type LiteralClassBackend } from './classes.ts';
+import { constClassExpr, isEventDataSymbol, inheritedMethod, programBase, redeclaredField, rootMethod, type LiteralClassBackend } from './classes.ts';
 import { isStatic, type Throws } from './throws.ts';
 import { definesRunTimeKey, emitInterfacesOf, keyOf, madeBit, memberPlanOf, shapePlanOfClass, type MadeKeys, type ShapeFacts, type ShapePlan } from './shapes.ts';
 import type { ValueStates } from './states/value-states.ts';
@@ -750,11 +750,13 @@ export const frontMethods = traceMethods('front', {
 			readonly checker: ts.TypeChecker;
 			readonly sourceFiles: readonly ts.SourceFile[];
 			readonly pluginFiles: ReadonlySet<string>;
+			readonly states?: { nullishHeld(d: ts.Node): boolean };
 			readonly facts: { hasInterface(owner: object, interfaces: ReadonlyMap<string, unknown>, topName: (decl: ts.Node, name: string) => string, name: string): boolean };
 			readonly interfaces: ReadonlyMap<string, unknown>;
 			readonly shapes: { named(name: string): unknown };
 			topName(decl: ts.Node, name: string): string;
 			typeOf(n: ts.Node): string;
+			paramType?(p: ts.ParameterDeclaration): string;
 			returnTypeOf(d: ts.SignatureDeclaration): string;
 		},
 		cls: ts.ClassDeclaration,
@@ -762,13 +764,28 @@ export const frontMethods = traceMethods('front', {
 		prop: string,
 		method: string | null,
 	): { from: string; to: string; shapeArray?: [string, string]; optArray?: string } | null {
-		const field = child?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
-		if (!field || method === null) return null;
-		const ft = this.typeOf(field.name);
-		const to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
+		if (!child || method === null) return null;
+		let to: string | undefined;
+		for (let cur: ts.ClassLikeDeclaration | undefined = child; cur && to === undefined; cur = programBase(cur, this.checker)) {
+			const field = cur.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop);
+			if (field) {
+				const ft = this.typeOf(field.name);
+				to = /^Signal<(.*)>$/.exec(ft)?.[1] ?? ft;
+				break;
+			}
+			const setter = cur.members.find((m): m is ts.SetAccessorDeclaration | ts.MethodDeclaration => (ts.isSetAccessorDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === prop) || (ts.isMethodDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === `$set_${prop}`));
+			if (setter?.parameters[0]) {
+				to = this.paramType ? this.paramType(setter.parameters[0]) : this.typeOf(setter.parameters[0].name);
+				break;
+			}
+		}
+		if (to === undefined) return null;
 		const m = cls.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && ts.isIdentifier(x.name) && x.name.text === method);
 		if (!m) return null;
-		const from = this.returnTypeOf(m);
+		let from = this.returnTypeOf(m);
+		if (this.states?.nullishHeld(m) && !from.startsWith('JSNullish<')) {
+			from = `JSNullish<${from.replace(/[?!]$/, '')}>`;
+		}
 		if (from === to) return null;
 		const aFrom = /^JSArray<([^?>]+)>[?!]?$/.exec(from)?.[1];
 		const aTo = /^JSArray<([^?>]+)>$/.exec(to)?.[1];

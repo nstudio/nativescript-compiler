@@ -49,15 +49,13 @@ export const namesMethods = {
 		// A module of the program held as a value (`import * as tests`, handed to a runner): an object of its exports.
 		const held = this.resolve(e);
 		if (held && held.flags & ts.SymbolFlags.ValueModule && held.valueDeclaration && ts.isSourceFile(held.valueDeclaration) && !held.valueDeclaration.isDeclarationFile && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)) return this.moduleValue(e, held);
-		// A function's literal constant read in a class the function declares: the literal, as a captured local would add a
+		// A function's constant read in a class the function declares: the expression inlined, as a captured local would add a
 		// constructor parameter that a class held as a value (`PagerAdapter = FragmentPagerAdapter`, made by `new`) is not given.
 		const local = this.resolve(e)?.valueDeclaration;
 		if (local && ts.isVariableDeclaration(local) && local.parent.flags & ts.NodeFlags.Const && local.initializer && ts.findAncestor(local, ts.isFunctionLike)) {
-			let init: ts.Expression = local.initializer;
-			while (ts.isParenthesizedExpression(init)) init = init.expression;
-			const literal = ts.isNumericLiteral(init) || ts.isStringLiteral(init) || (ts.isPrefixUnaryExpression(init) && init.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(init.operand));
+			const fnScope = ts.findAncestor(local, ts.isFunctionLike)!;
 			const cls = ts.findAncestor(e, ts.isClassLike);
-			if (literal && cls && ts.findAncestor(cls, ts.isFunctionLike) === ts.findAncestor(local, ts.isFunctionLike)) return this.expr(init);
+			if (cls && ts.findAncestor(cls, ts.isFunctionLike) === fnScope && this.isInlineableLocalConst(local, fnScope)) return this.expr(local.initializer);
 		}
 		// A parameter held as its base's class (`appOverride`), read for a member only the narrower class declares: cast to it.
 		if (this.widenedParams.size && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e) {
@@ -80,6 +78,16 @@ export const namesMethods = {
 			const radix = types.length > 1 ? '__p1' : 'null';
 			const text = first === 'String' ? '__p0' : `${RT.jsToString}(__p0)`;
 			return `{ ${params.join(', ')} -> ${e.text === 'parseInt' ? `${RT.jsParseInt}(${text}, ${radix})` : `${RT.jsParseFloat}(${text})`} }`;
+		}
+		// Global URI encoding/decoding functions passed as values (`ids.map(encodeURIComponent)`).
+		const uriValue = ({ encodeURIComponent: RT.jsEncodeURIComponent, decodeURIComponent: RT.jsDecodeURIComponent, encodeURI: RT.jsEncodeURI, decodeURI: RT.jsDecodeURI } as Record<string, string>)[e.text];
+		if (uriValue && asValue && isLibDeclaration(builtinDecl)) {
+			const ctx = this.checker.getContextualType(e);
+			const sig = ctx && this.checker.getNonNullableType(ctx).getCallSignatures()[0];
+			const p0 = sig?.getParameters()[0];
+			const pt = p0 ? this.type(this.checker.getTypeOfSymbolAtLocation(p0, e), e) : 'Any?';
+			const text = pt === 'String' ? '__u0' : `${RT.jsToString}(__u0)`;
+			return `{ __u0: ${pt} -> ${uriValue}(${text}) }`;
 		}
 		// The global timer functions as values (`const schedule: any = setTimeout`).
 		const timerValue = ({ setTimeout: 'jsSetTimeoutValue', setInterval: 'jsSetIntervalValue', clearTimeout: 'jsClearTimeoutValue', clearInterval: 'jsClearIntervalValue' } as Record<string, string>)[e.text];
@@ -109,10 +117,19 @@ export const namesMethods = {
 			this.refuseIntl(e);
 			return 'jsIntl';
 		}
+		if (name === 'Math' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) {
+			return 'jsMath';
+		}
 		// Before the global object's names: an import from an untyped package resolves to nothing.
 		const moot = this.mootImport(e);
 		if (moot) return moot;
 		if (this.isAmbient(e)) return `${RT.jsGetIfPresent}(jsGlobalThis, ${kotlinString(name)})`;
+		// An ambient Java/native namespace root (`com`, `org`, `android`, etc.) that did not resolve to a classpath class
+		// cannot be emitted as a bare Kotlin identifier (which collides with JVM package names).
+		const nsDecls = this.resolve(e)?.declarations ?? [];
+		if (nsDecls.length && nsDecls.every((d) => ts.isModuleDeclaration(d) && (d.getSourceFile().isDeclarationFile || hasModifier(d, ts.SyntaxKind.DeclareKeyword)))) {
+			return `${RT.jsGetIfPresent}(jsGlobalThis, ${kotlinString(name)})`;
+		}
 		if (this.isDomGlobal(e) && !isWriteTarget(e)) {
 			const t = this.typeOf(e);
 			const code = `${RT.jsGetIfPresent}(jsGlobalThis, ${kotlinString(name)})`;

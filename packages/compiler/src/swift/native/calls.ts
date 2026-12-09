@@ -44,13 +44,20 @@ export const nativeCallsMethods = {
 		}
 		const propName = r.name === 'UIImagePickerController' && left.name.text === 'allowsImageEditing' ? 'allowsEditing' : left.name.text;
 		const m = this.found(lookupMember(r.module, r.name, propName, r.isStatic));
-		if (!m || m.kind !== 'property') throw this.t.error(left, `${r.name}.${left.name.text} (no settable Swift property)`, 'native');
+		if (!m || m.kind !== 'property') {
+			// A plugin's typings can reference a deprecated ObjC property removed in a newer pod SDK (e.g. Firebase iOS 11+):
+			// when the class itself is present and `.d.ts` declared the property, treat the write as a safe no-op.
+			if (!m && this.t.pluginFiles.has(left.getSourceFile()?.fileName ?? this.t.currentFile ?? '') && lookupClass(r.module, r.name) && this.t.resolve(left.name)?.declarations?.some((d) => d.getSourceFile().isDeclarationFile)) {
+				return '()';
+			}
+			throw this.t.error(left, `${r.name}.${left.name.text} (no settable Swift property)`, 'native');
+		}
 		if (m.readonly) throw this.t.error(left, `${r.name}.${left.name.text} (read-only)`, 'native');
 		this.checkAvailable(m, left, `${r.name}.${left.name.text}`);
 		// An object Swift holds as optional (`this.delay.wetDryMix = …`, `delay: AVAudioUnitDelay | null`): JavaScript's TypeError where it is missing.
 		const held = this.t.typeOf(left.expression);
 		const unwrap = !r.isStatic && !cast && held.endsWith('?') && !isUntyped(spelledType(held)) && !left.questionDotToken ? '!' : '';
-		const erased = !r.isStatic && !cast && isUntyped(spelledType(held)) ? this.erasedReceiver(left.expression, this.t.expr(left.expression)) : null;
+		const erased = !r.isStatic && !cast && (isUntyped(spelledType(held)) || isUntyped(spelledType(this.t.declaredTypeOf(left.expression) ?? ''))) ? this.erasedReceiver(left.expression, this.t.expr(left.expression)) : null;
 		const recv = r.isStatic || cast || erased ? '' : this.t.expr(left.expression);
 		const target = r.isStatic ? this.className(lookupClass(r.module, r.name)!) : cast ? this.t.marks.castCode(this.t.expr(left.expression), cast, 'as!') : (erased ?? this.t.marks.leading(`${recv}${unwrap}`, recv));
 		if (m.optional && !r.isStatic && !cast && lookupClass(r.module, r.name)?.kind === 'protocol') {
@@ -100,18 +107,19 @@ export const nativeCallsMethods = {
 		})();
 		if (appMember(callee.name, this.t.checker) && callee.name.text !== 'new' && !this.nativeOverride(callee.name) && !requirement && !augmentedNative) return null;
 		const name = callee.name.text;
-		// `X.alloc().initWithFrame(r)`, `X.alloc().init()`, or `X.alloc().init().initWithDefaults(d)`
+		// `X.alloc().initWithFrame(r)`, `(X.alloc() as any).initWithImage(img)`, `X.alloc().init()`, or `X.alloc().init().initWithDefaults(d)`
+		const recvExpr = ts.skipOuterExpressions(callee.expression);
 		const allocCall =
-			ts.isCallExpression(callee.expression) && ts.isPropertyAccessExpression(callee.expression.expression) && callee.expression.expression.name.text === 'alloc'
-				? callee.expression
-				: ts.isCallExpression(callee.expression) &&
-					  ts.isPropertyAccessExpression(callee.expression.expression) &&
-					  callee.expression.expression.name.text === 'init' &&
-					  !callee.expression.arguments.length &&
-					  ts.isCallExpression(callee.expression.expression.expression) &&
-					  ts.isPropertyAccessExpression(callee.expression.expression.expression.expression) &&
-					  callee.expression.expression.expression.expression.name.text === 'alloc'
-					? callee.expression.expression.expression
+			ts.isCallExpression(recvExpr) && ts.isPropertyAccessExpression(recvExpr.expression) && recvExpr.expression.name.text === 'alloc'
+				? recvExpr
+				: ts.isCallExpression(recvExpr) &&
+					  ts.isPropertyAccessExpression(recvExpr.expression) &&
+					  recvExpr.expression.name.text === 'init' &&
+					  !recvExpr.arguments.length &&
+					  ts.isCallExpression(ts.skipOuterExpressions(recvExpr.expression.expression)) &&
+					  ts.isPropertyAccessExpression((ts.skipOuterExpressions(recvExpr.expression.expression) as ts.CallExpression).expression) &&
+					  ((ts.skipOuterExpressions(recvExpr.expression.expression) as ts.CallExpression).expression as ts.PropertyAccessExpression).name.text === 'alloc'
+					? (ts.skipOuterExpressions(recvExpr.expression.expression) as ts.CallExpression)
 					: null;
 		if (allocCall && ts.isPropertyAccessExpression(allocCall.expression)) {
 			const allocated = allocCall.expression.expression;
@@ -140,8 +148,8 @@ export const nativeCallsMethods = {
 			const cls = ts.findAncestor(callee.expression, ts.isClassDeclaration);
 			if (cls?.name && !cls.getSourceFile().isDeclarationFile && this.nativeBase(this.t.checker.getTypeAtLocation(cls))) return `${this.t.topName(cls, cls.name.text)}()`;
 		}
-		if (ts.isCallExpression(callee.expression) && ts.isPropertyAccessExpression(callee.expression.expression) && callee.expression.expression.name.text === 'alloc' && name === 'init') {
-			const allocated = this.t.resolve(callee.expression.expression.expression)?.valueDeclaration;
+		if (ts.isCallExpression(recvExpr) && ts.isPropertyAccessExpression(recvExpr.expression) && recvExpr.expression.name.text === 'alloc' && name === 'init') {
+			const allocated = this.t.resolve(recvExpr.expression.expression)?.valueDeclaration;
 			if (allocated && ts.isClassDeclaration(allocated) && !allocated.getSourceFile().isDeclarationFile) return `${this.t.topName(allocated, allocated.name!.text)}()`;
 		}
 		const either = this.eitherCall(e);
@@ -172,7 +180,11 @@ export const nativeCallsMethods = {
 		// The runtime's wrapper of a native object converts to its `description`.
 		if (!r.isStatic && name === 'toString' && !e.arguments.length && cls?.kind === 'class') return this.fromSwift(`${this.unwrapped(callee.expression)}.description`, 'String', e);
 		const ambientVar = r.isStatic && !!((this.t.resolve(callee.expression)?.flags ?? 0) & ts.SymbolFlags.Variable);
-		const m = this.found(lookupMember(r.module, r.name, name, r.isStatic)) ?? requirement ?? this.optionsSibling(r, name, e.arguments.length) ?? (r.isStatic ? this.factoryInit(r, name) : null);
+		const rawMember = this.found(lookupMember(r.module, r.name, name, r.isStatic)) ?? requirement ?? this.optionsSibling(r, name, e.arguments.length) ?? (r.isStatic ? this.factoryInit(r, name) : null);
+		const m =
+			rawMember && rawMember.kind === 'method' && rawMember.overloads?.length && e.arguments.length !== rawMember.params.length + (rawMember.errorParam !== undefined ? 1 : 0)
+				? (rawMember.overloads.find((o) => o.params.length + (o.errorParam !== undefined ? 1 : 0) === e.arguments.length) ?? rawMember)
+				: rawMember;
 		if (!m) {
 			// `o.setX(v)` for a property `x` the d.ts also lists as a method.
 			const setter = /^set([A-Z]\w*)$/.exec(name);
@@ -197,6 +209,48 @@ export const nativeCallsMethods = {
 		const out = this.errorOut(m, args.length);
 		const list = [this.argList(e, args, m.labels, m.params), ...defaults, ...(out ? [out] : [])].filter(Boolean).join(', ');
 		const target = r.isStatic ? this.className(cls!) : recv;
+		// An Objective-C-only `@available(swift 1000.0)` shim on a Swift module: invoke its `@objc` selector via the Objective-C runtime.
+		if (m.kind === 'method' && (m as NativeMethod).objcOnly && m.selector) {
+			const objcCType = (t: string, isRet: boolean): string => {
+				const opt = optional(t);
+				const b = base(t);
+				if (b === 'Void') return 'Void';
+				if (b === 'String') return isRet ? (opt ? 'Unmanaged<NSString>?' : 'Unmanaged<NSString>') : opt ? 'NSString?' : 'NSString';
+				if (b === 'Bool') return 'ObjCBool';
+				if (['Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64', 'Float', 'Double', 'CGFloat', 'TimeInterval'].includes(b)) return b;
+				return isRet ? (opt ? `Unmanaged<${b}>?` : `Unmanaged<${b}>`) : opt ? `${b}?` : b;
+			};
+			const convertedArgs = args.map((a, k) => this.toSwift(a, m.params[k]));
+			const argThrows = args.map((a, k) => this.t.throwsInfo.expr(a) || /\b(?:try|jsGet|jsCall|jsUnwrap|jsObjectRequired)\b/.test(convertedArgs[k]));
+			const throws = argThrows.some(Boolean);
+			const argBinds = convertedArgs.map((c, k) => `let __a${k}: ${m.params[k]} = ${argThrows[k] && !/^\s*try\b/.test(c) ? 'try ' : ''}${c}`);
+			const cParams = [r.isStatic ? 'AnyClass' : 'AnyObject', 'ObjectiveC.Selector', ...m.params.slice(0, args.length).map((p) => objcCType(p, false))];
+			const cRet = objcCType(m.returns, true);
+			const cArgs = m.params.slice(0, args.length).map((p, k) => {
+				const b = base(p);
+				if (b === 'String') return optional(p) ? `(__a${k} as NSString?)` : `(__a${k} as NSString)`;
+				if (b === 'Bool') return `ObjCBool(__a${k})`;
+				return `__a${k}`;
+			});
+			const owns = /^(?:alloc|new|copy|mutableCopy)(?:[A-Z]|$)/.test(m.selector);
+			const retBase = base(m.returns);
+			const retOpt = optional(m.returns);
+			const recvBind = r.isStatic ? `let __recv: AnyClass = ${target}.self; let __imp = method_getImplementation(class_getClassMethod(__recv, __sel)!)` : `let __recv: AnyObject = ${target} as AnyObject; let __imp = method_getImplementation(class_getInstanceMethod(type(of: __recv), __sel)!)`;
+			const invoke = `__fn(__recv, __sel${cArgs.length ? `, ${cArgs.join(', ')}` : ''})`;
+			const retStmt =
+				retBase === 'Void'
+					? invoke
+					: retBase === 'Bool'
+						? `return ${invoke}.boolValue`
+						: ['Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64', 'Float', 'Double', 'CGFloat', 'TimeInterval'].includes(retBase)
+							? `return ${invoke}`
+							: retBase === 'String'
+								? `return (${invoke}${retOpt ? '?' : ''}.${owns ? 'takeRetainedValue()' : 'takeUnretainedValue()'} as String${retOpt ? '?' : ''})`
+								: `return ${invoke}${retOpt ? '?' : ''}.${owns ? 'takeRetainedValue()' : 'takeUnretainedValue()'}`;
+			const body = [...argBinds, `let __sel = NSSelectorFromString(${JSON.stringify(m.selector)})`, recvBind, `let __fn = unsafeBitCast(__imp, to: (@convention(c) (${cParams.join(', ')}) -> ${cRet}).self)`, retStmt].join('; ');
+			const dispatch = `({ () ${throws ? 'throws ' : ''}-> ${m.returns} in ${body} }())`;
+			return this.fromSwift(throws ? this.t.marks.tryCode(dispatch) : dispatch, m.returns, e);
+		}
 		// An optional requirement called through its protocol: the method where the object has one, a TypeError where not.
 		const optionalCall = m.kind === 'method' && (m as NativeMethod).optional && !r.isStatic && lookupClass(r.module, r.name)?.kind === 'protocol' ? '!' : '';
 		const called = m.kind === 'init' ? `${target}(${list})` : `${target}.${m.swift}${optionalCall}(${list})`;
@@ -358,9 +412,11 @@ export const nativeCallsMethods = {
 				const refType = this.t.typeOf(arg).replace(/[?!]$/, '');
 				if (refType === 'InteropReference') {
 					const ref = this.t.expr(arg);
-					if (m.returns === 'Void') return `({ () -> Bool in do { try ${code}; return true } catch { ${ref}.value = error as NSError; return false } }())`;
+					const refThrows = this.t.throwsInfo.expr(arg) || /\bjsObjectRequired\b/.test(ref);
+					const refSet = `${refThrows ? 'try ' : ''}${ref}.value = error as NSError`;
+					if (m.returns === 'Void') return `({ () ${refThrows ? 'throws ' : ''}-> Bool in do { try ${code}; return true } catch { ${refSet}; return false } }())`;
 					const optRet = optional(m.returns) ? m.returns : `${m.returns}?`;
-					return this.fromSwift(`({ () -> ${optRet} in do { return try ${code} } catch { ${ref}.value = error as NSError; return nil } }())`, optRet, e);
+					return this.fromSwift(`({ () ${refThrows ? 'throws ' : ''}-> ${optRet} in do { return try ${code} } catch { ${refSet}; return nil } }())`, optRet, e);
 				}
 				throw this.t.error(arg, 'an NSError out-parameter', 'native');
 			}
@@ -494,8 +550,9 @@ export const nativeCallsMethods = {
 		const callee = e.expression;
 		if (!ts.isPropertyAccessExpression(callee) || appMember(callee.name, this.t.checker)) return null;
 		const name = callee.name.text;
-		if (ts.isCallExpression(callee.expression) && ts.isPropertyAccessExpression(callee.expression.expression) && callee.expression.expression.name.text === 'alloc') {
-			const r = this.receiver(callee.expression.expression.expression);
+		const recvExpr = ts.skipOuterExpressions(callee.expression);
+		if (ts.isCallExpression(recvExpr) && ts.isPropertyAccessExpression(recvExpr.expression) && recvExpr.expression.name.text === 'alloc') {
+			const r = this.receiver(recvExpr.expression.expression);
 			return r ? lookupInit(r.module, r.name, name) : null;
 		}
 		const r = this.receiver(callee.expression);

@@ -103,8 +103,15 @@ function test262(entries: string[]): string {
   const extracted = new Set<string>(existsSync(stamp) ? JSON.parse(readFileSync(stamp, 'utf8')) : []);
   const missing = entries.filter((e) => !extracted.has(e));
   if (missing.length) {
-    const r = spawnSync('tar', ['-xzf', tarball, '-C', cache, ...(process.platform === 'linux' ? ['--wildcards'] : []), ...missing.map((e) => `test262-${COMMIT}/test/${e}`)], { encoding: 'utf8' });
-    if (r.status !== 0) throw new Error(`tests.txt names what test262 ${COMMIT.slice(0, 10)} does not have:\n${r.stderr}`);
+    // GNU tar treats `--wildcards` paths without globs strictly and rejects bare directory names;
+    // extract literal paths without `--wildcards` and glob patterns with `--wildcards` on Linux.
+    const plain = missing.filter((e) => !e.includes('*'));
+    const globbed = missing.filter((e) => e.includes('*'));
+    for (const [flags, list] of [[[], plain], [process.platform === 'linux' ? ['--wildcards'] : [], globbed]] as const) {
+      if (!list.length) continue;
+      const r = spawnSync('tar', ['-xzf', tarball, '-C', cache, ...flags, ...list.map((e) => `test262-${COMMIT}/test/${e}`)], { encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`tests.txt names what test262 ${COMMIT.slice(0, 10)} does not have:\n${r.stderr}`);
+    }
     writeFileSync(stamp, JSON.stringify([...extracted, ...missing].sort()));
   }
   return join(dir, 'test');

@@ -506,6 +506,8 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
         /** `Promise.all(values)` over promises of any type and plain values. */
         fun allAny(values: Iterable<Any?>): JSPromise<JSArray<Any?>> = jsPromiseAllCore(values.map(::jsPromiseResolveAny)) { JSArray(it) }
 
+        fun allAny(values: Any?): JSPromise<JSArray<Any?>> = allAny(jsIteratorOf(values).jsCollect())
+
         fun <T> allSettled(promises: Iterable<JSPromise<T>>): JSPromise<JSArray<JSObject>> = jsPromiseAllSettledCore(promises.toList())
 
         fun allSettledAny(values: Iterable<Any?>): JSPromise<JSArray<JSObject>> = jsPromiseAllSettledCore(values.map(::jsPromiseResolveAny))

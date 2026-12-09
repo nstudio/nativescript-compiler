@@ -25,6 +25,12 @@ export const assignmentMethods = {
 						const decl = ts.isPropertyAccessExpression(cell.e) ? this.checker.getSymbolAtLocation(cell.e.name)?.valueDeclaration : undefined;
 						const optProp = !!decl && ts.isPropertyDeclaration(decl) && (ts.getDecorators(decl)?.length ?? 0) > 0;
 						const code = this.expr(cell.e);
+						if (!this.library && ts.isCallExpression(cell.e) && ts.isPropertyAccessExpression(cell.e.expression) && cell.e.expression.expression.kind === ts.SyntaxKind.ThisKeyword) {
+							const cls = ts.findAncestor(cell.e, ts.isClassLike);
+							const kr = cls ? this.kitRootOf(cls) : null;
+							const km = kr ? this.core.kitMember(kr, cell.e.expression.name.text) : null;
+							if (km?.kind === 'func' && km.type === 'Void') return `({ ${this.tryPrefix(cell.e)}${code}; return true }())`;
+						}
 						return negation(ts.isOptionalChain(cell.e) || this.declaredTypeOf(cell.e) === 'Bool?' || optProp ? `(${code} == true)` : code);
 					}
 					return negation(this.cond(e.operand, cell));
@@ -226,7 +232,9 @@ export const assignmentMethods = {
 		const throwing = this.throwingWrite(left) && this.throwingWriteCode(left, this.stored(right, left, this.declaredTypeOf(left) ?? this.typeOf(left), checks));
 		if (throwing) return throwing;
 		if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && !byKey(this, left) && this.isObjectRef(left.expression)) {
-			return this.marks.ownTried(`${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+			const recvRaw = this.expr(left.expression);
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			return this.marks.ownTried(`${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
 		}
 		if (ts.isArrayLiteralExpression(left) || ts.isObjectLiteralExpression(left)) {
 			// Its value is the value assigned from (`result = [a, b] = list`).
@@ -248,16 +256,24 @@ export const assignmentMethods = {
 			return `(${this.expr(left.expression)} as JSDynamic)[jsKey: ${swiftString(left.name.text)}] = ${this.stored(right, left, 'Any?', checks)}`;
 		}
 		if (ts.isPropertyAccessExpression(left) && this.isNativeExpando(left)) return `${RT.jsSetNativeExpando}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
-		if (ts.isPropertyAccessExpression(left) && (this.isExpando(left) || this.core.isUntypedMember(left.expression))) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (ts.isPropertyAccessExpression(left) && (this.isExpando(left) || this.core.isUntypedMember(left.expression))) {
+			const recvRaw = this.expr(left.expression);
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			return `${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
 		if (ts.isPropertyAccessExpression(left)) {
-			const special = this.core.assign(left, right) ?? this.native.assign(left, right);
+			const special = this.untypedThis.has(left.expression) ? null : (this.core.assign(left, right) ?? this.native.assign(left, right));
 			if (special) return special;
 			if (left.expression.kind !== ts.SyntaxKind.SuperKeyword && this.isInstanceMethod(left.name)) return `${RT.jsExpandoSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
 		if (ts.isPropertyAccessExpression(left) && !this.library && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSWorker' && (left.name.text === 'onmessage' || left.name.text === 'onerror')) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
-		if (ts.isPropertyAccessExpression(left) && this.isAny(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (ts.isPropertyAccessExpression(left) && this.isAny(left.expression)) {
+			const recvRaw = this.expr(left.expression);
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			return `${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
 		// An array written at a key that may be no index (`frames[time]`, time untyped): as script writes it.
 		if (ts.isElementAccessExpression(left) && isKit(spelledType(this.typeOf(left.expression).replace(/[?!]$/, '')), 'JSArray') && this.typeOf(left.argumentExpression).replace(/[?!]$/, '') !== 'Double') return `${RT.jsSet}(${this.expr(left.expression)}, ${this.propertyKey(left.argumentExpression)}, ${this.stored(right, left, 'Any?', checks)})`;
 		// A homogeneous Swift tuple indexed dynamically (`next[startIndex] = start`): switch on the integer index.

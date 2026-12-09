@@ -102,3 +102,20 @@ test('a paths target whose folders no package.json names as the specifier is no 
 		rmSync(ws, { recursive: true, force: true });
 	}
 });
+
+test('partial source maps (only sub-entry angular/*.js.map has sourcesContent) do not mask a missing main entry', () => {
+	const ws = realpathSync(mkdtempSync(join(tmpdir(), 'ns-partial-maps-')));
+	try {
+		const app = join(ws, 'app');
+		const pkgDir = join(app, 'node_modules', '@ex', 'partial');
+		write(join(pkgDir, 'package.json'), JSON.stringify({ name: '@ex/partial', version: '1.0.0', main: 'index' }));
+		write(join(pkgDir, 'index.ios.js'), 'export const x = 1;\n');
+		write(join(pkgDir, 'index.ios.js.map'), JSON.stringify({ version: 3, file: 'index.ios.js', sources: ['src/index.ios.ts'], mappings: '' }));
+		write(join(pkgDir, 'angular', 'index.js'), 'export const ng = 1;\n');
+		write(join(pkgDir, 'angular', 'index.js.map'), JSON.stringify({ version: 3, file: 'index.js', sources: ['angular/index.ts'], sourcesContent: ['export const ng = 1;\n'], mappings: '' }));
+		const plugins = new PluginSources({ app, platform: 'ios', cache: join(ws, 'cache'), say: () => {} });
+		assert.throws(() => plugins.get(pkgDir), /names no repository/);
+	} finally {
+		rmSync(ws, { recursive: true, force: true });
+	}
+});

@@ -1,6 +1,6 @@
 // Java classes and types as script names them: the class a TypeScript type or name is, and its Kotlin type.
 import ts from 'typescript';
-import { ACC_INTERFACE, type JavaClass } from './classfiles.ts';
+import { ACC_ANNOTATION, ACC_INTERFACE, type JavaClass } from './classfiles.ts';
 import type { AndroidNativeAPI } from './api.ts';
 import { KOTLIN_BOXES, KOTLIN_COLLECTIONS, KOTLIN_READONLY_COLLECTIONS, hasStatic, matchingAngle, splitArgs, topLevelTypes } from './bridging.ts';
 import { hasModifier } from '../../semantics/ast.ts';
@@ -140,6 +140,7 @@ export const nativeTypesMethods = {
 				return `Array<${el}>`;
 			}
 			const t = this.t.type(a, where);
+			if (t === 'java.lang.Void') return 'java.lang.Void?';
 			// `java.lang.Class<any>`: what `forName`, `getClass` give, of no class Kotlin knows.
 			if (asType && isUntyped(spelledType(t)) && c.name === 'java/lang/Class') return '*';
 			return isUntyped(spelledType(t)) && bounds[k] ? `${asType ? 'out ' : ''}${bounds[k]!}` : t;
@@ -250,6 +251,8 @@ export const nativeTypesMethods = {
 		if (this.isJavaArray(t)) return `JSArray<${this.t.type(this.t.checker.getTypeArguments(t as ts.TypeReference)[0])}>`;
 		const c = this.classOf(sym);
 		if (!c) return null;
+		// Android `@IntDef` marker annotations (e.g. `ActionCodeResult.Operation`): primitive `int` at runtime, never an annotation instance.
+		if (c.access & ACC_ANNOTATION && !c.methods.length) return 'Double';
 		return this.classRef(c, (t as ts.TypeReference).typeArguments, '*', undefined, true);
 	},
 
@@ -368,7 +371,7 @@ export const nativeTypesMethods = {
 		const add = (e: ts.Expression, skipNonNative = false) => {
 			const sym = this.t.resolve(e);
 			if (skipNonNative && !this.isNativeSymbol(sym)) return;
-			const i = this.classOf(sym, e);
+			const i = this.classOf(sym, e) ?? this.untypedClass(e);
 			if (!i || !(i.access & ACC_INTERFACE)) throw this.t.error(e, `${e.getText()} (not a Java interface)`, 'native');
 			if (!interfaces.includes(i)) interfaces.push(i);
 		};

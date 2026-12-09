@@ -3,10 +3,19 @@
 // or hand-edited generated files are never reused blindly.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { writeIfChanged } from './mirror.ts';
 
 export const TRANSLATION_CACHE_SCHEMA = 1;
+
+/** Reads the compiler package version for cache invalidation across compiler upgrades. */
+export function readCompilerVersion(packageRoot: string): string {
+	try {
+		const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as { version?: unknown };
+		if (typeof pkg.version === 'string' && pkg.version) return pkg.version;
+	} catch {}
+	return 'dev';
+}
 
 export interface ModuleCacheInput {
 	compilerVersion: string;
@@ -23,6 +32,8 @@ export interface TranslationCacheEntry {
 	outputPath: string;
 	codeHash: string;
 	emittedLines?: number;
+	/** Optional source-line table ranges ([generatedLine, sourceFile, sourceLine]) cached alongside formatted output. */
+	lineRanges?: [number, string, number][];
 	updatedAt: number;
 }
 
@@ -100,6 +111,7 @@ export class TranslationCache {
 								outputPath: entry.outputPath,
 								codeHash: entry.codeHash,
 								emittedLines: typeof entry.emittedLines === 'number' ? entry.emittedLines : undefined,
+								lineRanges: Array.isArray(entry.lineRanges) ? entry.lineRanges : undefined,
 								updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0,
 							});
 						}

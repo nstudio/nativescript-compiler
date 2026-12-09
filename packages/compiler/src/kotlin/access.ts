@@ -106,6 +106,9 @@ export const accessMethods = {
 			const clsName = declOnly ? (isCoreDeclaration(protoSym.declarations?.[0]) ? (KIT_NAMES_ANDROID[protoSym.name] ?? protoSym.name) : null) : this.expr(target);
 			if (clsName) return `JSPrototypes.of(${clsName}::class.java)`;
 		}
+		if (ts.isPropertyAccessExpression(target) && prototypeClassSymbol(target.expression, target.name.text, this)) {
+			return `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+		}
 		if (ts.isIdentifier(target) && isLibGlobal(this, target)) {
 			const constant = LIB_CONSTANTS[`${target.text}.${name}`];
 			if (constant) return constant;
@@ -131,6 +134,10 @@ export const accessMethods = {
 			if (libFn === 'objectFromEntries') return this.convert(`{ __v: Any? -> ${RT.jsObjectFromEntries}(${RT.jsMapEntries}(__v).map { Pair(${RT.jsPropertyKey}(it.first), it.second) }) }`, '(Any?) -> Any?', this.typeOf(e));
 			if (libFn === 'objectFreeze') return this.convert(`{ __v: Any? -> ${RT.jsFreeze}(__v) }`, '(Any?) -> Any?', this.typeOf(e));
 			if (this.isAugmentedLibMember(e)) return '(null as Any?)';
+			if (name === 'prototype' && this.inPluginFile(e) && ['String', 'Number', 'Boolean'].includes(target.text)) {
+				const cls = target.text === 'String' ? 'String::class.java' : target.text === 'Number' ? 'Double::class.java' : 'Boolean::class.java';
+				return `JSPrototypes.of(${cls})`;
+			}
 			throw this.error(e, `${target.text}.${name}`, name === 'prototype' ? 'builtin-prototype' : this.checker.getSymbolAtLocation(e.name)?.flags! & ts.SymbolFlags.Method ? 'function-value' : 'library-member');
 		}
 		const enumMember = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
@@ -259,7 +266,7 @@ export const accessMethods = {
 		}
 		if (name === 'length' && (base.startsWith('Pair<') || base.startsWith('Triple<'))) return base.startsWith('Pair<') ? '2.0' : '3.0';
 		const staticOwn = this.staticOwnRead(e);
-		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && !this.narrowing(target) && (['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
+		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && !this.narrowing(target) && (isUntyped(spelledType(this.typeOf(target))) || ['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
 		if (targetUntyped && !staticOwn) {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
@@ -269,6 +276,7 @@ export const accessMethods = {
 		if (byKey(this, e)) {
 			const read = base.endsWith('?') ? `${this.expr(target)}?.get(${kotlinString(name)})` : `${this.expr(target)}[${kotlinString(name)}]`;
 			const t = this.typeOf(e);
+			if (!this.library && !isWriteTarget(e) && /^JSRecord<Any\?>\??$/.test(base) && !isUntyped(spelledType(t)) && t !== 'Unit') return this.fromAny(read, t);
 			if (isWriteTarget(e) || t.endsWith('?')) return read;
 			const z = this.zero(t);
 			if (z && z !== 'null') heldLoss('keyedRead', z);

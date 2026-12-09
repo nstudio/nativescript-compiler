@@ -502,6 +502,18 @@ export function readKitManifest(kitSources: string, adapterKitDir: string | unde
 	return byKit.get(fragment) ?? byKit.set(fragment, withFragment(kit, fragment)).get(fragment)!;
 }
 
+/** Type names declared (not merely extended) by an adapter's kit fragment. */
+export function adapterDeclaredTypes(adapterKitDir: string | undefined): Set<string> {
+	const out = new Set<string>();
+	if (!adapterKitDir) return out;
+	const fragment = readManifestFile(join(adapterKitDir, KIT_MANIFEST_FILE));
+	if (!fragment) return out;
+	for (const [name, t] of Object.entries(fragment.types)) {
+		if (t.kind !== 'extension') out.add(name);
+	}
+	return out;
+}
+
 /**
  * Names the hand-written Swift (`files` under `dir`) takes at file scope: the types it declares without making them
  * public (`TNSLabel`), and its public functions.

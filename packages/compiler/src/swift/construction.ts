@@ -130,6 +130,10 @@ export const constructionMethods = {
 			}
 			if (entry && ts.isArrayLiteralExpression(src) && splitTopLevel(entry).length === 2) return `${t}(${this.coerce(src, `JSArray<(${splitTopLevel(entry).join(', ')})>`)})`;
 			const iter = isOptional(this.typeOf(src)) ? `(${this.iterable(src)} ?? ${this.typeOf(src).replace(/\?$/, '')}())` : this.iterable(src);
+			const srcArr = ts.isCallExpression(src) && ts.isPropertyAccessExpression(src.expression) && src.expression.name.text === 'filter' ? src.expression.expression : src;
+			if (element && (/^JSArray<JSNullish<(.+)>>[?!]?$/.exec(this.typeOf(src))?.[1] === element || /^JSArray<JSNullish<(.+)>>[?!]?$/.exec(this.typeOf(srcArr))?.[1] === element)) {
+				return `${t}(${iter}.storage.compactMap { $0.optional })`;
+			}
 			if (entry) {
 				const [k, v] = splitTopLevel(entry);
 				const srcEntry = mapSourceEntryTypes(src, (id) => this.resolve(id), (n) => this.typeOf(n), (x) => this.typeOf(x), splitTopLevel);
@@ -220,6 +224,7 @@ export const constructionMethods = {
 			const value = args.length > 1 ? args[1] : args[0] && !isType(args[0]) ? args[0] : undefined;
 			return `InteropReference(${value ? this.coerce(value, 'Any?') : ''})`;
 		}
+		if (name === 'URLSearchParams' && (!this.resolve(callee)?.valueDeclaration || this.resolve(callee)!.valueDeclaration!.getSourceFile().isDeclarationFile)) return `JSURLSearchParams(${args.map((a) => this.coerce(a, 'Any?')).join(', ')})`;
 		if (name === 'ArrayBuffer' && isGlobalBuiltin) return `JSArrayBuffer(${args[0] ? this.toNumber(args[0]) : ''})`;
 		if (TYPED_ARRAYS.includes(name) && isGlobalBuiltin) return this.newTypedArray(`JS${name}`, args);
 		if (name === 'DataView' && isGlobalBuiltin) {
@@ -250,8 +255,8 @@ export const constructionMethods = {
 		this.refuseFunctionNew(e);
 		// An untyped constructor (a moot module's class): constructed as script would, which a moot value refuses.
 		if (this.isAny(callee)) {
-			const made = this.marks.ownTried(`NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`);
-			return isUntyped(spelledType(t)) ? made : this.fromAny(made, t);
+			const raw = `NativeScriptKit.jsConstruct(${this.expr(callee)}${this.untypedArgs(e)})`;
+			return isUntyped(spelledType(t)) ? this.marks.ownTried(raw) : this.fromAny(raw, t);
 		}
 		// `new Trace.Writer()`: a namespace's class.
 		if (ts.isPropertyAccessExpression(callee) && this.namespaceMember(callee)) return `${t}(${this.args(e).join(', ')})`;

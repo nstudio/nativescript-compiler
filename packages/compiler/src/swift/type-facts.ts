@@ -8,7 +8,7 @@ import { isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { memberName, programSymbolKey } from '../program/stable-names.ts';
-import { programBase, prototypeDecorated, spellCollectionBase, spellInstantiatedCollection } from '../semantics/classes.ts';
+import { isJsSynthesizedField, programBase, prototypeDecorated, spellCollectionBase, spellInstantiatedCollection } from '../semantics/classes.ts';
 
 export const typeFactsMethods = {
 	/** `signal<Person>(null)` where null checks are off: the signal holds the null its type does not admit. */
@@ -236,6 +236,10 @@ export const typeFactsMethods = {
 		// A member's type is its getter's, for a write as well.
 		const decl = accessedDeclaration(sym);
 		if (!sym || !decl) return null;
+		// A `.js` class property synthesized by `jsAssignedOwnFields` / `jsAssignedStaticFields` has no `PropertyDeclaration` and is emitted as `Any?`.
+		if (isJsSynthesizedField(e, decl, this.library)) return 'Any?';
+		// A local variable declared `Any?` in Swift (`declarations.ts` uses `this.typeOf(d.name)`), even if `undefinedVars` or TypeScript narrowing says a concrete class.
+		if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && isUntyped(spelledType(this.typeOf(decl.name)))) return 'Any?';
 		const maybe = this.undefinedVars.get(sym) ?? (ts.isVariableDeclaration(decl) ? this.heldUndefined(decl) : this.states.arrayPiece(decl) || this.states.optionalObjectPiece(decl) ? optionalType(this.typeOf((decl as ts.BindingElement).name)) : null);
 		if (maybe) return maybe;
 		if (ts.isIdentifier(e) && this.unsetGroups(e) && !/^JSMatch[?!]?$/.test(this.typeOf(decl))) return 'JSArray<String?>';

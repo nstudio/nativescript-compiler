@@ -16,11 +16,26 @@ class NativeDialogRef : JSDynamic {
     /** Mirrors `@nativescript/angular`'s `_nativeModalRef` (`{ modalView }`) so callers can listen for `closedModally`. */
     var _nativeModalRef: JSObject? = null
         internal set
+    private var beforeCloseFired = false
+    private val beforeClose = RxReplaySubject<Any?>(1.0)
     private val closed = RxReplaySubject<Any?>(1.0)
 
-    fun close(result: Any? = null) = Modal.close(result)
+    fun close(result: Any? = null) {
+        if (!beforeCloseFired) {
+            beforeCloseFired = true
+            beforeClose.next(result)
+        }
+        Modal.close(result)
+    }
+    fun beforeClosed(): RxObservable<Any?> = beforeClose.asObservable()
     fun afterClosed(): RxObservable<Any?> = closed.asObservable()
-    internal fun didClose(result: Any?) = closed.next(result)
+    internal fun didClose(result: Any?) {
+        if (!beforeCloseFired) {
+            beforeCloseFired = true
+            beforeClose.next(result)
+        }
+        closed.next(result)
+    }
 
     override val jsKeys: List<String> get() = listOf("data", "_nativeModalRef")
     override val jsClassName: String? get() = "NativeDialogRef"
@@ -28,6 +43,7 @@ class NativeDialogRef : JSDynamic {
         "data" -> data
         "_nativeModalRef" -> _nativeModalRef
         "close" -> jsFunction(1) { a -> close(a.firstOrNull()); null }
+        "beforeClosed" -> jsFunction(0) { _ -> beforeClosed() }
         "afterClosed" -> jsFunction(0) { _ -> afterClosed() }
         else -> null
     }
