@@ -88,7 +88,7 @@ export const nilMethods = {
 	 * (`unsetNullField`), or whether its nil is null (0) rather than undefined (NaN).
 	 */
 	heldNumberNil(this: ValueStates, e: ts.Expression, code: () => string): { keyed: string } | { isNull: boolean } {
-		const keyed = this.unsetNullField(e) && this.nullableEntry(e, code);
+		const keyed = this.unsetNullField(ts.skipOuterExpressions(e)) && this.nullableEntry(e, code);
 		return keyed ? { keyed } : { isNull: this.nilIsNull(e) };
 	},
 

@@ -41,10 +41,10 @@ export const typeFactsMethods = {
 
 	/** The kit collection an instantiated expression type extends (`JSMap<String, Double>` for `TrackedMap<string, number>`). */
 	instantiatedCollection(this: Translator, e: ts.Expression): string | null {
-		const raw = this.checker.getTypeAtLocation(e);
-		const decl = raw.getSymbol()?.valueDeclaration;
+		const exprType = this.checker.getTypeAtLocation(e);
+		const decl = exprType.getSymbol()?.valueDeclaration;
 		if (decl && ts.isClassLike(decl) && !decl.getSourceFile().isDeclarationFile && this.erasesGenerics(decl)) return this.collectionBase(decl);
-		return spellInstantiatedCollection(raw, this.checker, (t) => this.type(t, e));
+		return spellInstantiatedCollection(exprType, this.checker, (u) => this.type(u, e));
 	},
 
 	/** The collection a receiver's class inherits the member read from it from, where that member is the library's (`touches.splice`, `this[i]`). */

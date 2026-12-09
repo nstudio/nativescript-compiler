@@ -353,10 +353,11 @@ export const globalCallsMethods = {
 		if (t === 'Boolean') return `(if (${this.expr(e)}) 1.0 else 0.0)`;
 		const native = this.native?.toNumber(e, t);
 		if (native) return native;
-		const keyed = t.endsWith('?') && this.states.unsetNullField(ts.skipOuterExpressions(e)) ? this.states.nullableEntry(e, () => this.expr(e)) : null;
-		if (keyed) return `${RT.jsToNumber}(${keyed})`;
-		if (t === 'Double?' && this.states.nilIsNull(e)) return nullAs(this.expr(e), 'Double');
-		if (t.endsWith('?') && this.states.nilIsNull(e)) return `${RT.jsToNumber}(${RT.jsNulled}(${this.expr(e)}))`;
+		if (t.endsWith('?')) {
+			const held = this.states.heldNumberNil(e, () => this.expr(e));
+			if ('keyed' in held) return `${RT.jsToNumber}(${held.keyed})`;
+			if (held.isNull) return t === 'Double?' ? nullAs(this.expr(e), 'Double') : `${RT.jsToNumber}(${RT.jsNulled}(${this.expr(e)}))`;
+		}
 		const maybe = this.maybeUndefined(e);
 		if (maybe) return `${RT.jsToNumber}(${maybe})`;
 		return `${RT.jsToNumber}(${this.expr(e)})`;
