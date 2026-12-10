@@ -27,14 +27,16 @@ function lateInterval(next: () => void) {
   const interval = setInterval(() => {
     ticks++;
     console.log('tick', ticks);
+    if (ticks === 1) {
+      setTimeout(() => console.log('timeout 20 between ticks'), 45);
+    }
     if (ticks === 3) {
       clearInterval(interval);
       next();
       return;
     }
-    spin(130);
-  }, 50);
-  setTimeout(() => console.log('timeout 20 between ticks'), 200);
+    spin(50);
+  }, 20);
 }
 
 // A late loop runs each due list whole, in expiry order: the second 20 ms timer runs before the 10 ms one due earlier.
