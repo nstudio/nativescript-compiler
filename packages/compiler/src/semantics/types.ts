@@ -293,8 +293,9 @@ function unionType(t: ts.UnionType, where: ts.Node | undefined, v: TypeView): Na
 	if (!parts.length) return untyped(v.spelling);
 	const optional = parts.length < t.types.length;
 	const empty = (u: ts.Type) => c.isArrayType(u) && !!(c.getTypeArguments(u as ts.TypeReference)[0]?.flags & F.Never);
-	const primitive = (u: ts.Type) => !!(u.flags & (F.StringLike | F.NumberLike | F.BooleanLike | F.BigIntLike));
-	if (parts.length > 1 && parts.some((u) => !empty(u)) && !parts.some(primitive)) parts = parts.filter((u) => !empty(u));
+	// An empty array literal (`never[]`) beside other array/tuple arms (`xs || []`) takes their array type;
+	// beside non-array arms (`map ?? []`, `set ?? []`, `obj ?? []`) it stays a union so neither backend forces `[]` into the other type.
+	if (parts.length > 1 && parts.some((u) => !empty(u)) && parts.every((u) => empty(u) || c.isArrayType(u) || c.isTupleType(u))) parts = parts.filter((u) => !empty(u));
 	const held = parts.flatMap((u) => {
 		try {
 			return [v.of(u, where)];

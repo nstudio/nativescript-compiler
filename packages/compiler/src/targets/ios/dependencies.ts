@@ -206,6 +206,13 @@ export function generateProject(o: { out: string; name: string; pods: string | n
 	try {
 		execFileSync(xcodegen(o.say), ['generate', '--quiet'], { cwd: o.out, stdio: 'inherit' });
 		if (o.pods) {
+			// On case-insensitive macOS APFS, a target name casing change (e.g. `foo` -> `Foo`) makes CocoaPods
+			// delete the old `Target Support Files/Pods-foo` directory while writing `Pods-Foo`, wiping its xcconfigs.
+			const support = join(o.out, 'Pods', 'Target Support Files');
+			const expected = `Pods-${o.name}`;
+			if (existsSync(support) && readdirSync(support).some((d) => d !== expected && d.toLowerCase() === expected.toLowerCase())) {
+				for (const f of ['Podfile.lock', 'Pods', `${o.name}.xcworkspace`]) rmSync(join(o.out, f), { recursive: true, force: true });
+			}
 			o.say('pod install');
 			podInstall(o.out);
 			o.mergeXcconfig();

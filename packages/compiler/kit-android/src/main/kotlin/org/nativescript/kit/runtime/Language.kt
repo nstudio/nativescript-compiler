@@ -101,6 +101,10 @@ class JSKeyIndex(private val count: Int, private val keyAt: (Int) -> String) {
 /** An object with symbol-keyed properties, which print after its other keys. */
 interface JSSymbolKeyed {
     val jsSymbolKeys: List<String>
+    /** Appends this object's own symbol keys into `out` without allocating intermediate lists. */
+    fun jsCollectSymbolKeys(out: MutableList<String>) {
+        out.addAll(jsSymbolKeys)
+    }
 }
 
 /** `[Symbol.toPrimitive](hint)` on a class. */
@@ -119,8 +123,15 @@ internal fun jsStringTag(value: Any): String? = (value as? JSDynamic)?.jsGet(JSS
 internal fun jsUserPrimitive(value: JSToPrimitive, hint: String): Any? = jsBox(value.jsToPrimitive(hint))
 
 /** `Object.getOwnPropertySymbols(value)`. */
-fun jsOwnPropertySymbols(value: Any?): JSArray<JSSymbol> =
-    JSArray(ArrayList((value as? JSSymbolKeyed)?.jsSymbolKeys?.mapNotNull { JSSymbol.of(it) } ?: emptyList()))
+fun jsOwnPropertySymbols(value: Any?): JSArray<JSSymbol> {
+    val keyed = value as? JSSymbolKeyed ?: return JSArray()
+    val keys = ArrayList<String>()
+    keyed.jsCollectSymbolKeys(keys)
+    if (keys.isEmpty()) return JSArray()
+    val out = ArrayList<JSSymbol>(keys.size)
+    for (k in keys) JSSymbol.of(k)?.let { out.add(it) }
+    return JSArray(out)
+}
 
 /** `Object.prototype.toString.call(value)`. */
 fun jsObjectToString(value: Any?): String = when (val v = jsBox(value)) {
@@ -326,12 +337,28 @@ class JSPropertyDescriptor(
             val has = { k: String -> jsHasKey(d, k) }
             val rawG = if (has("get")) jsBox(d.jsGet("get")) else null
             val rawS = if (has("set")) jsBox(d.jsGet("set")) else null
-            val g = rawG?.let { jsReceiving(it) }
-            val s = rawS?.let { jsReceiving(it) }
+            val getFn: ((Any?) -> Any?)? = rawG?.let { f ->
+                when (f) {
+                    is JSMethod -> f.call0 ?: { self: Any? -> f.call(self, JS_EMPTY_ARGS) }
+                    is Function<*> -> { _: Any? -> jsCall(f) }
+                    else -> throw JSException(JSTypeError("Getter must be a function: ${jsInspect(f)}"))
+                }
+            }
+            val setFn: ((Any?, Any?) -> Unit)? = rawS?.let { f ->
+                when (f) {
+                    is JSMethod -> {
+                        val c1 = f.call1
+                        if (c1 != null) { self: Any?, v: Any? -> c1(self, v); Unit }
+                        else { self: Any?, v: Any? -> f.call(self, arrayOf(v)); Unit }
+                    }
+                    is Function<*> -> { _: Any?, v: Any? -> jsCall(f, v); Unit }
+                    else -> throw JSException(JSTypeError("Setter must be a function: ${jsInspect(f)}"))
+                }
+            }
             return JSPropertyDescriptor(
                 value = if (has("value")) d.jsGet("value") else null, hasValue = has("value"),
-                get = g?.let { f -> { self: Any? -> f(self, emptyArray()) } },
-                set = s?.let { f -> { self: Any?, v: Any? -> f(self, arrayOf(v)); Unit } },
+                get = getFn,
+                set = setFn,
                 rawGet = rawG,
                 rawSet = rawS,
                 enumerable = if (has("enumerable")) jsTruthy(d.jsGet("enumerable")) else null,
@@ -342,19 +369,37 @@ class JSPropertyDescriptor(
     }
 }
 
-/** A function value called with a receiver: a method sees it as `this`. */
-private fun jsReceiving(f: Any): (Any?, Array<out Any?>) -> Any? = when (f) {
-    is JSMethod -> { self, args -> f.call(self, args) }
-    is Function<*> -> { _, args -> jsCall(f, *args) }
-    else -> throw JSException(JSTypeError("Getter must be a function: ${jsInspect(f)}"))
-}
-
 /** A function that reads `this`: a method of an untyped object literal. `length` is script's count of its parameters. */
 class JSMethod(val call: (Any?, Array<out Any?>) -> Any?) : Function<Any?> {
     var length = 0
     var name = ""
+    internal var call0: ((Any?) -> Any?)? = null
+    internal var call1: ((Any?, Any?) -> Any?)? = null
     constructor(length: Int, call: (Any?, Array<out Any?>) -> Any?) : this(call) { this.length = length }
     constructor(name: String, length: Int, call: (Any?, Array<out Any?>) -> Any?) : this(call) { this.name = name; this.length = length }
+
+    fun invoke0(self: Any?): Any? {
+        val c = call0
+        return if (c != null) c(self) else call(self, JS_EMPTY_ARGS)
+    }
+    fun invoke1(self: Any?, a0: Any?): Any? {
+        val c = call1
+        return if (c != null) c(self, a0) else call(self, arrayOf(a0))
+    }
+
+    companion object {
+        fun nullary(fn: (Any?) -> Any?): JSMethod = JSMethod { s, _ -> fn(s) }.also { it.call0 = fn }
+        fun nullary(name: String, fn: (Any?) -> Any?): JSMethod = JSMethod { s, _ -> fn(s) }.also { it.call0 = fn; it.name = name; it.length = 0 }
+        fun unary(fn: (Any?, Any?) -> Any?): JSMethod = JSMethod { s, a -> fn(s, if (a.isEmpty()) null else a[0]) }.also { it.call1 = fn }
+        fun unary(length: Int, fn: (Any?, Any?) -> Any?): JSMethod = JSMethod { s, a -> fn(s, if (a.isEmpty()) null else a[0]) }.also { it.call1 = fn; it.length = length }
+        fun unary(name: String, fn: (Any?, Any?) -> Any?): JSMethod = JSMethod { s, a -> fn(s, if (a.isEmpty()) null else a[0]) }.also { it.call1 = fn; it.name = name; it.length = 1 }
+        fun binary(fn: (Any?, Any?, Any?) -> Any?): JSMethod = JSMethod { s, a ->
+            fn(s, if (a.isEmpty()) null else a[0], if (a.size > 1) a[1] else null)
+        }.also { it.call1 = { s, a0 -> fn(s, a0, null) } }
+        fun binary(name: String, fn: (Any?, Any?, Any?) -> Any?): JSMethod = JSMethod { s, a ->
+            fn(s, if (a.isEmpty()) null else a[0], if (a.size > 1) a[1] else null)
+        }.also { it.call1 = { s, a0 -> fn(s, a0, null) }; it.name = name; it.length = 2 }
+    }
 }
 
 /**
@@ -373,7 +418,7 @@ fun jsCallMethod(target: Any?, key: String): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *JS_EMPTY_ARGS)
     var f = jsGet(target, key)
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
-    if (f is JSMethod) return jsBox(f.call(target, JS_EMPTY_ARGS))
+    if (f is JSMethod) return jsBox(f.invoke0(target))
     return jsCall(f)
 }
 
@@ -381,7 +426,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0))
     var f = jsGet(target, key)
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
-    if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0)))
+    if (f is JSMethod) return jsBox(f.invoke1(target, a0))
     return jsCall(f, a0)
 }
 

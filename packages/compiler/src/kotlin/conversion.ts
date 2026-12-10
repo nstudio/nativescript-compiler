@@ -300,35 +300,81 @@ export const conversionMethods = {
 			return `(jsMadeBits${at.word} and (1L shl ${at.bit})) != 0L`;
 		};
 		// A field a source base declares too is one key, which the base's keys list; an abstract field is none, and a field over
-		// abstract declarations only is the class's own.
-		const own = fields.filter((f) => !abstractField(f.at) && (!inherits || !f.at || !this.redeclaredField(f.at) || overAbstractOnly(f.at, this.checker)));
+		// abstract declarations only is the class's own. Prototype-registered `@nsProperty` accessors (`expando: true`) live on
+		// the prototype chain (or `jsExpando` if written directly) and are never own declared fields.
+		const own = fields.filter((f) => !(f as { expando?: boolean }).expando && !abstractField(f.at) && (!inherits || !f.at || !this.redeclaredField(f.at) || overAbstractOnly(f.at, this.checker)));
 		const sorted = keyed ? [...own].sort((a, b) => at(a.name) - at(b.name)) : inPlanOrder(plan, own);
-		const fieldKeys = sorted
-			.map((f) => {
-				if (f.made) return `(if (${madePresent(f.name)}) listOf(${kotlinString(f.name)}) else listOf())`;
-				if (!keyed) return holdsNil(heldOf(spelledType(f.type))) && !nilNull(f.name) ? `(if (${ident(memberOf(f))} == null${noted(f.name) ? ` && jsNulls?.contains(${kotlinString(f.name)}) != true` : ''}) listOf() else listOf(${kotlinString(f.name)}))` : `listOf(${kotlinString(f.name)})`;
-				const present = this.keyPresent(keyed, f.name);
-				return present ? `(if (${present}) listOf(${kotlinString(f.name)}) else listOf())` : `listOf(${kotlinString(f.name)})`;
-			})
-			.map((k, i) => (defined(sorted[i].name) ? `${RT.jsDefinedKeys}(this, ${kotlinString(sorted[i].name)}, ${k})` : k));
+		type KeyStep = { kind: 'literal'; name: string } | { kind: 'cond'; cond: string; name: string } | { kind: 'all'; expr: string };
+		const fieldSteps: KeyStep[] = sorted.map((f): KeyStep => {
+			if (defined(f.name)) {
+				const raw = f.made
+					? `(if (${madePresent(f.name)}) listOf(${kotlinString(f.name)}) else listOf())`
+					: !keyed
+						? holdsNil(heldOf(spelledType(f.type))) && !nilNull(f.name)
+							? `(if (${ident(memberOf(f))} == null${noted(f.name) ? ` && jsNulls?.contains(${kotlinString(f.name)}) != true` : ''}) listOf() else listOf(${kotlinString(f.name)}))`
+							: `listOf(${kotlinString(f.name)})`
+						: (() => {
+								const present = this.keyPresent(keyed, f.name);
+								return present ? `(if (${present}) listOf(${kotlinString(f.name)}) else listOf())` : `listOf(${kotlinString(f.name)})`;
+							})();
+				return { kind: 'all', expr: `${RT.jsDefinedKeys}(this, ${kotlinString(f.name)}, ${raw})` };
+			}
+			if (f.made) return { kind: 'cond', cond: madePresent(f.name), name: f.name };
+			if (!keyed) {
+				if (holdsNil(heldOf(spelledType(f.type))) && !nilNull(f.name)) {
+					const cond = `${ident(memberOf(f))} != null${noted(f.name) ? ` || jsNulls?.contains(${kotlinString(f.name)}) == true` : ''}`;
+					return { kind: 'cond', cond, name: f.name };
+				}
+				return { kind: 'literal', name: f.name };
+			}
+			const present = this.keyPresent(keyed, f.name);
+			return present ? { kind: 'cond', cond: present, name: f.name } : { kind: 'literal', name: f.name };
+		});
 		// An accessor's key is the object's own once `Object.defineProperty` gives it one.
-		fieldKeys.push(...accessors.filter((a) => a.defined).map((a) => `${RT.jsDefinedKeys}(this, ${kotlinString(accessorKey(a.name))}, listOf())`));
+		fieldSteps.push(...accessors.filter((a) => a.defined).map((a): KeyStep => ({ kind: 'all', expr: `${RT.jsDefinedKeys}(this, ${kotlinString(accessorKey(a.name))}, listOf())` })));
+		const buildKeyList = (baseExpr: string | null, steps: KeyStep[], includeExpando: boolean): string => {
+			if (!baseExpr && !includeExpando) {
+				if (!steps.length) return 'listOf()';
+				if (steps.every((s) => s.kind === 'literal')) return `listOf(${steps.map((s) => kotlinString(s.name)).join(', ')})`;
+				if (steps.length === 1) {
+					const s = steps[0];
+					if (s.kind === 'cond') return `(if (${s.cond}) listOf(${kotlinString(s.name)}) else listOf())`;
+					if (s.kind === 'all') return s.expr;
+				}
+			}
+			if (!steps.length && !includeExpando) return baseExpr ?? 'listOf()';
+			if (!steps.length && !baseExpr && includeExpando) return '(jsExpando?.jsKeys ?: listOf())';
+			const stmts: string[] = [];
+			if (baseExpr) stmts.push(`addAll(${baseExpr})`);
+			for (const s of steps) {
+				if (s.kind === 'literal') stmts.push(`add(${kotlinString(s.name)})`);
+				else if (s.kind === 'cond') stmts.push(`if (${s.cond}) add(${kotlinString(s.name)})`);
+				else stmts.push(`addAll(${s.expr})`);
+			}
+			if (includeExpando) stmts.push('jsExpando?.let { addAll(it.jsKeys) }');
+			const cap = Math.max(4, steps.length + (baseExpr ? 4 : 0) + (includeExpando ? 4 : 0));
+			return `ArrayList<String>(${cap}).apply { ${stmts.join('; ')} }`;
+		};
 		const expandoKeys = expando ? ['(jsExpando?.jsKeys ?: listOf())'] : [];
-		const keys = [...fieldKeys, ...expandoKeys];
 		const keyLines = made
-			? !made.declares && !fieldKeys.length
+			? !made.declares && !fieldSteps.length
 				? []
-				: [`    override val jsDeclaredKeys: List<String> get() = ${[made.declares ? (inherits ? 'super.jsKeys' : '') : 'super.jsDeclaredKeys', ...fieldKeys].filter(Boolean).join(' + ') || 'listOf()'}`, ...(made.declares ? [`    override val jsKeys: List<String> get() = ${RT.jsMadeKeys}(jsMade, ${['jsDeclaredKeys', ...expandoKeys].join(' + ')})`] : [])]
+				: [
+						`    override val jsDeclaredKeys: List<String> get() = ${buildKeyList(made.declares ? (inherits ? 'super.jsKeys' : null) : 'super.jsDeclaredKeys', fieldSteps, false)}`,
+						...(made.declares ? [`    override val jsKeys: List<String> get() = ${RT.jsMadeKeys}(jsMade, ${['jsDeclaredKeys', ...expandoKeys].join(' + ')})`] : []),
+					]
 			: !keyed?.ordered
 				? // A subclass adding no keys has its superclass's.
-					inherits && !keys.length
+					inherits && !fieldSteps.length && !expando
 					? []
-					: [`    override val jsKeys: List<String> get() = ${expandoAbove && inherits ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${keys.join(' + ')}, jsExpando)` : [inherits ? 'super.jsKeys' : '', ...keys].filter(Boolean).join(' + ') || 'listOf()'}`]
+					: [
+							`    override val jsKeys: List<String> get() = ${expandoAbove && inherits ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildKeyList(null, fieldSteps, expando)}, jsExpando)` : buildKeyList(inherits ? 'super.jsKeys' : null, fieldSteps, expando)}`,
+						]
 				: appBase
-					? fieldKeys.length
-						? [`    override val jsFieldKeys: List<String> get() = ${['super.jsFieldKeys', ...fieldKeys].join(' + ')}`]
+					? fieldSteps.length
+						? [`    override val jsFieldKeys: List<String> get() = ${buildKeyList('super.jsFieldKeys', fieldSteps, false)}`]
 						: []
-					: [`    override val jsFieldKeys: List<String> get() = ${[inherits ? 'super.jsKeys' : '', ...fieldKeys].filter(Boolean).join(' + ') || 'listOf()'}`, `    override val jsKeys: List<String> get() = ${RT.jsOrderedKeys}(jsOrder, jsFieldKeys${expandoKeys.length ? ' + jsAddedKeys' : ''})`];
+					: [`    override val jsFieldKeys: List<String> get() = ${buildKeyList(inherits ? 'super.jsKeys' : null, fieldSteps, false)}`, `    override val jsKeys: List<String> get() = ${RT.jsOrderedKeys}(jsOrder, jsFieldKeys${expandoKeys.length ? ' + jsAddedKeys' : ''})`];
 		const definedGet = (f: { name: string; defined?: boolean }, read: string) => (f.defined || defined(f.name) ? `${RT.jsDefinedGet}(this, ${kotlinString(f.name)}).let { if (it != null) it.value else ${read} }` : read);
 		const definedSet = (f: { name: string; defined?: boolean }, write: string) => (f.defined || defined(f.name) ? `{ if (!${RT.jsDefinedSet}(this, ${kotlinString(f.name)}, value)) ${write.startsWith('{') ? write : `{ ${write} }`} }` : write);
 		const withDefined = (f: { name: string; defined?: boolean }, line: string, wrap: (f: { name: string; defined?: boolean }, code: string) => string) => {
@@ -358,54 +404,74 @@ export const conversionMethods = {
 					});
 			// An app class's method sees the object it is called on as `this` when that is one of the class's (`obj[k].call(other)`).
 			const call = `${receiver && !m.key ? `${RT.jsMethodReceiver}(__s, this, ${receiver}::class.java)` : 'this'}.${this.methodIdent(m.name)}(${args.join(', ')})`;
-			const fn = receiver && !m.key ? `JSMethod(${m.params.length}) ${lambda(['__s', '__a'], m.ret === 'Unit' ? `${call}; null` : call)}` : `${RT.jsFunction} ${lambda(['__a'], m.ret === 'Unit' ? `${call}; null` : call)}`;
+			const fn =
+				receiver && !m.key
+					? !m.readsArguments && !m.rest && m.params.length === 0
+						? `JSMethod.nullary { __s -> ${m.ret === 'Unit' ? `${call}; null` : call} }`
+						: !m.readsArguments && !m.rest && m.params.length === 1
+							? (() => {
+									const unread0 = !!(m.unread?.[0] && this.zero(m.params[0]));
+									const arg0 = unread0
+										? this.zero(m.params[0])!
+										: (() => {
+												const read = this.fromAnyCode(this.marks.pureCode('__a0'), m.params[0], true);
+												return m.defaults?.[0] ? `(if (__a0 == null) ${m.defaults[0]} else ${read})` : read;
+											})();
+									const call1 = `${RT.jsMethodReceiver}(__s, this, ${receiver}::class.java).${this.methodIdent(m.name)}(${arg0})`;
+									return `JSMethod.unary(1) { __s, ${unread0 ? '_' : '__a0'} -> ${m.ret === 'Unit' ? `${call1}; null` : call1} }`;
+								})()
+							: `JSMethod(${m.params.length}) ${lambda(['__s', '__a'], m.ret === 'Unit' ? `${call}; null` : call)}`
+					: `${RT.jsFunction} ${lambda(['__a'], m.ret === 'Unit' ? `${call}; null` : call)}`;
 			return `        ${m.key ?? kotlinString(m.name)} -> ${!m.key && ownNames.has(m.name) ? `(${RT.jsOwnProperty}(this, ${kotlinString(m.name)}) ?: JSFound(${fn})).value` : fn}`;
 		};
+		const symbolCollectLines = !symbols.length
+			? []
+			: (() => {
+					const stmts = [
+						...symbols.filter((f) => !f.optional).map((f) => `out.add(${f.key})`),
+						...symbols.filter((f) => f.optional).map((f) => `if (this.${f.member} != null) out.add(${f.key})`),
+						...(extra ? ['(jsExtra as? JSSymbolKeyed)?.jsCollectSymbolKeys(out)'] : []),
+					];
+					if (expando || symbolBase?.expando) {
+						const body = [...(symbolBase?.expando ? ['super.jsCollectDeclaredSymbolKeys(out)'] : []), ...stmts].join('; ');
+						return [`    override fun jsCollectDeclaredSymbolKeys(out: MutableList<String>) { ${body} }`];
+					}
+					const body = [...(symbolBase?.keyed ? ['super.jsCollectSymbolKeys(out)'] : []), ...stmts].join('; ');
+					return [
+						`    override fun jsCollectSymbolKeys(out: MutableList<String>) { ${body} }`,
+						`    override val jsSymbolKeys: List<String> get() = ArrayList<String>(${Math.max(4, symbols.length)}).also { jsCollectSymbolKeys(it) }`,
+					];
+				})();
+		const getEntries = [
+			// A field Kotlin declares `lateinit` (an object type, unset): undefined until set.
+			...fields.map((f) => ({
+				name: f.name,
+				line: withDefined(
+					f,
+					absentUndefined(
+						f,
+						zeroNoted(f)
+							? `        ${kotlinString(f.name)} -> ${RT.jsNotedNullish}(this.${ident(memberOf(f))}, jsNulls, jsUnset, ${kotlinString(f.name)})`
+							: noted(f.name)
+								? `        ${kotlinString(f.name)} -> ${RT.jsNullable}(${RT.jsUnsetIsUndefined} { this.${ident(memberOf(f))} }, jsNulls, ${kotlinString(f.name)})`
+								: !this.library && !holdsNil(heldOf(spelledType(f.type))) && this.zero(f.type) === null && f.type !== 'Unit' && !this.isTypeParameterName(f.type)
+									? `        ${kotlinString(f.name)} -> ${RT.jsUnsetIsUndefined} { ${f.own ? this.scriptFunctionRead(`this.${ident(memberOf(f))}`, f.type) : `this.${ident(memberOf(f))}`} }`
+									: `        ${kotlinString(f.name)} -> ${nilNull(f.name) ? `${RT.jsNulled}(this.${ident(memberOf(f))})` : f.own ? this.scriptFunctionRead(`this.${ident(memberOf(f))}`, f.type) : `this.${ident(memberOf(f))}`}`,
+					),
+					definedGet,
+				),
+			})),
+			...accessors.filter((a) => a.readable || a.defined).map((a) => ({ name: accessorKey(a.name), line: withDefined({ name: accessorKey(a.name), defined: a.defined }, `        ${kotlinString(accessorKey(a.name))} -> ${a.readable ? `this.${ident(a.name)}` : 'null'}`, definedGet) })),
+			...symbols.map((f) => ({ key: f.key, fixed: !!f.fixed, either: !!f.either, maybeUndefined: !!f.maybeUndefined, optionalMember: f.optional ? f.member : undefined, line: `        ${f.key} -> this.${f.member}` })),
+			...methods.filter((m) => !fields.some((f) => f.name === m.name)).map((m) => (m.key ? { key: m.key, fixed: !!m.fixed, either: !!m.either, maybeUndefined: !!m.maybeUndefined, line: method(m) } : { name: m.name, line: method(m) })),
+		];
+		const superHasSymbol = inherits ? (superclass ? `super<${superclass}>.jsHasDeclaredSymbol(key)` : 'super.jsHasDeclaredSymbol(key)') : extra ? `(jsExtra?.let { ${RT.jsHasKey}(it, key) } == true)` : 'false';
+		const { lines: getLines, hasSymbolLine } = this.byNameGet(getEntries, inherits ? 'super.jsGet(key)' : fallbackGet, keyIndex, superHasSymbol, extra);
 		return [
 			...keyLines,
-			...(symbols.length
-				? [
-						`    override val jsSymbolKeys: List<String> get() = ${symbolKeysOf(
-							`listOf${symbols.every((f) => f.optional) ? '<String>' : ''}(${symbols
-								.filter((f) => !f.optional)
-								.map((f) => f.key)
-								.join(', ')})${symbols
-								.filter((f) => f.optional)
-								.map((f) => ` + listOfNotNull(${f.key}.takeIf { this.${f.member} != null })`)
-								.join('')}${extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?: listOf())' : ''}`,
-							symbolBase,
-							expando,
-						)}`,
-					]
-				: []),
+			...symbolCollectLines,
 			`    override val jsClassName: String? get() = ${className ? kotlinString(className) : 'null'}`,
-			...this.byNameGet(
-				[
-					// A field Kotlin declares `lateinit` (an object type, unset): undefined until set.
-					...fields.map((f) => ({
-						name: f.name,
-						line: withDefined(
-							f,
-							absentUndefined(
-								f,
-								zeroNoted(f)
-									? `        ${kotlinString(f.name)} -> ${RT.jsNotedNullish}(this.${ident(memberOf(f))}, jsNulls, jsUnset, ${kotlinString(f.name)})`
-									: noted(f.name)
-										? `        ${kotlinString(f.name)} -> ${RT.jsNullable}(${RT.jsUnsetIsUndefined} { this.${ident(memberOf(f))} }, jsNulls, ${kotlinString(f.name)})`
-										: !this.library && !holdsNil(heldOf(spelledType(f.type))) && this.zero(f.type) === null && f.type !== 'Unit' && !this.isTypeParameterName(f.type)
-											? `        ${kotlinString(f.name)} -> ${RT.jsUnsetIsUndefined} { ${f.own ? this.scriptFunctionRead(`this.${ident(memberOf(f))}`, f.type) : `this.${ident(memberOf(f))}`} }`
-											: `        ${kotlinString(f.name)} -> ${nilNull(f.name) ? `${RT.jsNulled}(this.${ident(memberOf(f))})` : f.own ? this.scriptFunctionRead(`this.${ident(memberOf(f))}`, f.type) : `this.${ident(memberOf(f))}`}`,
-							),
-							definedGet,
-						),
-					})),
-					...accessors.filter((a) => a.readable || a.defined).map((a) => ({ name: accessorKey(a.name), line: withDefined({ name: accessorKey(a.name), defined: a.defined }, `        ${kotlinString(accessorKey(a.name))} -> ${a.readable ? `this.${ident(a.name)}` : 'null'}`, definedGet) })),
-					...symbols.map((f) => ({ key: f.key, fixed: !!f.fixed, either: !!f.either, maybeUndefined: !!f.maybeUndefined, line: `        ${f.key} -> this.${f.member}` })),
-					...methods.filter((m) => !fields.some((f) => f.name === m.name)).map((m) => (m.key ? { key: m.key, fixed: !!m.fixed, either: !!m.either, maybeUndefined: !!m.maybeUndefined, line: method(m) } : { name: m.name, line: method(m) })),
-				],
-				inherits ? 'super.jsGet(key)' : fallbackGet,
-				keyIndex,
-			),
+			...getLines,
 			`    override fun jsSet(key: String, value: Any?) {`,
 			'        when (key) {',
 			// A registered property's accessor is the prototype's, which converts what script sets (`col = "1"`): the value as it is.
@@ -424,6 +490,7 @@ export const conversionMethods = {
 			`            else -> ${inherits ? 'super.jsSet(key, value)' : fallbackSet || '{}'}`,
 			'        }',
 			'    }',
+			...(hasSymbolLine ? [hasSymbolLine] : []),
 			// `key in object` of a member its class declares (an accessor, a method), or an inherited key on `jsExtra`'s prototype.
 			...(hasMembers.length || extra
 				? [
@@ -444,27 +511,77 @@ export const conversionMethods = {
 	 * "undefined" (a missing symbol's), the constants are a `when` of their own and only such a key goes on to the others.
 	 * Those, where every one is `fixed` and the class may keep one (`keyIndex`), are found by their place in a `JSKeyIndex`.
 	 */
-	byNameGet(this: Translator, entries: ({ name: string; line: string } | { key: string; fixed: boolean; either?: boolean; maybeUndefined?: boolean; line: string })[], fallback: string, keyIndex: boolean): string[] {
+	byNameGet(
+		this: Translator,
+		entries: ({ name: string; line: string } | { key: string; fixed: boolean; either?: boolean; maybeUndefined?: boolean; optionalMember?: string; line: string })[],
+		fallback: string,
+		keyIndex: boolean,
+		superHasSymbol: string,
+		extra: boolean,
+	): { lines: string[]; hasSymbolLine: string | null } {
 		const head = '    override fun jsGet(key: String): Any? = ';
 		const computed = entries.flatMap((e) => ('key' in e ? [e] : []));
 		const constant = entries.flatMap((e) => ('name' in e ? [e] : []));
 		const split = computed.length > 0 && computed.every((e) => !e.either && !e.key.startsWith(`${RT.jsPropertyKey}(`)) && constant.every((e) => !e.name.startsWith('\u0000') && e.name !== 'undefined');
-		if (!split) return [`${head}when (key) {`, ...entries.map((e) => e.line), `        else -> ${fallback}`, '    }'];
+		const hasSymbolCheck = (e: { key: string; optionalMember?: string }) => (e.optionalMember ? `this.${e.optionalMember} != null` : 'true');
+		if (!split) {
+			const hasSymbolLine =
+				computed.length || extra
+					? computed.length
+						? `    override fun jsHasDeclaredSymbol(key: String): Boolean = when (key) { ${computed.map((e) => `${e.key} -> ${hasSymbolCheck(e)}`).join('; ')}; else -> ${superHasSymbol} }`
+						: `    override fun jsHasDeclaredSymbol(key: String): Boolean = ${superHasSymbol}`
+					: null;
+			return { lines: [`${head}when (key) {`, ...entries.map((e) => e.line), `        else -> ${fallback}`, '    }'], hasSymbolLine };
+		}
 		const undefinedKey = computed.some((e) => e.maybeUndefined || e.key.includes('?: "undefined"')) ? ' && key != "undefined"' : '';
-		const indexed = keyIndex && computed.length > 2 && computed.every((e) => e.fixed);
-		const index = indexed ? [`    private object JSSymbolKeys { val index = JSKeyIndex(${computed.length}) { when (it) { ${computed.map((e, i) => `${i} -> ${e.key}`).join('; ')}; else -> "" } } }`] : [];
-		const symbolic = (indent: string) => [
-			`if (!${RT.jsIsSymbolKey}(key)${undefinedKey}) ${fallback} else when (${indexed ? 'JSSymbolKeys.index.of(key)' : 'key'}) {`,
-			...computed.map((e, i) => {
-				const at = `        ${e.key} -> `;
-				if (!e.line.startsWith(at)) throw new Error(`byNameGet: a branch not keyed by ${e.key}`);
-				return `${indent}    ${indexed ? i : e.key} -> ${e.line.slice(at.length)}`;
-			}),
-			`${indent}    else -> ${fallback}`,
-			`${indent}}`,
-		];
-		if (!constant.length) return [...index, ...symbolic('    ').map((l, i) => (i ? l : head + l))];
-		return [...index, `${head}when (key) {`, ...constant.map((e) => e.line), ...symbolic('        ').map((l, i) => (i ? l : `        else -> ${l}`)), '    }'];
+		const fixedEntries = computed.filter((e) => e.fixed);
+		const dynamicEntries = computed.filter((e) => !e.fixed);
+		const indexed = keyIndex && fixedEntries.length > 2;
+		const index = indexed ? [`    private object JSSymbolKeys { val index = JSKeyIndex(${fixedEntries.length}) { when (it) { ${fixedEntries.map((e, i) => `${i} -> ${e.key}`).join('; ')}; else -> "" } } }`] : [];
+		const branchBody = (e: { key: string; line: string }) => {
+			const at = `        ${e.key} -> `;
+			if (!e.line.startsWith(at)) throw new Error(`byNameGet: a branch not keyed by ${e.key}`);
+			return e.line.slice(at.length);
+		};
+		const symbolic = (indent: string) => {
+			if (indexed) {
+				const elseBranch = dynamicEntries.length
+					? [
+							`${indent}    else -> when (key) {`,
+							...dynamicEntries.map((e) => `${indent}        ${e.key} -> ${branchBody(e)}`),
+							`${indent}        else -> ${fallback}`,
+							`${indent}    }`,
+						]
+					: [`${indent}    else -> ${fallback}`];
+				return [
+					`if (!${RT.jsIsSymbolKey}(key)${undefinedKey}) ${fallback} else when (JSSymbolKeys.index.of(key)) {`,
+					...fixedEntries.map((e, i) => `${indent}    ${i} -> ${branchBody(e)}`),
+					...elseBranch,
+					`${indent}}`,
+				];
+			}
+			return [
+				`if (!${RT.jsIsSymbolKey}(key)${undefinedKey}) ${fallback} else when (key) {`,
+				...computed.map((e) => `${indent}    ${e.key} -> ${branchBody(e)}`),
+				`${indent}    else -> ${fallback}`,
+				`${indent}}`,
+			];
+		};
+		const hasSymbolLine = (() => {
+			if (indexed) {
+				const optFixed = fixedEntries.map((e, i) => ({ i, m: e.optionalMember })).filter((x): x is { i: number; m: string } => !!x.m);
+				const dynTail = dynamicEntries.length ? `when (key) { ${dynamicEntries.map((e) => `${e.key} -> ${hasSymbolCheck(e)}`).join('; ')}; else -> ${superHasSymbol} }` : superHasSymbol;
+				if (!optFixed.length) {
+					return `    override fun jsHasDeclaredSymbol(key: String): Boolean = JSSymbolKeys.index.of(key) >= 0 || ${dynTail}`;
+				}
+				return `    override fun jsHasDeclaredSymbol(key: String): Boolean = when (val __i = JSSymbolKeys.index.of(key)) { ${optFixed.map((x) => `${x.i} -> this.${x.m} != null`).join('; ')}; else -> __i >= 0 || ${dynTail} }`;
+			}
+			return `    override fun jsHasDeclaredSymbol(key: String): Boolean = when (key) { ${computed.map((e) => `${e.key} -> ${hasSymbolCheck(e)}`).join('; ')}; else -> ${superHasSymbol} }`;
+		})();
+		const lines = !constant.length
+			? [...index, ...symbolic('    ').map((l, i) => (i ? l : head + l))]
+			: [...index, `${head}when (key) {`, ...constant.map((e) => e.line), ...symbolic('        ').map((l, i) => (i ? l : `        else -> ${l}`)), '    }'];
+		return { lines, hasSymbolLine };
 	},
 
 	/** A dynamic setter's `value` (`obj[key] = v`, a binding's write) where Kotlin holds the field `f`. */
@@ -651,13 +768,3 @@ export const conversionMethods = {
 		return ['Double', 'Boolean', 'Int', 'Long', 'Float', 'Short', 'Byte', 'Char'].includes(base) ? `${base}::class.javaObjectType` : `${this.native?.expressionName?.(base, this.translating) ?? base}::class.java`;
 	},
 };
-
-/**
- * A class's symbol keys: its base's, then its own fields', then what script added (the expando's), the order the object
- * was given them in.
- */
-function symbolKeysOf(own: string, base: { keyed: boolean; expando: boolean } | undefined, ownExpando: boolean): string {
-	const added = '(jsExpando?.jsSymbolKeys ?: listOf())';
-	if (base?.keyed) return base.expando ? `kotlin.run { val added = ${added}; super.jsSymbolKeys.dropLast(added.size) + ${own} + added }` : `super.jsSymbolKeys + ${own}`;
-	return ownExpando ? `${own} + ${added}` : own;
-}

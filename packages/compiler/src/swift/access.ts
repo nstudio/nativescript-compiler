@@ -300,16 +300,24 @@ export const accessMethods = {
 		}
 		const methodOfMissing = this.optionalResult(target) ? this.methodValueRead(e) : null;
 		if (methodOfMissing) return methodOfMissing;
+		const checked = this.receiver(target, name);
 		// A local or `__this` held untyped (`Any?`) in Swift that TypeScript narrowed to a concrete class (`parent instanceof LayoutBase`, `__this.formattedText`): cast before member access.
 		const targetBase = base.replace(/[?!]$/, '');
 		const targetBare = ts.skipOuterExpressions(target);
 		const targetHeldUntyped = !isUntyped(spelledType(targetBase)) && /^[A-Z]\w*(<.*>)?$/.test(targetBase) && (isUntyped(spelledType(this.declaredTypeOf(target) ?? '')) || (targetBare.kind === ts.SyntaxKind.ThisKeyword && this.expr(targetBare).replace(/!$/, '') === '__this'));
 		if (targetHeldUntyped) {
-			const rawExpr = targetBare.kind === ts.SyntaxKind.ThisKeyword ? '__this' : this.expr(target);
-			const castRecv = e.questionDotToken ? `(${RT.jsFlat}(${rawExpr}) as? ${targetBase})` : `(${RT.jsFlat}(${rawExpr}) as! ${targetBase})`;
+			const rawExpr = targetBare.kind === ts.SyntaxKind.ThisKeyword
+				? '__this'
+				: ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && isUntyped(spelledType(this.declaredTypeOf(target) ?? ''))
+					? this.refName(targetBare)
+					: this.expr(target);
+			const castRecv = e.questionDotToken
+				? `(${RT.jsFlat}(${rawExpr}) as? ${targetBase})`
+				: checked
+					? `${RT.jsUnwrap}((${RT.jsFlat}(${rawExpr}) as? ${targetBase}), ${isWriteTarget(e) ? `setting: ${swiftString(name)}` : swiftString(name)})`
+					: `(${RT.jsFlat}(${rawExpr}) as! ${targetBase})`;
 			return this.narrowed(e, this.marks.memberOf(castRecv, e.questionDotToken ? '?.' : '.', this.readMember(e)));
 		}
-		const checked = this.receiver(target, name);
 		if (checked) return this.narrowed(e, this.marks.memberOf(checked, dot, this.readMember(e)));
 		// `x?.name` on a value Swift has as non-optional: cast to optional, valid for an implicitly unwrapped one too.
 		const tt = this.typeOf(target);
@@ -339,18 +347,19 @@ export const accessMethods = {
 			const chained = ts.isOptionalChain(e.parent) && (e.parent as ts.PropertyAccessExpression | ts.CallExpression).expression === e;
 			return chained || isWriteTarget(e) || isOptional(rt) || isUntyped(spelledType(rt)) || this.optionalReads.has(e) ? read : this.undefinedAs(`(${read})`, rt);
 		}
-		const unwrap = (this.continuesOptional(target) || (ts.isCallExpression(target) && this.maybeUndefined(target))) && !e.questionDotToken && this.looseReceiverKey(target) === null;
-		const anyChain = !unwrap && !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && (this.isAny(target.expression) || byKey(this, target)) && !isUntyped(spelledType(this.typeOf(target)));
+		const chainContinue = !e.questionDotToken && ts.isOptionalChain(e) && this.continuesOptional(target) && this.looseReceiverKey(target) === null;
+		const unwrap = !chainContinue && (this.continuesOptional(target) || (ts.isCallExpression(target) && this.maybeUndefined(target))) && !e.questionDotToken && this.looseReceiverKey(target) === null;
+		const anyChain = !chainContinue && !unwrap && !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && (this.isAny(target.expression) || byKey(this, target)) && !isUntyped(spelledType(this.typeOf(target)));
 		const recvExpr = unwrap ? this.expr(target) : null;
 		const recv = unwrap ? (this.marks.isUnwrap(recvExpr!) ? recvExpr! : this.marks.unwrappedCode(recvExpr!)) : anyChain ? this.expr(target) : null;
 		// A receiver checked present (`jsUnwrap(x, "k")`) is no optional: a `?.` after it would make the read one.
 		const chainedAnyCast = anyChain && !(recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1)));
-		if (!unwrap && !chainedAnyCast) {
+		if (!unwrap && !chainedAnyCast && !chainContinue) {
 			const value = this.methodValueRead(e);
 			if (value) return value;
 		}
-		const read = this.narrowed(e, this.marks.memberOf(recv ?? this.expr(target), chainedAnyCast ? '?.' : dot, this.readMember(e)));
-		if ((chainedAnyCast || dot === '?.') && !isWriteTarget(e)) {
+		const read = this.narrowed(e, this.marks.memberOf(recv ?? this.expr(target), chainContinue || chainedAnyCast ? '?.' : dot, this.readMember(e)));
+		if ((chainContinue || chainedAnyCast || dot === '?.') && !isWriteTarget(e)) {
 			const rt = this.typeOf(e);
 			const chained = ts.isOptionalChain(e.parent) && (e.parent as ts.PropertyAccessExpression | ts.CallExpression).expression === e;
 			if (!chained && !isOptional(rt) && !isUntyped(spelledType(rt))) {

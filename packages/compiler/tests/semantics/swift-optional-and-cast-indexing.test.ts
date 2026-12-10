@@ -273,3 +273,107 @@ test('Swift lenient plugin untyped override params bind optional ref and erased 
 	assert.doesNotMatch(appSwift, /executeJavaScript\([^)]*\)\!\)/, `must not force-unwrap non-optional JSPromise in app:\n${appSwift}`);
 	assert.doesNotMatch(appSwift, /jsPromiseOf\(\([^)]*executeJavaScript[^)]*\)\.then/, `must not double-convert erased promise override:\n${appSwift}`);
 });
+
+test('Swift parenthesized assignment expressions do not force-unwrap optional RHS reads (1193, 54)', () => {
+	const swift = swiftOf(`
+		export function drain(queue: string[]): number {
+			let item: string | undefined;
+			let n = 0;
+			while ((item = queue[0]) && n < 5) {
+				queue.shift();
+				n++;
+			}
+			return n;
+		}
+	`);
+	assert.doesNotMatch(swift, /return item!/, `must not force-unwrap optional item in assignment IIFE:\n${swift}`);
+	assert.match(swift, /-> String\? in item = queue\.element\(0\); return item/, `expected optional String? return from assignment IIFE:\n${swift}`);
+});
+
+test('Swift JSNullish<T> boxed into Any? preserves null vs undefined via .jsAny (993)', () => {
+	const file = '/app/main.ts';
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true, noEmit: true };
+	const source = `
+		function annotated(k: number): string | null | undefined {
+			return k === 0 ? null : k === 1 ? undefined : 'a';
+		}
+		export const g: any = annotated;
+		export const check = (x: unknown) => x === null || x === undefined;
+	`;
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, source, version, true) : readLib(name, version));
+	const program = ts.createProgram([file], options, host);
+	const sf = program.getSourceFile(file)!;
+	const translator = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]);
+	translator.module(sf);
+	const cells = translator.cellsCode().map((c) => c.code).join('\n');
+	assert.match(cells, /FunctionCell_DoubleOpt_to_JSNullish_String[\s\S]*\.jsAny/, `expected .jsAny on JSNullish return in FunctionCell.script:\n${cells}`);
+	assert.doesNotMatch(cells, /FunctionCell_DoubleOpt_to_JSNullish_String[\s\S]*\.optional/, `must not collapse JSNullish .null to nil via .optional in FunctionCell.script:\n${cells}`);
+});
+
+test('Swift lenient optional calls and optional chain continuations preserve ? without jsCallable or ! (2265, 424, 1203)', () => {
+	const pluginFile = '/app/plugin.ts';
+	const appFile = '/app/app.ts';
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: false, noEmit: true };
+	const pluginSrc = `
+		export class Field {
+			listeners: string[] = [];
+		}
+		export class Holder {
+			timeField: Field;
+			transform?: (y: number) => number;
+			count(): number {
+				return this.timeField?.listeners.length ?? -1;
+			}
+			shown(v: number): string {
+				return String(this.transform?.(v));
+			}
+			through(p: ((y: number) => number) | undefined, v: number): number | undefined {
+				return p?.(v);
+			}
+		}
+	`;
+	const appSrc = `
+		import { Holder } from './plugin';
+		export function run(h: Holder) {
+			return [h.count(), h.shown(1), h.through(undefined, 1)];
+		}
+	`;
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) =>
+		name === pluginFile ? ts.createSourceFile(name, pluginSrc, version, true)
+		: name === appFile ? ts.createSourceFile(name, appSrc, version, true)
+		: readLib(name, version);
+	host.fileExists = (name) => name === pluginFile || name === appFile || ts.sys.fileExists(name);
+	const program = ts.createProgram([pluginFile, appFile], options, host);
+	const sf = program.getSourceFile(pluginFile)!;
+	const aSf = program.getSourceFile(appFile)!;
+	const swift = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf, aSf], { pluginFiles: [pluginFile], lenientFiles: [pluginFile] }).module(sf).code;
+	assert.doesNotMatch(swift, /listeners\)!\.length/, `must not force-unwrap optional chain continuation:\n${swift}`);
+	assert.match(swift, /listeners\?\.length/, `expected optional chain continuation ?.length:\n${swift}`);
+	assert.doesNotMatch(swift, /jsCallable\((?:self\.transform|p),/, `must not wrap optional-call callee in jsCallable:\n${swift}`);
+	assert.match(swift, /self\.transform\?\(v\)/, `expected optional call self.transform?(v):\n${swift}`);
+	assert.match(swift, /p\?\(v\)/, `expected optional call p?(v):\n${swift}`);
+});
+
+test('Swift non-strict untyped variable narrowed to class throws via jsUnwrap instead of force-casting as! (1803)', () => {
+	const file = '/app/main.ts';
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: false, noImplicitAny: true, noEmit: true };
+	const source = `
+		var r = /./y;
+		var match;
+		match = r.exec('abc');
+		console.log(match.length);
+	`;
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, source, version, true) : readLib(name, version));
+	const program = ts.createProgram([file], options, host);
+	const sf = program.getSourceFile(file)!;
+	const mod = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true }).module(sf);
+	const swift = `${mod.code}\n${mod.init.join('\n')}`;
+	assert.doesNotMatch(swift, /as! JSMatch/, `must not force-cast nullable narrowed untyped var with as!:\n${swift}`);
+	assert.match(swift, /jsUnwrap\(\(jsFlat\(match\) as\? JSMatch\), "length"\)\.length/, `expected jsUnwrap on nullable narrowed untyped var:\n${swift}`);
+});

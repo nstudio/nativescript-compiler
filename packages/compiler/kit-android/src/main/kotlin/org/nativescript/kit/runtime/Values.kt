@@ -203,6 +203,8 @@ interface JSDynamic {
     val jsClassName: String?
     /** A member the class declares (an accessor, a method), which `in` finds though it is no own key. */
     fun jsHasMember(key: String): Boolean = false
+    /** A symbol-keyed field or method the class itself declares (backed by `JSKeyIndex` where present), without allocating lists or closures. */
+    fun jsHasDeclaredSymbol(key: String): Boolean = false
 }
 
 /** A class with its own `toString()`, which JavaScript's string conversion calls. */
@@ -263,7 +265,8 @@ class JSObject() : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConverti
     internal val namedKeys = ArrayList<String>(8)
     /** Properties that are accessors or not plain writable, enumerable, configurable data. */
     private var slots: HashMap<String, JSPropertySlot>? = null
-    private var hasSymbols = false
+    internal var hasSymbols = false
+    internal var isPrototype = false
     var extensible = true
         private set
     var jsTracker: JSTracker? = null
@@ -388,6 +391,7 @@ class JSObject() : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConverti
         d.configurable?.let { slot.configurable = it }
         define(key, if (slot.isAccessor) null else if (d.hasValue) d.value else storage[key])
         if (slot.isPlain) slots?.remove(key) else (slots ?: HashMap<String, JSPropertySlot>(4).also { slots = it })[key] = slot
+        if (isPrototype) JSPrototypes.onPrototypeMutated()
         jsTracker?.trigger()
     }
 
@@ -450,7 +454,7 @@ class JSObject() : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConverti
     private fun define(key: String, value: Any?) {
         if (storage.containsKey(key)) { storage[key] = value; return }
         storage[key] = value
-        val index = jsArrayIndex(key)
+        val index = if (key.isNotEmpty() && key[0] in '0'..'9') jsArrayIndex(key) else null
         if (index != null) {
             val idx = indexKeys ?: ArrayList<Long>(4).also { indexKeys = it }
             var low = 0
@@ -464,6 +468,7 @@ class JSObject() : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConverti
             if (jsIsSymbolKey(key)) hasSymbols = true
             namedKeys.add(key)
         }
+        if (isPrototype) JSPrototypes.onPrototypeMutated()
     }
 
     /** `key in object` for own keys. */
@@ -478,8 +483,9 @@ class JSObject() : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConverti
         slots?.remove(key)
         if (!storage.containsKey(key)) return true
         storage.remove(key)
-        val index = jsArrayIndex(key)
+        val index = if (key.isNotEmpty() && key[0] in '0'..'9') jsArrayIndex(key) else null
         if (index != null) indexKeys?.remove(index) else namedKeys.remove(key)
+        if (isPrototype) JSPrototypes.onPrototypeMutated()
         jsTracker?.trigger()
         return true
     }
@@ -500,6 +506,14 @@ class JSObject() : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConverti
             jsTracker?.track()
             return if (!hasSymbols) emptyList() else namedKeys.filter { jsIsSymbolKey(it) }
         }
+
+    override fun jsCollectSymbolKeys(out: MutableList<String>) {
+        jsTracker?.track()
+        if (!hasSymbols) return
+        for (k in namedKeys) if (jsIsSymbolKey(k)) out.add(k)
+    }
+
+    override fun jsHasDeclaredSymbol(key: String): Boolean = has(key)
 
     override fun jsGet(key: String): Any? = this[key]
     override fun jsSet(key: String, value: Any?) { this[key] = value }
@@ -723,9 +737,9 @@ private fun jsHasKeyOf(target: Any?, key: String): Boolean = if (target is JSErr
         JSNull -> false
         else -> jsHasKeyOf(jsIdentity(p), key)
     }
-    // A symbol is no key a class declares: only its own symbol-keyed members (methods its `jsGet` gives) and what was set on it have one (reading `jsKeys` runs accessors).
-    is JSExpando -> if (jsIsSymbolKey(key)) jsExpandoHas(target, key) || target.jsSymbolKeys.contains(key) || target.jsGet(key) != null else jsExpandoHas(target, key) || key in target.jsKeys || target.jsHasMember(key) || JSPrototypes.objectPrototype.has(key)
-    is JSDynamic -> if (jsIsSymbolKey(key)) ((target as? JSSymbolKeyed)?.jsSymbolKeys?.contains(key) ?: false) || target.jsGet(key) != null else key in target.jsKeys || target.jsHasMember(key) || JSPrototypes.objectPrototype.has(key)
+    // A symbol is no key a class declares: check expando storage, class-declared symbol keys/methods (via JSKeyIndex), and prototypes without allocating key lists or function closures.
+    is JSExpando -> if (jsIsSymbolKey(key)) target.jsExpando?.has(key) == true || target.jsHasDeclaredSymbol(key) || target.jsSymbolMethod(key) != null || ViewMixinHooks.nativeSetterMethod(key) != null || JSPrototypes.hasSymbol(target.javaClass, key) else jsExpandoHas(target, key) || key in target.jsKeys || target.jsHasMember(key) || JSPrototypes.objectPrototype.has(key)
+    is JSDynamic -> if (jsIsSymbolKey(key)) target.jsHasDeclaredSymbol(key) || JSPrototypes.hasSymbol(target.javaClass, key) else key in target.jsKeys || target.jsHasMember(key) || JSPrototypes.objectPrototype.has(key)
     is JSArray<*> -> key == "length" || (jsArrayIndex(key)?.let { it < target.size && target.jsHoles?.get(it.toInt()) != true } ?: (target.jsProperties?.has(key) == true))
     is Function<*>, is JSFunction -> key == "length" || key == "name" || jsFunctionProperties(target, false)?.has(key) == true || JSPrototypes.customPrototypeOf(target).let { p -> p != null && p !== JSNull && jsHasKeyOf(jsIdentity(p), key) }
     null, JSNull, is String, is Number, is Boolean -> false

@@ -28,6 +28,18 @@ export const untypedValuesMethods = {
 		} else binds.unshift('val __this: Any? = __self');
 		const body = this.withThis(fn, '__this', nullableThis, () => this.functionBody(fn, ret, this.indent));
 		const methodName = this.library ? '' : inferredFunctionName(fn);
+		const fastArity = !this.readsArguments(fn) && !params.some((q) => q.dotDotDotToken) && params.length <= 2;
+		if (fastArity) {
+			const rawArgNames = params.map((_, k) => `__a${k}`);
+			const fastBinds = params.map((q, k) => `val ${ident((q.name as ts.Identifier).text)}: ${bound(q)} = ${this.fromAnyCode(this.marks.pureCode(rawArgNames[k]), bound(q), true)}`);
+			if (!isUntyped(spelledType(thisType))) {
+				const base = thisType.replace(/\?$/, '');
+				fastBinds.unshift(nullableThis ? `val __this: ${base}? = (__self as? ${base})` : `val __this: ${thisType} = (__self as ${thisType})`);
+			} else fastBinds.unshift('val __this: Any? = __self');
+			const factory = params.length === 0 ? 'JSMethod.nullary' : params.length === 1 ? 'JSMethod.unary' : 'JSMethod.binary';
+			const ctorCall = methodName ? `${factory}(${kotlinString(methodName)})` : factory;
+			return `${ctorCall} ${lambda(['__self', ...rawArgNames], `${fastBinds.map((b) => b + '; ').join('')}(fun()${ret === 'Unit' ? '' : `: ${ret}`} ${body})()`)}`;
+		}
 		const ctor = methodName ? `JSMethod(${kotlinString(methodName)}, ${params.length})` : 'JSMethod';
 		return `${ctor} ${lambda(['__self', '__a'], `${binds.map((b) => b + '; ').join('')}(fun()${ret === 'Unit' ? '' : `: ${ret}`} ${body})()`)}`;
 	},

@@ -72,39 +72,93 @@ fun jsAsBoolean(value: Any?, name: String): Boolean = value as? Boolean ?: throw
 // for a string field) converts it as String(), Number() and Boolean() do, as JavaScript reads it where it is used; an
 // empty marker (`jsEmptyMarker`) is the type's empty value ("", NaN, false). Anything else is a TypeError.
 
-fun jsConvertedString(value: Any?): String = if (jsIsEmptyMarker(value)) "" else jsPrimitiveString(value) ?: throw jsNotA(value, "string")
+fun jsConvertedString(value: Any?): String {
+    if (value is String) return value
+    return if (jsIsEmptyMarker(value)) "" else jsPrimitiveString(value) ?: throw jsNotA(value, "string")
+}
 
-fun jsConvertedString(value: Any?, name: String): String = if (jsIsEmptyMarker(value)) "" else jsPrimitiveString(value) ?: throw jsCannotAssign(value, name, "string")
+fun jsConvertedString(value: Any?, name: String): String {
+    if (value is String) return value
+    return if (jsIsEmptyMarker(value)) "" else jsPrimitiveString(value) ?: throw jsCannotAssign(value, name, "string")
+}
 
-fun jsConvertedNumber(value: Any?): Double = if (jsIsEmptyMarker(value)) Double.NaN else jsPrimitiveNumber(value) ?: throw jsNotA(value, "number")
+fun jsConvertedNumber(value: Any?): Double {
+    if (value is Double) return value
+    return if (jsIsEmptyMarker(value)) Double.NaN else jsPrimitiveNumber(value) ?: throw jsNotA(value, "number")
+}
 
-fun jsConvertedNumber(value: Any?, name: String): Double = if (jsIsEmptyMarker(value)) Double.NaN else jsPrimitiveNumber(value) ?: throw jsCannotAssign(value, name, "number")
+fun jsConvertedNumber(value: Any?, name: String): Double {
+    if (value is Double) return value
+    return if (jsIsEmptyMarker(value)) Double.NaN else jsPrimitiveNumber(value) ?: throw jsCannotAssign(value, name, "number")
+}
 
-fun jsConvertedBoolean(value: Any?): Boolean = if (jsIsEmptyMarker(value)) false else jsPrimitiveBoolean(value) ?: throw jsNotA(value, "boolean")
+fun jsConvertedBoolean(value: Any?): Boolean {
+    if (value is Boolean) return value
+    return if (jsIsEmptyMarker(value)) false else jsPrimitiveBoolean(value) ?: throw jsNotA(value, "boolean")
+}
 
-fun jsConvertedBoolean(value: Any?, name: String): Boolean = if (jsIsEmptyMarker(value)) false else jsPrimitiveBoolean(value) ?: throw jsCannotAssign(value, name, "boolean")
+fun jsConvertedBoolean(value: Any?, name: String): Boolean {
+    if (value is Boolean) return value
+    return if (jsIsEmptyMarker(value)) false else jsPrimitiveBoolean(value) ?: throw jsCannotAssign(value, name, "boolean")
+}
 
 // As the three above where the place takes undefined: undefined, null and an empty marker are null.
 
-fun jsConvertedStringOrNull(value: Any?): String? = if (jsIsNullish(jsUnmarked(value))) null else jsConvertedString(value)
+fun jsConvertedStringOrNull(value: Any?): String? {
+    if (value is String) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return null
+    return jsPrimitiveString(value) ?: throw jsNotA(value, "string")
+}
 
-fun jsConvertedStringOrNull(value: Any?, name: String): String? = if (jsIsNullish(jsUnmarked(value))) null else jsConvertedString(value, name)
+fun jsConvertedStringOrNull(value: Any?, name: String): String? {
+    if (value is String) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return null
+    return jsPrimitiveString(value) ?: throw jsCannotAssign(value, name, "string")
+}
 
-fun jsConvertedNumberOrNull(value: Any?): Double? = if (jsIsNullish(jsUnmarked(value))) null else jsConvertedNumber(value)
+fun jsConvertedNumberOrNull(value: Any?): Double? {
+    if (value is Double) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return null
+    return jsPrimitiveNumber(value) ?: throw jsNotA(value, "number")
+}
 
-fun jsConvertedNumberOrNull(value: Any?, name: String): Double? = if (jsIsNullish(jsUnmarked(value))) null else jsConvertedNumber(value, name)
+fun jsConvertedNumberOrNull(value: Any?, name: String): Double? {
+    if (value is Double) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return null
+    return jsPrimitiveNumber(value) ?: throw jsCannotAssign(value, name, "number")
+}
 
-fun jsConvertedBooleanOrNull(value: Any?): Boolean? = if (jsIsNullish(jsUnmarked(value))) null else jsConvertedBoolean(value)
+fun jsConvertedBooleanOrNull(value: Any?): Boolean? {
+    if (value is Boolean) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return null
+    return jsPrimitiveBoolean(value) ?: throw jsNotA(value, "boolean")
+}
 
-fun jsConvertedBooleanOrNull(value: Any?, name: String): Boolean? = if (jsIsNullish(jsUnmarked(value))) null else jsConvertedBoolean(value, name)
+fun jsConvertedBooleanOrNull(value: Any?, name: String): Boolean? {
+    if (value is Boolean) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return null
+    return jsPrimitiveBoolean(value) ?: throw jsCannotAssign(value, name, "boolean")
+}
 
 // Where the place reads undefined as its type's zero (an argument of a method called by name): "", 0 and false.
 
-fun jsConvertedStringOrEmpty(value: Any?): String = if (jsIsNullish(jsUnmarked(value))) "" else jsConvertedString(value)
+fun jsConvertedStringOrEmpty(value: Any?): String {
+    if (value is String) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return ""
+    return jsPrimitiveString(value) ?: throw jsNotA(value, "string")
+}
 
-fun jsConvertedNumberOrZero(value: Any?): Double = if (jsIsNullish(jsUnmarked(value))) 0.0 else jsConvertedNumber(value)
+fun jsConvertedNumberOrZero(value: Any?): Double {
+    if (value is Double) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return 0.0
+    return jsPrimitiveNumber(value) ?: throw jsNotA(value, "number")
+}
 
-fun jsConvertedBooleanOrFalse(value: Any?): Boolean = if (jsIsNullish(jsUnmarked(value))) false else jsConvertedBoolean(value)
+fun jsConvertedBooleanOrFalse(value: Any?): Boolean {
+    if (value is Boolean) return value
+    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return false
+    return jsPrimitiveBoolean(value) ?: throw jsNotA(value, "boolean")
+}
 
 private fun jsPrimitiveString(value: Any?): String? = when (value) {
     is String -> value
@@ -135,8 +189,9 @@ fun <T> jsEmptyMarker(value: T): T {
 }
 
 private fun jsIsEmptyMarker(value: Any?): Boolean {
-    if (value == null) return false
-    for (m in jsEmptyMarkers) if (m === value) return true
+    if (value == null || value is String || value is Double || value is Boolean) return false
+    val markers = jsEmptyMarkers
+    for (m in markers) if (m === value) return true
     return false
 }
 

@@ -55,7 +55,12 @@ export function fixedKey(e: ts.Expression, checker: ts.TypeChecker): boolean {
 	const receiver = checker.getTypeAtLocation(e.expression).getSymbol()?.valueDeclaration;
 	if (!receiver || !ts.isClassLike(receiver)) return false;
 	const decls = checker.getSymbolAtLocation(e.name)?.declarations ?? [];
-	return decls.length > 0 && decls.every((d) => ts.isPropertyDeclaration(d) && ts.isClassLike(d.parent) && (ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly) !== 0) && fixedKey(e.expression, checker);
+	return (
+		decls.length > 0 &&
+		decls.some((d) => ts.isPropertyDeclaration(d) && ts.isClassLike(d.parent)) &&
+		decls.every((d) => ((ts.isPropertyDeclaration(d) && ts.isClassLike(d.parent)) || (ts.isPropertySignature(d) && ts.isInterfaceDeclaration(d.parent))) && (ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly) !== 0) &&
+		fixedKey(e.expression, checker)
+	);
 }
 
 export const frontMethods = traceMethods('front', {

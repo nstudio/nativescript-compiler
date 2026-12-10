@@ -23,6 +23,7 @@ object JSPrototypes {
     private val builtins = ConcurrentHashMap<String, JSObject>()
     /** A class's static members by name, each read when script reads it (`Handler.initWithOwner`). */
     private val statics = ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, () -> Any?>>()
+    private val prototypeVersion = java.util.concurrent.atomic.AtomicInteger()
 
     /** The static methods and properties a class declares, for script that holds the class as a value. */
     fun declareStatics(cls: Class<*>, members: List<Pair<String, () -> Any?>>) {
@@ -59,6 +60,7 @@ object JSPrototypes {
         p["toString"] = JSMethod { self, _ -> jsObjectToString(self) }
         p["valueOf"] = JSMethod { self, _ -> self }
         for (k in listOf("hasOwnProperty", "propertyIsEnumerable", "isPrototypeOf", "toString", "valueOf")) p.defineProperty(k, JSPropertyDescriptor(enumerable = false))
+        p.isPrototype = true
     }
 
     private fun arg0(a: Array<out Any?>): Any? = if (a.isEmpty()) null else a[0]
@@ -73,8 +75,10 @@ object JSPrototypes {
             val sup = cls.superclass
             p.jsPrototype = if (sup != null && sup != Any::class.java) of(sup) else objectPrototype
             declared[cls]?.forEach { (key, d) -> try { p.defineProperty(key, d) } catch (_: JSException) {} }
+            p.isPrototype = true
             table[cls] = p
             prototypesMade.incrementAndGet()
+            prototypeVersion.incrementAndGet()
         }
     }
 
@@ -88,11 +92,12 @@ object JSPrototypes {
             if (at >= 0) list[at] = Pair(key, d) else list.add(Pair(key, d))
             table[cls]?.let { try { it.defineProperty(key, d) } catch (_: JSException) {} }
             if (existing == null) prototypesMade.incrementAndGet()
+            prototypeVersion.incrementAndGet()
         }
     }
 
     /** The prototype a built-in kind of value has (`Array.prototype`), its own object. */
-    fun builtin(name: String): JSObject = builtins[name] ?: builtins.computeIfAbsent(name) { JSObject() }
+    fun builtin(name: String): JSObject = builtins[name] ?: builtins.computeIfAbsent(name) { JSObject().also { it.isPrototype = true } }
 
     private val customPrototypes = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, Any?>())
 
@@ -119,11 +124,52 @@ object JSPrototypes {
         return builtin("Function")
     }
 
+    /** Invalidates flat per-class caches when any prototype `JSObject` gains, loses, or redefines a property. */
+    internal fun onPrototypeMutated() {
+        prototypeVersion.incrementAndGet()
+    }
+
+    /** Flat per-class lookup cache: maps key -> holding `JSObject` or `MISS`, with a fast `hasSymbols` flag for symbol-keyed lookups. */
+    private class FlatCache(val version: Int, val hasSymbols: Boolean) {
+        val entries = ConcurrentHashMap<String, Any>()
+    }
+    private val MISS = Any()
+    private val flatCaches = ConcurrentHashMap<Class<*>, FlatCache>()
+
+    private fun flatCacheFor(cls: Class<*>): FlatCache {
+        val v = prototypeVersion.get()
+        flatCaches[cls]?.let { if (it.version == v) return it }
+        val chain = chainOf(cls)
+        var anySym = false
+        for (p in chain) if (p.hasSymbols) { anySym = true; break }
+        val created = FlatCache(v, anySym)
+        if (prototypeVersion.get() == v) flatCaches[cls] = created
+        return created
+    }
+
+    /** Whether any prototype in `cls`'s chain holds symbol key `key`. Skips map lookups when the chain has no symbols at all. */
+    fun hasSymbol(cls: Class<*>, key: String): Boolean {
+        if (table.isEmpty() && declared.isEmpty()) return false
+        val cache = flatCacheFor(cls)
+        if (!cache.hasSymbols) return false
+        return holderIn(cls, key, cache) != null
+    }
+
     /** The nearest prototype in a class's chain that has the key. */
     fun holder(cls: Class<*>, key: String): JSObject? {
         if (table.isEmpty() && declared.isEmpty()) return null
-        for (p in chainOf(cls)) if (p.has(key)) return p
-        return null
+        val cache = flatCacheFor(cls)
+        if (jsIsSymbolKey(key) && !cache.hasSymbols) return null
+        return holderIn(cls, key, cache)
+    }
+
+    private fun holderIn(cls: Class<*>, key: String, cache: FlatCache): JSObject? {
+        val hit = cache.entries[key]
+        if (hit != null) return if (hit === MISS) null else hit as JSObject
+        var found: JSObject? = null
+        for (p in chainOf(cls)) if (p.has(key)) { found = p; break }
+        cache.entries[key] = found ?: MISS
+        return found
     }
 
     /** A class's prototypes, nearest first, as they were when `prototypesMade` was `made`. */
@@ -253,7 +299,18 @@ interface JSExpando : JSDynamic, JSSymbolKeyed, JSDeletable {
     var jsExpando: JSObject?
     /** The method a class declares under the symbol whose key this is; the method takes its receiver as `this`. */
     fun jsSymbolMethod(key: String): JSMethod? = null
-    override val jsSymbolKeys: List<String> get() = jsExpando?.jsSymbolKeys ?: emptyList()
+    /** Appends symbol keys declared as fields on this class and its superclasses (before dynamic `jsExpando` keys). */
+    fun jsCollectDeclaredSymbolKeys(out: MutableList<String>) {}
+    override fun jsCollectSymbolKeys(out: MutableList<String>) {
+        jsCollectDeclaredSymbolKeys(out)
+        jsExpando?.jsCollectSymbolKeys(out)
+    }
+    override val jsSymbolKeys: List<String>
+        get() {
+            val out = ArrayList<String>()
+            jsCollectSymbolKeys(out)
+            return out
+        }
     override fun jsDelete(key: String): Boolean = jsExpando?.delete(key) ?: true
 }
 

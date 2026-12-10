@@ -238,9 +238,12 @@ export const conversionMethods = {
 			if (from === 'Double?') return `((${code}).map { ${RT.jsToString}($0) } ?? "")`;
 			return `${RT.jsToString}(${code})`;
 		}
-		// A `JSNullish<T>` read into a plain `T` or `T?` slot (e.g. a component setter input): unwrap via `.optional`.
+		// A `JSNullish<T>` placed into an untyped slot preserves null vs undefined via `.jsAny`; into a plain `T` or `T?` slot it unwraps via `.optional`.
 		const nullishFrom = /^JSNullish<(.+)>[?!]?$/.exec(from);
 		if (nullishFrom && !to.startsWith('JSNullish<')) {
+			if (isUntyped(spelledType(to))) {
+				return /[?!]$/.test(from) ? `(${this.marks.memberOf(code, '?.', 'jsAny')} ?? nil)` : this.marks.memberOf(code, '.', 'jsAny');
+			}
 			const opt = /[?!]$/.test(from) ? `${code}?.optional` : `${code}.optional`;
 			return this.convert(opt, optionalType(nullishFrom[1]), to);
 		}

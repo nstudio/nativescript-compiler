@@ -10,6 +10,7 @@ import { runtimeKitIndex } from './core-index.ts';
 import { inheritsToString, isMemoizeDecorator, programBase, toStringGivesNonString, uncheckedIteratorResult } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { isDirectSymbolMethod, literalKey } from '../semantics/lang.ts';
+import { fixedKey } from '../semantics/translator-methods.ts';
 
 export const classMethodsMethods = {
 	/**
@@ -34,7 +35,7 @@ export const classMethodsMethods = {
 					const method = programBase(cls, this.checker) ? `__computed_${k.name.replace(/\W/g, '_')}_${computedIdx++}` : `__computed_${computedIdx++}`;
 					lines.push('    ' + this.func(m, method, open ? 'open ' : ''));
 					if (!isStatic(m) && !m.parameters.some((p) => p.dotDotDotToken) && !this.generics(m) && !this.readsArguments(m)) {
-						k.dynMethods.push({ name: method, key: this.propertyKey(m.name.expression), params: m.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(m) });
+						k.dynMethods.push({ name: method, key: this.propertyKey(m.name.expression), fixed: fixedKey(m.name.expression, this.checker), params: m.parameters.map((p) => this.paramType(p)), unread: m.parameters.map((p) => this.unreadParameter(m, p)), ret: this.returnTypeOf(m) });
 					}
 					continue;
 				}
@@ -66,7 +67,7 @@ export const classMethodsMethods = {
 			lines.push('            else -> super.setProperty(name, value)', '        }', '    }');
 		}
 		if (this.generatedKit) {
-			for (const st of setters) k.dynMethods.push({ name: st.method, key: `(${this.expr(st.key)} as JSSymbol).key`, params: st.param === 'Unit' ? [] : [st.param], ret: 'Unit' });
+			for (const st of setters) k.dynMethods.push({ name: st.method, key: `(${this.expr(st.key)} as JSSymbol).key`, fixed: fixedKey(st.key, this.checker), params: st.param === 'Unit' ? [] : [st.param], ret: 'Unit' });
 		}
 	},
 

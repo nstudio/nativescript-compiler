@@ -126,6 +126,7 @@ export const lenientMethods = {
 		const K = ts.SyntaxKind;
 		if (!p) return true;
 		if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === x) return true;
+		if (ts.isCallExpression(p) && p.expression === x && p.questionDotToken) return true;
 		if (ts.isElementAccessExpression(p) && p.argumentExpression === x) return true;
 		if (ts.isBinaryExpression(p)) {
 			const op = p.operatorToken.kind;
@@ -306,6 +307,7 @@ export const lenientMethods = {
 		if (!p) return true;
 		if (this.states.takesUndefined(x as ts.Expression)) return true;
 		if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === x) return true;
+		if (ts.isCallExpression(p) && p.expression === x && p.questionDotToken) return true;
 		if (ts.isBinaryExpression(p)) {
 			const op = p.operatorToken.kind;
 			if (op === ts.SyntaxKind.EqualsToken) return p.left === x || isOptional(this.declaredTypeOf(p.left) ?? this.typeOf(p.left));

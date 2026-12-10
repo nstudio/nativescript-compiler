@@ -44,6 +44,9 @@ val generatedDir = file("generated/kotlin/org/nativescript/kit")
 if (overlay != null) android.sourceSets["main"].java.srcDir("$overlay/kotlin")
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     exclude { !it.isDirectory && it.file.parentFile == generatedDir && it.file.name in replaced }
+    if (name.contains("Release")) {
+        compilerOptions.freeCompilerArgs.addAll("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
+    }
 }
 
 // -PkitAdapterSources: the Kotlin of the app's framework adapter (folders, comma-separated), compiled into the kit

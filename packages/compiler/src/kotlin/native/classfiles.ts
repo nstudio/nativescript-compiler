@@ -253,6 +253,17 @@ export function parseClass(b: Buffer): JavaClass {
 		}
 		return type;
 	};
+	/** Whether an annotation descriptor is `@Nullable` (1), `@NonNull` (2), `@RecentlyNullable` (3), `@NonNullApi` (4) or none of them (0). */
+	const nullabilityOf = (type: string): number =>
+		/\/Nullable;$/.test(type)
+			? 1
+			: /\/RecentlyNullable;$/.test(type)
+				? 3
+				: /\/(NonNull|NotNull|RecentlyNonNull);$/.test(type)
+					? 2
+					: /\/(NonNullApi|NonNullByDefault|ParametersAreNonnullByDefault|NullMarked);$/.test(type)
+						? 4
+						: 0;
 	/** Whether the annotations read are `@Nullable` (1), `@NonNull` (2), `@RecentlyNullable` (3), `@NonNullApi` (4) or none of them (0). */
 	const nullableIn = (): number => {
 		let found = 0;
@@ -261,10 +272,9 @@ export function parseClass(b: Buffer): JavaClass {
 		for (let k = 0; k < n; k++) {
 			const type = annotation();
 			if (type === 'Lkotlin/Metadata;') kotlin = true;
-			if (/\/Nullable;$/.test(type)) found = 1;
-			else if (/\/RecentlyNullable;$/.test(type) && !found) found = 3;
-			else if (/\/(NonNull|NotNull|RecentlyNonNull);$/.test(type) && !found) found = 2;
-			else if (/\/(NonNullApi|NonNullByDefault|ParametersAreNonnullByDefault|NullMarked);$/.test(type) && !found) found = 4;
+			const kind = nullabilityOf(type);
+			if (kind === 1) found = 1;
+			else if (kind && !found) found = kind;
 		}
 		return found;
 	};
@@ -294,6 +304,36 @@ export function parseClass(b: Buffer): JavaClass {
 				}
 				owner.nullableParams = list;
 				owner.nonNullParams = nonNull;
+			} else if (attr === 'RuntimeVisibleTypeAnnotations' || attr === 'RuntimeInvisibleTypeAnnotations') {
+				// TYPE_USE nullability annotations (e.g. JSpecify `@org.jspecify.annotations.NonNull` / `@Nullable` in AndroidX 1.15+).
+				const count = b.readUInt16BE(q);
+				q += 2;
+				for (let i = 0; i < count; i++) {
+					const targetType = b[q++];
+					let paramIndex = -1;
+					if (targetType === 0x00 || targetType === 0x01) q += 1;
+					else if (targetType === 0x10 || targetType === 0x11 || targetType === 0x12 || targetType === 0x17) q += 2;
+					else if (targetType === 0x13 || targetType === 0x14 || targetType === 0x15) {
+						// empty_target: field, method return, method receiver
+					} else if (targetType === 0x16) paramIndex = b[q++];
+					else break;
+					const pathLen = b[q++];
+					let topLevel = true;
+					for (let j = 0; j < pathLen; j++) {
+						if (b[q] !== 1) topLevel = false; // only INNER_TYPE keeps top-level nullability (skip TYPE_ARGUMENT/ARRAY/WILDCARD)
+						q += 2;
+					}
+					const kind = nullabilityOf(annotation());
+					if (!topLevel || !kind) continue;
+					if (targetType === 0x16) {
+						if (kind === 1) (owner.nullableParams ??= [])[paramIndex] = true;
+						else if (kind === 2) (owner.nonNullParams ??= [])[paramIndex] = true;
+					} else if (targetType === 0x13 || targetType === 0x14) {
+						if (kind === 1) owner.nullable = true;
+						else if (kind === 2) owner.nonNull = true;
+						else if (kind === 3) owner.recentlyNullable = true;
+					}
+				}
 			}
 			p += 6 + len;
 		}

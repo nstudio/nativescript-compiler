@@ -16,8 +16,8 @@ commit where CI's differential and `wtfjs.ts --check` steps pass. To compare it 
 | | Swift | Kotlin |
 |---|---:|---:|
 | Examples covered | 61 of 66 | 61 of 66 |
-| Matches Node | 48 | 50 |
-| Matches Node, the rest refused | 6 | 4 |
+| Matches Node | 49 | 50 |
+| Matches Node, the rest refused | 5 | 4 |
 | Partly fails | 0 | 0 |
 | Fails | 0 | 0 |
 | Refused | 7 | 7 |
@@ -64,7 +64,7 @@ commit where CI's differential and `wtfjs.ts --check` steps pass. To compare it 
 | 36 | Dots and spreading | matches Node: 1545 ✓ | matches Node: 1545 ✓ |  |  |
 | 37 | Labels | matches Node: 1549 ✓ | matches Node: 1549 ✓ |  |  |
 | 38 | Nested labels | matches Node: 1549 ✓ | matches Node: 1549 ✓ |  |  |
-| 39 | Insidious `try..catch` | matches Node, the rest refused: 1549 ✓, 1568 R | matches Node: 1549 ✓, 1568 ✓ | ? (Swift) |  |
+| 39 | Insidious `try..catch` | matches Node: 1549 ✓, 1568 ✓ | matches Node: 1549 ✓, 1568 ✓ |  |  |
 | 40 | Is this multiple inheritance? | refused: 1574 R | refused: 1574 R | unsupported-base |  |
 | 41 | A generator which yields itself | matches Node, the rest refused: 1551 ✓, 1569 R | matches Node, the rest refused: 1551 ✓, 1569 R | named-function-expression |  |
 | 42 | A class of class | matches Node: 1550 ✓, 1570 ✓ | matches Node: 1550 ✓, 1570 ✓ |  |  |
