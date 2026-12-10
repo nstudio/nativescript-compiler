@@ -375,5 +375,49 @@ test('Swift non-strict untyped variable narrowed to class throws via jsUnwrap in
 	const mod = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true }).module(sf);
 	const swift = `${mod.code}\n${mod.init.join('\n')}`;
 	assert.doesNotMatch(swift, /as! JSMatch/, `must not force-cast nullable narrowed untyped var with as!:\n${swift}`);
-	assert.match(swift, /jsUnwrap\(\(jsFlat\(match\) as\? JSMatch\), "length"\)\.length/, `expected jsUnwrap on nullable narrowed untyped var:\n${swift}`);
+	assert.match(swift, /jsUnwrap\(\(jsIdentity\(jsFlat\(match\)\) as\? JSMatch\), "length"\)\.length/, `expected jsUnwrap + jsIdentity on nullable narrowed untyped var:\n${swift}`);
+});
+
+test('Swift untyped-narrowed shapes/protocols keep view conversion and non-optional library params avoid ?( (34, 1389, 1398, 1876)', () => {
+	const file = '/app/main.ts';
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true, noEmit: true };
+	const source = `
+		interface Runner {
+			run(): string;
+		}
+		class Walker implements Runner {
+			run(): string { return 'walk'; }
+		}
+		class Other {
+			run(): string { return 'other'; }
+		}
+		export function go(x: Other | Runner): string {
+			if (x instanceof Other) return x.run();
+			return x.run();
+		}
+		export const w = new Walker();
+	`;
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, source, version, true) : readLib(name, version));
+	const program = ts.createProgram([file], options, host);
+	const sf = program.getSourceFile(file)!;
+	const swift = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+	assert.match(swift, /RunnerObject\(jsObject:/, `expected protocol narrowing to keep RunnerObject(jsObject:) conversion:\n${swift}`);
+	assert.match(swift, /jsIdentity\(jsFlat\(x\)\)/, `expected concrete class narrowing to unwrap shape stand-ins via jsIdentity:\n${swift}`);
+
+	const libSrc = `
+		function finish(done: (ok: boolean) => void, ok: boolean) {
+			done?.(ok);
+		}
+		finish((ok) => void ok, true);
+	`;
+	const libOpts: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: false, noEmit: true };
+	const libHost = ts.createCompilerHost(libOpts);
+	const libRead = libHost.getSourceFile.bind(libHost);
+	libHost.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, libSrc, version, true) : libRead(name, version));
+	const libProg = ts.createProgram([file], libOpts, libHost);
+	const libSf = libProg.getSourceFile(file)!;
+	const libSwift = new SwiftTranslator(libProg.getTypeChecker(), new Map(), [libSf], { lenientFiles: [file] }).module(libSf).code;
+	assert.doesNotMatch(libSwift, /done\?\(ok\)/, `must not emit optional call ?( on non-optional Swift parameter:\n${libSwift}`);
 });

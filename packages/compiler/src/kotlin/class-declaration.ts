@@ -417,9 +417,8 @@ export const classDeclMethods = {
 		// An error's own fields by name, after JSError's `name`/`message`/`stack` and a program base's fields; what script adds to it comes after the fields, and it prints as an error, not as `Name { … }`.
 		else
 			lines.push(
-				...this.dynamicMembers(UNKEYED, { fields, className: name, inherits: true, symbols: symbolFields, methods: dynMethods, accessors: dynAccessors, superclass: base!.replace(/<.*$/, '') })
-					.filter((l) => !l.startsWith('    override val jsClassName'))
-					.map((l) => (!appBase && l.startsWith('    override val jsKeys') && l.includes('super.jsKeys + ') ? l.replace('super.jsKeys + ', '') + ' + super.jsKeys' : l)),
+				...this.dynamicMembers(UNKEYED, { fields, className: name, inherits: true, superKeysLast: !appBase, symbols: symbolFields, methods: dynMethods, accessors: dynAccessors, superclass: base!.replace(/<.*$/, '') })
+					.filter((l) => !l.startsWith('    override val jsClassName')),
 			);
 		if (definable.length) {
 			let inherited = false;

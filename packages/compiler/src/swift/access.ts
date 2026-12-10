@@ -306,16 +306,18 @@ export const accessMethods = {
 		const targetBare = ts.skipOuterExpressions(target);
 		const targetHeldUntyped = !isUntyped(spelledType(targetBase)) && /^[A-Z]\w*(<.*>)?$/.test(targetBase) && (isUntyped(spelledType(this.declaredTypeOf(target) ?? '')) || (targetBare.kind === ts.SyntaxKind.ThisKeyword && this.expr(targetBare).replace(/!$/, '') === '__this'));
 		if (targetHeldUntyped) {
+			const isShape = this.isObjectShape(targetBase) || this.protocols.has(targetBase);
 			const rawExpr = targetBare.kind === ts.SyntaxKind.ThisKeyword
 				? '__this'
-				: ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && isUntyped(spelledType(this.declaredTypeOf(target) ?? ''))
+				: !isShape && ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && isUntyped(spelledType(this.declaredTypeOf(target) ?? ''))
 					? this.refName(targetBare)
 					: this.expr(target);
+			const flatExpr = isShape ? `${RT.jsFlat}(${rawExpr})` : `${RT.jsIdentity}(${RT.jsFlat}(${rawExpr}))`;
 			const castRecv = e.questionDotToken
-				? `(${RT.jsFlat}(${rawExpr}) as? ${targetBase})`
+				? `(${flatExpr} as? ${targetBase})`
 				: checked
-					? `${RT.jsUnwrap}((${RT.jsFlat}(${rawExpr}) as? ${targetBase}), ${isWriteTarget(e) ? `setting: ${swiftString(name)}` : swiftString(name)})`
-					: `(${RT.jsFlat}(${rawExpr}) as! ${targetBase})`;
+					? `${RT.jsUnwrap}((${flatExpr} as? ${targetBase}), ${isWriteTarget(e) ? `setting: ${swiftString(name)}` : swiftString(name)})`
+					: `(${flatExpr} as! ${targetBase})`;
 			return this.narrowed(e, this.marks.memberOf(castRecv, e.questionDotToken ? '?.' : '.', this.readMember(e)));
 		}
 		if (checked) return this.narrowed(e, this.marks.memberOf(checked, dot, this.readMember(e)));

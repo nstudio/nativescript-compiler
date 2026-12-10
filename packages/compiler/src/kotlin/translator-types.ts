@@ -142,6 +142,8 @@ export interface DynamicMembers {
 	className: string | null;
 	/** Below a class that has these members: its keys come first and its members take the rest. */
 	inherits?: boolean;
+	/** List inherited `super.jsKeys` after this class's own field keys (e.g. direct `Error` subclasses). */
+	superKeysLast?: boolean;
 	/** Optional ones (an object type's `[K]?: T`) are own keys while they hold a value; `fixed`: the front's `fixedKey`. */
 	symbols?: { key: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; member: string; type: string; optional?: boolean }[];
 	methods?: { name: string; key?: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; params: string[]; readsArguments?: boolean; defaults?: (string | undefined)[]; unread?: boolean[]; ret: string }[];

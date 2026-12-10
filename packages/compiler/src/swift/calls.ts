@@ -186,10 +186,10 @@ export const callsMethods = {
 		}
 		// `callback?.(x)` of a parameter or property declared present: Swift has it as non-optional, and the call is a plain one.
 		const param = ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
-		const presentParam = !!param && ts.isParameter(param) && !param.questionToken && !param.initializer && !this.states.mayBeNull(param) && !this.loose(callee) && !isOptional(this.paramType(param)) && isFunctionType(this.typeOf(callee));
+		const presentParam = !!param && ts.isParameter(param) && !param.questionToken && !param.initializer && !this.states.mayBeNull(param) && !isOptional(this.paramType(param)) && isFunctionType(this.typeOf(callee));
 		const propDecl = ts.isPropertyAccessExpression(callee) ? this.resolve(callee.name)?.valueDeclaration : undefined;
 		const propDeclaredType = ts.isPropertyAccessExpression(callee) ? (this.declaredTypeOf(callee) ?? this.typeOf(callee)) : '';
-		const presentProp = ts.isPropertyAccessExpression(callee) && !isOptional(propDeclaredType) && !propDeclaredType.endsWith('!') && !(propDecl && (ts.isPropertyDeclaration(propDecl) || ts.isPropertySignature(propDecl)) && !!propDecl.questionToken) && !this.loose(callee) && !this.states.heldOptional(callee) && isFunctionType(this.typeOf(callee));
+		const presentProp = ts.isPropertyAccessExpression(callee) && !isOptional(propDeclaredType) && !propDeclaredType.endsWith('!') && !(propDecl && (ts.isPropertyDeclaration(propDecl) || ts.isPropertySignature(propDecl)) && !!propDecl.questionToken) && !this.states.heldOptional(callee) && isFunctionType(this.typeOf(callee));
 		if (e.questionDotToken && !presentParam && !presentProp && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee)) {
 			// A field narrowed to a function already reads unwrapped.
 			const fn = this.expr(callee);
@@ -478,13 +478,15 @@ export const callsMethods = {
 			const isUntypedThis = targetBare.kind === ts.SyntaxKind.ThisKeyword && this.expr(targetBare).replace(/!$/, '') === '__this';
 			const untypedRecv = !isUntyped(spelledType(targetBase)) && /^[A-Z]\w*(<.*>)?$/.test(targetBase) && (isUntyped(spelledType(this.declaredTypeOf(target) ?? '')) || isUntypedThis)
 				? (() => {
+						const isShape = this.isObjectShape(targetBase) || this.protocols.has(targetBase);
 						const raw = isUntypedThis
 							? '__this'
-							: ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && isUntyped(spelledType(this.declaredTypeOf(target) ?? ''))
+							: !isShape && ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && isUntyped(spelledType(this.declaredTypeOf(target) ?? ''))
 								? this.refName(targetBare)
 								: this.expr(target);
-						if (callee.questionDotToken) return `(${RT.jsFlat}(${raw}) as? ${targetBase})?`;
-						return checked ? `${RT.jsUnwrap}((${RT.jsFlat}(${raw}) as? ${targetBase}), ${swiftString(method)})` : `(${RT.jsFlat}(${raw}) as! ${targetBase})`;
+						const flat = isShape ? `${RT.jsFlat}(${raw})` : `${RT.jsIdentity}(${RT.jsFlat}(${raw}))`;
+						if (callee.questionDotToken) return `(${flat} as? ${targetBase})?`;
+						return checked ? `${RT.jsUnwrap}((${flat} as? ${targetBase}), ${swiftString(method)})` : `(${flat} as! ${targetBase})`;
 					})()
 				: null;
 			const recv = untypedRecv ?? checked ?? own ?? this.expr(target);

@@ -282,7 +282,7 @@ export const conversionMethods = {
 
 	/** `JSDynamic`: the object's keys (`plan`, its plan's state) and members by name, for printing, JSON and untyped access. */
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
-		const { fields, className, inherits = false, symbols = [], methods = [], superclass, receiver, keyIndex = false, symbolBase } = members;
+		const { fields, className, inherits = false, superKeysLast = false, symbols = [], methods = [], superclass, receiver, keyIndex = false, symbolBase } = members;
 		const { keyed, appBase, expando, expandoAbove, extra, defined, rewritten, noted, nilNull, made } = memberKeysOf(plan);
 		const fallbackGet = expando ? `${RT.jsExpandoGet}(this, key)` : extra ? `jsExtra?.let { ${RT.jsField}(it, key) }` : 'null';
 		// A class's noted string, number or boolean field stores its zero; the notes tell null and undefined.
@@ -332,7 +332,7 @@ export const conversionMethods = {
 		});
 		// An accessor's key is the object's own once `Object.defineProperty` gives it one.
 		fieldSteps.push(...accessors.filter((a) => a.defined).map((a): KeyStep => ({ kind: 'all', expr: `${RT.jsDefinedKeys}(this, ${kotlinString(accessorKey(a.name))}, listOf())` })));
-		const buildKeyList = (baseExpr: string | null, steps: KeyStep[], includeExpando: boolean): string => {
+		const buildKeyList = (baseExpr: string | null, steps: KeyStep[], includeExpando: boolean, baseLast = false): string => {
 			if (!baseExpr && !includeExpando) {
 				if (!steps.length) return 'listOf()';
 				if (steps.every((s) => s.kind === 'literal')) return `listOf(${steps.map((s) => kotlinString(s.name)).join(', ')})`;
@@ -345,15 +345,16 @@ export const conversionMethods = {
 			if (!steps.length && !includeExpando) return baseExpr ?? 'listOf()';
 			if (!steps.length && !baseExpr && includeExpando) return '(jsExpando?.jsKeys ?: listOf())';
 			const stmts: string[] = [];
-			if (baseExpr) stmts.push(`addAll(${baseExpr})`);
+			if (baseExpr && !baseLast) stmts.push(`__k.addAll(${baseExpr})`);
 			for (const s of steps) {
-				if (s.kind === 'literal') stmts.push(`add(${kotlinString(s.name)})`);
-				else if (s.kind === 'cond') stmts.push(`if (${s.cond}) add(${kotlinString(s.name)})`);
-				else stmts.push(`addAll(${s.expr})`);
+				if (s.kind === 'literal') stmts.push(`__k.add(${kotlinString(s.name)})`);
+				else if (s.kind === 'cond') stmts.push(`if (${s.cond}) __k.add(${kotlinString(s.name)})`);
+				else stmts.push(`__k.addAll(${s.expr})`);
 			}
-			if (includeExpando) stmts.push('jsExpando?.let { addAll(it.jsKeys) }');
+			if (baseExpr && baseLast) stmts.push(`__k.addAll(${baseExpr})`);
+			if (includeExpando) stmts.push('jsExpando?.let { __k.addAll(it.jsKeys) }');
 			const cap = Math.max(4, steps.length + (baseExpr ? 4 : 0) + (includeExpando ? 4 : 0));
-			return `ArrayList<String>(${cap}).apply { ${stmts.join('; ')} }`;
+			return `ArrayList<String>(${cap}).also { __k -> ${stmts.join('; ')} }`;
 		};
 		const expandoKeys = expando ? ['(jsExpando?.jsKeys ?: listOf())'] : [];
 		const keyLines = made
@@ -368,7 +369,7 @@ export const conversionMethods = {
 					inherits && !fieldSteps.length && !expando
 					? []
 					: [
-							`    override val jsKeys: List<String> get() = ${expandoAbove && inherits ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildKeyList(null, fieldSteps, expando)}, jsExpando)` : buildKeyList(inherits ? 'super.jsKeys' : null, fieldSteps, expando)}`,
+							`    override val jsKeys: List<String> get() = ${expandoAbove && inherits ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildKeyList(null, fieldSteps, expando)}, jsExpando)` : buildKeyList(inherits ? 'super.jsKeys' : null, fieldSteps, expando, superKeysLast)}`,
 						]
 				: appBase
 					? fieldSteps.length

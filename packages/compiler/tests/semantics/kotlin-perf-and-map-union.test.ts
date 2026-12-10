@@ -122,8 +122,31 @@ test('Issues #85, #86, #88: Kotlin symbol collection avoids dropLast/+, this-met
 	assert.match(kt, /JSMethod\.nullary/, `expected JSMethod.nullary for 0-arg this-function:\n${kt}`);
 	assert.match(kt, /JSMethod\.unary/, `expected JSMethod.unary for 1-arg this-function:\n${kt}`);
 	assert.match(kt, /JSMethod\.binary/, `expected JSMethod.binary for 2-arg this-function:\n${kt}`);
-	assert.match(kt, /ArrayList<String>\(/, `expected single ArrayList<String> accumulator for multi-key jsKeys:\n${kt}`);
+	assert.match(kt, /ArrayList<String>\(/, `expected single ArrayList<String> accumulator:\n${kt}`);
+	assert.doesNotMatch(kt, /ArrayList<String>\([^)]*\)\.apply \{/, `must not use .apply on ArrayList (shadows this and SequencedCollection.first):\n${kt}`);
 	assert.doesNotMatch(kt, /listOf\("a"\)\s*\+\s*listOf\("b"\)/, `must not chain + listOf(...) for multi-key jsKeys:\n${kt}`);
+});
+
+test('Kotlin jsKeys keeps Error subclass own fields before super.jsKeys and never shadows this/first (160, 1922, 892)', () => {
+	const file = '/app/main.ts';
+	const { checker, sf } = compileProgram({
+		[file]: `
+			export class CodedError extends Error {
+				code = 'E_CODE';
+				detail?: string;
+			}
+			export class Pair {
+				first = 1;
+				second = 2;
+			}
+			Object.defineProperty(new Pair(), 'first', { value: 10, enumerable: false });
+		`,
+	});
+	const source = sf(file);
+	const kt = new KotlinTranslator(checker, new Map(), [source]).module(source).code;
+	assert.match(kt, /class CodedError[\s\S]*?override val jsKeys: List<String> get\(\) = ArrayList<String>\(\d+\)\.also \{ __k -> __k\.add\("code"\); if \(detail != null\) __k\.add\("detail"\); __k\.addAll\(super\.jsKeys\) \}/, `CodedError must emit own keys before super.jsKeys:\n${kt}`);
+	assert.match(kt, /class Pair__main[\s\S]*?ArrayList<String>\(\d+\)\.also \{ __k -> __k\.addAll\(jsDefinedKeys\(this, "first"/, `Pair must use .also { __k -> ... } so jsDefinedKeys(this, ...) receives Pair, not ArrayList:\n${kt}`);
+	assert.doesNotMatch(kt, /ArrayList<String>\([^)]*\)\.apply \{/, `must not use .apply on ArrayList:\n${kt}`);
 });
 
 test('Issue #87: Android release configuration strips Kotlin Intrinsics null-check assertions', () => {
