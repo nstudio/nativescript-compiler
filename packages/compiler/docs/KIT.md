@@ -81,6 +81,7 @@ behaviour. `tests/checks/docs.ts` fails when a runtime file has no row.
 | `AbsentModules.swift` | — | Stand-ins for core modules a compiled app does not load; reading the other platform's globals throws a ReferenceError | NativeScript: core |
 | — | `CorePackages.kt` | The npm packages core imports, implemented in the kit (Swift's counterpart, `CorePackages.swift`, sits beside `Runtime/`) | NativeScript: core |
 | — | `CSSCalc.kt` | CSS `calc()` as `@csstools/css-calc` folds it (Swift's `CSSCalc.swift` sits beside `Runtime/`) | CSS Values |
+| `VerifyTrace.swift` | `VerifyTrace.kt` | Opt-in `--verify-trace` behavioral trace emission (`NS_VERIFY_EVENT`) for uncaught errors, workers, and verification parity | NativeScript: verification |
 
 The two runtimes do not split their files the same way: Kotlin groups object operations, symbols and weak classes in
 `Language.kt` and `Dynamic.kt`, where Swift has a file each.
