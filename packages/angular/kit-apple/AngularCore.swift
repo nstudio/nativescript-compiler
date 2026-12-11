@@ -209,6 +209,7 @@ public final class Injector {
     /// rendered in its standalone injector, made from its imports the first time it is created over this environment
     /// injector, which then runs the initializers that construct its modules.
     public static func standalone<T>(_ type: Any.Type, _ imports: Any?, _ make: () throws -> T) rethrows -> T {
+        flushPendingAngularBootstrap()
         let active = current ?? shared
         var environment = active
         while environment.owner != nil { environment = environment.parent ?? shared }
@@ -906,15 +907,38 @@ public func bootstrapApplication(_ rootComponent: Any?, _ options: Any? = nil) -
     return JSPromise<Any?>.resolve(ApplicationRef.shared)
 }
 
-public func runNativeScriptAngularApp(_ options: Any? = nil) {
-    if let fn = jsFlat((try? jsGet(options, "appModuleBootstrap")) ?? nil) {
-        if let zero = fn as? () throws -> Any? {
-            jsReport { _ = try zero() }
-        } else if let zero = fn as? () -> Void {
-            zero()
-        } else {
-            jsReport { _ = try jsCall(fn, spread: []) }
-        }
+private var pendingAngularBootstraps: [Any] = []
+
+private func invokeAngularBootstrap(_ fn: Any) {
+    if let zero = fn as? () throws -> Any? {
+        jsReport { _ = try zero() }
+    } else if let zero = fn as? () -> Void {
+        zero()
+    } else {
+        jsReport { _ = try jsCall(fn, spread: []) }
     }
+}
+
+internal func flushPendingAngularBootstrap() {
+    guard !pendingAngularBootstraps.isEmpty else { return }
+    let fns = pendingAngularBootstraps
+    pendingAngularBootstraps.removeAll()
+    for fn in fns { invokeAngularBootstrap(fn) }
+}
+
+public func runNativeScriptAngularApp(_ options: Any? = nil) {
+    guard let fn = jsFlat((try? jsGet(options, "appModuleBootstrap")) ?? nil) else { return }
+    #if canImport(UIKit)
+    // On iOS, `runNativeScriptAngularApp` runs during module init before `UIApplicationMain`
+    // starts (`UIApplication.shared` is nil and `Application.readyEvent` has not fired yet).
+    // Real `@nativescript/angular` runs `appModuleBootstrap` inside `Application.run`'s `create`
+    // callback (after `didFinishLaunchingWithOptions` / `readyEvent`), so defer it until the
+    // root component is constructed inside the running app unless UIKit is already started.
+    if Core_application_application.Application?.started != true {
+        pendingAngularBootstraps.append(fn)
+        return
+    }
+    #endif
+    invokeAngularBootstrap(fn)
 }
 

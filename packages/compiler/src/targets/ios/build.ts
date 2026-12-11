@@ -105,6 +105,8 @@ export interface IosBuild {
 	wholeKit: boolean;
 	/** `--profile-startup`: emit lightweight startup & per-module init timing logs (`NS_VERIFY_STARTUP` / `NS_VERIFY_FIRST_FRAME`). */
 	profileStartup?: boolean;
+	/** `--verify-trace`: activate `_NSVerifyTrace` (`NS_VERIFY_EVENT`) and `globalThis.__NS_VERIFY__ = true`. */
+	verifyTrace?: boolean;
 	/** Module path substrings whose top-level initializers run on the first main-queue turn after launch. */
 	deferInits?: string[];
 	bundle?: string;
@@ -386,7 +388,8 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		}
 		const frameworkEntry = entryCode?.swift?.({ components: infos, rootView, className: swiftClass, string: swiftString }) ?? {};
 		// Set before the module initializers run: they may make views.
-		const switches = (frameworkEntry.setup ?? '') + uncaughtErrorSwitches(app, 'ios');
+		const verifyTraceSetup = b.verifyTrace ? `        _NSVerifyTrace.enable()\n` : '';
+		const switches = (frameworkEntry.setup ?? '') + uncaughtErrorSwitches(app, 'ios') + verifyTraceSetup;
 		const profHeader = prof ? `        __NSStartupProfiler.t0 = CFAbsoluteTimeGetCurrent()\n` : '';
 		const profDecl = prof
 			? `@MainActor

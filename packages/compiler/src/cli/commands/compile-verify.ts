@@ -61,30 +61,62 @@ const options = {
 	keepData: booleanOption({ description: 'Preserve existing app data/Keychain session across JS & compiled installs (skip uninstall).' }),
 	noLayoutDiff: booleanOption({ description: 'Skip native layout-tree snapshot & diff capture alongside screenshots.' }),
 	explore: stringOption({ description: 'Auto-discover and tap up to N visible controls/cards per screen (e.g. --explore 4) to catch blank screens, crashes, and stuck flows.' }),
+	exploreDepth: stringOption({ description: 'Maximum stateful exploration depth when --explore is set (default: 1).' }),
+	strict: booleanOption({ description: 'Fail closed on structural layout, accessibility, behavioral, performance, and evidence completeness gates.' }),
+	maxMissingNodes: stringOption({ description: 'Maximum allowed missing layout nodes per shot.' }),
+	maxExtraNodes: stringOption({ description: 'Maximum allowed extra layout nodes per shot.' }),
+	maxLayoutShift: stringOption({ description: 'Maximum allowed layout position shift (pt on iOS, px on Android).' }),
+	maxLayoutResize: stringOption({ description: 'Maximum allowed layout size delta (pt on iOS, px on Android).' }),
+	maxA11yMismatches: stringOption({ description: 'Maximum allowed accessibility parity mismatches per shot.' }),
+	record: stringOption({ hasSensitiveValue: true, description: 'Record a sanitized VerificationSession artifact from the JS run to this path.' }),
+	replay: stringOption({ hasSensitiveValue: true, description: 'Replay a recorded VerificationSession artifact instead of raw verify.json.' }),
+	heldOut: booleanOption({ description: 'Also generate and run fresh held-out boundary input scenarios derived from the base workflow.' }),
+	manifest: stringOption({ hasSensitiveValue: true, description: 'Validate recording provenance and artifact SHA-256 hashes against this manifest.' }),
+	writeManifest: stringOption({ hasSensitiveValue: true, description: 'Write a verification provenance manifest file after running.' }),
+	requireBehavioral: booleanOption({ description: 'Fail as incomplete if no behavioral trace events (NS_VERIFY_EVENT / NS_VERIFY_CHECKPOINT) were captured.' }),
+	certify: booleanOption({ description: 'Emit a 7-layer release certification summary and inspect compiled artifact for absence of a JS engine.' }),
+	json: booleanOption({ description: 'Emit JSON output (for `ns compile verify selftest`).' }),
 	allowCoreMismatch: booleanOption({ description: 'Warn instead of failing when @nativescript/core differs from the kit version.' }),
 };
 
 export const compileVerifyCommand = defineCommand({
 	name: 'compile|verify',
-	description: 'Builds and compares the compiled release against the JavaScript release (pixel diffs, heatmaps, cold launch, TTI, and startup diagnostics).',
+	description: 'Builds and compares the compiled release against the JavaScript release (visual, layout/a11y, behavioral side effects, cold launch/TTI, and `selftest` mutation checks).',
 	options,
-	params: [{ name: 'platform', required: false, description: 'Target platform: ios or android (default: ios).' }],
+	params: [{ name: 'platform', required: false, description: 'Target platform (`ios`, `android`) or `selftest` (default: ios).' }],
 	providers: [provideProject()],
 	canExecute(context) {
-		const platform = String(context.params.platform ?? 'ios').toLowerCase();
-		if (platform !== 'ios' && platform !== 'android') {
-			context.fail(`Unsupported platform '${platform}': expected ios or android.`, { help: false });
+		const target = String(context.params.platform ?? 'ios').toLowerCase();
+		if (target === 'selftest') return true;
+		if (target !== 'ios' && target !== 'android') {
+			context.fail(`Unsupported target '${target}': expected ios, android, or selftest.`, { help: false });
 		}
-		if (platform === 'ios' && process.platform !== 'darwin') {
+		if (target === 'ios' && process.platform !== 'darwin') {
 			context.fail('ns compile verify ios requires macOS and Xcode.', { help: false });
 		}
 		return true;
 	},
 	async run(context) {
-		const platform = String(context.params.platform ?? 'ios').toLowerCase() as 'ios' | 'android';
-		const projectData = context.injector.get<CliProjectData>('projectData');
+		const target = String(context.params.platform ?? 'ios').toLowerCase();
+		const projectData = context.injector.get<CliProjectData>('projectData', { optional: true });
 		const logger = context.injector.get<CliLogger>('logger', { optional: true });
-		const compilerPkg = resolveCompilerPackage(projectData.projectDir);
+		const projectDir = projectData?.projectDir ?? process.cwd();
+		const compilerPkg = resolveCompilerPackage(projectDir);
+
+		if (target === 'selftest') {
+			const selftestArgs = ['--selftest'];
+			if (context.options.json) selftestArgs.push('--json');
+			const code = await runNodeBin(compilerBin(compilerPkg, 'ns-compiled-verify'), selftestArgs, projectDir);
+			if (code !== 0) {
+				context.fail('Verification self-test failed: one or more planted defects escaped detection.', { help: false });
+			}
+			return;
+		}
+
+		const platform = target as 'ios' | 'android';
+		if (!projectData) {
+			return context.fail('ns compile verify requires a NativeScript project directory.', { help: false });
+		}
 		const artifactSuffix = platform === 'ios' ? '.app' : '.apk';
 
 		let jsApp = context.options.jsApp ? resolve(projectData.projectDir, context.options.jsApp) : undefined;
@@ -99,9 +131,9 @@ export const compileVerifyCommand = defineCommand({
 		}
 
 		const buildCompiled = async (): Promise<string | undefined> => {
-			logger?.info(`Building the compiled ${platform} release (with startup profiling)...`);
+			logger?.info(`Building the compiled ${platform} release (with startup profiling and behavioral verification trace)...`);
 			const outDir = compiledOutputDir(projectData, platform);
-			const compileArgs = buildCompileArgs(platform, projectData, { profileStartup: true, allowCoreMismatch: context.options.allowCoreMismatch }, outDir);
+			const compileArgs = buildCompileArgs(platform, projectData, { profileStartup: true, verifyTrace: true, allowCoreMismatch: context.options.allowCoreMismatch }, outDir);
 			const code = await runNodeBin(compilerBin(compilerPkg, 'ns-compiled'), compileArgs, projectData.projectDir);
 			if (code !== 0) {
 				context.fail(`Compiled release build failed (exit code ${code}).`, { help: false });
@@ -125,8 +157,12 @@ export const compileVerifyCommand = defineCommand({
 		const stepsFile = context.options.steps ? resolve(projectData.projectDir, context.options.steps) : join(projectData.projectDir, 'verify.json');
 		const verifyOut = context.options.out ? resolve(projectData.projectDir, context.options.out) : join(projectData.platformsDir, 'compiled', 'verify');
 		const buildVerifyArgs = (targetCompiled: string, targetOut: string): string[] => {
-			const args = ['--platform', platform, '--js', jsApp!, '--compiled', targetCompiled, '--out', targetOut];
-			if (existsSync(stepsFile)) args.push('--steps', stepsFile);
+			const args = ['--platform', platform, '--js', jsApp!, '--compiled', targetCompiled, '--out', targetOut, '--app-dir', projectData.projectDir];
+			if (context.options.replay) {
+				args.push('--replay', resolve(projectData.projectDir, context.options.replay));
+			} else if (existsSync(stepsFile)) {
+				args.push('--steps', stepsFile);
+			}
 			if (context.options.device) args.push('--device', context.options.device);
 			if (context.options.tolerance !== undefined) args.push('--tolerance', context.options.tolerance);
 			if (context.options.maxDiffPercent !== undefined) args.push('--max-diff-percent', context.options.maxDiffPercent);
@@ -139,6 +175,19 @@ export const compileVerifyCommand = defineCommand({
 			if (context.options.keepData) args.push('--keep-data');
 			if (context.options.noLayoutDiff) args.push('--no-layout-diff');
 			if (context.options.explore !== undefined) args.push('--explore', String(context.options.explore || '4'));
+			if (context.options.exploreDepth !== undefined) args.push('--explore-depth', context.options.exploreDepth);
+			if (context.options.strict) args.push('--strict');
+			if (context.options.maxMissingNodes !== undefined) args.push('--max-missing-nodes', context.options.maxMissingNodes);
+			if (context.options.maxExtraNodes !== undefined) args.push('--max-extra-nodes', context.options.maxExtraNodes);
+			if (context.options.maxLayoutShift !== undefined) args.push('--max-layout-shift', context.options.maxLayoutShift);
+			if (context.options.maxLayoutResize !== undefined) args.push('--max-layout-resize', context.options.maxLayoutResize);
+			if (context.options.maxA11yMismatches !== undefined) args.push('--max-a11y-mismatches', context.options.maxA11yMismatches);
+			if (context.options.record) args.push('--record', resolve(projectData.projectDir, context.options.record));
+			if (context.options.heldOut) args.push('--held-out');
+			if (context.options.manifest) args.push('--manifest', resolve(projectData.projectDir, context.options.manifest));
+			if (context.options.writeManifest) args.push('--write-manifest', resolve(projectData.projectDir, context.options.writeManifest));
+			if (context.options.requireBehavioral) args.push('--require-behavioral');
+			if (context.options.certify) args.push('--certify');
 			return args;
 		};
 
@@ -183,7 +232,7 @@ export const compileVerifyCommand = defineCommand({
 		}
 
 		if (exitCode !== 0) {
-			context.fail(`Verification failed (visual diff, crash, or launch/TTI regression): see ${verifyOut}`, { help: false });
+			context.fail(`Verification did not pass (fail or incomplete evidence): see ${verifyOut}`, { help: false });
 		}
 	},
 });

@@ -417,7 +417,14 @@ export const nativeConversionsMethods = {
 			return optional(tsType) ? `((${code} as AnyObject?) as? ${tm[0]})` : `((${code} as AnyObject) as! ${tm[0]})`;
 		}
 		// Lenient code: a native object that may be nil is held as script holds null, unwrapped only where used.
-		if (swiftType.endsWith('?') && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) return this.absentAs(code, tsType);
+		// Unannotated Objective-C properties (`NSString *prompt` -> `String!`) can also be nil at runtime; treat
+		// IUO primitives and lenient references the same as `?` so reading a nil Obj-C property never traps.
+		if (
+			(swiftType.endsWith('?') || (swiftType.endsWith('!') && (['String', 'Bool', 'Double'].includes(tsType) || (this.t.lenient && this.t.lenientRef(tsType) !== tsType)))) &&
+			!tsType.endsWith('?') &&
+			!isUntyped(spelledType(tsType))
+		)
+			return this.absentAs(code, tsType);
 		return code;
 	},
 

@@ -29,6 +29,8 @@ export interface NativeScriptCompilerReleaseConfig {
 	narrowKitKeeps?: boolean;
 	/** Instrument compiled startup to log core/module init and first-frame timings (used by `ns compile verify`). */
 	profileStartup?: boolean;
+	/** Enable behavioral verification trace emission (`NS_VERIFY_EVENT`) and `globalThis.__NS_VERIFY__ = true` (used by `ns compile verify`). */
+	verifyTrace?: boolean;
 	/**
 	 * Module path substrings whose top-level initializers are deferred until the first main-queue turn after launch
 	 * (populated automatically by `ns compile verify --auto-optimize`, or configured manually).

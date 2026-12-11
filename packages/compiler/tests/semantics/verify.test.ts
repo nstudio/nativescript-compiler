@@ -356,6 +356,7 @@ test('findNodeByLabel and discoverExploreTargets locate safe controls and skip d
 			{ type: 'Button', label: 'Week', frame: { x: 140, y: 120, width: 80, height: 36 } },
 			{ type: 'Button', label: 'Month', frame: { x: 240, y: 120, width: 80, height: 36 } },
 			{ type: 'StaticText', label: 'Featured Collection', frame: { x: 20, y: 320, width: 160, height: 40 } },
+			{ type: 'Other', label: 'Horizontal scroll bar, 1 page', frame: { x: 100, y: 760, width: 200, height: 30 } },
 			{ type: 'Button', label: 'Log Out', frame: { x: 20, y: 700, width: 140, height: 44 } },
 		],
 	});
@@ -369,4 +370,5 @@ test('findNodeByLabel and discoverExploreTargets locate safe controls and skip d
 	assert.ok(targets.some((t) => t.label === 'Month'));
 	assert.ok(targets.some((t) => t.label === 'Featured Collection'));
 	assert.ok(!targets.some((t) => t.label === 'Log Out'), 'unsafe destructive labels must be excluded from auto-explore');
+	assert.ok(!targets.some((t) => t.label.includes('scroll bar')), 'system scroll bar indicators must be excluded from auto-explore');
 });

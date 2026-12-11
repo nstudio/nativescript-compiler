@@ -19,6 +19,9 @@ public enum UncaughtErrors {
         if jsUncaughtHandOff?(error) == true { return }
         let stack = (jsFlat(error) as? JSError)?.stack ?? ""
         let message = jsFormatLogLine([rejection ? "Uncaught (in promise)" : "Uncaught", error])
+        if _NSVerifyTrace.enabled {
+            _NSVerifyTrace.emit("error", rejection ? "unhandledRejection" : "uncaughtError", target: "runtime", payloadJson: "{\"message\":\(_NSVerifyTrace.jsonString(message))}")
+        }
         // Core's handler reads the stack as `error.stackTrace`, which the runtime sets before calling it.
         if let object = jsFlat(error) as? JSError { object[jsKey: "stackTrace"] = stack }
         let handler = jsField(jsGlobalThis, discard ? "__onDiscardedError" : "__onUncaughtError")

@@ -442,6 +442,9 @@ public final class JSWorker: JSDynamic, JSHostObject, @unchecked Sendable {
             return
         }
         guard isLive else { return }
+        if _NSVerifyTrace.enabled {
+            _NSVerifyTrace.emit("worker", "postMessage", target: key)
+        }
         var seen = try jsTransferred(transfer)
         let cloned = try jsStructuredClone(message, seen: &seen)
         let carried = JSCarried(cloned)
@@ -524,6 +527,9 @@ public final class JSWorker: JSDynamic, JSHostObject, @unchecked Sendable {
             return
         }
         terminated = true
+        if _NSVerifyTrace.enabled {
+            _NSVerifyTrace.emit("worker", "terminate", target: key)
+        }
         inbox.removeAll()
         condition.broadcast()
         condition.unlock()

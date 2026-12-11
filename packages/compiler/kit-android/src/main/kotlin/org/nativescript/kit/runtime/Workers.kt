@@ -189,6 +189,9 @@ class JSWorker private constructor(private val scope: JSObject?) : JSDynamic {
             return
         }
         if (!live) return
+        if (_NSVerifyTrace.enabled) {
+            _NSVerifyTrace.emit("worker", "postMessage", key)
+        }
         val data = jsStructuredClone(message, jsTransferred(transfer))
         inbox.put { jsGetOptional(realm.global, "onmessage")?.let { jsCall(it, JSMessageEvent(data)) } }
     }
@@ -235,6 +238,9 @@ class JSWorker private constructor(private val scope: JSObject?) : JSDynamic {
         }
         if (terminated) return
         terminated = true
+        if (_NSVerifyTrace.enabled) {
+            _NSVerifyTrace.emit("worker", "terminate", key)
+        }
         inbox.put {}
     }
 

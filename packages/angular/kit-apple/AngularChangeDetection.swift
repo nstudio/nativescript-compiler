@@ -51,6 +51,7 @@ public final class AngularView {
     /// Runs a component's construction inside an exception-safe, re-entrant scope frame so `inject(ChangeDetectorRef)`
     /// and `effect()` bind to the component's own view regardless of inheritance or constructor helpers.
     public static func construct<T: AnyObject>(_ make: () throws -> T) rethrows -> T {
+        flushPendingAngularBootstrap()
         let frame = ConstructionFrame()
         frames.append(frame)
         let instance: T

@@ -58,6 +58,9 @@ export const emittedShapeMethods = {
 	emittedShapeOf(this: Translator, e: ts.Expression): SwiftShape {
 		const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
 		if (isNullish(bare)) return { presence: 'any', kind: 'value', baseType: 'Any' };
+		if (ts.isNonNullExpression(bare) && this.lenient && this.lenientRef(this.typeOf(bare)) !== this.typeOf(bare)) {
+			return this.emittedShapeOf(bare.expression);
+		}
 		if (this.states.nullishRead(bare) || nullishField(this, bare)) {
 			const base = this.swiftTypeShape(this.typeOf(bare));
 			return { ...base, presence: 'nullish' };
@@ -111,6 +114,18 @@ export const emittedShapeMethods = {
 	 */
 	canUnwrapAssignedValue(this: Translator, a: ts.BinaryExpression, leftType: string, exprType: string): boolean {
 		if (leftType !== optionalType(exprType) || isUntyped(spelledType(exprType)) || exprType === 'Void') return false;
+		// `(action = actions.shift()!)`, `(action = actions[0])`, `(x = y = null!)`: compile-time non-null
+		// assertions and element reads do not guarantee non-nil at runtime in JS; unwrapping `action!` traps.
+		const mayBeAbsentAtRuntime = (x: ts.Expression): boolean => {
+			const b = ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses);
+			if (ts.isNonNullExpression(b) || ts.isAsExpression(b) || ts.isTypeAssertionExpression(b)) {
+				return this.emittedShapeOf(b.expression).presence !== 'present';
+			}
+			if (ts.isElementAccessExpression(b)) return true;
+			if (ts.isBinaryExpression(b) && b.operatorToken.kind === ts.SyntaxKind.EqualsToken) return mayBeAbsentAtRuntime(b.right);
+			return false;
+		};
+		if (mayBeAbsentAtRuntime(a.right)) return false;
 		const rhs = this.emittedShapeOf(a.right);
 		return rhs.presence === 'present' && !this.loose(a.right);
 	},
@@ -164,6 +179,33 @@ export const emittedShapeMethods = {
 			: !isView && ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && declaredUntyped
 				? this.refName(targetBare)
 				: this.expr(target);
+
+		// Swift generics (`JSArray<T>`, `JSRecord<T>`) are invariant: a `JSArray<Observable>` traps on
+		// `as! JSArray<Any?>` and fails `as? JSArray<Any?>`. Route through `jsArrayFrom`/`jsArrayOrNil`
+		// (which returns a zero-copy live untyped view for any `JSArray<T>`) and `jsRecordOf`/`jsRecordOrNil`.
+		if (targetBase === 'JSArray<Any?>' || targetBase === 'JSRecord<Any?>') {
+			const isArr = targetBase === 'JSArray<Any?>';
+			const fromFn = isArr ? RT.jsArrayFrom : RT.jsRecordOf;
+			const orNilFn = isArr ? RT.jsArrayOrNil : RT.jsRecordOrNil;
+			if (opts.optional) {
+				const cast = `${orNilFn}(${rawExpr}, as: ${targetBase}.self, { $0 })${opts.trailingQuestion ? '?' : ''}`;
+				return this.marks.shaped(cast, { presence: 'optional', kind: targetShape.kind, baseType: targetBase });
+			}
+			if (opts.checked) {
+				const keyArg = opts.setting ? `setting: ${swiftString(memberName)}` : swiftString(memberName);
+				return this.marks.shaped(`${RT.jsUnwrap}(${orNilFn}(${rawExpr}, as: ${targetBase}.self, { $0 }), ${keyArg})`, {
+					presence: 'present',
+					kind: targetShape.kind,
+					baseType: targetBase,
+				});
+			}
+			return this.marks.shaped(`${fromFn}(${rawExpr}, as: ${targetBase}.self, { $0 })`, {
+				presence: 'present',
+				kind: targetShape.kind,
+				baseType: targetBase,
+			});
+		}
+
 		const flatExpr = isView ? `${RT.jsFlat}(${rawExpr})` : `${RT.jsIdentity}(${RT.jsFlat}(${rawExpr}))`;
 		if (opts.optional) {
 			const cast = opts.trailingQuestion ? `(${flatExpr} as? ${targetBase})?` : `(${flatExpr} as? ${targetBase})`;

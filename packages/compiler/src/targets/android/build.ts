@@ -102,6 +102,8 @@ export interface AndroidBuild {
 	narrowKitKeeps?: boolean;
 	/** `--profile-startup`: emit lightweight startup & per-module init timing logs (`NS_VERIFY_STARTUP` / `NS_VERIFY_FIRST_FRAME`). */
 	profileStartup?: boolean;
+	/** `--verify-trace`: activate `_NSVerifyTrace` (`NS_VERIFY_EVENT`) and `globalThis.__NS_VERIFY__ = true`. */
+	verifyTrace?: boolean;
 	/** Module path substrings whose top-level initializers run on the first main-looper turn after launch. */
 	deferInits?: string[];
 	/** The app compiles the generated kit's XML-free overlay (kit/overlay.ts) in place of the files it replaces. */
@@ -409,7 +411,10 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const inits = (frameworkEntry.setup ?? '') + workers + lazyImports + eagerBlock + deferredBlock;
 	const routes = frameworkEntry.beforeRoot ?? '';
 	// Set before the module initializers run: they may make views.
-	const switches = uncaughtErrorSwitches(b.app, 'android');
+	const verifyTraceSetup = b.verifyTrace
+		? `        _NSVerifyTrace.enable { android.util.Log.i("NSVerify", it) }\n`
+		: '';
+	const switches = uncaughtErrorSwitches(b.app, 'android') + verifyTraceSetup;
 	// A binding's objects are in place before any module runs, as the plugin's engine module is installed at startup.
 	const installs = (b.bindings ?? []).map((x) => `        ${x.installer}.install()\n`).join('');
 	// Core's own activity runs the app, which the app's `android.app.Application` starts, as NativeScript's runtime does,

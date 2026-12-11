@@ -36,6 +36,7 @@ const FLAGS = {
 	'xml-strict': { type: 'boolean', help: "an XML app stops where a site needs core's XML run time" },
 	'whole-kit': { type: 'boolean', help: 'iOS: compile every file of the kit, however little of it the app reaches' },
 	'profile-startup': { type: 'boolean', help: 'instrument startup to log core/module init and first-frame timings (used by ns compile verify)' },
+	'verify-trace': { type: 'boolean', help: 'enable runtime NS_VERIFY_EVENT behavioral tracing and globalThis.__NS_VERIFY__ (used by ns compile verify)' },
 	help: { type: 'boolean', help: 'print this' },
 } as const satisfies Record<string, { type: 'string' | 'boolean'; help: string }>;
 
@@ -97,6 +98,7 @@ try {
 			xmlStrict: v['xml-strict'],
 			wholeKit: v['whole-kit'],
 			profileStartup: v['profile-startup'],
+			verifyTrace: v['verify-trace'],
 		},
 		build,
 	);

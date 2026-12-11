@@ -12,7 +12,7 @@
 // Each screen launches the app afresh. Without steps: one screen, a shot once it settles.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,10 +20,116 @@ import { xcodegen } from '../targets/ios/xcodegen.ts';
 import { compareVersions } from '../program/order.ts';
 import { analyzeBlankScreen, compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, type BlankScreenAnalysis, type CompareOptions, type DecodedPng, type DiffRegion, type PngDiffResult } from './verify-image.ts';
 import { comparePerformance, diagnoseVerifyResults, diffRuntimeFaults, formatVerifySummary, median, parseRuntimeFaults, parseStartupLogs, writeOptimizeProfile, type BlankScreenInfo, type LaunchMetrics, type LaunchRunSample, type PerfComparison, type PerfThresholds, type RuntimeFault, type ShotReport, type StartupProfile, type StuckTransition, type VerifyDiagnostic, type VerifyReport } from './verify-diagnostics.ts';
-import { diffLayoutTrees, discoverExploreTargets, findNodeByLabel, normalizeLayoutNode, parseAndroidUiAutomatorXml, type ExploreTarget, type LayoutDelta, type LayoutDiffOptions, type LayoutDiffSummary, type LayoutFrame, type LayoutNode } from './verify-layout.ts';
+import { diffLayoutTrees, discoverExploreTargets, evaluateLayoutParity, findNodeByLabel, normalizeLayoutNode, parseAndroidUiAutomatorXml, type AccessibilityDelta, type ExploreTarget, type LayoutDelta, type LayoutDiffOptions, type LayoutDiffSummary, type LayoutFrame, type LayoutGateEvaluation, type LayoutGateThresholds, type LayoutNode } from './verify-layout.ts';
+import { compareBehavioralTraces, type BehavioralComparison } from '../verification/comparator.ts';
+import { expandStateProbes, recordProbeOutcome, type SynthesizedExploreScreen } from '../verification/exploration/discover.ts';
+import { ExplorationGraph, fingerprintLayoutTree, type SerializedExplorationGraph } from '../verification/exploration/graph.ts';
+import { minimizeFailingSequence } from '../verification/exploration/minimize.ts';
+import { buildCertificationReport, checkEngineFreeArtifact, evaluateVerificationGate, formatCertificationSummary, type EvidenceIssue, type GateCheckResult, type ReleaseCertificationReport, type VerificationGatePolicy, type VerificationGateResult, type VerificationOutcome } from '../verification/gate.ts';
+import { generateHeldOutNetworkVariants, generateHeldOutScenarios } from '../verification/heldout.ts';
+import { hashStateFixture, loadStateFixture, saveStateFixture, verifyStateMatchesFixture, type StateFixture } from '../verification/isolation.ts';
+import { collectProvenance, createVerificationManifest, readVerificationManifest, validateManifestIntegrity, writeVerificationManifest, type AcceptedDivergence, type ManifestValidationResult, type VerificationManifest } from '../verification/manifest.ts';
+import { mergeBehavioralTraces, parseTraceLogs, type BehavioralTrace, type TraceEvent } from '../verification/protocol.ts';
+import { createVerificationSession, loadVerificationSession, saveVerificationSession, type VerificationSession } from '../verification/recorder.ts';
+import { compareReplayAgainstSession, NetworkFixtureReplayer, resolveSessionForPlatform } from '../verification/replay.ts';
+import { formatSelftestSummary, runVerificationSelftest, type SelftestReport } from '../verification/selftest.ts';
 
-export { analyzeBlankScreen, compareAndRenderDiff, compareDecodedPng, comparePng, decodePng, encodePng, comparePerformance, diagnoseVerifyResults, diffRuntimeFaults, formatVerifySummary, median, parseRuntimeFaults, parseStartupLogs, writeOptimizeProfile, diffLayoutTrees, discoverExploreTargets, findNodeByLabel, normalizeLayoutNode, parseAndroidUiAutomatorXml };
-export type { BlankScreenAnalysis, BlankScreenInfo, CompareOptions, DecodedPng, DiffRegion, ExploreTarget, PngDiffResult, LaunchMetrics, LaunchRunSample, PerfComparison, PerfThresholds, RuntimeFault, ShotReport, StartupProfile, StuckTransition, VerifyDiagnostic, VerifyReport, LayoutDelta, LayoutDiffOptions, LayoutDiffSummary, LayoutFrame, LayoutNode };
+export {
+	analyzeBlankScreen,
+	compareAndRenderDiff,
+	compareDecodedPng,
+	comparePng,
+	decodePng,
+	encodePng,
+	comparePerformance,
+	diagnoseVerifyResults,
+	diffRuntimeFaults,
+	formatVerifySummary,
+	median,
+	parseRuntimeFaults,
+	parseStartupLogs,
+	writeOptimizeProfile,
+	diffLayoutTrees,
+	discoverExploreTargets,
+	evaluateLayoutParity,
+	findNodeByLabel,
+	normalizeLayoutNode,
+	parseAndroidUiAutomatorXml,
+	compareBehavioralTraces,
+	ExplorationGraph,
+	fingerprintLayoutTree,
+	expandStateProbes,
+	recordProbeOutcome,
+	minimizeFailingSequence,
+	evaluateVerificationGate,
+	buildCertificationReport,
+	checkEngineFreeArtifact,
+	formatCertificationSummary,
+	generateHeldOutScenarios,
+	generateHeldOutNetworkVariants,
+	hashStateFixture,
+	loadStateFixture,
+	saveStateFixture,
+	verifyStateMatchesFixture,
+	collectProvenance,
+	createVerificationManifest,
+	readVerificationManifest,
+	validateManifestIntegrity,
+	writeVerificationManifest,
+	parseTraceLogs,
+	mergeBehavioralTraces,
+	createVerificationSession,
+	loadVerificationSession,
+	saveVerificationSession,
+	resolveSessionForPlatform,
+	compareReplayAgainstSession,
+	NetworkFixtureReplayer,
+	runVerificationSelftest,
+	formatSelftestSummary,
+};
+export type {
+	AccessibilityDelta,
+	AcceptedDivergence,
+	BehavioralComparison,
+	BehavioralTrace,
+	BlankScreenAnalysis,
+	BlankScreenInfo,
+	CompareOptions,
+	DecodedPng,
+	DiffRegion,
+	EvidenceIssue,
+	ExploreTarget,
+	GateCheckResult,
+	LayoutDelta,
+	LayoutDiffOptions,
+	LayoutDiffSummary,
+	LayoutFrame,
+	LayoutGateEvaluation,
+	LayoutGateThresholds,
+	LayoutNode,
+	LaunchMetrics,
+	LaunchRunSample,
+	ManifestValidationResult,
+	PerfComparison,
+	PerfThresholds,
+	PngDiffResult,
+	ReleaseCertificationReport,
+	RuntimeFault,
+	SelftestReport,
+	SerializedExplorationGraph,
+	ShotReport,
+	StartupProfile,
+	StateFixture,
+	StuckTransition,
+	TraceEvent,
+	VerificationGatePolicy,
+	VerificationGateResult,
+	VerificationManifest,
+	VerificationOutcome,
+	VerificationSession,
+	VerifyDiagnostic,
+	VerifyReport,
+};
 
 type Step = [string, ...(string | number)[]];
 interface Screen {
@@ -54,6 +160,28 @@ export interface VerifyOptions {
 	layoutDiff?: boolean;
 	/** Auto-discover and probe up to N interactive elements per screen on both JS and Compiled builds. */
 	explore?: number;
+	/** Maximum stateful exploration depth when --explore is enabled (default 1). */
+	exploreDepth?: number;
+	/** Enable strict fail-closed layout, accessibility, behavioral, and evidence verification gates. */
+	strict?: boolean;
+	/** Explicit structural and accessibility layout parity thresholds. */
+	layoutThresholds?: LayoutGateThresholds;
+	/** Record a deterministic VerificationSession artifact from the JS run to this path. */
+	record?: string;
+	/** Replay a recorded VerificationSession artifact from this path instead of raw verify.json. */
+	replay?: string;
+	/** Generate and run fresh held-out boundary input scenarios derived from the base screens. */
+	heldOut?: boolean;
+	/** Validate verification provenance and artifact hashes against an existing manifest file. */
+	manifest?: string;
+	/** Write a provenance manifest file capturing versions, commits, and artifact hashes. */
+	writeManifest?: string;
+	/** Optional application root directory used for provenance metadata collection. */
+	appDir?: string;
+	/** Require behavioral trace events (NS_VERIFY_EVENT / NS_VERIFY_CHECKPOINT) to be present. */
+	requireBehavioral?: boolean;
+	/** Emit a unified 7-layer release certification summary and check engine-free compiled artifact. */
+	certify?: boolean;
 	/** When true, returns the structured report without exiting non-zero on perf/visual failure alone. */
 	returnReport?: boolean;
 }
@@ -464,7 +592,7 @@ async function runIos(
 	udid: string,
 	driver: UIDriver,
 	app: string,
-	label: string,
+	label: 'js' | 'compiled',
 	screens: Screen[],
 	out: string,
 	other: string,
@@ -472,7 +600,7 @@ async function runIos(
 	keepData: boolean,
 	captureLayout: boolean,
 	skipInstall = false,
-): Promise<{ crashes: string[]; faults: RuntimeFault[]; metrics?: LaunchMetrics }> {
+): Promise<{ crashes: string[]; faults: RuntimeFault[]; traces: BehavioralTrace[]; metrics?: LaunchMetrics }> {
 	const bundle = bundleId(app);
 	const exec = executableName(app);
 	if (!skipInstall) {
@@ -489,6 +617,7 @@ async function runIos(
 
 	const crashes: string[] = [];
 	const faults: RuntimeFault[] = [];
+	const traces: BehavioralTrace[] = [];
 	for (const screen of screens) {
 		const screenStarted = Date.now();
 		const stdoutFile = join(out, `.${label}-${screen.name}.stdout.log`);
@@ -564,8 +693,10 @@ async function runIos(
 		}
 		let combinedLogs = '';
 		try {
-			const elapsedSec = Math.max(5, Math.ceil((Date.now() - screenStarted) / 1000) + 2);
-			combinedLogs += simctl('spawn', udid, 'log', 'show', '--last', `${elapsedSec}s`, '--predicate', `process == "${exec}"`, '--style', 'compact');
+			const pad2 = (n: number) => String(n).padStart(2, '0');
+			const dt = new Date(screenStarted);
+			const startStr = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
+			combinedLogs += simctl('spawn', udid, 'log', 'show', '--start', startStr, '--predicate', `process == "${exec}"`, '--style', 'compact');
 		} catch {}
 		for (const f of [stdoutFile, stderrFile]) {
 			if (existsSync(f)) {
@@ -575,12 +706,15 @@ async function runIos(
 				rmSync(f, { force: true });
 			}
 		}
-		if (combinedLogs) faults.push(...parseRuntimeFaults(combinedLogs, screen.name));
+		if (combinedLogs) {
+			faults.push(...parseRuntimeFaults(combinedLogs, screen.name));
+			traces.push(parseTraceLogs(combinedLogs, { build: label, platform: 'ios', defaultScreen: screen.name }));
+		}
 	}
 	try {
 		simctl('terminate', udid, bundle);
 	} catch {}
-	return { crashes, faults, metrics };
+	return { crashes, faults, traces, metrics };
 }
 
 function setAndroidDemoMode(serial: string, enable: boolean): void {
@@ -620,14 +754,14 @@ function dumpAndroidTree(serial: string): LayoutNode | null {
 async function runAndroid(
 	serial: string,
 	apk: string,
-	label: string,
+	label: 'js' | 'compiled',
 	screens: Screen[],
 	out: string,
 	perfRuns: number,
 	keepData: boolean,
 	captureLayout: boolean,
 	skipInstall = false,
-): Promise<{ crashes: string[]; faults: RuntimeFault[]; metrics?: LaunchMetrics }> {
+): Promise<{ crashes: string[]; faults: RuntimeFault[]; traces: BehavioralTrace[]; metrics?: LaunchMetrics }> {
 	const pkg = apkPackageId(apk);
 	if (!pkg) throw new Error(`${apk}: could not determine Android package ID (ensure Android build-tools with aapt2 is installed)`);
 	if (!skipInstall) {
@@ -655,6 +789,7 @@ async function runAndroid(
 
 	const crashes: string[] = [];
 	const faults: RuntimeFault[] = [];
+	const traces: BehavioralTrace[] = [];
 	for (const screen of screens) {
 		try {
 			adb(serial, 'shell', 'am', 'force-stop', pkg);
@@ -720,18 +855,28 @@ async function runAndroid(
 			const summary = latestAndroidCrashSummary(logOut);
 			crashes.push(`${label} stopped running during ${screen.name}${summary ? ` — ${summary}` : ''}`);
 		}
-		if (logOut) faults.push(...parseRuntimeFaults(logOut, screen.name));
+		if (logOut) {
+			faults.push(...parseRuntimeFaults(logOut, screen.name));
+			traces.push(parseTraceLogs(logOut, { build: label, platform: 'android', defaultScreen: screen.name }));
+		}
 	}
 	try {
 		adb(serial, 'shell', 'am', 'force-stop', pkg);
 	} catch {}
-	return { crashes, faults, metrics };
+	return { crashes, faults, traces, metrics };
 }
 
-/** Synthesizes isolated explore probe screens from captured JS layout trees so each discovered control is probed cleanly. */
-function buildExploreScreens(baseScreens: Screen[], out: string, maxPerScreen: number): Screen[] {
-	const extra: Screen[] = [];
-	for (const screen of baseScreens) {
+/** Synthesizes bounded stateful exploration probes from captured JS layout trees using ExplorationGraph. */
+function buildStatefulExploreWave(
+	graph: ExplorationGraph,
+	sourceScreens: readonly Screen[],
+	out: string,
+	maxPerScreen: number,
+	depth: number,
+	maxDepth: number,
+): SynthesizedExploreScreen[] {
+	const extra: SynthesizedExploreScreen[] = [];
+	for (const screen of sourceScreens) {
 		const lastShotIdx = screen.steps.map(([op], i) => (op === 'shot' ? i : -1)).filter((i) => i >= 0).pop();
 		if (lastShotIdx === undefined) continue;
 		const shotName = String(screen.steps[lastShotIdx][1]);
@@ -739,22 +884,15 @@ function buildExploreScreens(baseScreens: Screen[], out: string, maxPerScreen: n
 		if (!existsSync(layoutFile)) continue;
 		try {
 			const tree = normalizeLayoutNode(JSON.parse(readFileSync(layoutFile, 'utf8')));
-			const targets = discoverExploreTargets(tree, { maxTargets: maxPerScreen });
 			const prefixSteps = screen.steps.slice(0, lastShotIdx).filter(([op]) => op !== 'shot');
-			for (let idx = 0; idx < targets.length; idx++) {
-				const t = targets[idx];
-				const slug = t.label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20) || `item_${idx}`;
-				extra.push({
-					name: `explore_${screen.name}_${idx}_${slug}`,
-					steps: [...prefixSteps, ['shot', 'before'], ['tap', t.x, t.y], ['wait', 1.2], ['shot', 'after']],
-				});
-			}
+			const expanded = expandStateProbes(graph, screen.name, tree, prefixSteps, depth, { maxTargetsPerState: maxPerScreen, maxDepth });
+			extra.push(...expanded.probes);
 		} catch {}
 	}
 	return extra;
 }
 
-export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean; report: VerifyReport }> {
+export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean; outcome: VerificationOutcome; report: VerifyReport }> {
 	const platform: 'ios' | 'android' = o.platform ?? (o.compiled.endsWith('.apk') || o.js.endsWith('.apk') ? 'android' : 'ios');
 	if (platform === 'ios') {
 		for (const app of [o.js, o.compiled]) if (!existsSync(join(app, 'Info.plist'))) throw new Error(`${app} is not a built .app`);
@@ -762,24 +900,43 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 		for (const apk of [o.js, o.compiled]) if (!existsSync(apk)) throw new Error(`${apk} does not exist`);
 	}
 
-	const screens: Screen[] = o.steps
-		? JSON.parse(readFileSync(o.steps, 'utf8')).screens
-		: [
-				{
-					name: 'launch',
-					steps: [
-						['wait', 2],
-						['shot', 'screen'],
-					],
-				},
-			];
+	let replayedSession: VerificationSession | undefined;
+	let screens: Screen[];
+	if (o.replay) {
+		replayedSession = loadVerificationSession(o.replay);
+		screens = resolveSessionForPlatform(replayedSession, platform).screens;
+	} else if (o.steps) {
+		screens = JSON.parse(readFileSync(o.steps, 'utf8')).screens;
+	} else {
+		screens = [
+			{
+				name: 'launch',
+				steps: [
+					['wait', 2],
+					['shot', 'screen'],
+				],
+			},
+		];
+	}
+
+	if (o.heldOut) {
+		const heldOut = generateHeldOutScenarios(screens);
+		for (const sc of heldOut) {
+			screens.push({ name: sc.name, steps: sc.steps });
+		}
+	}
+
 	mkdirSync(o.out, { recursive: true });
 	const perfRuns = o.runs ?? 2;
 	const keepData = !!o.keepData;
 	const captureLayout = o.layoutDiff !== false || !!o.explore;
+	const exploreDepth = Math.max(1, o.exploreDepth ?? 1);
+	const explorationGraph = o.explore && o.explore > 0 ? new ExplorationGraph() : undefined;
 	let crashes: string[] = [];
 	let jsFaults: RuntimeFault[] = [];
 	let compFaults: RuntimeFault[] = [];
+	const jsTraces: BehavioralTrace[] = [];
+	const compTraces: BehavioralTrace[] = [];
 	let jsMetrics: LaunchMetrics | undefined;
 	let compiledMetrics: LaunchMetrics | undefined;
 
@@ -797,19 +954,36 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 			if (captureLayout || o.explore || screens.some((s) => s.steps.some(([op]) => ['tap', 'taps', 'tapLabel', 'swipe', 'drag', 'type'].includes(op)))) await driver.start();
 			const jsRes = await runIos(udid, driver, o.js, 'js', screens, o.out, bundleId(o.compiled), perfRuns, keepData, captureLayout);
 			jsFaults.push(...jsRes.faults);
+			jsTraces.push(...jsRes.traces);
 			crashes.push(...jsRes.crashes);
 			jsMetrics = jsRes.metrics;
-			if (o.explore && o.explore > 0) {
-				const exploreScreens = buildExploreScreens(screens, o.out, o.explore);
-				if (exploreScreens.length) {
-					screens.push(...exploreScreens);
-					const jsExplore = await runIos(udid, driver, o.js, 'js', exploreScreens, o.out, bundleId(o.compiled), 0, true, captureLayout, true);
+			if (o.explore && o.explore > 0 && explorationGraph) {
+				let frontier: Screen[] = [...screens];
+				for (let d = 0; d < exploreDepth && frontier.length > 0; d++) {
+					const wave = buildStatefulExploreWave(explorationGraph, frontier, o.out, o.explore, d, exploreDepth);
+					if (!wave.length) break;
+					const waveScreens: Screen[] = wave.map((p) => ({ name: p.name, steps: p.steps }));
+					screens.push(...waveScreens);
+					const jsExplore = await runIos(udid, driver, o.js, 'js', waveScreens, o.out, bundleId(o.compiled), 0, true, captureLayout, true);
 					jsFaults.push(...jsExplore.faults);
+					jsTraces.push(...jsExplore.traces);
 					crashes.push(...jsExplore.crashes);
+					const nextFrontier: Screen[] = [];
+					for (const probe of wave) {
+						const afterLayout = join(o.out, `js-${probe.name}-after.layout.json`);
+						if (!existsSync(afterLayout)) continue;
+						try {
+							const afterTree = normalizeLayoutNode(JSON.parse(readFileSync(afterLayout, 'utf8')));
+							const outcome = recordProbeOutcome(explorationGraph, probe, afterTree);
+							if (outcome.isNewState) nextFrontier.push({ name: probe.name, steps: probe.steps });
+						} catch {}
+					}
+					frontier = nextFrontier;
 				}
 			}
 			const compRes = await runIos(udid, driver, o.compiled, 'compiled', screens, o.out, bundleId(o.js), perfRuns, keepData, captureLayout);
 			compFaults.push(...compRes.faults);
+			compTraces.push(...compRes.traces);
 			crashes.push(...compRes.crashes);
 			compiledMetrics = compRes.metrics;
 		} finally {
@@ -832,19 +1006,36 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 		try {
 			const jsRes = await runAndroid(serial, o.js, 'js', screens, o.out, perfRuns, keepData, captureLayout);
 			jsFaults.push(...jsRes.faults);
+			jsTraces.push(...jsRes.traces);
 			crashes.push(...jsRes.crashes);
 			jsMetrics = jsRes.metrics;
-			if (o.explore && o.explore > 0) {
-				const exploreScreens = buildExploreScreens(screens, o.out, o.explore);
-				if (exploreScreens.length) {
-					screens.push(...exploreScreens);
-					const jsExplore = await runAndroid(serial, o.js, 'js', exploreScreens, o.out, 0, true, captureLayout, true);
+			if (o.explore && o.explore > 0 && explorationGraph) {
+				let frontier: Screen[] = [...screens];
+				for (let d = 0; d < exploreDepth && frontier.length > 0; d++) {
+					const wave = buildStatefulExploreWave(explorationGraph, frontier, o.out, o.explore, d, exploreDepth);
+					if (!wave.length) break;
+					const waveScreens: Screen[] = wave.map((p) => ({ name: p.name, steps: p.steps }));
+					screens.push(...waveScreens);
+					const jsExplore = await runAndroid(serial, o.js, 'js', waveScreens, o.out, 0, true, captureLayout, true);
 					jsFaults.push(...jsExplore.faults);
+					jsTraces.push(...jsExplore.traces);
 					crashes.push(...jsExplore.crashes);
+					const nextFrontier: Screen[] = [];
+					for (const probe of wave) {
+						const afterLayout = join(o.out, `js-${probe.name}-after.layout.json`);
+						if (!existsSync(afterLayout)) continue;
+						try {
+							const afterTree = normalizeLayoutNode(JSON.parse(readFileSync(afterLayout, 'utf8')));
+							const outcome = recordProbeOutcome(explorationGraph, probe, afterTree);
+							if (outcome.isNewState) nextFrontier.push({ name: probe.name, steps: probe.steps });
+						} catch {}
+					}
+					frontier = nextFrontier;
 				}
 			}
 			const compRes = await runAndroid(serial, o.compiled, 'compiled', screens, o.out, perfRuns, keepData, captureLayout);
 			compFaults.push(...compRes.faults);
+			compTraces.push(...compRes.traces);
 			crashes.push(...compRes.crashes);
 			compiledMetrics = compRes.metrics;
 		} finally {
@@ -859,6 +1050,9 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 	};
 	const shots: ShotReport[] = [];
 	const stuckTransitions: StuckTransition[] = [];
+	const evidenceIssues: EvidenceIssue[] = [];
+	let expectedShots = 0;
+
 	for (const screen of screens) {
 		let prevShotName: string | null = null;
 		let prevJsImg: DecodedPng | null = null;
@@ -870,10 +1064,20 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 				continue;
 			}
 			if (op !== 'shot') continue;
+			expectedShots++;
 			const name = String(stepArgs[0]);
 			const jsPng = join(o.out, `js-${screen.name}-${name}.png`);
 			const compPng = join(o.out, `compiled-${screen.name}-${name}.png`);
-			if (!existsSync(jsPng) || !existsSync(compPng)) {
+			const hasJsPng = existsSync(jsPng);
+			const hasCompPng = existsSync(compPng);
+			if (!hasJsPng || !hasCompPng) {
+				const missingSide = !hasJsPng && !hasCompPng ? 'both JS and compiled' : !hasJsPng ? 'JS' : 'compiled';
+				evidenceIssues.push({
+					kind: 'missing-screenshot',
+					screen: screen.name,
+					shot: name,
+					detail: `Missing ${missingSide} screenshot for ${screen.name}/${name}`,
+				});
 				prevShotName = null;
 				prevJsImg = null;
 				prevCompImg = null;
@@ -891,18 +1095,37 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 			let layout: LayoutDiffSummary | undefined;
 			const jsLayoutFile = join(o.out, `js-${screen.name}-${name}.layout.json`);
 			const compLayoutFile = join(o.out, `compiled-${screen.name}-${name}.layout.json`);
-			if (existsSync(jsLayoutFile) && existsSync(compLayoutFile)) {
-				try {
-					const jsTree = normalizeLayoutNode(JSON.parse(readFileSync(jsLayoutFile, 'utf8')));
-					const compTree = normalizeLayoutNode(JSON.parse(readFileSync(compLayoutFile, 'utf8')));
-					const rootH = jsTree.frame.height || (platform === 'ios' ? 852 : res.height);
-					layout = diffLayoutTrees(jsTree, compTree, {
-						positionTolerance: platform === 'ios' ? 2 : 4,
-						sizeTolerance: platform === 'ios' ? 2 : 4,
-						ignoreTopPx: platform === 'ios' ? Math.round(rootH * 0.06) : Math.round(rootH * 0.04),
-						ignoreBottomY: Math.round(rootH * 0.98),
+			if (captureLayout) {
+				const hasJsLayout = existsSync(jsLayoutFile);
+				const hasCompLayout = existsSync(compLayoutFile);
+				if (!hasJsLayout || !hasCompLayout) {
+					const missingSide = !hasJsLayout && !hasCompLayout ? 'both JS and compiled' : !hasJsLayout ? 'JS' : 'compiled';
+					evidenceIssues.push({
+						kind: 'missing-layout',
+						screen: screen.name,
+						shot: name,
+						detail: `Missing ${missingSide} layout tree for ${screen.name}/${name}`,
 					});
-				} catch {}
+				} else {
+					try {
+						const jsTree = normalizeLayoutNode(JSON.parse(readFileSync(jsLayoutFile, 'utf8')));
+						const compTree = normalizeLayoutNode(JSON.parse(readFileSync(compLayoutFile, 'utf8')));
+						const rootH = jsTree.frame.height || (platform === 'ios' ? 852 : res.height);
+						layout = diffLayoutTrees(jsTree, compTree, {
+							positionTolerance: platform === 'ios' ? 2 : 4,
+							sizeTolerance: platform === 'ios' ? 2 : 4,
+							ignoreTopPx: platform === 'ios' ? Math.round(rootH * 0.06) : Math.round(rootH * 0.04),
+							ignoreBottomY: Math.round(rootH * 0.98),
+						});
+					} catch (err) {
+						evidenceIssues.push({
+							kind: 'layout-parse-error',
+							screen: screen.name,
+							shot: name,
+							detail: `Failed to parse layout tree for ${screen.name}/${name}: ${(err as Error).message}`,
+						});
+					}
+				}
 			}
 			const compiledBlank = compBlank.isBlank && !jsBlank.isBlank;
 			const layoutCollapsed = !!layout && layout.jsNodes >= 4 && layout.compiledNodes <= Math.max(1, Math.floor(layout.jsNodes * 0.25));
@@ -945,38 +1168,168 @@ export async function verifyWithReport(o: VerifyOptions): Promise<{ ok: boolean;
 		}
 	}
 
+	const mergedJsTrace = mergeBehavioralTraces('js', jsTraces, platform);
+	const mergedCompTrace = mergeBehavioralTraces('compiled', compTraces, platform);
+	const hasTraceEvidence =
+		mergedJsTrace.events.length > 0 ||
+		mergedCompTrace.events.length > 0 ||
+		mergedJsTrace.parseErrors.length > 0 ||
+		mergedCompTrace.parseErrors.length > 0 ||
+		!!o.requireBehavioral ||
+		!!replayedSession?.referenceTrace.length;
+	const behavioral: BehavioralComparison | undefined = hasTraceEvidence
+		? replayedSession && mergedJsTrace.events.length === 0 && replayedSession.referenceTrace.length > 0
+			? compareReplayAgainstSession(replayedSession, mergedCompTrace)
+			: compareBehavioralTraces(mergedJsTrace, mergedCompTrace)
+		: undefined;
+
+	const provenanceBase = o.appDir ?? process.cwd();
+	if (o.record) {
+		const initialProvenance = collectProvenance({
+			appDir: o.appDir,
+			platform,
+			device: o.device,
+			artifacts: [o.steps, o.replay].filter((x): x is string => typeof x === 'string' && existsSync(x)),
+			baseDir: provenanceBase,
+		});
+		const session = createVerificationSession({
+			id: `session-${platform}-${Date.now()}`,
+			platform,
+			screens,
+			jsTrace: mergedJsTrace,
+			provenance: initialProvenance,
+		});
+		saveVerificationSession(o.record, session);
+	}
+
+	const provenanceArtifacts = [o.steps, o.replay, o.record].filter((x): x is string => typeof x === 'string' && existsSync(x));
+	const currentProvenance = collectProvenance({
+		appDir: o.appDir,
+		platform,
+		device: o.device,
+		artifacts: provenanceArtifacts,
+		baseDir: provenanceBase,
+	});
+
+	let manifestValidation: ManifestValidationResult | undefined;
+	let acceptedDivergences: AcceptedDivergence[] | undefined;
+	if (o.manifest) {
+		const manifest = readVerificationManifest(o.manifest);
+		acceptedDivergences = manifest.acceptedDivergences;
+		manifestValidation = validateManifestIntegrity(manifest, {
+			baseDir: o.appDir ?? process.cwd(),
+			current: currentProvenance,
+		});
+	}
+	if (o.writeManifest) {
+		const freshManifest = createVerificationManifest(currentProvenance, Object.keys(currentProvenance.artifactHashes));
+		writeVerificationManifest(o.writeManifest, freshManifest);
+	}
+
+	const serializedExploration = explorationGraph ? explorationGraph.toJSON() : undefined;
+	if (explorationGraph && serializedExploration) {
+		writeFileSync(join(o.out, 'exploration-graph.json'), JSON.stringify(serializedExploration, null, 2) + '\n');
+		writeFileSync(join(o.out, 'exploration-graph.mmd'), explorationGraph.toMermaid() + '\n');
+	}
+
 	const runtimeFaults = diffRuntimeFaults(jsFaults, compFaults);
 	const performance = jsMetrics && compiledMetrics ? comparePerformance(jsMetrics, compiledMetrics, o.perf) : undefined;
-	const diagnostics = diagnoseVerifyResults(performance, shots, runtimeFaults, stuckTransitions);
+	const hasPerfThresholds = !!(
+		o.perf &&
+		(o.perf.maxLaunchMs !== undefined ||
+			o.perf.maxTtiMs !== undefined ||
+			o.perf.maxLaunchRegressionPct !== undefined ||
+			o.perf.maxTtiRegressionPct !== undefined)
+	);
+	const requirePerformance = perfRuns > 0 || hasPerfThresholds;
+
+	const gateResult = evaluateVerificationGate(
+		{
+			platform,
+			expectedShots,
+			shots,
+			crashes,
+			runtimeFaults,
+			stuckTransitions,
+			performance,
+			behavioral,
+			evidenceIssues,
+			manifestValidation,
+			...(o.certify ? { compiledArtifactPath: o.compiled } : {}),
+		},
+		{
+			tolerance: o.tolerance,
+			maxDiffPercent: o.maxDiffPercent,
+			strict: o.strict,
+			requireLayout: captureLayout,
+			requirePerformance,
+			requireBehavioral: o.requireBehavioral,
+			layoutThresholds: o.layoutThresholds,
+			acceptedDivergences,
+		},
+	);
+
+	const certification = o.certify ? buildCertificationReport(platform, gateResult, o.compiled) : undefined;
+	const diagnostics = diagnoseVerifyResults(performance, shots, runtimeFaults, stuckTransitions, gateResult.evidenceIssues, behavioral);
 	const report: VerifyReport = {
 		platform,
+		outcome: gateResult.outcome,
 		shots,
 		crashes,
 		...(runtimeFaults.length ? { runtimeFaults } : {}),
 		...(stuckTransitions.length ? { stuckTransitions } : {}),
+		...(gateResult.evidenceIssues.length ? { evidenceIssues: gateResult.evidenceIssues } : {}),
+		gates: gateResult.gates,
+		...(behavioral ? { behavioral } : {}),
+		...(serializedExploration ? { exploration: serializedExploration } : {}),
+		...(manifestValidation ? { manifestValidation } : {}),
+		...(certification ? { certification } : {}),
 		...(performance ? { performance } : {}),
 		diagnostics,
 	};
 	writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 	console.log(formatVerifySummary(report, o.out));
+	if (certification) console.log(formatCertificationSummary(certification));
 
-	const visualOk = shots.every((s) => (o.maxDiffPercent !== undefined ? s.diffPercent <= o.maxDiffPercent : s.differ <= o.tolerance));
-	const perfOk = !performance?.regressed;
-	const hasBlankScreen = shots.some((s) => s.blankScreen?.compiledBlank || s.blankScreen?.layoutCollapsed);
-	const hasCriticalFault = runtimeFaults.some((f) => f.severity === 'critical');
-	const ok = !crashes.length && !hasBlankScreen && !stuckTransitions.length && !hasCriticalFault && visualOk && perfOk;
-	console.log(ok ? `PASS: compiled release matches baseline (${shots.length} shots)` : `FAIL: see report and visual diffs in ${o.out}`);
-	return { ok, report };
+	const ok = gateResult.ok;
+	const statusBanner =
+		gateResult.outcome === 'pass'
+			? `PASS: compiled release matches baseline (${shots.length} shots)`
+			: gateResult.outcome === 'incomplete'
+				? `INCOMPLETE: required verification evidence missing (${gateResult.evidenceIssues.length} issue(s)); see ${o.out}`
+				: `FAIL: see report and visual diffs in ${o.out}`;
+	console.log(statusBanner);
+	return { ok, outcome: gateResult.outcome, report };
 }
 
 export async function verify(o: VerifyOptions): Promise<boolean> {
 	return (await verifyWithReport(o)).ok;
 }
 
-// Run as a command (through bin/ns-compiled-verify.js or directly), not when imported.
-const entry = process.argv[1] ? resolve(process.argv[1]) : '';
-if (entry === fileURLToPath(import.meta.url) || entry.endsWith('ns-compiled-verify.js')) {
+// Run as a command (through bin/ns-compiled-verify.js, node_modules/.bin/ns-compiled-verify, or directly), not when imported.
+const entry = (() => {
+	if (!process.argv[1]) return '';
+	try {
+		return realpathSync(process.argv[1]);
+	} catch {
+		return resolve(process.argv[1]);
+	}
+})();
+const selfPath = (() => {
+	try {
+		return realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return fileURLToPath(import.meta.url);
+	}
+})();
+if (entry === selfPath || /[\\/]ns-compiled-verify(?:\.js)?$/.test(entry)) {
 	const args = process.argv.slice(2);
+	if (args.includes('--selftest') || args[0] === 'selftest') {
+		const result = runVerificationSelftest();
+		if (args.includes('--json')) console.log(JSON.stringify(result, null, 2));
+		else console.log(formatSelftestSummary(result));
+		process.exit(result.ok ? 0 : 1);
+	}
 	const opt = (name: string) => {
 		const k = args.indexOf(name);
 		return k >= 0 ? args[k + 1] : undefined;
@@ -989,13 +1342,20 @@ if (entry === fileURLToPath(import.meta.url) || entry.endsWith('ns-compiled-veri
 		compiled = opt('--compiled');
 	if (!js || !compiled) {
 		console.error(
-			'ns-compiled-verify --js <JS .app|.apk> --compiled <compiled .app|.apk> [--platform ios|android] [--steps verify.json] [--out <dir>] [--device <udid|serial>] [--tolerance <pixels>] [--max-diff-percent <pct>] [--channel-tolerance <0..255>] [--runs <n>] [--max-launch-ms <ms>] [--max-tti-ms <ms>] [--max-launch-regression-pct <pct>] [--max-tti-regression-pct <pct>]',
+			'ns-compiled-verify --js <JS .app|.apk> --compiled <compiled .app|.apk> [--platform ios|android] [--steps verify.json] [--out <dir>] [--device <udid|serial>] [--tolerance <pixels>] [--max-diff-percent <pct>] [--channel-tolerance <0..255>] [--runs <n>] [--max-launch-ms <ms>] [--max-tti-ms <ms>] [--max-launch-regression-pct <pct>] [--max-tti-regression-pct <pct>] [--strict] [--explore <N>] [--explore-depth <D>] [--record <session.json>] [--replay <session.json>] [--held-out] [--manifest <manifest.json>] [--write-manifest <manifest.json>] [--require-behavioral] [--certify] | --selftest',
 		);
 		process.exit(2);
 	}
 	const platformArg = opt('--platform');
 	const exploreIdx = args.indexOf('--explore');
 	const exploreVal = exploreIdx >= 0 ? (args[exploreIdx + 1] && /^\d+$/.test(args[exploreIdx + 1]) ? Number(args[exploreIdx + 1]) : 4) : undefined;
+	const maxMissing = numOpt('--max-missing-nodes');
+	const maxExtra = numOpt('--max-extra-nodes');
+	const maxShift = numOpt('--max-layout-shift');
+	const maxResize = numOpt('--max-layout-resize');
+	const maxA11y = numOpt('--max-a11y-mismatches');
+	const hasLayoutThresholds =
+		maxMissing !== undefined || maxExtra !== undefined || maxShift !== undefined || maxResize !== undefined || maxA11y !== undefined;
 	const ok = await verify({
 		js: resolve(js),
 		compiled: resolve(compiled),
@@ -1010,6 +1370,28 @@ if (entry === fileURLToPath(import.meta.url) || entry.endsWith('ns-compiled-veri
 		keepData: args.includes('--keep-data'),
 		layoutDiff: !args.includes('--no-layout-diff'),
 		explore: exploreVal,
+		exploreDepth: numOpt('--explore-depth'),
+		strict: args.includes('--strict'),
+		...(hasLayoutThresholds
+			? {
+					layoutThresholds: {
+						strict: args.includes('--strict'),
+						maxMissing,
+						maxExtra,
+						maxShift,
+						maxResize,
+						maxA11yMismatches: maxA11y,
+					},
+				}
+			: {}),
+		record: opt('--record') ? resolve(opt('--record')!) : undefined,
+		replay: opt('--replay') ? resolve(opt('--replay')!) : undefined,
+		heldOut: args.includes('--held-out'),
+		manifest: opt('--manifest') ? resolve(opt('--manifest')!) : undefined,
+		writeManifest: opt('--write-manifest') ? resolve(opt('--write-manifest')!) : undefined,
+		appDir: opt('--app-dir') ? resolve(opt('--app-dir')!) : undefined,
+		requireBehavioral: args.includes('--require-behavioral'),
+		certify: args.includes('--certify'),
 		perf: {
 			maxLaunchMs: numOpt('--max-launch-ms'),
 			maxTtiMs: numOpt('--max-tti-ms'),

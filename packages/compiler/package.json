@@ -38,6 +38,10 @@
       "types": "./dist/types/binding-api.d.ts",
       "default": "./dist/api/binding-api.js"
     },
+    "./verification": {
+      "types": "./dist/types/verification.d.ts",
+      "default": "./dist/api/verification.js"
+    },
     "./config": {
       "types": "./config.d.ts",
       "default": "./config.js"

@@ -29,6 +29,9 @@ object UncaughtErrors {
         if (jsUncaughtHandOff?.invoke(error) == true) return
         val stack = (error as? JSError)?.stack ?: ""
         val message = jsFormatLogLine(listOf(if (rejection) "Uncaught (in promise)" else "Uncaught", error))
+        if (_NSVerifyTrace.enabled) {
+            _NSVerifyTrace.emit("error", if (rejection) "unhandledRejection" else "uncaughtError", "runtime", "{\"message\":${_NSVerifyTrace.jsonString(message)}}")
+        }
         // Core's handler reads the stack as `error.stackTrace`, which the runtime sets before calling it.
         (error as? JSError)?.jsSet("stackTrace", stack)
         val handler = jsField(jsGlobalThis, if (discard) "__onDiscardedError" else "__onUncaughtError")

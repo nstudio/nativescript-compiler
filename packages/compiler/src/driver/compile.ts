@@ -87,6 +87,8 @@ export interface CompileOptions {
 	wholeKit?: boolean;
 	/** `--profile-startup`: instrument `__Entry` to log per-module startup init and first-frame timings for `ns compile verify`. */
 	profileStartup?: boolean;
+	/** `--verify-trace`: enable runtime `NS_VERIFY_EVENT` behavioral trace emission and `globalThis.__NS_VERIFY__ = true` for `ns compile verify`. */
+	verifyTrace?: boolean;
 	/** Module path substrings whose top-level initializers are deferred until the first main-queue turn after launch. */
 	deferInits?: string[];
 	/** Where progress lines go; by default standard output, as `[ns-compiled] …`. */
@@ -612,6 +614,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			bindings: bindings.filter((b) => replacements[b.package] === b.script),
 			narrowKitKeeps: releaseOptions(app, platform).narrowKitKeeps === true,
 			profileStartup: !!o.profileStartup || releaseOptions(app, platform).profileStartup === true,
+			verifyTrace: !!o.verifyTrace || releaseOptions(app, platform).verifyTrace === true,
 			deferInits: loadDeferInits(app, platform, o.deferInits),
 			xmlRunTimeFree,
 			xmlMemberKeys,
@@ -677,6 +680,7 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 		keepGoing: !!o.keepGoing,
 		wholeKit: !!o.wholeKit,
 		profileStartup: !!o.profileStartup || releaseOptions(app, platform).profileStartup === true,
+		verifyTrace: !!o.verifyTrace || releaseOptions(app, platform).verifyTrace === true,
 		deferInits: loadDeferInits(app, platform, o.deferInits),
 		bundle: o.bundle,
 		build: !!o.build,

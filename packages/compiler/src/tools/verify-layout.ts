@@ -32,6 +32,18 @@ export interface LayoutDelta {
 	dh: number;
 }
 
+export interface AccessibilityDelta {
+	kind: 'label-mismatch' | 'value-mismatch' | 'identifier-mismatch' | 'missing-accessible' | 'extra-accessible';
+	type: string;
+	path: string;
+	jsLabel?: string;
+	compiledLabel?: string;
+	jsValue?: string;
+	compiledValue?: string;
+	jsIdentifier?: string;
+	compiledIdentifier?: string;
+}
+
 export interface LayoutDiffSummary {
 	jsNodes: number;
 	compiledNodes: number;
@@ -43,6 +55,27 @@ export interface LayoutDiffSummary {
 	maxShift: number;
 	maxResize: number;
 	deltas: LayoutDelta[];
+	/** Count of accessibility attribute/structure mismatches (label, value, identifier, or missing/extra labeled nodes). */
+	a11yMismatches?: number;
+	/** Detailed accessibility parity deltas (bounded by maxDeltas). */
+	a11yDeltas?: AccessibilityDelta[];
+}
+
+export interface LayoutGateThresholds {
+	/** Enable strict structural and accessibility parity defaults (0 missing/extra/a11y mismatches, maxShift<=4, maxResize<=4). */
+	strict?: boolean;
+	maxMissing?: number;
+	maxExtra?: number;
+	maxShifted?: number;
+	maxResized?: number;
+	maxShift?: number;
+	maxResize?: number;
+	maxA11yMismatches?: number;
+}
+
+export interface LayoutGateEvaluation {
+	ok: boolean;
+	reasons: string[];
 }
 
 export interface LayoutDiffOptions {
@@ -316,12 +349,48 @@ export function diffLayoutTrees(jsTree: LayoutNode, compiledTree: LayoutNode, op
 	}
 
 	const deltas: LayoutDelta[] = [];
+	const a11yDeltas: AccessibilityDelta[] = [];
 	let shifted = 0;
 	let resized = 0;
 	let maxShift = 0;
 	let maxResize = 0;
 
 	for (const [jf, cf] of pairs) {
+		// Accessibility parity on matched elements: check value, label, and identifier preservation.
+		const jsVal = (jf.node.value ?? '').replace(/\s+/g, ' ').trim();
+		const compVal = (cf.node.value ?? '').replace(/\s+/g, ' ').trim();
+		if (jsVal !== compVal) {
+			a11yDeltas.push({
+				kind: 'value-mismatch',
+				type: jf.node.type,
+				path: jf.path,
+				...(jf.normLabel ? { jsLabel: jf.normLabel } : {}),
+				...(cf.normLabel ? { compiledLabel: cf.normLabel } : {}),
+				...(jsVal ? { jsValue: jsVal } : {}),
+				...(compVal ? { compiledValue: compVal } : {}),
+			});
+		}
+		if (jf.normLabel !== cf.normLabel) {
+			a11yDeltas.push({
+				kind: 'label-mismatch',
+				type: jf.node.type,
+				path: jf.path,
+				...(jf.normLabel ? { jsLabel: jf.normLabel } : {}),
+				...(cf.normLabel ? { compiledLabel: cf.normLabel } : {}),
+			});
+		}
+		const jsId = jf.node.identifier ?? '';
+		const compId = cf.node.identifier ?? '';
+		if (jsId !== compId) {
+			a11yDeltas.push({
+				kind: 'identifier-mismatch',
+				type: jf.node.type,
+				path: jf.path,
+				...(jsId ? { jsIdentifier: jsId } : {}),
+				...(compId ? { compiledIdentifier: compId } : {}),
+			});
+		}
+
 		const dx = round1(cf.node.frame.x - jf.node.frame.x);
 		const dy = round1(cf.node.frame.y - jf.node.frame.y);
 		const dw = round1(cf.node.frame.width - jf.node.frame.width);
@@ -355,6 +424,16 @@ export function diffLayoutTrees(jsTree: LayoutNode, compiledTree: LayoutNode, op
 	}
 
 	for (const jf of stillMissing) {
+		if (jf.normLabel || jf.node.identifier || jf.node.value) {
+			a11yDeltas.push({
+				kind: 'missing-accessible',
+				type: jf.node.type,
+				path: jf.path,
+				...(jf.normLabel ? { jsLabel: jf.normLabel } : {}),
+				...(jf.node.identifier ? { jsIdentifier: jf.node.identifier } : {}),
+				...(jf.node.value ? { jsValue: jf.node.value } : {}),
+			});
+		}
 		deltas.push({
 			kind: 'missing',
 			type: jf.node.type,
@@ -374,6 +453,16 @@ export function diffLayoutTrees(jsTree: LayoutNode, compiledTree: LayoutNode, op
 		if (usedComp.has(ci)) continue;
 		const cf = compNodes[ci];
 		extra++;
+		if (cf.normLabel || cf.node.identifier || cf.node.value) {
+			a11yDeltas.push({
+				kind: 'extra-accessible',
+				type: cf.node.type,
+				path: cf.path,
+				...(cf.normLabel ? { compiledLabel: cf.normLabel } : {}),
+				...(cf.node.identifier ? { compiledIdentifier: cf.node.identifier } : {}),
+				...(cf.node.value ? { compiledValue: cf.node.value } : {}),
+			});
+		}
 		deltas.push({
 			kind: 'extra',
 			type: cf.node.type,
@@ -406,7 +495,47 @@ export function diffLayoutTrees(jsTree: LayoutNode, compiledTree: LayoutNode, op
 		maxShift,
 		maxResize,
 		deltas: deltas.slice(0, maxDeltas),
+		a11yMismatches: a11yDeltas.length,
+		a11yDeltas: a11yDeltas.slice(0, maxDeltas),
 	};
+}
+
+/** Evaluates explicit structural and accessibility parity gates against a `LayoutDiffSummary`. */
+export function evaluateLayoutParity(summary: LayoutDiffSummary, thresholds: LayoutGateThresholds = {}): LayoutGateEvaluation {
+	const strict = !!thresholds.strict;
+	const maxMissing = thresholds.maxMissing ?? (strict ? 0 : undefined);
+	const maxExtra = thresholds.maxExtra ?? (strict ? 0 : undefined);
+	const maxShifted = thresholds.maxShifted;
+	const maxResized = thresholds.maxResized;
+	const maxShift = thresholds.maxShift ?? (strict ? 4 : undefined);
+	const maxResize = thresholds.maxResize ?? (strict ? 4 : undefined);
+	const maxA11y = thresholds.maxA11yMismatches ?? (strict ? 0 : undefined);
+
+	const reasons: string[] = [];
+	if (maxMissing !== undefined && summary.missing > maxMissing) {
+		reasons.push(`missing layout nodes (${summary.missing}) exceeded limit (${maxMissing})`);
+	}
+	if (maxExtra !== undefined && summary.extra > maxExtra) {
+		reasons.push(`extra layout nodes (${summary.extra}) exceeded limit (${maxExtra})`);
+	}
+	if (maxShifted !== undefined && summary.shifted > maxShifted) {
+		reasons.push(`shifted layout nodes (${summary.shifted}) exceeded limit (${maxShifted})`);
+	}
+	if (maxResized !== undefined && summary.resized > maxResized) {
+		reasons.push(`resized layout nodes (${summary.resized}) exceeded limit (${maxResized})`);
+	}
+	if (maxShift !== undefined && summary.maxShift > maxShift) {
+		reasons.push(`max layout shift (${summary.maxShift}) exceeded limit (${maxShift})`);
+	}
+	if (maxResize !== undefined && summary.maxResize > maxResize) {
+		reasons.push(`max layout resize (${summary.maxResize}) exceeded limit (${maxResize})`);
+	}
+	const a11yCount = summary.a11yMismatches ?? 0;
+	if (maxA11y !== undefined && a11yCount > maxA11y) {
+		reasons.push(`accessibility mismatches (${a11yCount}) exceeded limit (${maxA11y})`);
+	}
+
+	return { ok: reasons.length === 0, reasons };
 }
 
 export interface ExploreTarget {
@@ -435,6 +564,7 @@ export function findNodeByLabel(root: LayoutNode, query: string, opts: LayoutDif
 }
 
 const UNSAFE_EXPLORE_LABEL = /\b(log\s*out|sign\s*out|delete|remove|erase|purchase|buy|subscribe|pay|checkout|reset|uninstall)\b/i;
+const SYSTEM_CHROME_LABEL = /^(?:horizontal|vertical)\s+scroll\s+bar\b/i;
 const EXPLORE_TYPES = new Set(['Button', 'TabBar', 'SegmentedControl', 'Link', 'ImageButton', 'StaticText', 'TextView', 'GenericElement', 'Other']);
 
 /**
@@ -453,7 +583,7 @@ export function discoverExploreTargets(root: LayoutNode, opts: { ignoreTopPx?: n
 	const seenLabels = new Set<string>();
 	for (const f of nodes) {
 		const label = f.normLabel || f.node.identifier || '';
-		if (!label || label.length > 48 || UNSAFE_EXPLORE_LABEL.test(label)) continue;
+		if (!label || label.length > 48 || UNSAFE_EXPLORE_LABEL.test(label) || SYSTEM_CHROME_LABEL.test(label)) continue;
 		// Skip single-character glyph/icon font strings that aren't meaningful labels.
 		if (/^[\uE000-\uF8FF]+$/.test(label)) continue;
 		if (!EXPLORE_TYPES.has(f.node.type)) continue;

@@ -296,10 +296,28 @@ extension Optional: JSOptionalProtocol {
     static var jsNone: Any { Optional<Wrapped>.none as Any }
 }
 
+private struct JSAnyBox {
+    var w0: UInt
+    var w1: UInt
+    var w2: UInt
+    var metadata: UnsafePointer<UInt>
+}
+
 /// `value` with nested optionals collapsed: a generic `T?` holding nil, boxed in `Any?`, is undefined.
+/// Also treats a null Objective-C object returned from a mis-annotated `nonnull` header (e.g.
+/// `BNCInitSessionResponse.linkProperties`) as `nil` before `type(of:)` can dereference `0x0`.
 @inline(__always)
 public func jsFlat(_ value: Any?) -> Any? {
     guard let value else { return nil }
+    if MemoryLayout<Any>.size == MemoryLayout<JSAnyBox>.size {
+        let isNullObj = withUnsafePointer(to: value) { ptr in
+            ptr.withMemoryRebound(to: JSAnyBox.self, capacity: 1) { box in
+                let word = box.pointee.metadata.pointee
+                return (word > 0x7FF || word == JSTypeKind.objCClass.rawValue) && box.pointee.w0 == 0
+            }
+        }
+        if isNullObj { return nil }
+    }
     switch jsTypeKind(value) {
     case .optional:
         // A cast to `Any?` unwraps one level of any optional without looking up its type's conformance to a protocol.

@@ -84,7 +84,7 @@ function declarationSpecifiers(context) {
 }
 
 /** The public entries, in src/api: what package.json `exports` names. */
-export const PUBLIC_ENTRIES = ['adapter-api.ts', 'binding-api.ts'];
+export const PUBLIC_ENTRIES = ['adapter-api.ts', 'binding-api.ts', 'verification.ts'];
 
 /**
  * The declarations of the public entries in `out`, which is emptied first, with the TypeScript internals they declare

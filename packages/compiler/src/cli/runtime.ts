@@ -20,6 +20,7 @@ export interface CompileCommonOptions {
 	allowUntestedFrameworks?: boolean;
 	skipToolchainCheck?: boolean;
 	profileStartup?: boolean;
+	verifyTrace?: boolean;
 }
 
 export interface CompileIosOptions extends CompileCommonOptions {
@@ -189,6 +190,7 @@ export function buildCompileArgs(platform: 'ios' | 'android', projectData: CliPr
 	if (options.allowUntestedFrameworks) args.push('--allow-untested-frameworks');
 	if (options.skipToolchainCheck) args.push('--skip-toolchain-check');
 	if (options.profileStartup) args.push('--profile-startup');
+	if (options.verifyTrace) args.push('--verify-trace');
 	return args;
 }
 

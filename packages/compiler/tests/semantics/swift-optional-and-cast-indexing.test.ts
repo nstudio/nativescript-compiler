@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
+import { registerDeclarationModule } from '../../src/swift/native/sdk.ts';
+import { tables as nativeTables } from '../../src/swift/native/sdk-tables.ts';
 
 function swiftOf(source: string): string {
 	const file = '/app/main.ts';
@@ -472,4 +474,121 @@ test('Unified Swift emitted-shape tracking classifies presence & kind accurately
 	const unwrapped = tr.marks.unwrappedCode(optCast);
 	assert.equal(tr.marks.shapeOf(unwrapped)?.presence, 'present');
 	assert.equal(tr.marks.shapeOf(tr.marks.orNil(optCast))?.presence, 'any');
+});
+
+test('Swift parenthesized assignment with non-null assertion (action = actions.shift()!) does not force-unwrap return value', () => {
+	const file = '/app/scheduler.ts';
+	const source = `
+		class AsyncAction {
+			execute(): any { return undefined; }
+		}
+		export class AsyncScheduler {
+			actions: AsyncAction[] = [];
+			flush(action: AsyncAction): void {
+				const { actions } = this;
+				do {
+					if (action.execute()) break;
+				} while ((action = actions.shift()!));
+			}
+			drainStrict(): void {
+				let item: AsyncAction | undefined;
+				while ((item = this.actions.shift()!)) {
+					item.execute();
+				}
+			}
+		}
+	`;
+	const options: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		strict: true,
+		noEmit: true,
+	};
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, source, version, true) : readLib(name, version));
+	const program = ts.createProgram([file], options, host);
+	const sf = program.getSourceFile(file)!;
+
+	// Lenient mode (plugin/RxJS compilation): parameter `action` must return `AsyncAction?` without `action!`.
+	const lenientSwift = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenient: true }).module(sf).code;
+	assert.doesNotMatch(lenientSwift, /return action!/, `must not force-unwrap action! when actions.shift() may return nil:\n${lenientSwift}`);
+	assert.match(lenientSwift, /-> AsyncAction\? in .*action = .*\.shift\(\)\)?; return action\b/, `expected optional AsyncAction? return in lenient loop:\n${lenientSwift}`);
+
+	// Strict mode (`let item: AsyncAction | undefined`): must return `AsyncAction?` without `item!`.
+	const strictSwift = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+	assert.doesNotMatch(strictSwift, /return item!/, `must not force-unwrap item! when actions.shift() may return nil:\n${strictSwift}`);
+	assert.match(strictSwift, /-> AsyncAction\? in .*item = self\.actions\.shift\(\); return item\b/, `expected optional AsyncAction? return in strict loop:\n${strictSwift}`);
+});
+
+test('Swift Array.isArray narrowing on untyped receiver uses jsArrayFrom instead of invariant as! JSArray<Any?>', () => {
+	const swift = swiftOf(`
+		export function countItems(input: unknown): number {
+			if (Array.isArray(input) && input.length > 0) {
+				return input.length;
+			}
+			return 0;
+		}
+	`);
+	assert.doesNotMatch(swift, /as!\s*JSArray<Any\?>/, `must not force-cast invariant JSArray<Any?>:\n${swift}`);
+	assert.match(swift, /jsArrayFrom\(input, as: JSArray<Any\?>\.self, \{ \$0 \}\)\.length/, `expected jsArrayFrom live view for narrowed untyped array:\n${swift}`);
+});
+
+test('Swift unannotated Objective-C String! IUO property coalesces nil instead of trapping', () => {
+	const mod = 'MockImagePickerPod';
+	const dts = '/app/mock-imagepicker.d.ts';
+	const file = '/app/picker.ts';
+	const dtsSrc = `
+		declare class MockPickerController {
+			prompt: string;
+		}
+	`;
+	const src = `
+		export function configure(picker: MockPickerController, options: any): void {
+			picker.prompt = options.prompt || picker.prompt;
+		}
+	`;
+	const options: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		strict: false,
+		noEmit: true,
+	};
+	nativeTables.set(mod, {
+		module: mod,
+		sdk: 'test',
+		classes: {
+			MockPickerController: {
+				swift: 'MockPickerController',
+				kind: 'class',
+				module: mod,
+				instance: {
+					prompt: { kind: 'property', swift: 'prompt', type: 'String!', readonly: false },
+				},
+				static: {},
+				constructors: {},
+				inits: {},
+			},
+		},
+		enums: {},
+		functions: {},
+		constants: {},
+		structs: {},
+	});
+	registerDeclarationModule(dts, mod);
+	try {
+		const host = ts.createCompilerHost(options);
+		const readLib = host.getSourceFile.bind(host);
+		host.getSourceFile = (name, version) =>
+			name === file ? ts.createSourceFile(name, src, version, true)
+			: name === dts ? ts.createSourceFile(name, dtsSrc, version, true)
+			: readLib(name, version);
+		host.fileExists = (name) => name === file || name === dts || ts.sys.fileExists(name);
+		const program = ts.createProgram([file, dts], options, host);
+		const sf = program.getSourceFile(file)!;
+		const swift = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenient: true }).module(sf).code;
+		assert.match(swift, /\(jsUnwrap\(picker, "prompt"\)\.prompt \?\? ""\)|\(picker\.prompt \?\? ""\)/, `expected String! IUO property to coalesce nil with ?? "":\n${swift}`);
+	} finally {
+		nativeTables.delete(mod);
+	}
 });

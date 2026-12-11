@@ -3,6 +3,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DiffRegion } from './verify-image.ts';
 import type { LayoutDiffSummary } from './verify-layout.ts';
+import type { BehavioralComparison } from '../verification/comparator.ts';
+import type { SerializedExplorationGraph } from '../verification/exploration/graph.ts';
+import type { EvidenceIssue, GateCheckResult, ReleaseCertificationReport, VerificationOutcome } from '../verification/gate.ts';
+import type { ManifestValidationResult } from '../verification/manifest.ts';
 
 export interface SlowInitEntry {
 	name: string;
@@ -103,10 +107,18 @@ export interface ShotReport {
 
 export interface VerifyReport {
 	platform: 'ios' | 'android';
+	/** Explicit three-way verification verdict: 'pass' | 'fail' | 'incomplete'. */
+	outcome?: VerificationOutcome;
 	shots: ShotReport[];
 	crashes: string[];
 	runtimeFaults?: RuntimeFault[];
 	stuckTransitions?: StuckTransition[];
+	evidenceIssues?: EvidenceIssue[];
+	gates?: GateCheckResult[];
+	behavioral?: BehavioralComparison;
+	exploration?: SerializedExplorationGraph;
+	manifestValidation?: ManifestValidationResult;
+	certification?: ReleaseCertificationReport;
 	performance?: PerfComparison;
 	diagnostics: VerifyDiagnostic[];
 	autoOptimize?: {
@@ -275,9 +287,33 @@ export function diagnoseVerifyResults(
 	shots: readonly ShotReport[],
 	runtimeFaults: readonly RuntimeFault[] = [],
 	stuckTransitions: readonly StuckTransition[] = [],
+	evidenceIssues: readonly EvidenceIssue[] = [],
+	behavioral?: BehavioralComparison,
 ): VerifyDiagnostic[] {
 	const out: VerifyDiagnostic[] = [];
 	const startup = perf?.compiled.startup;
+
+	// -1. Missing or corrupted verification evidence (fail-closed diagnostics).
+	for (const issue of evidenceIssues) {
+		out.push({
+			kind: 'bug',
+			severity: 'high',
+			title: `Incomplete verification evidence [${issue.kind}]${issue.screen ? ` on ${issue.screen}${issue.shot ? `/${issue.shot}` : ''}` : ''}`,
+			detail: `${issue.detail}. Missing evidence fails closed as 'incomplete' instead of being skipped.`,
+		});
+	}
+
+	// -0.5. Behavioral & side-effect divergences (network, storage, SQLite, lifecycle, events, workers, state/checkpoints).
+	if (behavioral && behavioral.divergences.length) {
+		for (const div of behavioral.divergences.slice(0, 12)) {
+			out.push({
+				kind: 'bug',
+				severity: 'high',
+				title: `Behavioral divergence [${div.channel}/${div.kind}]`,
+				detail: div.detail,
+			});
+		}
+	}
 
 	// 0. Critical correctness defects: blank screens, stuck transitions, compiled-only runtime faults.
 	for (const shot of shots) {
@@ -413,7 +449,7 @@ export function diagnoseVerifyResults(
 				detail: `Largest differing box at (${top.x}, ${top.y}) ${top.width}x${top.height}px (${top.percent}%). Inspect ${shot.compareImage ?? shot.diffImage ?? 'verify output'} — localized horizontal/vertical bands often indicate margin/padding/className application order differences.`,
 			});
 		}
-		if (shot.layout && (shot.layout.shifted || shot.layout.resized || shot.layout.missing || shot.layout.extra)) {
+		if (shot.layout && (shot.layout.shifted || shot.layout.resized || shot.layout.missing || shot.layout.extra || (shot.layout.a11yMismatches ?? 0) > 0)) {
 			const l = shot.layout;
 			const sample = l.deltas
 				.slice(0, 3)
@@ -428,11 +464,12 @@ export function diagnoseVerifyResults(
 					return `${who} (${parts.join(', ')})`;
 				})
 				.join('; ');
+			const a11ySuffix = l.a11yMismatches ? `, a11y=${l.a11yMismatches}` : '';
 			out.push({
 				kind: 'compiler-config',
-				severity: l.missing || l.maxShift >= 8 || l.maxResize >= 8 ? 'high' : 'medium',
-				title: `Native layout-tree delta on ${shot.screen}/${shot.shot} (shifted=${l.shifted}, resized=${l.resized}, missing=${l.missing}, extra=${l.extra})`,
-				detail: `Top deltas: ${sample}. Check margin/padding/lineHeight/className resolution on these views.`,
+				severity: l.missing || l.maxShift >= 8 || l.maxResize >= 8 || (l.a11yMismatches ?? 0) > 0 ? 'high' : 'medium',
+				title: `Native layout-tree delta on ${shot.screen}/${shot.shot} (shifted=${l.shifted}, resized=${l.resized}, missing=${l.missing}, extra=${l.extra}${a11ySuffix})`,
+				detail: `Top deltas: ${sample || 'accessibility attribute delta'}. Check margin/padding/lineHeight/className and accessibility bindings on these views.`,
 			});
 		}
 	}
@@ -464,7 +501,8 @@ export function writeOptimizeProfile(appDir: string, platform: 'ios' | 'android'
 /** Formats a clear, human-readable verification summary for CLI output. */
 export function formatVerifySummary(report: VerifyReport, outDir: string): string {
 	const lines: string[] = [];
-	lines.push(`\n=== ns compile verify (${report.platform}) ===`);
+	const outcomeTag = report.outcome ? ` [${report.outcome.toUpperCase()}]` : '';
+	lines.push(`\n=== ns compile verify (${report.platform})${outcomeTag} ===`);
 
 	if (report.performance) {
 		const p = report.performance;
@@ -495,7 +533,8 @@ export function formatVerifySummary(report: VerifyReport, outDir: string): strin
 			if (s.layout) {
 				const l = s.layout;
 				const unit = report.platform === 'ios' ? 'pt' : 'px';
-				lines.push(`    layout: ${l.matched}/${l.jsNodes} matched, shifted=${l.shifted} (max ${l.maxShift}${unit}), resized=${l.resized} (max ${l.maxResize}${unit}), missing=${l.missing}, extra=${l.extra}`);
+				const a11yInfo = l.a11yMismatches ? `, a11y=${l.a11yMismatches}` : '';
+				lines.push(`    layout: ${l.matched}/${l.jsNodes} matched, shifted=${l.shifted} (max ${l.maxShift}${unit}), resized=${l.resized} (max ${l.maxResize}${unit}), missing=${l.missing}, extra=${l.extra}${a11yInfo}`);
 				for (const d of l.deltas.slice(0, 5)) {
 					const who = d.label ? `${d.type} "${d.label.slice(0, 40)}"` : d.identifier ? `${d.type}#${d.identifier}` : d.type;
 					if (d.kind === 'missing' || d.kind === 'extra') {
@@ -507,6 +546,39 @@ export function formatVerifySummary(report: VerifyReport, outDir: string): strin
 					}
 				}
 			}
+		}
+	}
+
+	if (report.evidenceIssues?.length) {
+		lines.push('');
+		lines.push('Missing / Corrupt Verification Evidence:');
+		for (const e of report.evidenceIssues) {
+			lines.push(`  [INCOMPLETE][${e.kind}] ${e.detail}`);
+		}
+	}
+
+	if (report.behavioral && (report.behavioral.jsTotalEvents > 0 || report.behavioral.compiledTotalEvents > 0 || report.behavioral.divergenceCount > 0)) {
+		const b = report.behavioral;
+		lines.push('');
+		lines.push('Behavioral & Side-Effect Parity:');
+		lines.push(
+			`  Events: JS ${b.jsTotalEvents} | Compiled ${b.compiledTotalEvents} | Divergences: ${b.divergenceCount} (network=${b.network.divergences.length}, storage=${b.storage.divergences.length}, sqlite=${b.sqlite.divergences.length}, lifecycle=${b.lifecycle.divergences.length}, events=${b.events.divergences.length}, workers=${b.workers.divergences.length}, state=${b.state.divergences.length})`,
+		);
+		for (const d of b.divergences.slice(0, 8)) {
+			lines.push(`  [${d.channel.toUpperCase()}][${d.kind}] ${d.detail}`);
+		}
+	}
+
+	if (report.exploration) {
+		lines.push('');
+		lines.push(`Stateful Exploration: ${report.exploration.states.length} state(s), ${report.exploration.edges.length} transition(s), ${report.exploration.cyclesDetected} cycle(s)`);
+	}
+
+	if (report.gates?.length) {
+		lines.push('');
+		lines.push('Verification Gates:');
+		for (const g of report.gates) {
+			lines.push(`  [${g.outcome.toUpperCase().padEnd(10)}] ${g.name}: ${g.detail}`);
 		}
 	}
 
