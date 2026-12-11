@@ -1147,6 +1147,11 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
         return symIds.map { "\u{0}@@\($0)" } + namedKeys.filter(jsIsSymbolKey)
     }
 
+    public func jsHasSymbolKey(_ key: String) -> Bool {
+        jsTracker?.track()
+        return has(key)
+    }
+
     public subscript(jsKey key: String) -> Any? {
         get { self[key] }
         set { self[key] = newValue }

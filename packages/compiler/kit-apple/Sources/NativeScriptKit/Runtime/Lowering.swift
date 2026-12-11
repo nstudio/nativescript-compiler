@@ -159,7 +159,7 @@ public func jsHasKey(_ object: Any?, _ key: String) -> Bool {
     if let expando = jsFlat(object) as? JSExpando { return jsExpandoHas(expando, key) || (!jsIsSymbolKey(key) && (expando.jsKeys.contains(key) || (expando as? JSMemberKeyed)?.jsHasMember(key) == true || JSPrototypes.objectPrototype.has(key))) }
     if jsIsSymbolKey(key) {
         let v = jsFlat(object)
-        if (v as? JSSymbolKeyed)?.jsSymbolKeys.contains(key) == true || (v as? JSMemberKeyed)?.jsHasMember(key) == true { return true }
+        if (v as? JSSymbolKeyed)?.jsHasSymbolKey(key) == true || (v as? JSMemberKeyed)?.jsHasMember(key) == true { return true }
         return (v as? JSDynamic).map { JSPrototypes.holder(type(of: $0) as AnyClass, key) != nil } ?? false
     }
     if let dynamic = object as? JSDynamic {

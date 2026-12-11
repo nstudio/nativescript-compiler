@@ -301,23 +301,14 @@ export const accessMethods = {
 		const methodOfMissing = this.optionalResult(target) ? this.methodValueRead(e) : null;
 		if (methodOfMissing) return methodOfMissing;
 		const checked = this.receiver(target, name);
-		// A local or `__this` held untyped (`Any?`) in Swift that TypeScript narrowed to a concrete class (`parent instanceof LayoutBase`, `__this.formattedText`): cast before member access.
+		// A local or `__this` held untyped (`Any?`) in Swift that TypeScript narrowed to a concrete class/shape/protocol: cast before member access.
 		const targetBase = base.replace(/[?!]$/, '');
-		const targetBare = ts.skipOuterExpressions(target);
-		const targetHeldUntyped = !isUntyped(spelledType(targetBase)) && /^[A-Z]\w*(<.*>)?$/.test(targetBase) && (isUntyped(spelledType(this.declaredTypeOf(target) ?? '')) || (targetBare.kind === ts.SyntaxKind.ThisKeyword && this.expr(targetBare).replace(/!$/, '') === '__this'));
-		if (targetHeldUntyped) {
-			const isShape = this.isObjectShape(targetBase) || this.protocols.has(targetBase);
-			const rawExpr = targetBare.kind === ts.SyntaxKind.ThisKeyword
-				? '__this'
-				: !isShape && ts.isIdentifier(targetBare) && !this.subst.has(targetBare) && isUntyped(spelledType(this.declaredTypeOf(target) ?? ''))
-					? this.refName(targetBare)
-					: this.expr(target);
-			const flatExpr = isShape ? `${RT.jsFlat}(${rawExpr})` : `${RT.jsIdentity}(${RT.jsFlat}(${rawExpr}))`;
-			const castRecv = e.questionDotToken
-				? `(${flatExpr} as? ${targetBase})`
-				: checked
-					? `${RT.jsUnwrap}((${flatExpr} as? ${targetBase}), ${isWriteTarget(e) ? `setting: ${swiftString(name)}` : swiftString(name)})`
-					: `(${flatExpr} as! ${targetBase})`;
+		const castRecv = this.emitUntypedReceiverCast(target, targetBase, name, {
+			optional: !!e.questionDotToken,
+			checked: !!checked,
+			setting: isWriteTarget(e),
+		});
+		if (castRecv) {
 			return this.narrowed(e, this.marks.memberOf(castRecv, e.questionDotToken ? '?.' : '.', this.readMember(e)));
 		}
 		if (checked) return this.narrowed(e, this.marks.memberOf(checked, dot, this.readMember(e)));
@@ -349,7 +340,7 @@ export const accessMethods = {
 			const chained = ts.isOptionalChain(e.parent) && (e.parent as ts.PropertyAccessExpression | ts.CallExpression).expression === e;
 			return chained || isWriteTarget(e) || isOptional(rt) || isUntyped(spelledType(rt)) || this.optionalReads.has(e) ? read : this.undefinedAs(`(${read})`, rt);
 		}
-		const chainContinue = !e.questionDotToken && ts.isOptionalChain(e) && this.continuesOptional(target) && this.looseReceiverKey(target) === null;
+		const chainContinue = this.canContinueOptionalChain(e, target);
 		const unwrap = !chainContinue && (this.continuesOptional(target) || (ts.isCallExpression(target) && this.maybeUndefined(target))) && !e.questionDotToken && this.looseReceiverKey(target) === null;
 		const anyChain = !chainContinue && !unwrap && !e.questionDotToken && ts.isOptionalChain(e) && ts.isPropertyAccessExpression(target) && ts.isOptionalChain(target) && (this.isAny(target.expression) || byKey(this, target)) && !isUntyped(spelledType(this.typeOf(target)));
 		const recvExpr = unwrap ? this.expr(target) : null;

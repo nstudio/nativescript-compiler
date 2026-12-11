@@ -239,13 +239,19 @@ export const conversionMethods = {
 			return `${RT.jsToString}(${code})`;
 		}
 		// A `JSNullish<T>` placed into an untyped slot preserves null vs undefined via `.jsAny`; into a plain `T` or `T?` slot it unwraps via `.optional`.
-		const nullishFrom = /^JSNullish<(.+)>[?!]?$/.exec(from);
-		if (nullishFrom && !to.startsWith('JSNullish<')) {
-			if (isUntyped(spelledType(to))) {
-				return /[?!]$/.test(from) ? `(${this.marks.memberOf(code, '?.', 'jsAny')} ?? nil)` : this.marks.memberOf(code, '.', 'jsAny');
+		const fromEmitted = this.swiftTypeShape(from);
+		const toEmitted = this.swiftTypeShape(to);
+		if ((fromEmitted.presence === 'nullish' || this.marks.shapeOf(code)?.presence === 'nullish') && toEmitted.presence !== 'nullish') {
+			const optNullish = /[?!]$/.test(from);
+			if (toEmitted.presence === 'any') {
+				const anyCode = optNullish ? `(${this.marks.memberOf(code, '?.', 'jsAny')} ?? nil)` : this.marks.memberOf(code, '.', 'jsAny');
+				return this.marks.shaped(anyCode, { presence: 'any', kind: 'value', baseType: 'Any' });
 			}
-			const opt = /[?!]$/.test(from) ? `${code}?.optional` : `${code}.optional`;
-			return this.convert(opt, optionalType(nullishFrom[1]), to);
+			const innerBase = fromEmitted.baseType ?? this.marks.shapeOf(code)?.baseType;
+			if (innerBase) {
+				const opt = optNullish ? `${code}?.optional` : `${code}.optional`;
+				return this.convert(opt, optionalType(innerBase), to);
+			}
 		}
 		const widened = /^JSArray<([^?>]+)>(\??)$/.exec(from);
 		const widenedTo = /^JSArray<([^?>]+)\?>(\??)$/.exec(to);

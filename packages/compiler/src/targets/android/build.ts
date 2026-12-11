@@ -26,6 +26,7 @@ import type { Properties } from '../../program/properties.ts';
 import { SourceLines } from '../../program/source-lines.ts';
 import { formatKotlin, ktfmtFingerprint } from '../../kotlin/ktfmt.ts';
 import { computeModuleCacheKey, hashText, readCompilerFingerprint, TranslationCache } from '../../driver/translation-cache.ts';
+import { ANDROID_WORKSPACE_SCHEMA_VERSION, reconcileWorkspaceSchema } from '../../driver/workspace-schema.ts';
 import { moduleThreads, THREAD_ANNOTATIONS } from '../../semantics/threading.ts';
 import { androidManifest, copyAndroidAppFiles, copyAndroidFonts, pluginManifests } from './resources.ts';
 import { appResourcesDir, uncaughtErrorSwitches } from '../resources.ts';
@@ -143,6 +144,18 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const stagedSources = join(stagingSrc, 'main', 'kotlin', ...pkg.split('.'));
 	mkdirSync(stagedSources, { recursive: true });
 	mkdirSync(b.out, { recursive: true });
+	const applicationId = b.applicationId ?? `${pkg}.native`;
+	reconcileWorkspaceSchema(
+		b.out,
+		{
+			platform: 'android',
+			schemaVersion: ANDROID_WORKSPACE_SCHEMA_VERSION,
+			projectName: b.name,
+			packageName: pkg,
+			applicationId,
+		},
+		say,
+	);
 	try {
 
 	const widgets = b.widgetsAar ? resolve(b.widgetsAar) : findWidgetsAar(b.app);
@@ -154,8 +167,11 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		native.archives = prepared.archives;
 		bindingDefines.push(...prepared.defines);
 	}
-	const appGradle = join(b.app, 'App_Resources', 'Android', 'app.gradle');
-	const classPath = androidClassPath(widgets, native, existsSync(appGradle) ? appGradle : null);
+	const appGradle = join(appResourcesDir(b.app), 'Android', 'app.gradle');
+	const classPath = androidClassPath(widgets, native, existsSync(appGradle) ? appGradle : null, {
+		resolveWithGradle: true,
+		say,
+	});
 	const slash = (p: string) => p.replace(/\\/g, '/');
 	// The app's own typings of Java APIs no package types (`declare module androidx { … }` in a script .d.ts, including workspace-root typings in monorepos).
 	const appTypings = b.program.getSourceFiles().filter((sf) => sf.isDeclarationFile && !slash(sf.fileName).includes('/node_modules/') && !/^(import|export)\b/m.test(sf.text) && /^declare\s+(module|namespace)\s+(android|androidx|java|javax|com|org|kotlin|io)\b/m.test(sf.text));
@@ -477,7 +493,6 @@ ${lazyLoaders ? '\n' + lazyLoaders : ''}`),
 	const main = join(appResources, 'src', 'main');
 	const resources = join(main, 'res');
 	if (!widgets) throw new Error('@nativescript/core is not installed in the app (its widgets AAR is the layout the native build links); run npm install, or pass --widgets <aar>');
-	const applicationId = b.applicationId ?? `${pkg}.native`;
 	// A plugin built into an AAR brings its manifest as a library's; the merger takes it from there.
 	const overlays = pluginManifests({ app: b.app, applicationId, dir: join(b.out, 'plugin-manifests'), except: new Set((b.plugins ?? []).map((p) => p.name)), stubbed: b.context.stubbedPlugins });
 	const gradleFile = (f: string) => (existsSync(join(appResources, f)) ? `apply(from = ${kotlinString(join(appResources, f))})\n` : '');

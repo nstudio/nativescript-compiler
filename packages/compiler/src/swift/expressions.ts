@@ -149,7 +149,7 @@ export const expressionsMethods = {
 			const declared = this.declaredTypeOf(a.left) ?? this.typeOf(a.left);
 			const t = this.lenientRef(declared) !== declared ? optionalType(declared) : declared;
 			const exprType = this.typeOf(a);
-			const unwrapAssigned = t === optionalType(exprType) && !isOptional(this.typeOf(a.right)) && !isNullish(a.right) && !this.mayGiveUndefined(a.right) && !this.optionalResult(a.right) && !this.loose(a.right) && !isUntyped(spelledType(exprType)) && exprType !== 'Void';
+			const unwrapAssigned = this.canUnwrapAssignedValue(a, t, exprType);
 			const rt = (isUntyped(spelledType(t)) || unwrapAssigned) && !isUntyped(spelledType(exprType)) && exprType !== 'Void' ? exprType : t;
 			const retType = !unwrapAssigned && this.lenientRef(rt) !== rt ? optionalType(rt) : rt;
 			const tp = this.tryPrefix(a);

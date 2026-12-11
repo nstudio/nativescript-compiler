@@ -52,6 +52,7 @@ import { genericsMethods } from './generics.ts';
 import { typeFactsMethods } from './type-facts.ts';
 import { methodValuesMethods } from './method-values.ts';
 import { membersMethods } from './members.ts';
+import { emittedShapeMethods } from './emitted-shape.ts';
 
 export type Mixins = typeof operatorsMethods &
 	typeof constructionMethods &
@@ -105,7 +106,8 @@ export type Mixins = typeof operatorsMethods &
 	typeof frontMethods &
 	typeof loweringMethods &
 	typeof typeMethods &
-	typeof membersMethods;
+	typeof membersMethods &
+	typeof emittedShapeMethods;
 
 export const mixins = [
 	operatorsMethods,
@@ -161,4 +163,5 @@ export const mixins = [
 	loweringMethods,
 	typeMethods,
 	membersMethods,
+	emittedShapeMethods,
 ];

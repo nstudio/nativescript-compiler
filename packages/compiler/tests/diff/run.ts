@@ -4,7 +4,7 @@
 // kit's JavaScript runtime (Foundation only), and Kotlin on the host JVM
 // with kit-android's runtime (plain JVM). Output and exit status must match.
 // Node's run is the reference only when it prints something and ends with 0, or with the status a `// @exit <n>` line declares.
-//   node tests/diff/run.ts [case…] [--swift | --kotlin] [--keep] [--osize] [--no-cache] [--json <file>]
+//   node tests/diff/run.ts [case…] [--swift | --kotlin] [--set smoke|all] [--keep] [--osize] [--no-cache] [--json <file>]
 // A case argument is a case's number or whole name, or `<prefix>*` for every case it begins.
 // --json writes each run's result (pass, refused, known, fail) and, for a refusal, its id (src/semantics/refusals.ts).
 // A case whose build inputs (its emitted program, the runtime, flags, toolchain and host) are a stored run's reuses that
@@ -31,6 +31,8 @@ const optimize = process.argv.includes('--osize') ? '-Osize' : '-Onone';
 const build = (process.env.NS_DIFF_BUILD ?? join(tmpdir(), 'ns-compiled-diff')) + (optimize === '-Osize' ? '-osize' : '');
 const argv = process.argv.slice(2);
 const jsonFile = argv.includes('--json') ? argv[argv.indexOf('--json') + 1] : undefined;
+const setArg = argv.includes('--set') ? argv[argv.indexOf('--set') + 1] : undefined;
+if (setArg && setArg !== 'smoke' && setArg !== 'all') throw new Error(`invalid --set ${setArg}: expected smoke or all`);
 const shardArg = argv.includes('--shard') ? argv[argv.indexOf('--shard') + 1] : undefined;
 const shard = (() => {
   if (!shardArg) return null;
@@ -40,7 +42,7 @@ const shard = (() => {
   if (index < 1 || index > total) throw new Error(`invalid --shard ${shardArg}: index must be 1..${total}`);
   return { index, total };
 })();
-const args = argv.filter((a, k) => !a.startsWith('--') && argv[k - 1] !== '--json' && argv[k - 1] !== '--shard');
+const args = argv.filter((a, k) => !a.startsWith('--') && argv[k - 1] !== '--json' && argv[k - 1] !== '--shard' && argv[k - 1] !== '--set');
 const keep = process.argv.includes('--keep');
 // Emitted programs name their cases' files (Swift's #sourceLocation) and build folder: as placeholders in keys and entries, one checkout's entries serve another's.
 const places = new Placeholders({ BUILD: build, ROOT: root, SUITE: suiteDir });
@@ -80,7 +82,11 @@ function toJavaScript(dir: string, out: string) {
 
 // ---- Run ---------------------------------------------------------------------------------------
 
-const allCases = selected(args, readdirSync(diffCases).filter((f) => f.endsWith('.ts')).map((f) => basename(f, '.ts'))).map((n) => `${n}.ts`).sort();
+const availableCases = readdirSync(diffCases).filter((f) => f.endsWith('.ts')).map((f) => basename(f, '.ts'));
+const setCases = setArg === 'smoke'
+  ? selected((JSON.parse(readFileSync(join(here, 'smoke-cases.json'), 'utf8')) as { cases: string[] }).cases, availableCases)
+  : availableCases;
+const allCases = selected(args, setCases).map((n) => `${n}.ts`).sort();
 const cases = shard ? allCases.filter((_, k) => k % shard.total === shard.index - 1) : allCases;
 const js = join(build, 'js');
 rmSync(js, { recursive: true, force: true });

@@ -421,3 +421,55 @@ test('Swift untyped-narrowed shapes/protocols keep view conversion and non-optio
 	const libSwift = new SwiftTranslator(libProg.getTypeChecker(), new Map(), [libSf], { lenientFiles: [file] }).module(libSf).code;
 	assert.doesNotMatch(libSwift, /done\?\(ok\)/, `must not emit optional call ?( on non-optional Swift parameter:\n${libSwift}`);
 });
+
+test('Unified Swift emitted-shape tracking classifies presence & kind accurately across strict, lenient, and library modes', () => {
+	const file = '/app/shapes.ts';
+	const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true, noEmit: true };
+	const source = `
+		interface Proto { ping(): void; }
+		interface DataShape { label: string; }
+		class Box implements Proto { ping(): void {} }
+		export function probe(
+			reqFn: (n: number) => void,
+			optFn: ((n: number) => void) | undefined,
+			box: Box,
+			shape: DataShape,
+			proto: Proto,
+			raw: any,
+		): void {
+			reqFn?.(1);
+			optFn?.(1);
+			void box;
+			void shape;
+			void proto;
+			void raw;
+		}
+	`;
+	const host = ts.createCompilerHost(options);
+	const readLib = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, source, version, true) : readLib(name, version));
+	const program = ts.createProgram([file], options, host);
+	const sf = program.getSourceFile(file)!;
+	const tr = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]);
+	tr.module(sf);
+
+	assert.deepEqual(tr.swiftTypeShape('String'), { presence: 'present', kind: 'value', baseType: 'String' });
+	assert.deepEqual(tr.swiftTypeShape('String?'), { presence: 'optional', kind: 'value', baseType: 'String' });
+	assert.deepEqual(tr.swiftTypeShape('Box!'), { presence: 'iuo', kind: 'class', baseType: 'Box' });
+	assert.deepEqual(tr.swiftTypeShape('JSNullish<String>'), { presence: 'nullish', kind: 'value', baseType: 'String' });
+	assert.deepEqual(tr.swiftTypeShape('Any?'), { presence: 'any', kind: 'value', baseType: 'Any' });
+	assert.deepEqual(tr.swiftTypeShape('(Double) -> Void'), { presence: 'present', kind: 'function', baseType: '(Double) -> Void' });
+	assert.deepEqual(tr.swiftTypeShape('((Double) -> Void)?'), { presence: 'optional', kind: 'function', baseType: '((Double) -> Void)' });
+	assert.equal(tr.swiftTypeShape('Proto').kind, 'protocol');
+	assert.equal(tr.swiftTypeShape('DataShape').kind, 'shape');
+	assert.equal(tr.swiftTypeShape('Box').kind, 'class');
+
+	// Verify SwiftMarks propagates emitted shapes through cast/unwrap/orNil helpers.
+	const optCast = tr.marks.castCode('raw', 'Box', 'as?');
+	assert.equal(tr.marks.shapeOf(optCast)?.presence, 'optional');
+	const forcedCast = tr.marks.castCode('raw', 'Box', 'as!');
+	assert.equal(tr.marks.shapeOf(forcedCast)?.presence, 'present');
+	const unwrapped = tr.marks.unwrappedCode(optCast);
+	assert.equal(tr.marks.shapeOf(unwrapped)?.presence, 'present');
+	assert.equal(tr.marks.shapeOf(tr.marks.orNil(optCast))?.presence, 'any');
+});

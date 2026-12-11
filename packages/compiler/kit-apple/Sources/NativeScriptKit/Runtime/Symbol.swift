@@ -107,6 +107,14 @@ func jsSymbolId(_ key: String) -> Int32 {
 @MainActor
 public protocol JSSymbolKeyed: AnyObject {
     var jsSymbolKeys: [String] { get }
+    /// O(1) symbol-key membership check; defaults to scanning `jsSymbolKeys` and overridden on `JSObject` / `JSExpando`.
+    func jsHasSymbolKey(_ key: String) -> Bool
+}
+
+extension JSSymbolKeyed {
+    public func jsHasSymbolKey(_ key: String) -> Bool {
+        jsSymbolKeys.contains(key)
+    }
 }
 
 /// `[Symbol.toPrimitive](hint)` on a class.

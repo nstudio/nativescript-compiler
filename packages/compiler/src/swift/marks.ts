@@ -5,20 +5,46 @@ import { parseNativeType } from '../semantics/types.ts';
 import { SWIFT_RUNTIME as RT } from '../semantics/runtime.ts';
 import { balanced, openSwiftChain } from './syntax.ts';
 
+/** How Swift actually represents a value's presence/nullability in emitted code. */
+export type SwiftPresence = 'present' | 'optional' | 'iuo' | 'nullish' | 'any';
+/** What kind of Swift type carries a value (drives view conversion vs identity unwrap vs optional call). */
+export type SwiftValueKind = 'value' | 'class' | 'shape' | 'protocol' | 'function';
+
+/** The actual emitted Swift representation of an expression. */
+export interface SwiftShape {
+	readonly presence: SwiftPresence;
+	readonly kind: SwiftValueKind;
+	readonly baseType?: string;
+}
+
 /**
  * The Swift translation's marks: also which code leads with its own `try`, so a `try` before code that holds it is
- * written once. The producers and the questions about recorded code that only Swift has are its methods.
+ * written once, and the actual emitted Swift shape (`SwiftShape`) recorded by producers. The producers and the
+ * questions about recorded code that only Swift has are its methods.
  */
 export class SwiftMarks extends CodeMarks {
 	/** Code that leads with its own `try`, to that code without it (`(try x)` to `(x)`). */
 	private readonly untriedCodes = new Map<string, string>();
+	/** Actual emitted Swift shape recorded by producers for emitted code strings. */
+	private readonly shapes = new Map<string, SwiftShape>();
 
 	/** `pure`: code known pure before anything is translated. */
 	constructor(pure: Iterable<string> = []) {
 		super();
-		this.marked(this.pureCode('nil'), { op: 'empty', null: false });
-		this.marked(this.pureCode('jsNull'), { op: 'empty', null: true });
+		this.shaped(this.marked(this.pureCode('nil'), { op: 'empty', null: false }), { presence: 'any', kind: 'value', baseType: 'Any' });
+		this.shaped(this.marked(this.pureCode('jsNull'), { op: 'empty', null: true }), { presence: 'any', kind: 'value', baseType: 'Any' });
 		for (const code of pure) this.pureCode(code);
+	}
+
+	/** Records the actual emitted Swift shape for `code` and returns `code`. */
+	shaped(code: string, shape: SwiftShape): string {
+		this.shapes.set(code, shape);
+		return code;
+	}
+
+	/** Returns the recorded emitted Swift shape for `code`, if any. */
+	shapeOf(code: string): SwiftShape | undefined {
+		return this.shapes.get(code);
 	}
 
 	/** Code, recorded with its outermost operation. */
@@ -85,7 +111,10 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `(code)`. */
 	parens(code: string): string {
-		return this.leading(`(${code})`, code);
+		const wrapped = this.leading(`(${code})`, code);
+		const shape = this.shapes.get(code);
+		if (shape) this.shapes.set(wrapped, shape);
+		return wrapped;
 	}
 
 	/** `left op right`. */
@@ -113,12 +142,19 @@ export class SwiftMarks extends CodeMarks {
 	castCode(code: string, type: string, how: 'as?' | 'as!' | 'as', implicit = false): string {
 		const text = how === 'as' ? `${code} as ${type}?` : `${code} ${how} ${type}`;
 		const made = this.marked(implicit ? `${RT.jsImplicit}(${text})` : `(${text})`, { op: 'cast', to: parseNativeType(type), optional: how !== 'as!', implicit, of: this.valueOf(code), spelled: type, up: how === 'as' });
-		return implicit ? made : this.leading(made, code);
+		const out = implicit ? made : this.leading(made, code);
+		const baseType = type.replace(/[?!]$/, '');
+		const presence: SwiftPresence = baseType === 'Any' ? 'any' : implicit ? 'iuo' : how === 'as!' ? 'present' : 'optional';
+		this.shapes.set(out, { presence, kind: this.shapes.get(code)?.kind ?? 'value', baseType });
+		return out;
 	}
 
 	/** `jsImplicit(code)`, or a function cell's `implicit` (`cell`), or another of its statics that may give nil (`via`). */
 	implicitOf(code: string, cell?: string, via = 'implicit'): string {
-		return this.marked(cell ? `${cell}.${via}(${code})` : `${RT.jsImplicit}(${code})`, { op: 'implicit', of: this.valueOf(code), ...(cell ? { cell } : {}), ...(via !== 'implicit' ? { via } : {}) });
+		const out = this.marked(cell ? `${cell}.${via}(${code})` : `${RT.jsImplicit}(${code})`, { op: 'implicit', of: this.valueOf(code), ...(cell ? { cell } : {}), ...(via !== 'implicit' ? { via } : {}) });
+		const prev = this.shapes.get(code);
+		this.shapes.set(out, { presence: 'iuo', kind: cell ? 'function' : (prev?.kind ?? 'value'), ...(prev?.baseType ? { baseType: prev.baseType } : {}) });
+		return out;
 	}
 
 	/** `code!`. */
@@ -126,7 +162,10 @@ export class SwiftMarks extends CodeMarks {
 		if (this.isUnwrap(code) || code.endsWith('!') || /\bas!\s+[^)]+\)$/.test(code) || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
 		heldLoss('unwrappedCode', '!');
 		const target = openSwiftChain(code) ? `(${code})` : code;
-		return this.leading(this.marked(`${target}!`, { op: 'unwrap', of: this.valueOf(code) }), code);
+		const out = this.leading(this.marked(`${target}!`, { op: 'unwrap', of: this.valueOf(code) }), code);
+		const prev = this.shapes.get(code);
+		this.shapes.set(out, { presence: 'present', kind: prev?.kind ?? 'value', ...(prev?.baseType ? { baseType: prev.baseType } : {}) });
+		return out;
 	}
 
 	/** `code!` where `yes`, else code. */
@@ -136,7 +175,12 @@ export class SwiftMarks extends CodeMarks {
 
 	/** The kit's helper of one value (`jsObjectRequired(code)`), its rest of arguments as written (`rest`: `, "key"`). */
 	helper(name: 'jsForeign' | 'jsArrayOrNil' | 'jsObjectRequired' | 'jsUnwrap', code: string, rest = ''): string {
-		return this.marked(`${RT[name]}(${code}${rest})`, { op: 'helper', name, of: this.valueOf(code), rest });
+		const out = this.marked(`${RT[name]}(${code}${rest})`, { op: 'helper', name, of: this.valueOf(code), rest });
+		if (name === 'jsUnwrap' || name === 'jsObjectRequired') {
+			const prev = this.shapes.get(code);
+			this.shapes.set(out, { presence: 'present', kind: prev?.kind ?? 'value', ...(prev?.baseType ? { baseType: prev.baseType } : {}) });
+		}
+		return out;
 	}
 
 	/** A member read (`dot`: `.` or `?.`). */
@@ -146,7 +190,7 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `(code ?? nil)`: an optional read where undefined goes, its nil the missing value. */
 	orNil(code: string): string {
-		return this.leading(this.marked(`(${code} ?? nil)`, { op: 'undefinedAs', to: parseNativeType('Any?'), of: this.valueOf(code) }), code);
+		return this.shaped(this.leading(this.marked(`(${code} ?? nil)`, { op: 'undefinedAs', to: parseNativeType('Any?'), of: this.valueOf(code) }), code), { presence: 'any', kind: 'value', baseType: 'Any' });
 	}
 
 	/** An array's element read, nil past its end (`xs.element(i)`; `via`: what comes between, `?.values`). */

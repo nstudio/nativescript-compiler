@@ -381,14 +381,29 @@ export function androidJar(compileSdk: number): string {
 	return join(platforms, best, 'android.jar');
 }
 
+/** The Maven artifact cache directory Gradle populates (honoring $GRADLE_USER_HOME when set). */
+export function defaultGradleCache(): string {
+	const home = process.env.GRADLE_USER_HOME || join(homedir(), '.gradle');
+	return join(home, 'caches', 'modules-2', 'files-2.1');
+}
+
+/** Whether a cached Gradle version directory satisfies a pinned coordinate (exact or Maven dynamic `5.+` / `+`). */
+function matchesPinnedVersion(candidate: string, pinned: string): boolean {
+	if (candidate === pinned) return true;
+	if (pinned === '+') return true;
+	if (pinned.endsWith('.+')) return candidate.startsWith(pinned.slice(0, -1));
+	if (pinned.endsWith('+')) return candidate.startsWith(pinned.slice(0, -1));
+	return false;
+}
+
 /**
- * Classes by internal name across android.jar, the widgets AAR and the
+ * Classes by internal name across android.jar, the widgets AAR, explicit/resolved archives and the
  * androidx artifacts in the Gradle cache. An androidx class is looked for in
  * its Maven group first (`androidx.appcompat.app.X` in `androidx.appcompat`),
  * at the version `pinned` names or else the newest the cache has.
  */
 export class ClassPath {
-	private archives: Zip[][] = [];
+	private archiveEntries: { path: string; zips: Zip[] | null }[] = [];
 	private classes = new Map<string, JavaClass | null>();
 	private gradleGroups = new Map<string, Zip[][] | null>();
 	private allGroupsLoaded = false;
@@ -396,10 +411,29 @@ export class ClassPath {
 	private pinned: Map<string, string>;
 	private gradleCache: string;
 
-	constructor(archives: string[], pinned: Map<string, string> = new Map(), gradleCache = join(homedir(), '.gradle', 'caches', 'modules-2', 'files-2.1')) {
+	constructor(archives: string[], pinned: Map<string, string> = new Map(), gradleCache = defaultGradleCache()) {
 		this.pinned = pinned;
 		this.gradleCache = gradleCache;
-		for (const a of archives) this.archives.push(openArchive(a));
+		const seen = new Set<string>();
+		for (const a of archives) {
+			if (!a || seen.has(a)) continue;
+			seen.add(a);
+			this.archiveEntries.push({ path: a, zips: null });
+		}
+	}
+
+	private searchArchives(entry: string): JavaClass | null {
+		for (const item of this.archiveEntries) {
+			if (item.zips === null) {
+				try {
+					item.zips = existsSync(item.path) ? openArchive(item.path) : [];
+				} catch {
+					item.zips = [];
+				}
+			}
+			for (const z of item.zips) if (z.entries.has(entry)) return parseClass(z.read(entry)!);
+		}
+		return null;
 	}
 
 	get(name: string): JavaClass | null {
@@ -410,7 +444,7 @@ export class ClassPath {
 			for (const set of sets) for (const z of set) if (z.entries.has(entry)) return parseClass(z.read(entry)!);
 			return null;
 		};
-		found = search(this.archives);
+		found = this.searchArchives(entry);
 		if (!found && name.startsWith('androidx/')) {
 			found = search(this.group('androidx.' + name.split('/')[1]));
 			if (!found) found = search(this.allGroups());
@@ -504,7 +538,7 @@ export class ClassPath {
 						: [];
 				});
 		const pinned = this.pinned.get(`${group}:${artifact}`);
-		if (pinned && existsSync(join(dir, pinned))) {
+		if (pinned && !pinned.includes('+') && existsSync(join(dir, pinned))) {
 			const f = files(pinned);
 			if (f.length) return f[0];
 		}
@@ -512,6 +546,10 @@ export class ClassPath {
 			.sort()
 			.filter((v) => files(v).length)
 			.sort((a, b) => (newer(a, b) ? -1 : 1));
+		if (pinned && pinned.includes('+')) {
+			const matched = versions.find((v) => matchesPinnedVersion(v, pinned));
+			if (matched) return files(matched)[0];
+		}
 		return versions.length ? files(versions[0])[0] : null;
 	}
 

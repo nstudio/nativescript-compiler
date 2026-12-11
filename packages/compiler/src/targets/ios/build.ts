@@ -36,6 +36,7 @@ import { TRACEABLE_SWIFT_FLAGS } from './retrace.ts';
 import { archive, automaticSigningSettings, findProfile, signingSettings, type ExportMethod } from './signing.ts';
 import { mirror, writeIfChanged } from '../../driver/mirror.ts';
 import { computeModuleCacheKey, hashText, readCompilerFingerprint, TranslationCache } from '../../driver/translation-cache.ts';
+import { IOS_WORKSPACE_SCHEMA_VERSION, reconcileWorkspaceSchema } from '../../driver/workspace-schema.ts';
 import { KIT_APPLE, PACKAGE } from '../../driver/paths.ts';
 import { compiledEnv } from '../../program/env.ts';
 import { programClassName } from '../../semantics/top-names.ts';
@@ -564,7 +565,19 @@ private enum __NSStartupProfiler {
 		// Unsigned only for the simulator: a device archive made from the generated project in Xcode signs
 		// with the team chosen there, and an archive built here without one passes CODE_SIGNING_ALLOWED=NO.
 		const signing: Record<string, string> = profile ? signingSettings(profile) : team ? automaticSigningSettings(team.id) : { '"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]"': 'NO' };
-		const pods = podfile({ app, name, deploymentTarget, nested: native.swift.map((t) => t.name), extensions: iosExtensionNames(app), stubbed: context.stubbedPlugins, extraPlugins });
+		const extensionNames = iosExtensionNames(app);
+		reconcileWorkspaceSchema(
+			out,
+			{
+				platform: 'ios',
+				schemaVersion: IOS_WORKSPACE_SCHEMA_VERSION,
+				projectName: name,
+				nestedTargets: native.swift.map((t) => t.name),
+				extensions: extensionNames,
+			},
+			say,
+		);
+		const pods = podfile({ app, name, deploymentTarget, nested: native.swift.map((t) => t.name), extensions: extensionNames, stubbed: context.stubbedPlugins, extraPlugins });
 		if (pods) writeIfChanged(join(out, 'Podfile'), pods);
 		else removePods(out, name);
 		const resources = iosProjectResources({ app, appDir, out, name, pods: !!pods, say, stubbed: context.stubbedPlugins });

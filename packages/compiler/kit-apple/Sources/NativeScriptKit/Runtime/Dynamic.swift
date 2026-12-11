@@ -473,7 +473,12 @@ public func jsIn(_ key: String, _ object: Any?) -> Bool {
     switch jsIdentity(jsFlat(object)) {
     case is AnyClass: return false
     case let o as JSObject: return o.has(key)
-    case let d as JSDynamic: return d.jsKeys.contains(key) || d[jsKey: key] != nil
+    case let expando as JSExpando:
+        if jsExpandoHas(expando, key) { return true }
+        return !jsIsSymbolKey(key) && (expando.jsKeys.contains(key) || (expando as? JSMemberKeyed)?.jsHasMember(key) == true)
+    case let d as JSDynamic:
+        if jsIsSymbolKey(key) { return (d as? JSSymbolKeyed)?.jsHasSymbolKey(key) == true }
+        return d.jsKeys.contains(key) || (d as? JSMemberKeyed)?.jsHasMember(key) == true || d[jsKey: key] != nil
     default: return false
     }
 }

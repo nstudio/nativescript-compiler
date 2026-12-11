@@ -48,9 +48,16 @@ export const classMethodsMethods = {
 		}
 		if (expando) {
 			k.conformances.push('JSExpando');
-			lines.push('    var jsExpando: JSObject?', ...(k.symbolFields.length ? [] : ['    var jsSymbolKeys: [String] { jsExpando?.jsSymbolKeys ?? [] }']), '    func jsDeleteOwn(_ key: String) -> Bool { jsExpando?.delete(key) ?? true }');
+			lines.push(
+				'    var jsExpando: JSObject?',
+				...(k.symbolFields.length ? [] : ['    var jsSymbolKeys: [String] { jsExpando?.jsSymbolKeys ?? [] }', '    func jsHasSymbolKey(_ key: String) -> Bool { jsExpando?.has(key) == true }']),
+				'    func jsDeleteOwn(_ key: String) -> Bool { jsExpando?.delete(key) ?? true }',
+			);
 			this.declare('jsExpando', { kind: 'var', type: 'JSObject?' });
-			if (!k.symbolFields.length) this.declare('jsSymbolKeys', { kind: 'var', type: '[String]' });
+			if (!k.symbolFields.length) {
+				this.declare('jsSymbolKeys', { kind: 'var', type: '[String]' });
+				this.declare('jsHasSymbolKey', { kind: 'func', params: '_ key: String', type: 'Bool' });
+			}
 			this.declare('jsDeleteOwn', { kind: 'func', params: '_ key: String', type: 'Bool' });
 		}
 		if (setters.length) {

@@ -107,7 +107,8 @@ export const objectClassesMethods = {
 			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
 			if (symMembers[0]?.startsWith('    var jsKeys: [String] { ')) {
 				const baseKeys = symMembers[0].slice('    var jsKeys: [String] { '.length, -2);
-				symMembers[0] = `    var jsKeys: [String] { let base: [String] = ${baseKeys}; return base + (jsExtra?.jsKeys ?? []).filter { !base.contains($0) } }`;
+				const baseExpr = baseKeys.startsWith('var __k:') ? `({ () -> [String] in ${baseKeys} }())` : baseKeys;
+				symMembers[0] = `    var jsKeys: [String] { let base: [String] = ${baseExpr}; return base + (jsExtra?.jsKeys ?? []).filter { !base.contains($0) } }`;
 			}
 			lines.push(...symMembers, '}');
 			return lines.join('\n');
@@ -289,7 +290,7 @@ export const objectClassesMethods = {
 	inheritsSymbolKeyed(this: Translator, cls: ts.ClassLikeDeclaration): boolean {
 		for (let b = programBase(cls, this.checker); b; b = programBase(b, this.checker)) {
 			if (b.members.some((m) => ts.isPropertyDeclaration(m) && !isStatic(m) && !!this.symbolMember(m.name)?.key)) return true;
-			if (!programBase(b, this.checker) && !b.heritageClauses?.some((x) => x.token === ts.SyntaxKind.ExtendsKeyword) && (!!this.library || this.pluginFiles.has(b.getSourceFile().fileName))) return true;
+			if (!programBase(b, this.checker) && !b.heritageClauses?.some((x) => x.token === ts.SyntaxKind.ExtendsKeyword) && (!!this.library || this.pluginFiles.has(b.getSourceFile().fileName) || this.givenUndeclared().has(b))) return true;
 		}
 		return false;
 	},
@@ -304,7 +305,10 @@ export const objectClassesMethods = {
 		if ((!keyed?.ordered || !appBase) && (!made || made.declares)) this.declare('jsKeys', { kind: 'var', mods: o, type: '[String]' });
 		if (made && (made.declares || fields.length)) this.declare('jsDeclaredKeys', { kind: 'var', mods: made.declares ? '' : 'override ', type: '[String]' });
 		if (keyed?.ordered) this.declare('jsFieldKeys', { kind: 'var', mods: appBase ? 'override ' : '', type: '[String]' });
-		if (symbols.length) this.declare('jsSymbolKeys', { kind: 'var', mods: symbolKeyedBase ? 'override ' : '', type: '[String]' });
+		if (symbols.length) {
+			this.declare('jsSymbolKeys', { kind: 'var', mods: symbolKeyedBase ? 'override ' : '', type: '[String]' });
+			this.declare('jsHasSymbolKey', { kind: 'func', mods: symbolKeyedBase ? 'override ' : '', params: '_ key: String', type: 'Bool' });
+		}
 		if (classNameMember) this.declare('jsClassName', { kind: 'var', mods: o, type: 'String?' });
 		this.declare('subscript', { kind: 'subscript', mods: o, params: 'jsKey key: String', type: 'Any?' });
 		if (this.declOwner) this.declarations?.names(this.declOwner, [...fields.map(memberOf), ...accessors.map((a) => a.name), ...methods.map((m) => m.name)]);
@@ -320,26 +324,72 @@ export const objectClassesMethods = {
 			const at = madeBitIn(made!, n);
 			return `jsMadeBits${at.word} & (1 << ${at.bit}) != 0`;
 		};
+		type SwiftKeyPart =
+			| { kind: 'literal'; key: string }
+			| { kind: 'cond'; cond: string; key: string }
+			| { kind: 'spread'; expr: string }
+			| { kind: 'expando' };
+		const buildSwiftKeyList = (parts: SwiftKeyPart[]): string => {
+			if (!parts.length) return '[]';
+			if (parts.every((p) => p.kind === 'literal')) return `[${parts.map((p) => p.key).join(', ')}]`;
+			if (parts.length === 1) {
+				const only = parts[0];
+				if (only.kind === 'spread') return only.expr;
+				if (only.kind === 'expando') return 'jsExpando?.jsKeys ?? []';
+				if (only.kind === 'cond') return `${only.cond} ? [${only.key}] : []`;
+			}
+			const cap = Math.max(4, parts.length + (parts.some((p) => p.kind === 'spread' || p.kind === 'expando') ? 4 : 0));
+			const stmts: string[] = [`var __k: [String] = []`, `__k.reserveCapacity(${cap})`];
+			for (const p of parts) {
+				if (p.kind === 'literal') stmts.push(`__k.append(${p.key})`);
+				else if (p.kind === 'cond') stmts.push(`if ${p.cond} { __k.append(${p.key}) }`);
+				else if (p.kind === 'expando') stmts.push('if let __e = jsExpando { __k.append(contentsOf: __e.jsKeys) }');
+				else stmts.push(`__k.append(contentsOf: ${p.expr})`);
+			}
+			stmts.push('return __k');
+			return stmts.join('; ');
+		};
+		const buildSwiftKeyExpr = (parts: SwiftKeyPart[]): string => {
+			const body = buildSwiftKeyList(parts);
+			return body.startsWith('var __k:') ? `({ () -> [String] in ${body} }())` : body;
+		};
+
 		const keyFields = fields.filter((f) => !abstractField(f.at));
 		const sorted = keyed ? [...keyFields].sort((a, b) => at(a.name) - at(b.name)) : inPlanOrder(plan, keyFields);
-		const keys = sorted
-			.map((f) => {
-				if (f.made) return `(${madePresent(f.name)} ? [${swiftString(f.name)}] : [])`;
-				if (!keyed) return spelledOptional(heldOf(spelledType(f.type))) && !nilNull(f.name) ? `(${absent(f)} ? [] : [${swiftString(f.name)}])` : `[${swiftString(f.name)}]`;
+		const keyParts: SwiftKeyPart[] = sorted.map((f): SwiftKeyPart => {
+			const nameLit = swiftString(f.name);
+			let basePart: SwiftKeyPart;
+			if (f.made) basePart = { kind: 'cond', cond: madePresent(f.name), key: nameLit };
+			else if (!keyed) basePart = spelledOptional(heldOf(spelledType(f.type))) && !nilNull(f.name) ? { kind: 'cond', cond: `!(${absent(f)})`, key: nameLit } : { kind: 'literal', key: nameLit };
+			else {
 				const present = this.keyPresent(keyed, f.name);
-				return present ? `(${present} ? [${swiftString(f.name)}] : [])` : `[${swiftString(f.name)}]`;
-			})
-			.map((k, i) => (defined(sorted[i].name) ? `${RT.jsDefinedKeys}(self, ${swiftString(sorted[i].name)}, ${k})` : k));
+				basePart = present ? { kind: 'cond', cond: present, key: nameLit } : { kind: 'literal', key: nameLit };
+			}
+			if (!defined(f.name)) return basePart;
+			const fallback = basePart.kind === 'literal' ? `[${basePart.key}]` : basePart.kind === 'cond' ? `(${basePart.cond} ? [${basePart.key}] : [])` : '[]';
+			return { kind: 'spread', expr: `${RT.jsDefinedKeys}(self, ${nameLit}, ${fallback})` };
+		});
 		// An accessor's key is the object's own once `Object.defineProperty` gives it one.
-		keys.push(...accessors.filter((a) => a.defined).map((a) => `${RT.jsDefinedKeys}(self, ${swiftString(a.name)}, [])`));
+		for (const a of accessors) {
+			if (a.defined) keyParts.push({ kind: 'spread', expr: `${RT.jsDefinedKeys}(self, ${swiftString(a.name)}, [])` });
+		}
 		const expandoKeys = expando ? '(jsExpando?.jsKeys ?? [])' : '';
+		const superSpread = (expr: string): SwiftKeyPart[] => (expr ? [{ kind: 'spread', expr }] : []);
 		const keyLines = made
-			? !made.declares && !keys.length
+			? !made.declares && !keyParts.length
 				? []
-				: [`    ${made.declares ? '' : 'override '}var jsDeclaredKeys: [String] { ${[made.declares ? (override ? 'super.jsKeys' : '') : 'super.jsDeclaredKeys', ...keys].filter(Boolean).join(' + ') || '[]'} }`, ...(made.declares ? [`    ${o}var jsKeys: [String] { ${RT.jsMadeKeys}(jsMade, ${['jsDeclaredKeys', expandoKeys].filter(Boolean).join(' + ')}) }`] : [])]
+				: [
+						`    ${made.declares ? '' : 'override '}var jsDeclaredKeys: [String] { ${buildSwiftKeyList([...superSpread(made.declares ? (override ? 'super.jsKeys' : '') : 'super.jsDeclaredKeys'), ...keyParts])} }`,
+						...(made.declares ? [`    ${o}var jsKeys: [String] { ${RT.jsMadeKeys}(jsMade, ${['jsDeclaredKeys', expandoKeys].filter(Boolean).join(' + ')}) }`] : []),
+					]
 			: !keyed?.ordered
-				? [`    ${o}var jsKeys: [String] { ${expandoAbove && keys.length ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${keys.join(' + ')}, jsExpando)` : [override ? 'super.jsKeys' : '', ...keys, expandoKeys].filter(Boolean).join(' + ') || '[]'} }`]
-				: [`    ${appBase ? 'override ' : ''}var jsFieldKeys: [String] { ${[appBase ? 'super.jsFieldKeys' : override ? 'super.jsKeys' : '', ...keys].filter(Boolean).join(' + ') || '[]'} }`, ...(appBase ? [] : [`    ${o}var jsKeys: [String] { ${RT.jsOrderedKeys}(jsOrder, jsFieldKeys${expando ? ' + jsAddedKeys' : ''}) }`])];
+				? [
+						`    ${o}var jsKeys: [String] { ${expandoAbove && keyParts.length ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildSwiftKeyExpr(keyParts)}, jsExpando)` : buildSwiftKeyList([...superSpread(override ? 'super.jsKeys' : ''), ...keyParts, ...(expando ? [{ kind: 'expando' as const }] : [])])} }`,
+					]
+				: [
+						`    ${appBase ? 'override ' : ''}var jsFieldKeys: [String] { ${buildSwiftKeyList([...superSpread(appBase ? 'super.jsFieldKeys' : override ? 'super.jsKeys' : ''), ...keyParts])} }`,
+						...(appBase ? [] : [`    ${o}var jsKeys: [String] { ${RT.jsOrderedKeys}(jsOrder, jsFieldKeys${expando ? ' + jsAddedKeys' : ''}) }`]),
+					];
 		// A field whose key is not made yet reads undefined, whatever zero its storage holds.
 		const absentNil = (f: { name: string; made?: 'unset' | 'inherited' }) => {
 			if (f.made === 'unset') return `if !(${madePresent(f.name)}) { return nil }; `;
@@ -361,9 +411,19 @@ export const objectClassesMethods = {
 			symbolKeyedBase && expandoAbove
 				? `let added = jsExpando?.jsSymbolKeys ?? []; return Array(super.jsSymbolKeys.dropLast(added.count)) + ${ownSymbolKeys} + added`
 				: `${symbolKeyedBase ? 'super.jsSymbolKeys + ' : ''}${ownSymbolKeys}${expando ? ' + (jsExpando?.jsSymbolKeys ?? [])' : extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?? [])' : ''}`;
+		const symbolHasChecks = [
+			...symbols.map((f) => (f.optional ? `(${f.member} != nil && key == ${safeSymKey(f.key)})` : `key == ${safeSymKey(f.key)}`)),
+			...(symbolKeyedBase ? ['super.jsHasSymbolKey(key)'] : []),
+			...(expando ? ['jsExpando?.has(key) == true'] : extra ? ['(jsExtra as? JSSymbolKeyed)?.jsHasSymbolKey(key) == true'] : []),
+		];
 		const lines = [
 			...keyLines,
-			...(symbols.length ? [`    ${symbolKeyedBase ? 'override ' : ''}var jsSymbolKeys: [String] { ${symbolKeysBody} }`] : []),
+			...(symbols.length
+				? [
+						`    ${symbolKeyedBase ? 'override ' : ''}var jsSymbolKeys: [String] { ${symbolKeysBody} }`,
+						`    ${symbolKeyedBase ? 'override ' : ''}func jsHasSymbolKey(_ key: String) -> Bool { ${symbolHasChecks.join(' || ') || 'false'} }`,
+					]
+				: []),
 			`    ${o}var jsClassName: String? { ${className ? swiftString(className) : 'nil'} }`,
 			`    ${o}subscript(jsKey key: String) -> Any? {`,
 			'        get {',

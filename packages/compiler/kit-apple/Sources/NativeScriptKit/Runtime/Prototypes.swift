@@ -170,20 +170,12 @@ public enum JSPrototypes {
     /// `holding`, with the generation of the prototypes' keys it holds for; nil where no cache may keep it.
     private static func lookup(_ cls: AnyClass, _ key: String) -> (holding: JSHolding, generation: Int?) {
         let sid = jsSymbolId(key)
-        if sid >= 0 {
-            holdersLock.lock()
-            if !hasEntries || !prototypeSymbols.contains(sid) {
-                holdersLock.unlock()
-                return (JSHolding(holder: nil, getter: nil, setter: nil), nil)
-            }
-            holdersLock.unlock()
-        }
-        let id = JSClassKey(cls: ObjectIdentifier(cls), key: JSPropertyKey(key))
         holdersLock.lock()
-        if !hasEntries {
+        if !hasEntries || (sid >= 0 && !prototypeSymbols.contains(sid)) {
             holdersLock.unlock()
             return (JSHolding(holder: nil, getter: nil, setter: nil), nil)
         }
+        let id = JSClassKey(cls: ObjectIdentifier(cls), key: JSPropertyKey(key))
         let known = holders[id], generation = holdersGeneration
         holdersLock.unlock()
         if let known { return (known, generation) }
@@ -424,6 +416,11 @@ public protocol JSExpando: JSDynamic, JSSymbolKeyed, JSDeletable {
 extension JSExpando {
     public static var jsSymbolPlain: Bool { false }
     public static var jsSymbolFieldsPlain: Bool { jsSymbolPlain }
+    public func jsHasSymbolKey(_ key: String) -> Bool {
+        if jsExpando?.has(key) == true { return true }
+        if Self.jsSymbolFieldsPlain { return false }
+        return jsSymbolKeys.contains(key)
+    }
 }
 
 /// A key a class does not declare as a field: a symbol-named method, the instance's own property, or its prototype's.
@@ -531,7 +528,7 @@ public func jsExpandoHas(_ object: JSExpando, _ key: String) -> Bool { jsExpando
 func jsExpandoHas(_ object: JSExpando, _ key: String, symbolPlain: Bool, symbolFieldsPlain: Bool = false) -> Bool {
     if object.jsExpando?.has(key) == true { return true }
     if !symbolPlain, jsIsSymbolKey(key) {
-        if (!symbolFieldsPlain && object.jsSymbolKeys.contains(key)) || jsClassSymbolMethod(object, key) != nil { return true }
+        if (!symbolFieldsPlain && object.jsHasSymbolKey(key)) || jsClassSymbolMethod(object, key) != nil { return true }
     }
     return JSPrototypes.holder(type(of: object), key) != nil
 }
