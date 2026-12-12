@@ -664,9 +664,9 @@ export const overridesMethods = {
 					}
 			}
 			if (!this.library) for (const ds of moduleBlockVars(sf, this.checker)) add((ds[0].name as ts.Identifier).text, ds[0]);
-			// Classes declared in functions are declared at the top level too.
+			// Classes declared inside blocks or functions are hoisted to the top level too.
 			const local = (n: ts.Node): void => {
-				if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && ts.findAncestor(n.parent, ts.isFunctionLike)) add(n.name.text, n);
+				if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !ts.isModuleBlock(n.parent)) add(n.name.text, n);
 				ts.forEachChild(n, local);
 			};
 			ts.forEachChild(sf, local);

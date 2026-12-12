@@ -745,7 +745,12 @@ export function prototypeMethodList(cls: ts.ClassDeclaration, options: { skip: (
 	const out: { method: ts.MethodDeclaration; key: string }[] = [];
 	for (const m of cls.members) {
 		if (!ts.isMethodDeclaration(m) || !m.body || isStatic(m) || ts.isPrivateIdentifier(m.name) || ts.isComputedPropertyName(m.name) || m.typeParameters?.length || m.asteriskToken) continue;
-		const key = m.name.getText().replace(/^['"]|['"]$/g, '');
+		const key =
+			ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) || ts.isNoSubstitutionTemplateLiteral(m.name)
+				? m.name.text
+				: ts.isNumericLiteral(m.name)
+					? String(Number(m.name.text.replace(/_/g, '')))
+					: m.name.getText().replace(/^['"]|['"]$/g, '');
 		if (seen.has(key) || options.skip(m, key)) continue;
 		seen.add(key);
 		out.push({ method: m, key });

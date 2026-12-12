@@ -161,7 +161,7 @@ export const accessMethods = {
 			if (libFn === 'fromCodePoint') return this.convert(`{ (__args: JSRest<Double>) throws -> String in try ${RT.jsFromCodePoint}(codes: __args.storage) }`, '(JSRest<Double>) throws -> String', this.typeOf(e));
 			if (libFn === 'mathRandom') return this.convert('{ () -> Double in Double.random(in: 0..<1) }', '() throws -> Double', this.typeOf(e));
 			if (libFn === 'mathVariadic') return this.convert(`{ (__args: JSRest<Double>) -> Double in ${name === 'min' ? RT.jsMathMin : RT.jsMathMax}(values: __args.storage) }`, '(JSRest<Double>) throws -> Double', this.typeOf(e));
-			if (libFn === 'typedArrayFrom') return this.convert(`{ (__v: Any?) throws -> JS${target.text} in try JS${target.text}.from(__v) }`, `(Any?) throws -> JS${target.text}`, this.typeOf(e));
+			if (libFn === 'typedArrayFrom') return this.convert(`{ (_: Any?) throws -> JS${target.text} in throw JSException(JSTypeError("${target.text}.from requires a constructor receiver")) }`, `(Any?) throws -> JS${target.text}`, this.typeOf(e));
 			if (libFn === 'isArray') return this.convert(`{ (__v: Any?) -> Bool in JSArray<Any?>.isArray(__v) }`, '(Any?) throws -> Bool', this.typeOf(e));
 			if (libFn === 'numberCheck') {
 				const test = name === 'isInteger' ? `${RT.jsIsInteger}($0)` : name === 'isSafeInteger' ? `${RT.jsIsSafeInteger}($0)` : `$0.${name}`;

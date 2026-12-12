@@ -681,6 +681,11 @@ public func jsPromiseAll<A, B, C, D>(_ a: JSPromise<A>, _ b: JSPromise<B>, _ c: 
     promise.performThen(onFulfilled, onRejected)
 }
 
+/// `await Promise.reject(err)` (`JSPromise<Never>`): disambiguates from the optional-promise overload when the continuation takes `Any?`.
+@inlinable public func jsAwait(_ promise: JSPromise<Never>, _ onFulfilled: @escaping (Any?) -> Void, _ onRejected: @escaping (Any?) -> Void) {
+    promise.performThen({ _ in }, onRejected)
+}
+
 /// `await p?.request()`: an optional chain that may give no promise, which awaits as undefined does.
 public func jsAwait<T>(_ promise: JSPromise<T>?, _ onFulfilled: @escaping (T?) -> Void, _ onRejected: @escaping (Any?) -> Void) {
     guard let promise else { return jsAwait(value: T?.none, onFulfilled, onRejected) }

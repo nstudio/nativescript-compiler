@@ -125,7 +125,7 @@ export const accessMethods = {
 			if (libFn === 'fromCodePoint') return this.convert(`{ __args: JSArray<Double> -> ${RT.jsFromCodePoint}(*__args.storage.toDoubleArray()) }`, '(JSArray<Double>) -> String', this.typeOf(e));
 			if (libFn === 'mathRandom') return this.convert('{ Math.random() }', '() -> Double', this.typeOf(e));
 			if (libFn === 'mathVariadic') return this.convert(`{ __args: JSArray<Double> -> ${name === 'min' ? RT.jsMathMin : RT.jsMathMax}(*__args.storage.toDoubleArray()) }`, '(JSArray<Double>) -> Double', this.typeOf(e));
-			if (libFn === 'typedArrayFrom') return this.convert(`{ __v: Any? -> JS${target.text}.from(__v) }`, `(Any?) -> JS${target.text}`, this.typeOf(e));
+			if (libFn === 'typedArrayFrom') return this.convert(`{ _: Any? -> throw JSException(JSTypeError("${target.text}.from requires a constructor receiver")) }`, `(Any?) -> JS${target.text}`, this.typeOf(e));
 			if (libFn === 'isArray') return this.convert(`{ __v: Any? -> JSArray.isArray(__v) }`, '(Any?) -> Boolean', this.typeOf(e));
 			if (libFn === 'numberCheck') {
 				const test = name === 'isInteger' ? `${RT.jsIsInteger}(it)` : name === 'isSafeInteger' ? `${RT.jsIsSafeInteger}(it)` : name === 'isFinite' ? `${RT.jsIsFinite}(it)` : 'it.isNaN()';

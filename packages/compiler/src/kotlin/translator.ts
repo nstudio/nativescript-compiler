@@ -13,7 +13,7 @@ import { isKit, isNamed, isUntyped, parseNativeType, spelledType, type TypeView 
 import type { ModuleThread } from '../semantics/threading.ts';
 import { recognizePatterns, type Patterns } from '../program/patterns.ts';
 import { ShapeMap, type ShapeFacts } from '../semantics/shapes.ts';
-import { assertedOperand, implementedInterfaces, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
+import { assertedOperand, implementedInterfaces, optionalBufferArgKind, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
 import { unsetGroupTyping, type UnsetGroupTyping } from '../semantics/regexp.ts';
 import { strictFile, type TrustScope } from '../semantics/trust.ts';
 import { ValueStates } from '../semantics/states/value-states.ts';
@@ -755,10 +755,18 @@ export class Translator implements AsyncTranslator {
 		const t = `JS${name}`;
 		const [a, ...rest] = args;
 		const numbers = rest.map((x) => {
-			const xt = this.typeOf(x);
-			if (xt === 'Double?') return this.expr(x);
-			if (isUntyped(spelledType(xt))) return `(${this.expr(x)}?.let { ${RT.jsToNumber}(it) })`;
-			return this.toNumber(x);
+			switch (optionalBufferArgKind(x, (n) => this.typeOf(n))) {
+				case 'zero':
+					return '0.0';
+				case 'omitted':
+					return 'null';
+				case 'double':
+					return this.expr(x);
+				case 'untyped':
+					return `(${this.coerce(x, 'Any?')}?.let { ${RT.jsToNumber}(it) })`;
+				default:
+					return this.toNumber(x);
+			}
 		});
 		if (!a) return `${t}()`;
 		const at = this.typeOf(a).replace(/\?$/, '');

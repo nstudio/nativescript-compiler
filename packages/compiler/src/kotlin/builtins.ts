@@ -148,8 +148,17 @@ export const builtinMethods = {
 				return `${t}.${name}(${e.arguments.map((x) => this.toNumber(x)).join(', ')})`;
 			case 'indexOf':
 			case 'lastIndexOf':
-			case 'includes':
-				return `${t}.${name}(${[this.restArgument(e, e.arguments[0], isKit(spelledType(element), 'JSNullish') ? element : optionalType(element)), ...e.arguments.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
+			case 'includes': {
+				const arg0 = e.arguments[0];
+				// `JSArray.includes`/`indexOf`/`lastIndexOf` take `Any?` and compare with SameValueZero/`===`:
+				// avoid coercing mismatched types (e.g. `"42"` on `number[]`) into the element type.
+				const searchSlot = isKit(spelledType(element), 'JSNullish')
+					? element
+					: arg0 && ((isNullable(element) && ts.skipOuterExpressions(arg0).kind === ts.SyntaxKind.NullKeyword) || this.typeOf(arg0).replace(/\?$/, '') === element.replace(/\?$/, ''))
+						? optionalType(element)
+						: 'Any?';
+				return `${t}.${name}(${[this.restArgument(e, arg0, searchSlot), ...e.arguments.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
+			}
 			case 'join':
 				return `${t}.join(${e.arguments[0] ? this.joinSeparator(e.arguments[0]) : ''})`;
 			case 'concat':

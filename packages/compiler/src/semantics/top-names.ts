@@ -79,7 +79,12 @@ export function declarationsNamedWith(decl: ts.Node, file: ts.SourceFile, name: 
 export function typeDeclOf(sym: ts.Symbol | undefined): ts.Declaration | undefined {
 	if (!sym) return undefined;
 	if (sym.flags & ts.SymbolFlags.Class) return sym.declarations?.find(ts.isClassDeclaration) ?? sym.valueDeclaration;
-	return sym.declarations?.find((d) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d)) ?? sym.valueDeclaration ?? sym.declarations?.[0];
+	const named = sym.declarations?.find((d) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isEnumDeclaration(d) || ts.isModuleDeclaration(d));
+	if (named) return named;
+	const fallback = sym.valueDeclaration ?? sym.declarations?.[0];
+	// An object-rest binding's anonymous type (`let { ...x } = obj`) carries the value binding's symbol, never a type declaration.
+	if (fallback && (ts.isBindingElement(fallback) || ts.isVariableDeclaration(fallback) || ts.isParameter(fallback))) return undefined;
+	return fallback;
 }
 
 /** The renamed top-level type name of `sym` if its type declaration was renamed, else undefined. */
@@ -103,7 +108,7 @@ export function recordTopDecl(
 	sf: ts.SourceFile,
 ): void {
 	const list = byName.get(name) ?? [];
-	const same = list.find((x) => x.file === sf);
+	const same = list.find((x) => x.file === sf && !(ts.isClassDeclaration(decl) && ts.isClassDeclaration(x.decl) && decl !== x.decl));
 	const isType = (d: ts.Node) => ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d);
 	if (same && isType(same.decl) !== isType(decl)) {
 		sameFileTypes.push({ name, decl: isType(decl) ? decl : same.decl, file: sf });

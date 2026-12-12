@@ -113,7 +113,7 @@ public final class JSDate: JSDynamic, JSStringConvertible {
     public func getUTCMinutes() -> Double { field(true) { jsModPositive(($0 / 60_000).rounded(.down), 60) } }
     public func getUTCSeconds() -> Double { field(true) { jsModPositive(($0 / 1000).rounded(.down), 60) } }
     public func getUTCMilliseconds() -> Double { field(true) { jsModPositive($0, 1000) } }
-    public func getTimezoneOffset() -> Double { time.isFinite ? -JSDate.offset(atUTC: time) / 60_000 : .nan }
+    public func getTimezoneOffset() -> Double { guard time.isFinite else { return .nan }; let off = -JSDate.offset(atUTC: time) / 60_000; return off == 0 ? 0 : off }
 
     // MARK: Setters (each returns the new time value)
 

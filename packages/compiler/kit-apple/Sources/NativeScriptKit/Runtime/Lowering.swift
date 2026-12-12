@@ -121,7 +121,7 @@ public func jsKeysOf(_ value: Any?) -> [String] {
     if !(value is AnyClass), let dynamic = value as? JSDynamic { return dynamic.jsKeys }
     if let dictionary = value as? [String: Any] { return Array(dictionary.keys).sorted() }
     if let array = value as? JSArrayProtocol { return (0..<array.jsLength).filter(array.jsHasElement).map(String.init) + (jsSideProperties(array, create: false)?.keys ?? []) }
-    if let v = jsFlat(value), !(v is Any.Type), !(v is JSNull), !(v is NSObject), type(of: v) is AnyClass {
+    if let v = jsFlat(value), !(v is Any.Type), !(v is JSNull), !(v is JSSymbol), !(v is NSObject), type(of: v) is AnyClass {
         var keys: [String] = []
         var m: Mirror? = Mirror(reflecting: v)
         while let cur = m {

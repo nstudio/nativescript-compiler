@@ -215,6 +215,8 @@ export const expressionsMethods = {
 			// App mode: a function expression's own `this`, which no receiver binds where Swift calls it as a closure: undefined, as a module's plain call gives it.
 			const owner = enclosingThisFunction(e);
 			if (!this.library && owner && ts.isFunctionExpression(owner) && !ts.isPropertyAssignment(owner.parent) && !isInstanceFieldFunctionExpr(owner) && this.isAny(e)) return 'nil';
+			// Module top-level `this` (including inside top-level arrow functions) is `undefined` in strict ESM.
+			if (!this.library && !owner && !ts.findAncestor(e, ts.isClassLike)) return 'nil';
 			this.refuseStoredThis(e);
 			return 'self';
 		}

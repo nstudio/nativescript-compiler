@@ -2,7 +2,7 @@
 // test262 conformance of the JavaScript the compiler emits: a curated subset of tc39/test262
 // (tests.txt) translated as an app's modules are and run on the host, Swift as macOS executables
 // linking the kit's runtime and Kotlin on the JVM with kit-android's runtime (tests/native-build.ts).
-//   node tests/test262/run.ts [--swift | --kotlin] [--only <text>…] [--area <name>…] [--shard <k>/<n>] [--batch <n>] [--jobs <n>] [--update-baseline | --ratchet] [--keep] [--list | [--merge <dir>] --report [--readme] [--ratchet]]
+//   node tests/test262/run.ts [--swift | --kotlin] [--canary] [--only <text>…] [--area <name>…] [--shard <k>/<n>] [--batch <n>] [--jobs <n>] [--update-baseline | --ratchet] [--keep] [--list | [--merge <dir>] --report [--readme] [--ratchet]]
 // test262 is fetched at COMMIT into $NS_TEST262_CACHE (default ~/.cache/ns-test262); build products go to
 // $NS_TEST262_BUILD (default <tmp>/ns-test262), with results-<backend>.json and summary.md.
 // The run fails only on a regression against baseline.json: a test not listed there that does not pass.
@@ -27,6 +27,10 @@ const values = (name: string) => argv.flatMap((a, i) => (a === name && argv[i + 
 const backends = (flag('--swift') ? ['swift'] : flag('--kotlin') ? ['kotlin'] : ['swift', 'kotlin']) as Backend[];
 const only = values('--only');
 const areas = values('--area');
+const canary = flag('--canary');
+const canaryIds = canary
+  ? new Set(readFileSync(join(here, 'canary.txt'), 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean))
+  : null;
 const shardArg = values('--shard')[0];
 const shard = shardArg
   ? (() => {
@@ -924,18 +928,32 @@ function report(): never {
 
 if (flag('--report')) report();
 const { included, excluded } = selection();
-const dir = test262([...new Set(included.map((i) => fixedPart(i.path)).filter((p) => !p.startsWith('self/')))]);
+const dir = test262(
+  canaryIds
+    ? [...canaryIds].filter((p) => !p.startsWith('self/'))
+    : [...new Set(included.map((i) => fixedPart(i.path)).filter((p) => !p.startsWith('self/')))],
+);
 const exclusions = excluded.map(matcher);
 const seen = new Set<string>();
 const allSelected: Test[] = [];
-for (const { path, area } of included) {
-  for (const id of testFiles(dir, path)) {
-    if (seen.has(id) || exclusions.some((x) => x(id))) continue;
-    if (only.length && !only.some((o) => id.includes(o))) continue;
-    if (areas.length && !areas.includes(area)) continue;
+if (canaryIds) {
+  for (const id of canaryIds) {
+    if (seen.has(id)) continue;
+    const hit = included.find((i) => matcher(i.path)(id));
     seen.add(id);
     const source = readFileSync(join(baseOf(dir, id), id), 'utf8');
-    allSelected.push({ id, area, module: 't' + String(allSelected.length).padStart(5, '0'), source, meta: metaOf(source) });
+    allSelected.push({ id, area: hit?.area ?? 'Canary', module: 't' + String(allSelected.length).padStart(5, '0'), source, meta: metaOf(source) });
+  }
+} else {
+  for (const { path, area } of included) {
+    for (const id of testFiles(dir, path)) {
+      if (seen.has(id) || exclusions.some((x) => x(id))) continue;
+      if (only.length && !only.some((o) => id.includes(o))) continue;
+      if (areas.length && !areas.includes(area)) continue;
+      seen.add(id);
+      const source = readFileSync(join(baseOf(dir, id), id), 'utf8');
+      allSelected.push({ id, area, module: 't' + String(allSelected.length).padStart(5, '0'), source, meta: metaOf(source) });
+    }
   }
 }
 const tests: Test[] = shard
@@ -1004,4 +1022,4 @@ const table = summary(tests, all, ranFrom);
 writeFileSync(join(build, `summary${shardSuffix}.md`), table);
 console.log('\n' + table);
 
-process.exit(checkBaseline(tests, all, only.length > 0 || areas.length > 0 || !!shard).regressions ? 1 : 0);
+process.exit(checkBaseline(tests, all, canary || only.length > 0 || areas.length > 0 || !!shard).regressions ? 1 : 0);

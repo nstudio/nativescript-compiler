@@ -582,7 +582,10 @@ export const placementMethods = {
 		if (box) {
 			// Null kept as untyped values hold it, apart from undefined (`null`, `null!`, `<T>null`).
 			if (ts.skipOuterExpressions(bare).kind === ts.SyntaxKind.NullKeyword) return 'jsNull';
-			if (box.composite === 'void' && source === 'Void' && !isNullish(bare)) return `${RT.jsUndefined}(${this.expr(e)})`;
+			if (box.composite === 'void' && source === 'Void' && !isNullish(bare)) {
+				const code = this.expr(e);
+				return code === 'nil' ? 'nil' : `${RT.jsUndefined}(${code})`;
+			}
 			// A function with a rest parameter (`function count(...args)` or `const gen: Overloads = (...args) => …`) held untyped: called by script, it takes the rest of the arguments.
 			const fnType = box.composite === 'function' && !isOptional(source) && hasTopLevelArrow(source) ? functionParts(source.replace(/^\((.*)\)!?$/, '$1')) : null;
 			if (fnType && (ts.isIdentifier(bare) || ts.isPropertyAccessExpression(bare))) {

@@ -1,6 +1,7 @@
 import ts from 'typescript';
 import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarget } from './ast.ts';
 import { SHIM_GLOBAL_OBJECT_VARS } from './globals.ts';
+import { isUntyped, spelledType } from './types.ts';
 import { implementedInterfaces } from './lang/members.ts';
 export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult } from './lang/arrays.ts';
 export { unsafeReceiver, uncheckedMatch, leadingNeverRead, redeclaredBeside, thisArgCall, withoutThisArg, thisArgBound, takesReceiver, ignoresThisArg } from './lang/this-args.ts';
@@ -398,4 +399,15 @@ export function untypedSetNativeParam(n: ts.Node, checker: ts.TypeChecker): bool
 	};
 	visit(p.parent.body);
 	return castToAny && !typedAccess;
+}
+
+/** How an optional numeric argument (`byteOffset`, `byteLength`) to `DataView` or a `TypedArray` lowers. */
+export function optionalBufferArgKind(x: ts.Expression, typeOf: (n: ts.Expression) => string): 'zero' | 'omitted' | 'double' | 'untyped' | 'number' {
+	const bare = ts.skipOuterExpressions(x);
+	if (bare.kind === ts.SyntaxKind.NullKeyword) return 'zero';
+	if (ts.isIdentifier(bare) && bare.text === 'undefined') return 'omitted';
+	const xt = typeOf(x);
+	if (xt === 'Double?') return 'double';
+	if (isUntyped(spelledType(xt))) return 'untyped';
+	return 'number';
 }

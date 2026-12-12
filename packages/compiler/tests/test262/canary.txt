@@ -1,0 +1,51 @@
+# Curated fast Test262 canary run on every PR in CI (`node packages/compiler/tests/test262/run.ts --canary`).
+# Seeded from nightly regressions (single-file and multi-module batch collisions) plus high-churn areas:
+# keep this list ~40-60 tests so both backends stay under ~60s in PR CI.
+
+# Escaped Unicode identifier method names + prototype registration
+language/statements/class/ident-name-method-def-break-escaped.js
+language/statements/class/ident-name-method-def-const-escaped.js
+language/statements/class/ident-name-method-def-default-escaped.js
+language/statements/class/ident-name-method-def-else-escaped.js
+language/statements/class/ident-name-method-def-extends-escaped.js
+language/statements/class/ident-name-method-def-function-escaped.js
+language/statements/class/ident-name-method-def-in-escaped.js
+language/statements/class/ident-name-method-def-new-escaped.js
+language/statements/class/ident-name-method-def-public-escaped.js
+language/statements/class/ident-name-method-def-switch-escaped.js
+language/statements/class/ident-name-method-def-typeof-escaped.js
+language/statements/class/ident-name-method-def-with-escaped.js
+language/statements/class/async-method/params-trailing-comma-single.js
+
+# Multi-module hoisted block-scoped class C vs top-level class C & parameter/body shadowing
+language/statements/class/scope-static-gen-meth-paramsbody-var-open.js
+language/statements/class/scope-static-gen-meth-paramsbody-var-close.js
+language/statements/class/scope-static-meth-paramsbody-var-open.js
+language/statements/class/static-init-abrupt.js
+language/statements/function/scope-paramsbody-var-open.js
+language/expressions/arrow-function/scope-paramsbody-var-open.js
+language/expressions/arrow-function/cannot-override-this-with-thisArg.js
+language/statements/try/scope-catch-block-lex-open.js
+
+# Multi-module object-rest destructuring bindings (`let`/`const`/`var` colliding on `x`)
+language/statements/let/dstr/obj-ptrn-rest-getter.js
+language/statements/const/dstr/obj-ptrn-rest-getter.js
+language/statements/variable/dstr/obj-ptrn-rest-getter.js
+
+# Generator & async-generator array destructuring in untyped variables
+language/expressions/generators/dstr/ary-name-iter-val.js
+language/expressions/generators/dstr/ary-ptrn-elem-id-iter-val.js
+language/expressions/async-generator/dstr/ary-name-iter-val.js
+language/expressions/async-generator/dstr/ary-ptrn-elem-id-iter-val.js
+language/expressions/async-generator/dstr/named-ary-name-iter-val.js
+language/expressions/async-generator/dstr/named-ary-ptrn-elem-id-iter-val.js
+language/expressions/await/await-throws-rejections.js
+
+# Built-in runtime semantics (Array, Object, Date/TZ=UTC, DataView, TypedArray)
+built-ins/Array/prototype/includes/samevaluezero.js
+built-ins/TypedArrayConstructors/from/invoked-as-func.js
+built-ins/DataView/toindex-byteoffset.js
+built-ins/DataView/toindex-bytelength.js
+built-ins/Object/values/primitive-symbols.js
+built-ins/Object/entries/primitive-symbols.js
+built-ins/Date/parse/without-utc-offset.js

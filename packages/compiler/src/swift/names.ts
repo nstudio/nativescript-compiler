@@ -122,7 +122,20 @@ export const namesMethods = {
 		const topLevel = !!top && (ts.isFunctionDeclaration(top) ? ts.isSourceFile(top.parent) : ts.isVariableDeclaration(top) && ts.isVariableStatement(top.parent.parent) && ts.isSourceFile(top.parent.parent.parent));
 		const cls = ts.findAncestor(e, ts.isClassLike);
 		const inKit = isCoreDeclaration(top) || isLibDeclaration(top) || !!sym?.declarations?.some((d) => isCoreDeclaration(d) || isLibDeclaration(d));
-		const qualified = this.appModule && topLevel && cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref) ? `${inKit ? 'NativeScriptKit' : this.appModule}.${ref}` : !this.library && ref === 'time' && sym?.declarations?.some((d) => isCoreDeclaration(d)) ? 'NativeScriptKit.time' : ref;
+		const shadowedInParamInit =
+			this.appModule &&
+			topLevel &&
+			(() => {
+				const bodyDeclares = (block: ts.Block) =>
+					block.statements.some((st) => ts.isVariableStatement(st) && st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && ident(d.name.text) === ref));
+				const param = ts.findAncestor(e, ts.isParameter);
+				const fn = param?.parent;
+				if (fn && 'body' in fn && fn.body && ts.isBlock(fn.body) && bodyDeclares(fn.body)) return true;
+				const catchClause = ts.findAncestor(e, ts.isCatchClause);
+				if (catchClause?.variableDeclaration && ts.findAncestor(e, (n) => n === catchClause.variableDeclaration) && bodyDeclares(catchClause.block)) return true;
+				return false;
+			})();
+		const qualified = this.appModule && topLevel && (shadowedInParamInit || cls?.members.some((m) => m.name && ts.isIdentifier(m.name) && ident(m.name.text) === ref)) ? `${inKit ? 'NativeScriptKit' : this.appModule}.${ref}` : !this.library && ref === 'time' && sym?.declarations?.some((d) => isCoreDeclaration(d)) ? 'NativeScriptKit.time' : ref;
 		if (top && ts.isVariableDeclaration(top) && this.facts.tdzBindings().has(top) && !(top.parent.flags & ts.NodeFlags.Const) && !isWriteTarget(e)) {
 			return this.narrowed(e, `__tdz_get_${ref.replace(/^.*\./, '').replace(/`/g, '')}()`);
 		}
