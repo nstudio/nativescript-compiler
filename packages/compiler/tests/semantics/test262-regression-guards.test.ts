@@ -140,3 +140,23 @@ test('Swift qualifies shadowed module-level vars inside param and catch-param in
 	assert.equal(mainXMatches.length, 2, `expected Main.x qualification in both param and catch-param closures:\n${sw}`);
 	assert.doesNotMatch(sw, /\bjsUndefined\(self\)|\bself\b/, `module top-level arrow 'this' must emit nil, not self:\n${sw}`);
 });
+
+test('Kotlin typedFunctionValue wraps Pair/Triple array-binding params but preserves raw JSArray for nested patterns', () => {
+	const src = `
+		export let tripleFn: any;
+		tripleFn = async function* ([x, y, z]: [any, any, any]) {
+			yield [x, y, z];
+		};
+		export let nestedFn: any;
+		nestedFn = async function* ([[x]]: any) {
+			yield x;
+		};
+	`;
+	const { checker, sfs } = compileMulti({ '/app/dstr_fn.ts': src });
+	const mod = new KotlinTranslator(checker, new Map(), sfs).module(sfs[0]);
+	const kt = `${mod.code}\n${mod.init.join('\n')}`;
+	const tripleInit = kt.slice(kt.indexOf('tripleFn ='), kt.indexOf('nestedFn ='));
+	const nestedInit = kt.slice(kt.indexOf('nestedFn ='));
+	assert.match(tripleInit, /jsAdapt1/, `Pair/Triple array-binding param should adapt JSArray to Triple:\n${tripleInit}`);
+	assert.doesNotMatch(nestedInit, /jsArrayFrom\(__u0\)/, `nested array-binding param must not coerce null elements via jsArrayFrom:\n${nestedInit}`);
+});

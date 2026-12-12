@@ -334,7 +334,7 @@ export const argumentsMethods = {
 		// A built-in's method is the kit's function, whose parameters are not the ones TypeScript's library declares.
 		const named = literal ? undefined : this.resolve(ts.isPropertyAccessExpression(bare) ? bare.name : bare)?.declarations;
 		if (named?.length && named.every((d) => isLibDeclaration(d))) return null;
-		if (literal && (this.readsArguments(literal) || literal.parameters.some((q) => q.dotDotDotToken || isThisParameter(q) || ts.isObjectBindingPattern(q.name)))) return null;
+		if (literal && (this.readsArguments(literal) || literal.parameters.some((q) => q.dotDotDotToken || isThisParameter(q) || (!ts.isIdentifier(q.name) && !(ts.isArrayBindingPattern(q.name) && /^(Pair|Triple)</.test(this.paramType(q))))))) return null;
 		const sigs = this.checker.getTypeAtLocation(e).getNonNullableType().getCallSignatures();
 		const decl = sigs.length === 1 ? sigs[0].getDeclaration() : undefined;
 		if (sigs.length !== 1 || sigs[0].typeParameters?.length || decl?.parameters.some((q) => q.dotDotDotToken || isThisParameter(q)) || (decl && ts.isFunctionDeclaration(decl) && this.implicitThis(decl))) return null;

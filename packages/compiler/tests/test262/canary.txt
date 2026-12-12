@@ -39,6 +39,10 @@ language/expressions/async-generator/dstr/ary-name-iter-val.js
 language/expressions/async-generator/dstr/ary-ptrn-elem-id-iter-val.js
 language/expressions/async-generator/dstr/named-ary-name-iter-val.js
 language/expressions/async-generator/dstr/named-ary-ptrn-elem-id-iter-val.js
+language/expressions/async-generator/dstr/ary-ptrn-elem-ary-val-null.js
+language/expressions/async-generator/dstr/ary-ptrn-elem-obj-val-null.js
+language/expressions/async-generator/dstr/named-ary-ptrn-elem-ary-val-null.js
+language/expressions/async-generator/dstr/named-ary-ptrn-elem-obj-val-null.js
 language/expressions/await/await-throws-rejections.js
 
 # Built-in runtime semantics (Array, Object, Date/TZ=UTC, DataView, TypedArray)
