@@ -14,7 +14,7 @@ on:
       run_test262:
         description: 'Also run the sharded Test262 conformance selection and baseline ratchet'
         required: false
-        default: false
+        default: true
         type: boolean
       open_ratchet_pr:
         description: 'Open or update the rolling baseline ratchet PR if test262 improvements are found with zero regressions'
@@ -66,7 +66,7 @@ jobs:
           /tmp/kotlinc-dist/kotlinc/bin/kotlinc -version
 
       - name: Restore Kotlin differential cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ns-diff-cache
           key: ns-diff-kotlin-s${{ matrix.shard }}-${{ hashFiles('packages/compiler/kit-android/**', 'packages/compiler/src/**') }}-${{ github.sha }}
@@ -155,7 +155,7 @@ jobs:
           xcrun swiftc --version
 
       - name: Restore Swift differential cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/ns-diff-cache
           key: ns-diff-swift-s${{ matrix.shard }}-${{ hashFiles('packages/compiler/kit-apple/**', 'packages/compiler/src/**') }}-${{ github.sha }}
@@ -253,7 +253,7 @@ jobs:
           /tmp/kotlinc-dist/kotlinc/bin/kotlinc -version
 
       - name: Restore Test262 cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ns-test262
           key: ns-test262-${{ runner.os }}-${{ hashFiles('packages/compiler/tests/test262/run.ts', 'packages/compiler/tests/test262/tests.txt') }}
@@ -314,7 +314,7 @@ jobs:
           xcrun swiftc --version
 
       - name: Restore Test262 cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ns-test262
           key: ns-test262-${{ runner.os }}-${{ hashFiles('packages/compiler/tests/test262/run.ts', 'packages/compiler/tests/test262/tests.txt') }}

@@ -634,7 +634,7 @@ async function runBatch(backend: Backend, tests: Test[], dir: string, results: M
     if (own.size) {
       for (const [t, e] of own) {
         // Top-level names the batch's other modules share: the test is compiled again alone, as its own app would be.
-        if (tests.length > 1 && /conflicting declarations|overload resolution ambiguity|invalid redeclaration|ambiguous use of/.test(e)) { solo.push(t); pending = pending.filter((p) => p !== t); continue; }
+        if (tests.length > 1 && /conflicting declarations|overload resolution ambiguity|invalid redeclaration|\bredeclaration:|ambiguous use of/.test(e)) { solo.push(t); pending = pending.filter((p) => p !== t); continue; }
         settle(t, { status: 'fail', detail: `${compiler}: ${e.slice(0, 200)}` });
       }
       continue;

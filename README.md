@@ -24,7 +24,7 @@ NativeScript is particularly well positioned to address both challenges because 
 
 - **Whole-program semantic analysis with explicit runtime guardrails:** Building on established compiler and sound-typing techniques, a shared semantic front (`packages/compiler/src/semantics/`) analyzes value representations, `null`/`undefined` distinctions, and object shapes across both backends. Rather than relying solely on TypeScript annotations as runtime guarantees, the compiler combines semantic analysis, targeted runtime checks, representation-aware conversions, and native support libraries to preserve JavaScript behavior. Fundamental limitations, intentional exclusions (such as `Proxy`), and outstanding implementation gaps are explicitly documented in [LIMITS.md](packages/compiler/docs/LIMITS.md).
 
-- **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across over 1,090 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests, real-world library idioms, and type-violation fuzzing.
+- **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across over 1,100 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests (with a fast PR canary and sharded nightly ratchet), real-world library idioms, and type-violation fuzzing.
 
 See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-why-swift-and-kotlin-source) for a deeper comparison with related AOT compilers.
 
@@ -191,18 +191,18 @@ Measured in alternating 5-round A/B runs (`ns compile` vs `--release --no-compil
 
 The compiler is continuously verified against **Node.js (V8) as the semantic oracle** across typed TypeScript programs, JavaScript edge cases (`wtfjs`), and the official `tc39/test262` conformance suite:
 
-### 1. Differential Node Parity (Typed TypeScript — 1,093 Cases)
+### 1. Differential Node Parity (Typed TypeScript — 1,103 Cases)
 
 Every case runs under Node.js and as a compiled native binary (Swift on macOS, Kotlin on JVM), comparing stdout, stderr, and exit status:
 
 | Suite | Swift (iOS) | Kotlin (Android) |
 | --- | ---: | ---: |
-| **Runnable cases matching Node** | **1,023 / 1,042 (98.2%)** *(42 declared refusals, 4 known failures)* | **975 / 985 (99.0%)** *(38 declared refusals, 2 known failures)* |
+| **Runnable cases matching Node** | **1,049 / 1,053 (99.6%)** *(41 declared refusals, 4 known failures)* | **993 / 995 (99.8%)** *(38 declared refusals, 2 known failures)* |
 | **wtfjs edge cases (61 applicable)** | **54 / 54 runnable match Node** *(0 failures, 7 refused)* | **54 / 54 runnable match Node** *(0 failures, 7 refused)* |
 | **Real-world library corpus (6 suites)** | **6 / 6 pass** *(reactive streams, schema, store, binary, AST, Intl)* | **6 / 6 pass** *(same)* |
 | **Worker & runtime concurrency** | **36 / 36 worker checks pass** | **40 / 40 worker checks pass** |
-| **Shared-front decision parity** | **11,408,275** decisions across 48 cases — **0** answered differently *(PR CI gated)* | *(same)* |
-| **Architecture & layering gates** | **317** modules, **0** cycles · **138 / 138** semantics tests · **85 / 85** expression-parser checks | *(same)* |
+| **Shared-front decision parity** | **11,788,010** decisions across 48 cases — **0** answered differently *(PR CI gated)* | *(same)* |
+| **Architecture & layering gates** | **341** modules, **0** cycles · **178 / 178** semantics tests · **85 / 85** expression-parser checks | *(same)* |
 
 *(2 of Swift's 4 remaining known failures are inherent UTF-16 lone-surrogate limits of Swift `String`; full details in [tests/README.md](packages/compiler/tests/README.md#the-suite-today) and [WTFJS.md](packages/compiler/tests/diff/WTFJS.md).)*
 

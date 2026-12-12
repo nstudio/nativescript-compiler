@@ -11,6 +11,7 @@ or simulator is needed.
 cd packages/compiler
 node tests/test262/run.ts                      # both backends
 node tests/test262/run.ts --swift              # or --kotlin
+node tests/test262/run.ts --canary             # fast curated PR canary (canary.txt)
 node tests/test262/run.ts --kotlin --shard 1/4 # run shard 1 of 4
 node tests/test262/run.ts --only built-ins/Math --only self/   # tests whose path contains any of these
 node tests/test262/run.ts --list               # what tests.txt selects and why tests are skipped, without running
