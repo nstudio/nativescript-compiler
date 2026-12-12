@@ -202,29 +202,30 @@ Every case runs under Node.js and as a compiled native binary (Swift on macOS, K
 | **Real-world library corpus (6 suites)** | **6 / 6 pass** *(reactive streams, schema, store, binary, AST, Intl)* | **6 / 6 pass** *(same)* |
 | **Worker & runtime concurrency** | **36 / 36 worker checks pass** | **40 / 40 worker checks pass** |
 | **Shared-front decision parity** | **11,788,010** decisions across 48 cases — **0** answered differently *(PR CI gated)* | *(same)* |
-| **Architecture & layering gates** | **341** modules, **0** cycles · **178 / 178** semantics tests · **85 / 85** expression-parser checks | *(same)* |
+| **Architecture & layering gates** | **341** modules, **0** cycles · **179 / 179** semantics tests · **85 / 85** expression-parser checks | *(same)* |
 
 *(2 of Swift's 4 remaining known failures are inherent UTF-16 lone-surrogate limits of Swift `String`; full details in [tests/README.md](packages/compiler/tests/README.md#the-suite-today) and [WTFJS.md](packages/compiler/tests/diff/WTFJS.md).)*
 
 ### 2. ECMA-262 `tc39/test262` Native Conformance
 
-`test262` is untyped JavaScript mechanically adapted to TypeScript modules (`18,817` selected tests, `3,657` rejected by TypeScript's own type checker and `~3,000–3,200` intentionally refused for out-of-scope constructs like `eval`, `Proxy`, `Reflect`, and `with`). Across accepted tests, **4,575 Swift** and **4,791 Kotlin** official ECMAScript conformance tests pass natively with no JavaScript engine — with standout accepted pass rates across core built-ins:
+`test262` is untyped JavaScript mechanically adapted to TypeScript modules (`18,817` selected tests, `3,657` rejected by TypeScript's own type checker and `~2,950–3,140` intentionally refused for out-of-scope constructs like `eval`, `Proxy`, `Reflect`, and `with`). Across accepted tests, **4,748 Swift (63.4% accepted)** and **5,184 Kotlin (67.4% accepted)** official ECMAScript conformance tests pass natively with no JavaScript engine — with standout accepted pass rates across core built-ins:
 
 | test262 Area | Swift Accepted Pass Rate | Kotlin Accepted Pass Rate | Notes |
 | --- | ---: | ---: | --- |
 | **Math** | **84.4%** *(130 pass)* | **94.8%** *(146 pass)* | — |
-| **JSON** | **89.9%** *(71 pass)* | **91.3%** *(73 pass)* | — |
+| **`typeof` & Equality** | **80.6%** *(25 pass)* | **93.5%** *(29 pass)* | — |
 | **Number** | **85.4%** *(152 pass)* | **92.4%** *(158 pass)* | — |
-| **`typeof` & Equality** | **67.7%** *(21 pass)* | **93.5%** *(29 pass)* | — |
-| **Optional Chaining & Nullish** | **70.5%** *(31 pass)* | **86.4%** *(38 pass)* | — |
-| **String** | **75.7%** *(255 pass)* | **87.0%** *(295 pass)* | — |
+| **JSON** | **89.9%** *(71 pass)* | **91.3%** *(73 pass)* | — |
+| **String** | **78.6%** *(265 pass)* | **87.3%** *(296 pass)* | — |
 | **Map** | **87.2%** *(41 pass)* | **87.2%** *(41 pass)* | 0 wrong outputs on both |
-| **Set** | **73.8%** *(45 pass)* | **86.9%** *(53 pass)* | 0 wrong outputs on both |
-| **RegExp** | **92.7%** *(242 pass)* | **84.0%** *(225 pass)* | — |
-| **Object** | **82.1%** *(307 pass)* | **80.5%** *(302 pass)* | — |
-| **Date** | **76.2%** *(144 pass)* | **69.8%** *(132 pass)* | — |
+| **Set** | **75.4%** *(46 pass)* | **86.9%** *(53 pass)* | 0 wrong outputs on both |
+| **RegExp** | **92.7%** *(242 pass)* | **85.4%** *(229 pass)* | — |
+| **Optional Chaining & Nullish** | **68.9%** *(31 pass)* | **84.4%** *(38 pass)* | 0 wrong outputs on Swift |
+| **Object** | **83.4%** *(312 pass)* | **81.9%** *(307 pass)* | — |
+| **Array** | **74.3%** *(942 pass)* | **76.4%** *(997 pass)* | — |
+| **Destructuring** | **65.0%** *(134 pass)* | **71.6%** *(156 pass)* | — |
+| **Date** | **76.2%** *(144 pass)* | **70.0%** *(133 pass)* | — |
 | **BigInt** | **70.0%** *(21 pass)* | **70.0%** *(21 pass)* | 0 wrong outputs on both |
-| **Array** | **71.8%** *(911 pass)* | **75.1%** *(980 pass)* | — |
 
 See the full per-area report and reproduction instructions in [packages/compiler/tests/test262/README.md](packages/compiler/tests/test262/README.md#results).
 
