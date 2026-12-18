@@ -6,7 +6,7 @@ import { isStatic } from '../throws.ts';
 import { isTemplateMethod, slotOf } from '../trust.ts';
 import { literalKey, nullSetFields } from '../lang.ts';
 import { programBase, selfStaticSentinelField } from '../classes.ts';
-import { isPrimitive, isUntyped } from '../types.ts';
+import { isKit, isPrimitive, isUntyped } from '../types.ts';
 
 export const fieldsMethods = {
 	/**
@@ -160,7 +160,7 @@ export const fieldsMethods = {
 	 */
 	widenedField(this: ValueStates, d: ts.Declaration): boolean {
 		const b = this.backend;
-		if (b.library || b.lenient || !fieldLike(d)) return false;
+		if (b.library || b.lenient || !fieldLike(d) || !this.appCode(d)) return false;
 		let found = this.widenedFieldSet.get(d);
 		if (found !== undefined) return found;
 		if (selfStaticSentinelField(d, this.checker)) {
@@ -262,6 +262,7 @@ export const fieldsMethods = {
 		if (prop && this.unsetMember(propDecl)) return true;
 		if (!this.primitive(this.backend.typeOf(d.name))) return false;
 		if (prop && this.shapeFieldOptional(prop)) return true;
+		if (key !== null && /^\d+$/.test(key) && isKit(this.backend.typeOf(d.parent), 'JSArray')) return true;
 		let holder: ts.Node = d.parent.parent;
 		while (ts.isBindingElement(holder)) holder = holder.parent.parent;
 		return ts.isVariableDeclaration(holder) && !!holder.initializer && this.untypedValue(holder.initializer);

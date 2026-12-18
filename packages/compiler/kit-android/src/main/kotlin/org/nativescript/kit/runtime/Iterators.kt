@@ -456,7 +456,19 @@ open class JSAsyncIterator<T> internal constructor(private val tag: String) : JS
     fun `return`(value: Any? = null): JSPromise<Any?> = jsReturnPromise(value) ?: JSPromise.resolve(jsIterResultObject(JSStep(value, true)))
     fun `throw`(error: Any?): JSPromise<Any?> = jsThrowPromise(error) ?: JSPromise.reject(error)
 
-    override fun jsGet(key: String): Any? = null
+    override fun jsGet(key: String): Any? = when (key) {
+        "next" -> JSMethod("next", 1) { s, a -> ((jsBox(s) as? JSAsyncIteratorProtocol) ?: this).jsNextPromise(a.getOrNull(0)) }.also { it.constructible = false }
+        "return" -> JSMethod("return", 1) { s, a ->
+            val target = (jsBox(s) as? JSAsyncIteratorProtocol) ?: this
+            target.jsReturnPromise(a.getOrNull(0)) ?: JSPromise.resolve(jsIterResultObject(JSStep(a.getOrNull(0), true)))
+        }.also { it.constructible = false }
+        "throw" -> JSMethod("throw", 1) { s, a ->
+            val target = (jsBox(s) as? JSAsyncIteratorProtocol) ?: this
+            target.jsThrowPromise(a.getOrNull(0)) ?: JSPromise.reject<Any?>(a.getOrNull(0))
+        }.also { it.constructible = false }
+        JSSymbol.asyncIterator.key -> JSMethod("[Symbol.asyncIterator]", 0) { s, _ -> s }.also { it.constructible = false }
+        else -> null
+    }
     override fun jsSet(key: String, value: Any?) {}
     override val jsKeys: List<String> get() = emptyList()
     override val jsClassName: String? get() = "Object"
@@ -513,10 +525,48 @@ class JSAsyncFromSyncIterator<T>(private val sync: JSIteratorProtocol) : JSAsync
     }
 }
 
+/** An async iterator object of no async iterator class: its `next` read once, when the iteration starts; its `return`/`throw` read on demand. */
+private class JSObjectAsyncIterator(private val target: Any, private val nextMethod: Any?) : JSAsyncIterator<Any?>("Object") {
+    override fun jsNextPromise(value: Any?): JSPromise<Any?> = try {
+        if (!jsIsFunction(nextMethod)) throw JSException(JSTypeError("next is not a function"))
+        JSPromise.resolve<Any?>(jsCallValue(nextMethod, target, false, value))
+    } catch (e: Throwable) {
+        JSPromise.reject<Any?>(jsCaught(e))
+    }
+
+    override fun jsReturnPromise(value: Any?): JSPromise<Any?>? {
+        val method = try { jsBox(jsGet(target, "return")) } catch (e: Throwable) { return JSPromise.reject<Any?>(jsCaught(e)) }
+        if (method == null || method === JSNull) return null
+        if (!jsIsFunction(method)) return JSPromise.reject<Any?>(JSTypeError("return is not a function"))
+        return try { JSPromise.resolve<Any?>(jsCallValue(method, target, false, value)) } catch (e: Throwable) { JSPromise.reject<Any?>(jsCaught(e)) }
+    }
+
+    override fun jsThrowPromise(error: Any?): JSPromise<Any?>? {
+        val method = try { jsBox(jsGet(target, "throw")) } catch (e: Throwable) { return JSPromise.reject<Any?>(jsCaught(e)) }
+        if (method == null || method === JSNull) return null
+        if (!jsIsFunction(method)) return JSPromise.reject<Any?>(JSTypeError("throw is not a function"))
+        return try { JSPromise.resolve<Any?>(jsCallValue(method, target, false, error)) } catch (e: Throwable) { JSPromise.reject<Any?>(jsCaught(e)) }
+    }
+}
+
+fun jsAsyncIteratorResult(value: Any?): JSAsyncIterator<Any?> {
+    val iterator = jsBox(value)
+    if (iterator is JSAsyncIteratorProtocol) return JSAsyncIteratorAdapter(iterator)
+    if (iterator == null || jsIsPrimitive(iterator)) throw JSException(JSTypeError("Result of the Symbol.asyncIterator method is not an object"))
+    return JSObjectAsyncIterator(iterator, jsGet(iterator, "next"))
+}
+
 /** GetIterator(value, async) for an untyped value. */
 fun jsAsyncIteratorOf(value: Any?): JSAsyncIterator<Any?> {
     val v = jsBox(value)
     if (v is JSAsyncIterableValue) return JSAsyncIteratorAdapter(v.jsAnyAsyncIterator())
+    if (v != null && !jsIsPrimitive(v)) {
+        val method = jsBox(jsGet(v, JSSymbol.asyncIterator.key))
+        if (method != null && method !== JSNull) {
+            if (!jsIsFunction(method)) throw JSException(JSTypeError("Symbol(Symbol.asyncIterator) is not a function"))
+            return jsAsyncIteratorResult(jsCallValue(method, v, false))
+        }
+    }
     return JSAsyncFromSyncIterator(jsIteratorOf(value))
 }
 

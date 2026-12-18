@@ -161,7 +161,7 @@ export const functionsMethods = {
 		this.availability.push(0);
 		this.statementTypes.set(this.availability.length, types);
 		const ret = this.returnTypeOf(fn);
-		const throws = !isAsync(fn) && this.throwsInfo.fn(fn) ? ' throws' : '';
+		const throws = (!isAsync(fn) || !!fn.asteriskToken) && this.throwsInfo.fn(fn) ? ' throws' : '';
 		const widened = ts.isMethodDeclaration(fn) && !base ? this.hierarchyExtras(fn).map((p) => p.decl) : [];
 		const params = [this.params(fn, false), ...extraParams, ...widened].filter(Boolean).join(', ');
 		const keepPromise = !this.library && /^JSPromise<.+>$/.test(ret) && !this.mayReturnUndefined(fn);
@@ -231,9 +231,11 @@ export const functionsMethods = {
 	 */
 	builtinConstructorValue(this: Translator, e: ts.Identifier, decl: ts.Declaration | undefined): string | null {
 		const p = e.parent;
-		const asValue = !((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !(ts.isPropertyAccessExpression(p) && p.expression === e) && !ts.isTypeOfExpression(p);
+		const isPropertyReceiver = ts.isPropertyAccessExpression(p) && p.expression === e;
+		const asValue = !((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isTypeOfExpression(p);
 		if (!asValue || !isLibDeclaration(decl)) return null;
 		if (ERRORS[e.text]) return `${ERRORS[e.text]}.self`;
+		if (isPropertyReceiver) return null;
 		if (BUFFER_TYPES.has(e.text)) return `JS${e.text}.self`;
 		if (e.text === 'Promise') return 'JSPromiseConstructor.promise';
 		if (e.text === 'Date') return 'jsDateBuiltin';
@@ -331,7 +333,7 @@ export const functionsMethods = {
 		const ownRet = this.returnTypeOf(fn);
 		const keepPromise = !this.library && /^JSPromise<.+>$/.test(ownRet) && !this.mayReturnUndefined(fn);
 		const ret = this.inNativeClass(fn) || keepPromise ? ownRet : this.lenientRef(ownRet);
-		const throws = !isAsync(fn) && this.throwsInfo.fn(fn);
+		const throws = (!isAsync(fn) || !!(fn as ts.FunctionLikeDeclaration).asteriskToken) && this.throwsInfo.fn(fn);
 		const pad = this.indent + '    ';
 		const binds = fn.parameters
 			.map((p, k) => {
@@ -389,7 +391,7 @@ export const functionsMethods = {
 		if (ts.isFunctionExpression(fn) && ((this.library && this.readsArguments(fn)) || (methodValues(this, fn) && isMethodValue(fn)))) return this.methodValue(fn);
 		// A callback whose slot returns void returns nothing, whatever its expression body evaluates to.
 		const ret = this.closureResult(fn).target;
-		const throws = !isAsync(fn) && this.throwsInfo.fn(fn) ? 'throws ' : '';
+		const throws = (!isAsync(fn) || !!(fn as ts.FunctionLikeDeclaration).asteriskToken) && this.throwsInfo.fn(fn) ? 'throws ' : '';
 		// A function expression's name is only for itself: one that never refers to itself is an anonymous function.
 		if (fn.name && refersTo(fn.body, this.checker.getSymbolAtLocation(fn.name), this.checker)) {
 			this.refuseNamedGenerator(fn);

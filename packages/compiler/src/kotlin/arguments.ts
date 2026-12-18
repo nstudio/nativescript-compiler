@@ -9,6 +9,7 @@ import { constructorOf, hasUntypedOverrideParam, overloadInstantiatedParam, reso
 import { isStatic } from '../semantics/throws.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { boundRestParameter } from '../semantics/shapes.ts';
+import { untypedRuntimeParam } from '../semantics/lang.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const argumentsMethods = {
@@ -18,6 +19,7 @@ export const argumentsMethods = {
 		const p = params[Math.min(k, params.length - 1)];
 		const decl = p?.valueDeclaration;
 		const at = { call: e, k, a };
+		if (!this.library && decl && ts.isParameter(decl) && untypedRuntimeParam(decl, this.checker)) return argumentSlot(this.placement, 'Any?', decl, at);
 		if (decl && this.states.nullishHeld(decl)) return argumentSlot(this.placement, nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)), decl, at, { nullish: true });
 		let pt = decl && this.states.nullish().held.has(decl) ? 'Any?' : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
 		// A parameter given other classes' instances through an unchecked assertion takes what it holds (`launderedType`).
@@ -159,14 +161,15 @@ export const argumentsMethods = {
 				const erasedRest = this.library && !!restDecl && ts.isParameter(restDecl) && (!!(restDecl.parent as ts.SignatureDeclaration).typeParameters?.length || (ts.isClassLike(restDecl.parent.parent) && !!restDecl.parent.parent.typeParameters?.length));
 				const overloadedRest = !!impl && impl !== sig?.getDeclaration();
 				const calleeParam = ts.isCallExpression(e) && !erasedRest && !overloadedRest ? functionTypeParts(this.typeOf(e.expression).replace(/^\((.*)\)\?$/, '$1'))?.params[restAt] : undefined;
-				if (calleeParam && /^(Pair|Triple)<(.*)>$/.test(calleeParam) && !list.slice(k).some(ts.isSpreadElement)) {
-					const kinds = splitTopLevel(calleeParam.replace(/^(Pair|Triple)<(.*)>$/, '$2'));
-					const ctor = calleeParam.startsWith('Triple<') ? 'Triple' : 'Pair';
+				const rest = restArray ?? (calleeParam?.startsWith('JSArray<') && calleeParam.endsWith('>') ? calleeParam : this.restType(params[restAt]));
+				const tupleRest = calleeParam && /^(Pair|Triple)<(.*)>$/.test(calleeParam) ? calleeParam : /^(Pair|Triple)<(.*)>$/.test(rest) ? rest : null;
+				if (tupleRest && !list.slice(k).some(ts.isSpreadElement)) {
+					const kinds = splitTopLevel(tupleRest.replace(/^(Pair|Triple)<(.*)>$/, '$2'));
+					const ctor = tupleRest.startsWith('Triple<') ? 'Triple' : 'Pair';
 					const items = list.slice(k);
 					out.push(`${ctor}(${kinds.map((kt, idx) => (idx < items.length ? this.coerce(items[idx], kt) : 'null')).join(', ')})`);
 					break;
 				}
-				const rest = restArray ?? (calleeParam?.startsWith('JSArray<') && calleeParam.endsWith('>') ? calleeParam : this.restType(params[restAt]));
 				out.push(this.packed(list.slice(k), rest, this.restSlot(e, rest.replace(/^JSArray<(.*)>$/, '$1'), restDecl)));
 				break;
 			}
@@ -337,7 +340,7 @@ export const argumentsMethods = {
 		// A built-in's method is the kit's function, whose parameters are not the ones TypeScript's library declares.
 		const named = literal ? undefined : this.resolve(ts.isPropertyAccessExpression(bare) ? bare.name : bare)?.declarations;
 		if (named?.length && named.every((d) => isLibDeclaration(d))) return null;
-		if (literal && (this.readsArguments(literal) || literal.parameters.some((q) => q.dotDotDotToken || isThisParameter(q) || !ts.isIdentifier(q.name)))) return null;
+		if (literal && (this.readsArguments(literal) || literal.parameters.some((q) => q.dotDotDotToken || isThisParameter(q) || (!ts.isIdentifier(q.name) && !(ts.isArrayBindingPattern(q.name) && /^(Pair|Triple)</.test(this.paramType(q))))))) return null;
 		const sigs = this.checker.getTypeAtLocation(e).getNonNullableType().getCallSignatures();
 		const decl = sigs.length === 1 ? sigs[0].getDeclaration() : undefined;
 		if (sigs.length !== 1 || sigs[0].typeParameters?.length || decl?.parameters.some((q) => q.dotDotDotToken || isThisParameter(q)) || (decl && ts.isFunctionDeclaration(decl) && this.implicitThis(decl))) return null;
@@ -380,15 +383,15 @@ export const argumentsMethods = {
 		const isIdent = ts.isIdentifier(x);
 		// A rest parameter of a tuple type is an array in Kotlin where its reads are typed as a Pair or Triple.
 		const d = isIdent ? this.resolve(x)?.valueDeclaration : undefined;
-		if (d && ts.isParameter(d) && d.dotDotDotToken && /^(Pair|Triple)</.test(this.typeOf(x))) return null;
+		const restTupleParam = !!(d && ts.isParameter(d) && d.dotDotDotToken && /^(Pair|Triple)</.test(this.typeOf(x)));
 		const tuple = this.checker.isTupleType(st) ? ((st as ts.TypeReference).target as ts.TupleType) : null;
 		// An array of no known length spread over fixed parameters (`cubicBezier(...named)`): each takes its element, undefined past the end, as JavaScript gives them.
 		const length = tuple && !tuple.hasRestElement ? this.checker.getTypeArguments(st as ts.TypeReference).length : !tuple && restAt < 0 && k < params.length ? params.length - k : null;
 		const canBind = !isIdent && this.spreadBindings !== null && length !== null && restAt < 0;
 		if (!isIdent && !canBind) return null;
-		const present = tuple ? tuple.minLength : 0;
+		const present = restTupleParam ? 0 : tuple ? tuple.minLength : 0;
 		if (restAt >= 0 ? !appDeclared || k >= restAt : length === null || k + length > params.length) return null;
-		const held = this.typeOf(x);
+		const held = restTupleParam ? 'JSArray<Any?>' : this.typeOf(x);
 		const pair = /^(Pair|Triple)<(.*)>$/.exec(held),
 			array = /^JSArray<(.*)>$/.exec(held);
 		// An untyped value (script's `NAMED_CURVES[curve]`) spread over fixed parameters: each reads its element by key, as JavaScript iterates it.

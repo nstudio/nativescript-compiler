@@ -130,7 +130,7 @@ internal fun jsUserPrimitive(value: JSToPrimitive, hint: String): Any? = jsBox(v
 
 /** `Object.getOwnPropertySymbols(value)`. */
 fun jsOwnPropertySymbols(value: Any?): JSArray<JSSymbol> {
-    val keyed = value as? JSSymbolKeyed ?: return JSArray()
+    val keyed = ((value as? JSRecord<*>)?.obj ?: value) as? JSSymbolKeyed ?: return JSArray()
     val keys = ArrayList<String>()
     keyed.jsCollectSymbolKeys(keys)
     if (keys.isEmpty()) return JSArray()
@@ -192,10 +192,11 @@ class JSWeakRef<T : Any>(target: T?) : JSDynamic {
 /** A `WeakMap` or `WeakSet`, whose contents cannot be listed. */
 interface JSWeakCollection : JSDynamic
 
-/** The object a weak collection's key must be; null for a primitive. */
+/** The object (or non-registered Symbol) a weak collection's key must be; null for a primitive or registered Symbol. */
 private fun weakKey(key: Any?): Any? {
     val v = jsIdentity(jsBox(key)) ?: return null
-    return if (v === JSNull || v is String || v is Boolean || v is JSSymbol || jsNumeric(v) != null) null else v
+    if (v is JSSymbol) return if (JSSymbol.keyFor(v) == null) v else null
+    return if (v === JSNull || v is String || v is Boolean || jsNumeric(v) != null) null else v
 }
 
 /** The slots of a key that carries its weak collections' values itself; null for one that cannot. */
@@ -279,7 +280,11 @@ class JSWeakSet<T>() : JSWeakCollection {
 
 /** `delete object[key]`. */
 fun jsDelete(target: Any?, key: String): Boolean = when (val v = jsIdentity(jsBox(target))) {
+    is Class<*> -> if ((key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(v) != null) throw JSException(JSTypeError("Cannot delete property '$key'")) else true
     is JSObject -> if (v.delete(key)) true else throw JSException(JSTypeError("Cannot delete property '$key' of #<Object>"))
+    is JSRecord<*> -> jsDelete(v.obj, key)
+    is JSError -> if (v.deleteOwn(key)) true else throw JSException(JSTypeError("Cannot delete property '$key' of #<Error>"))
+    is JSTypedArray<*, *> -> if (v.isPrototype) v.deleteProtoOwn(key) else true
     is JSDynamic -> when {
         jsRestriction(v) >= 2 && key in v.jsKeys -> throw JSException(JSTypeError("Cannot delete property '$key' of #<Object>"))
         v is JSDeletable -> v.jsDelete(key)
@@ -287,6 +292,7 @@ fun jsDelete(target: Any?, key: String): Boolean = when (val v = jsIdentity(jsBo
     }
     is JSDeletable -> v.jsDelete(key)
     is JSArray<*> -> v.jsDeleteKey(key)
+    is Function<*>, is JSFunction -> jsFunctionDelete(v, key)
     else -> true
 }
 
@@ -379,6 +385,7 @@ class JSPropertyDescriptor(
 class JSMethod(val call: (Any?, Array<out Any?>) -> Any?) : Function<Any?> {
     var length = 0
     var name = ""
+    var constructible = true
     internal var call0: ((Any?) -> Any?)? = null
     internal var call1: ((Any?, Any?) -> Any?)? = null
     constructor(length: Int, call: (Any?, Array<out Any?>) -> Any?) : this(call) { this.length = length }
@@ -419,12 +426,20 @@ fun <T : Any> jsMethodReceiver(self: Any?, own: T, cls: Class<*>): T = if (cls.i
 /** A method read from a prototype for an instance (`View.prototype._setMinWidthNative`): the instance is its `this`. */
 fun jsBoundTo(value: Any?, receiver: Any?): Any? = if (value is JSMethod) JSFunction { args -> value.call(receiver, args.toTypedArray()) } else value
 
+/** Whether `target` inherits from `Object.prototype` (any non-nullish value except `Object.create(null)`). */
+private fun jsInheritsObjectProto(target: Any?): Boolean {
+    val v = jsBox(target) ?: return false
+    if (v === JSNull) return false
+    if (v is JSObject && v.jsPrototype === JSNull) return false
+    return true
+}
+
 /** Zero-vararg exact-arity fast paths for `jsCallMethod` (0–3 arguments). */
 fun jsCallMethod(target: Any?, key: String): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *JS_EMPTY_ARGS)
     if (target is JSDynamic) { val r = target.jsInvoke(key, JS_EMPTY_ARGS); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
-    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && jsInheritsObjectProto(target) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.invoke0(target))
     return jsCall(f)
 }
@@ -433,7 +448,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0))
     if (target is JSDynamic) { val r = target.jsInvoke(key, arrayOf(a0)); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
-    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && jsInheritsObjectProto(target) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.invoke1(target, a0))
     return jsCall(f, a0)
 }
@@ -442,7 +457,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0, a1))
     if (target is JSDynamic) { val r = target.jsInvoke(key, arrayOf(a0, a1)); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
-    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && jsInheritsObjectProto(target) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0, a1)))
     return jsCall(f, a0, a1)
 }
@@ -451,7 +466,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?, a2: Any?): Any? 
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0, a1, a2))
     if (target is JSDynamic) { val r = target.jsInvoke(key, arrayOf(a0, a1, a2)); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
-    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && jsInheritsObjectProto(target) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0, a1, a2)))
     return jsCall(f, a0, a1, a2)
 }
@@ -463,18 +478,20 @@ fun jsCallMethod(target: Any?, key: String, vararg args: Any?): Any? {
     if (key == "bind" && jsIsFunction(target)) {
         val self = args.getOrNull(0)
         val given = args.drop(1)
-        val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method
-        return JSMethod { _, a -> if (method != null) jsBox(method.call(self, (given + a).toTypedArray())) else jsCall(target, *(given + a).toTypedArray()) }
+        val orig = (target as? JSFunction)?.original
+        val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method ?: orig as? JSMethod ?: (orig as? JSMethodHolder)?.method
+        return JSMethod { _, a -> if (method != null) jsBox(method.call(self, (given + a).toTypedArray())) else jsCall(target, *(given + a).toTypedArray()) }.also { it.constructible = false }
     }
     if ((key == "call" || key == "apply") && jsIsFunction(target)) {
         val rest = if (key == "call") args.drop(1) else (jsBox(args.getOrNull(1)) as? JSArray<*>)?.storage?.toList() ?: listOf()
-        val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method
+        val orig = (target as? JSFunction)?.original
+        val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method ?: orig as? JSMethod ?: (orig as? JSMethodHolder)?.method
         return if (method != null) jsBox(method.call(args.getOrNull(0), rest.toTypedArray())) else jsCall(target, *rest.toTypedArray())
     }
     if (target is JSDynamic) { val r = target.jsInvoke(key, args); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
     // What every object inherits (`hasOwnProperty`), where the object has nothing of that name.
-    if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
+    if (jsBox(f) == null && jsInheritsObjectProto(target) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, args))
     return jsCall(f, *args)
 }
@@ -503,6 +520,7 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
     }
     when (val v = jsBox(target)) {
         is JSObject -> v.defineProperty(key, d)
+        is JSRecord<*> -> v.obj.defineProperty(key, d)
         // A field the class declares is the field, as a typed read finds it.
         is JSExpando -> if (v.jsExpando?.has(key) != true && key in v.jsKeys) jsDefineDeclared(v, key, d) else {
             val own = v.jsExpando ?: JSObject().also { v.jsExpando = it }
@@ -512,6 +530,7 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
             if (made && v is JSKeysMade && v.jsMade != null && !jsIsSymbolKey(key)) jsMadeAgain(v, key)
         }
         is Function<*>, is JSFunction -> jsFunctionProperties(v, true)!!.defineProperty(key, d)
+        is JSError -> v.defineOwn(key, d)
         is JSDynamic -> jsDefineDeclared(v, key, d)
         is JSArray<*> -> if (key == "length" || jsArrayIndex(key) != null) {
             if (d.get != null || d.set != null) throw JSException(JSTypeError("Cannot define an accessor on an array's index or length: $key"))
@@ -532,16 +551,56 @@ private fun jsDefineDeclared(v: JSDynamic, key: String, d: JSPropertyDescriptor)
 /** `Object.defineProperties(object, descriptors)`. */
 fun jsDefineProperties(target: Any?, descriptors: Any?): Any? {
     for (key in jsKeysOf(descriptors)) jsDefineProperty(target, key, jsGet(descriptors, key))
+    for (sym in jsOwnPropertySymbols(descriptors).storage) {
+        val desc = jsOwnPropertyDescriptor(descriptors, sym.key) as? JSObject
+        if ((desc?.get("enumerable") as? Boolean) != false) jsDefineProperty(target, sym.key, jsGet(descriptors, sym.key))
+    }
     return target
 }
 
 /** `Object.getOwnPropertyDescriptor(object, key)`. */
 fun jsOwnPropertyDescriptor(target: Any?, key: String): Any? = when (val v = jsBox(target)) {
+    is Class<*> -> when (key) {
+        "BYTES_PER_ELEMENT" -> jsTypedArrayClassBytesPerElement(v)?.let { JSObject(listOf(Pair("value", it), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false))) }
+        "prototype" -> jsTypedArrayClassPrototype(v)?.let { JSObject(listOf(Pair("value", it), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false))) }
+        else -> null
+    }
     is JSObject -> v.descriptor(key)
+    is JSRecord<*> -> v.obj.descriptor(key)
+    is JSError -> v.ownDescriptor(key) ?: (v as? JSExpando)?.jsExpando?.descriptor(key) ?: jsDeclaredDescriptor(v, key)
+    is JSTypedArray<*, *> -> when {
+        v.isPrototype && v.protoProps?.has(key) == true -> v.protoProps?.descriptor(key)
+        v.isPrototype && key == "BYTES_PER_ELEMENT" -> JSObject(listOf(Pair("value", v.BYTES_PER_ELEMENT), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false)))
+        v.isPrototype && key == "constructor" && !v.deletedConstructor -> JSObject(listOf(Pair("value", v.javaClass), Pair("writable", true), Pair("enumerable", false), Pair("configurable", true)))
+        else -> jsDeclaredDescriptor(v, key)
+    }
     is JSDefinable -> v.jsDefined?.descriptor(key) ?: (if (v is JSExpando) v.jsExpando?.descriptor(key) else null) ?: jsDeclaredDescriptor(v, key)
     is JSExpando -> v.jsExpando?.descriptor(key) ?: jsDeclaredDescriptor(v, key)
-    is JSArray<*> -> v.jsProperties?.descriptor(key)
-    is Function<*>, is JSFunction -> jsFunctionProperties(v, false)?.descriptor(key)
+    is JSArray<*> -> when {
+        key == "length" -> JSObject(listOf(Pair("value", v.length), Pair("writable", jsRestriction(v) < 3), Pair("enumerable", false), Pair("configurable", false)))
+        else -> {
+            val idx = jsArrayIndex(key)
+            if (idx != null && idx < v.storage.size && v.jsHoles?.get(idx.toInt()) != true) {
+                val level = jsRestriction(v)
+                JSObject(listOf(Pair("value", v.storage[idx.toInt()]), Pair("writable", level < 3), Pair("enumerable", true), Pair("configurable", level < 2)))
+            } else {
+                v.jsProperties?.descriptor(key)
+            }
+        }
+    }
+    is String -> when {
+        key == "length" -> JSObject(listOf(Pair("value", v.length.toDouble()), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false)))
+        else -> {
+            val idx = jsArrayIndex(key)
+            if (idx != null && idx < v.length) JSObject(listOf(Pair("value", v[idx.toInt()].toString()), Pair("writable", false), Pair("enumerable", true), Pair("configurable", false))) else null
+        }
+    }
+    is Function<*>, is JSFunction -> jsFunctionProperties(v, false)?.descriptor(key) ?: if (jsFunctionIsDeleted(v, key)) null else when (key) {
+        "name" -> JSObject(listOf(Pair("value", jsFunctionGet(v, "name") ?: ""), Pair("writable", false), Pair("enumerable", false), Pair("configurable", true)))
+        "length" -> JSObject(listOf(Pair("value", jsFunctionGet(v, "length") ?: 0.0), Pair("writable", false), Pair("enumerable", false), Pair("configurable", true)))
+        "prototype" -> if (v is JSMethod && v.constructible) JSObject(listOf(Pair("value", jsFunctionGet(v, "prototype")), Pair("writable", true), Pair("enumerable", false), Pair("configurable", false))) else null
+        else -> null
+    }
     is JSDynamic -> jsDeclaredDescriptor(v, key)
     else -> null
 }
@@ -555,9 +614,54 @@ private fun jsDeclaredDescriptor(v: JSDynamic, key: String): JSObject? = if (key
 /** `Object.getOwnPropertyNames(value)`. */
 fun jsOwnPropertyNames(value: Any?): JSArray<String> = when (val v = jsBox(value)) {
     is JSObject -> JSArray(ArrayList(v.ownPropertyNames))
+    is JSRecord<*> -> JSArray(ArrayList(v.obj.ownPropertyNames))
     is JSArray<*> -> JSArray(ArrayList((0 until v.storage.size).filter { v.jsHoles?.get(it) != true }.map { it.toString() } + "length" + (v.jsProperties?.ownPropertyNames ?: emptyList())))
     is String -> JSArray(ArrayList(v.indices.map { it.toString() } + "length"))
     else -> JSArray(ArrayList(jsKeysOf(v)))
+}
+
+/** `Object.getOwnPropertyDescriptors(value)`. */
+fun jsOwnPropertyDescriptors(value: Any?): JSObject {
+    val v = jsBox(value)
+    if (v == null || v === JSNull) throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+    val out = JSObject()
+    for (name in jsOwnPropertyNames(v).storage) {
+        jsOwnPropertyDescriptor(v, name)?.let { out.put(name, it) }
+    }
+    for (sym in jsOwnPropertySymbols(v).storage) {
+        jsOwnPropertyDescriptor(v, sym.key)?.let { out.put(sym.key, it) }
+    }
+    return out
+}
+
+/** `Reflect.ownKeys(target)`. */
+fun jsOwnKeys(value: Any?): JSArray<Any?> {
+    val v = jsBox(value)
+    if (v == null || v === JSNull || (jsTypeof(v) != "object" && !jsIsFunction(v))) {
+        throw JSException(JSTypeError("Reflect.ownKeys called on non-object"))
+    }
+    val out = ArrayList<Any?>()
+    for (name in jsOwnPropertyNames(v).storage) out.add(name)
+    for (sym in jsOwnPropertySymbols(v).storage) out.add(sym)
+    return JSArray(out)
+}
+
+/** `Reflect.has(target, key)`. */
+fun jsReflectHas(target: Any?, key: String): Boolean {
+    val v = jsBox(target)
+    if (v == null || v === JSNull || (jsTypeof(v) != "object" && !jsIsFunction(v))) {
+        throw JSException(JSTypeError("Reflect.has called on non-object"))
+    }
+    return jsHasKey(v, key)
+}
+
+/** `Reflect.deleteProperty(target, key)`. */
+fun jsReflectDelete(target: Any?, key: String): Boolean {
+    val v = jsBox(target)
+    if (v == null || v === JSNull || (jsTypeof(v) != "object" && !jsIsFunction(v))) {
+        throw JSException(JSTypeError("Reflect.deleteProperty called on non-object"))
+    }
+    return try { jsDelete(v, key) } catch (_: JSException) { false }
 }
 
 /** How far `Object.preventExtensions`, `seal` or `freeze` closed an object other than a plain one. */
@@ -609,6 +713,13 @@ fun <V> jsObjectFromEntries(entries: Iterable<Pair<String, V>>): JSRecord<V> {
     return record
 }
 
+@JvmName("jsObjectFromAnyEntries")
+fun <K, V> jsObjectFromEntries(entries: Iterable<Pair<K, V>>): JSRecord<V> {
+    val record = JSRecord<V>()
+    for ((k, v) in entries) record[jsPropertyKey(k)] = v
+    return record
+}
+
 /** Null where code checked without strictNullChecks puts it in a slot Kotlin types non-null; reads of it fail as JavaScript's would. */
 @Suppress("UNCHECKED_CAST")
 fun <T> jsUncheckedNull(): T = null as T
@@ -628,12 +739,15 @@ fun jsConstructorName(v: Any?): String = when (v) {
 }
 
 /** A class's name as JavaScript gives a constructor's: the library's error classes by their JavaScript names. */
-fun jsConstructorName(c: Class<*>): String = when (c) {
-    JSError::class.java -> "Error"
-    JSTypeError::class.java -> "TypeError"
-    JSRangeError::class.java -> "RangeError"
-    JSSyntaxError::class.java -> "SyntaxError"
-    JSReferenceError::class.java -> "ReferenceError"
-    JSAggregateError::class.java -> "AggregateError"
+fun jsConstructorName(c: Class<*>): String = when {
+    c == JSError::class.java -> "Error"
+    c == JSTypeError::class.java -> "TypeError"
+    c == JSRangeError::class.java -> "RangeError"
+    c == JSSyntaxError::class.java -> "SyntaxError"
+    c == JSReferenceError::class.java -> "ReferenceError"
+    c == JSEvalError::class.java -> "EvalError"
+    c == JSURIError::class.java -> "URIError"
+    c == JSAggregateError::class.java -> "AggregateError"
+    Function::class.java.isAssignableFrom(c) || JSFunction::class.java.isAssignableFrom(c) -> "Function"
     else -> c.getAnnotation(JSClassName::class.java)?.name ?: c.simpleName
 }

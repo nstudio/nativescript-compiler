@@ -47,6 +47,7 @@ export const typeFactsMethods = {
 		const maybe = this.undefinedVars.get(sym) ?? (this.states.arrayPiece(decl) || this.states.optionalObjectPiece(decl) || this.states.optionalVariable(decl) ? optionalType(this.typeOf((decl as ts.BindingElement | ts.VariableDeclaration).name)) : null);
 		if (maybe) return maybe;
 		if (ts.isIdentifier(e) && this.unsetGroups(e) && !isNamed(spelledType(this.typeOf(decl)), 'JSMatch', false)) return this.isLenientDecl(decl) ? this.lenientRef('JSArray<String?>') : 'JSArray<String?>';
+		if (ts.isIdentifier(e) && this.unset.element(e)) return 'String?';
 		if (!(ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl) || ts.isBindingElement(decl) || ts.isGetAccessorDeclaration(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl))) return null;
 		if (ts.isParameter(decl) && this.typeTested(decl)) return 'Any?';
 		if (this.library && this.untypedJavaFields().has(decl)) return 'Any?';
@@ -54,6 +55,7 @@ export const typeFactsMethods = {
 		let t = this.type(evolved ?? this.checker.getTypeOfSymbolAtLocation(sym, decl), decl);
 		if (!this.library && ts.isGetAccessorDeclaration(decl)) t = this.heldElements(decl, t);
 		if (this.isLenientDecl(decl) || ts.isGetAccessorDeclaration(decl)) t = this.lenientRef(t);
+		if (!this.library && ts.isGetAccessorDeclaration(decl) && !decl.getSourceFile().isDeclarationFile && decl.body && !isNullable(t) && !isUntyped(spelledType(t)) && isNullable(this.returnTypeOf(decl))) t = optionalType(t);
 		// Library mode: a getter declared `string | undefined` is read as it returns, missing or not.
 		if (this.library && ts.isGetAccessorDeclaration(decl) && this.nullablePrimitiveReturn(decl)) t = optionalType(t);
 		// Library mode: a member core's declarations describe (`Frame.currentPage` of `index.d.ts`) is its compiled class's, lenient as all of core.

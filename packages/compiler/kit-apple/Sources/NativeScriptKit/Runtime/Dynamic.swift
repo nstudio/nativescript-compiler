@@ -14,10 +14,33 @@ public func jsArg(_ arguments: [Any?], _ index: Int) -> Any? {
 @discardableResult
 public func jsDelete(_ object: Any?, _ key: String) throws -> Bool {
     switch jsIdentity(jsFlat(object)) {
-    case is AnyClass: return true
+    case let cls as AnyClass:
+        if (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(cls) != nil {
+            throw JSException(JSTypeError("Cannot delete property '\(key)'"))
+        }
+        return true
+    case let error as JSError:
+        if !error.deleteOwn(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of #<Error>")) }
+        return true
+    case let view as JSArrayBufferView where view.jsElementKind != nil && jsIsTypedArrayPrototype(view as AnyObject):
+        if key == "BYTES_PER_ELEMENT" { throw JSException(JSTypeError("Cannot delete property 'BYTES_PER_ELEMENT'")) }
+        if key == "constructor" {
+            let side = jsSideProperties(view as AnyObject, create: true)!
+            _ = side.delete("constructor")
+            side["__deleted_constructor"] = true
+            return true
+        }
+        if jsSideProperties(view as AnyObject, create: false)?.delete(key) == false {
+            throw JSException(JSTypeError("Cannot delete property '\(key)'"))
+        }
+        return true
     case let o as JSObject:
         if !o.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of #<Object>")) }
         return true
+    case let fn as JSFunctionObject:
+        if !fn.deleteOwn(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of #<Function>")) }
+        return true
+    case let r as JSRecordWrapper: return try jsDelete(r.jsRecordObject, key)
     case let d as JSDynamic where jsRestriction(d) >= 2 && d.jsKeys.contains(key):
         throw JSException(JSTypeError("Cannot delete property '\(key)' of #<Object>"))
     case let d as JSDeletable: return d.jsDeleteOwn(key)
@@ -183,7 +206,7 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
     // `cls.new()` of a native class object: an instance of its plain initializer, as `[cls new]`.
     if key == "new", arguments.isEmpty, let cls = jsFlat(object) as? NSObject.Type { return cls.init() }
     if key == "toString", let cls = jsFlat(object) as? Any.Type { return jsClassString(cls) }
-    if let host = jsFlat(object) as? JSHostObject, let result = try host.jsInvoke(key, arguments) { return result }
+    if !(flat is Any.Type), let host = flat as? JSHostObject, let result = try host.jsInvoke(key, arguments) { return result }
     if let native = jsFlat(object).flatMap(jsAsNSObject) {
         if let result = try JSNativeDispatch.call?(native, key, arguments) { return result }
         if key == "alloc", arguments.isEmpty, let cls = native as? NSObject.Type { return JSNativeAllocation(cls) }
@@ -196,7 +219,7 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
     }
     var f = try jsGet(object, key)
     // What every object inherits (`hasOwnProperty`), where the object has nothing of that name.
-    if jsFlat(f) == nil, let obj = jsFlat(object), !(obj is JSNull), (obj is JSDynamic || (!(obj is Any.Type) && type(of: obj) is AnyClass)), JSPrototypes.objectPrototype.has(key) { f = JSPrototypes.objectPrototype[key] }
+    if jsFlat(f) == nil, let obj = jsFlat(object), !(obj is JSNull), !((obj as? JSObject)?.jsPrototype is JSNull), JSPrototypes.objectPrototype.has(key) { f = JSPrototypes.objectPrototype[key] }
     if let function = jsFlat(f) as? JSFunctionObject { return try function.call(object, arguments) }
     if let method = jsFlat(f) as? JSMethod { return try method(object, arguments) }
     if let function = jsFlat(f) as? JSFunction { return try function(arguments) }
@@ -231,6 +254,7 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
     case let cls as AnyClass:
         if case .some(let v) = d.value { JSPrototypes.declareStatics(cls, [(key, { v })]) }
     case let o as JSObject: try o.defineProperty(key, d)
+    case let r as JSRecordWrapper: try r.jsRecordObject.defineProperty(key, d)
     case let definable as JSDefinable where definable.jsDefinable(key):
         let own = jsSideProperties(definable, create: true)!
         // A declared field is an own property already; an accessor's key becomes one only now.
@@ -243,6 +267,7 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
         if made, let ordered = expando as? JSKeyOrdered, ordered.jsOrder != nil, !jsIsSymbolKey(key) { ordered.jsKeyMade(key) }
         if made, let record = expando as? JSKeysMade, record.jsMade != nil, !jsIsSymbolKey(key) { jsMadeAgain(&record.jsMade, key) }
     case let function as JSFunctionObject: try function.defineOwn(key, d)
+    case let error as JSError: try error.defineOwn(key, d)
     case let dynamic as JSDynamic:
         // A field the class declares is a Swift stored property: it can take a value, not become an accessor.
         if d.get != nil || d.set != nil { throw JSException(JSTypeError("Cannot define an accessor on a typed object: \(key)")) }
@@ -308,11 +333,49 @@ func jsSideProperties(_ object: AnyObject, create: Bool) -> JSObject? {
 /// `Object.getOwnPropertyDescriptor(object, key)`.
 public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
     switch jsFlat(object) {
-    case is AnyClass: return nil
+    case let cls as AnyClass:
+        if key == "BYTES_PER_ELEMENT", let bpe = jsTypedArrayClassBytesPerElement(cls) {
+            return JSObject([("value", bpe), ("writable", false), ("enumerable", false), ("configurable", false)])
+        }
+        if key == "prototype", let proto = jsTypedArrayClassPrototype(cls) {
+            return JSObject([("value", proto), ("writable", false), ("enumerable", false), ("configurable", false)])
+        }
+        return nil
     case let o as JSObject: return o.descriptor(key)
+    case let r as JSRecordWrapper: return r.jsRecordObject.descriptor(key)
+    case let error as JSError where error.hasOwnProp(key) || jsErrorOwns(error, key): return error.ownDescriptor(key)
     case let expando as JSExpando where expando.jsExpando?.has(key) == true: return expando.jsExpando!.descriptor(key)
     case let function as JSFunctionObject: return function.ownDescriptor(key)
-    case let array as JSArrayProtocol where key != "length" && jsArrayIndex(key) == nil: return jsSideProperties(array, create: false)?.descriptor(key)
+    case is JSFunction, is JSMethod:
+        switch key {
+        case "name": return JSObject([("value", ""), ("writable", false), ("enumerable", false), ("configurable", true)])
+        case "length": return JSObject([("value", 0.0), ("writable", false), ("enumerable", false), ("configurable", true)])
+        default: return nil
+        }
+    case let view as JSArrayBufferView where view.jsElementKind != nil && jsIsTypedArrayPrototype(view as AnyObject):
+        if let side = jsSideProperties(view as AnyObject, create: false), side.has(key) { return side.descriptor(key) }
+        if key == "BYTES_PER_ELEMENT", let kind = view.jsElementKind {
+            return JSObject([("value", Double(kind.bytesPerElement)), ("writable", false), ("enumerable", false), ("configurable", false)])
+        }
+        if key == "constructor", let kind = view.jsElementKind {
+            if jsSideProperties(view as AnyObject, create: false)?.has("__deleted_constructor") == true { return nil }
+            return JSObject([("value", jsTypedArrayConstructor(kind)), ("writable", true), ("enumerable", false), ("configurable", true)])
+        }
+        return nil
+    case let array as JSArrayProtocol:
+        if key == "length" { return JSObject([("value", Double(array.jsLength)), ("writable", jsRestriction(array) < 3), ("enumerable", false), ("configurable", false)]) }
+        if let rawIdx = jsArrayIndex(key), let idx = Int(exactly: rawIdx), idx < array.jsLength, array.jsHasElement(at: idx) {
+            let level = jsRestriction(array)
+            return JSObject([("value", array.jsElement(at: idx)), ("writable", level < 3), ("enumerable", true), ("configurable", level < 2)])
+        }
+        return jsSideProperties(array, create: false)?.descriptor(key)
+    case let string as String:
+        let units = JSStringUnits(string)
+        if key == "length" { return JSObject([("value", Double(units.count)), ("writable", false), ("enumerable", false), ("configurable", false)]) }
+        if let rawIdx = jsArrayIndex(key), let idx = Int(exactly: rawIdx), idx < units.count {
+            return JSObject([("value", String(decoding: [units[idx]], as: UTF16.self)), ("writable", false), ("enumerable", true), ("configurable", false)])
+        }
+        return nil
     case let definable as JSDefinable where jsSideProperties(definable, create: false)?.has(key) == true:
         return jsSideProperties(definable, create: false)!.descriptor(key)
     case let dynamic as JSDynamic:
@@ -327,13 +390,75 @@ public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
 public func jsOwnPropertyNames(_ value: Any?) -> JSArray<String> {
     switch jsFlat(value) {
     case let o as JSObject: return JSArray(o.ownPropertyNames)
+    case let r as JSRecordWrapper: return JSArray(r.jsRecordObject.ownPropertyNames)
     case let array as JSArrayProtocol: return JSArray((0..<array.jsLength).filter(array.jsHasElement).map { String($0) } + ["length"] + (jsSideProperties(array, create: false)?.ownPropertyNames ?? []))
     case let string as String: return JSArray((0..<string.utf16.count).map { String($0) } + ["length"])
     default: return JSArray(jsKeysOf(value))
     }
 }
 
+/// `Object.defineProperties(target, descriptors)`: defines every enumerable own string and symbol property descriptor.
+@discardableResult
+public func jsDefineProperties(_ target: Any?, _ descriptors: Any?) throws -> Any? {
+    for key in jsKeysOf(descriptors) {
+        _ = try jsDefineProperty(target, key, try jsGet(descriptors, key))
+    }
+    for sym in jsOwnPropertySymbols(descriptors).storage {
+        let desc = jsOwnPropertyDescriptor(descriptors, sym.key) as? JSObject
+        if ((try desc?.get("enumerable")) as? Bool) ?? true {
+            _ = try jsDefineProperty(target, sym.key, try jsGet(descriptors, sym.key))
+        }
+    }
+    return target
+}
+
+/// `Object.getOwnPropertyDescriptors(value)`.
+public func jsOwnPropertyDescriptors(_ value: Any?) throws -> JSObject {
+    let flat = jsFlat(value)
+    guard let v = flat, !(v is JSNull) else {
+        throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+    }
+    let out = JSObject()
+    for name in jsOwnPropertyNames(v).storage {
+        if let desc = jsOwnPropertyDescriptor(v, name) { try out.put(name, desc) }
+    }
+    for sym in jsOwnPropertySymbols(v).storage {
+        if let desc = jsOwnPropertyDescriptor(v, sym.key) { try out.put(sym.key, desc) }
+    }
+    return out
+}
+
+/// `Reflect.ownKeys(target)`.
+public func jsOwnKeys(_ value: Any?) throws -> JSArray<Any?> {
+    let flat = jsFlat(value)
+    guard let v = flat, !(v is JSNull), jsIsObject(v) || jsIsFunction(v) else {
+        throw JSException(JSTypeError("Reflect.ownKeys called on non-object"))
+    }
+    var out: [Any?] = jsOwnPropertyNames(v).storage.map { $0 as Any? }
+    for sym in jsOwnPropertySymbols(v).storage { out.append(sym) }
+    return JSArray(out)
+}
+
+/// `Reflect.has(target, key)`.
+public func jsReflectHas(_ target: Any?, _ key: String) throws -> Bool {
+    let flat = jsFlat(target)
+    guard let v = flat, !(v is JSNull), jsIsObject(v) || jsIsFunction(v) else {
+        throw JSException(JSTypeError("Reflect.has called on non-object"))
+    }
+    return jsHasKey(v, key)
+}
+
+/// `Reflect.deleteProperty(target, key)`.
+public func jsReflectDelete(_ target: Any?, _ key: String) throws -> Bool {
+    let flat = jsFlat(target)
+    guard let v = flat, !(v is JSNull), jsIsObject(v) || jsIsFunction(v) else {
+        throw JSException(JSTypeError("Reflect.deleteProperty called on non-object"))
+    }
+    return (try? jsDelete(v, key)) ?? false
+}
+
 private var jsRestricted: [ObjectIdentifier: JSRestriction] = [:]
+private var jsRestrictedPruneThreshold = 64
 private let jsRestrictedLock = JSUnfairLock()
 
 /// How far `Object.preventExtensions`, `seal` or `freeze` closed an object other than a plain one.
@@ -358,6 +483,10 @@ private func jsRestrict(object v: Any?, level: Int) {
     case let v? where jsIsObject(v) && !(v is JSNull):
         let object = v as AnyObject
         jsRestrictedLock.lock()
+        if jsRestricted.count >= jsRestrictedPruneThreshold {
+            jsRestricted = jsRestricted.filter { $0.value.object != nil }
+            jsRestrictedPruneThreshold = max(64, jsRestricted.count * 2)
+        }
         let current = (jsRestricted[ObjectIdentifier(object)].flatMap { $0.object === object ? $0.level : nil }) ?? 0
         jsRestricted[ObjectIdentifier(object)] = JSRestriction(object, max(level, current))
         jsRestrictedLock.unlock()
@@ -483,11 +612,20 @@ public func jsIn(_ key: String, _ object: Any?) -> Bool {
     }
 }
 
+private struct JSTemplateRawEntry {
+    weak var strings: JSArray<String>?
+    let raw: JSArray<String>
+}
+
 /// A tagged template's strings array; translated code makes one per call site.
 public func jsTemplateObject(_ cooked: [String], raw: [String]) -> JSArray<String> {
     let strings = JSArray(cooked)
     jsTemplateRawsLock.lock()
-    jsTemplateRaws[ObjectIdentifier(strings)] = JSArray(raw)
+    if jsTemplateRaws.count >= jsTemplateRawsPruneThreshold {
+        jsTemplateRaws = jsTemplateRaws.filter { $0.value.strings != nil }
+        jsTemplateRawsPruneThreshold = max(64, jsTemplateRaws.count * 2)
+    }
+    jsTemplateRaws[ObjectIdentifier(strings)] = JSTemplateRawEntry(strings: strings, raw: JSArray(raw))
     jsTemplateRawsLock.unlock()
     return strings
 }
@@ -496,9 +634,11 @@ public func jsTemplateObject(_ cooked: [String], raw: [String]) -> JSArray<Strin
 public func jsTemplateRaw(_ strings: JSArray<String>) -> JSArray<String> {
     jsTemplateRawsLock.lock()
     defer { jsTemplateRawsLock.unlock() }
-    return jsTemplateRaws[ObjectIdentifier(strings)] ?? strings
+    guard let entry = jsTemplateRaws[ObjectIdentifier(strings)], entry.strings === strings else { return strings }
+    return entry.raw
 }
-private var jsTemplateRaws: [ObjectIdentifier: JSArray<String>] = [:]
+private var jsTemplateRaws: [ObjectIdentifier: JSTemplateRawEntry] = [:]
+private var jsTemplateRawsPruneThreshold = 64
 private let jsTemplateRawsLock = JSUnfairLock()
 
 /// The key order of an object literal with spreads (`{ ...a, b: 1 }`): each spread source's keys as it holds

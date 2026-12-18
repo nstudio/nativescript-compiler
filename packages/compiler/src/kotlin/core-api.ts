@@ -12,6 +12,7 @@ import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { isMixinOwnMember } from '../semantics/classes.ts';
 import { nullableTypeNode } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { inheritedKitOwner, isAppDeclaredProperty } from '../semantics/destructuring.ts';
 import { isGlobalThisSymbol } from '../semantics/globals.ts';
 import { kotlinKitIndex, TOP_LEVEL, NATIVE_MEMBERS, SCRIPT_OBJECTS, KIT } from './core-index.ts';
 
@@ -97,7 +98,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		const p = e.parent;
 		const written = (ts.isBinaryExpression(p) && p.left === e && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) || ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken));
 		// Read as the app's declarations type it (`_rootModalViews`, `JSArray<ViewBase>?` in the kit).
-		return written ? code : this.fromKit(code, m.type, this.t.typeOf(e), keepsNullable(e));
+		return written ? code : this.fromKit(code, m.type, this.t.typeOf(e), keepsNullable(e), e);
 	}
 
 	/** The kit's view classes a page's XML can name (`Label`, `StackLayout`). */
@@ -226,7 +227,13 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			}
 			if (sym && sym.flags & ts.SymbolFlags.Alias) return null;
 		}
-		let type = c.getNonNullableType(c.getTypeAtLocation(e));
+		return this.kotlinOwnerOfType(c.getTypeAtLocation(e), e);
+	}
+
+	/** The kit class an instance of `rawType` resolves to, or null. */
+	private kotlinOwnerOfType(rawType: ts.Type, where?: ts.Node, includeSubclasses = false): { name: string; isStatic: false } | null {
+		const c = this.t.checker;
+		let type = c.getNonNullableType(rawType);
 		// `View & { extra?: … }`: the core class.
 		if (type.isIntersection()) type = type.types.find((u) => (u.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Class && isCoreDeclaration(u.getSymbol()?.declarations?.[0])) ?? type;
 		const sym = type.getSymbol();
@@ -251,9 +258,10 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			if (kitClass && [...kitClass.members.values()].some((ms) => ms.some((m) => m.kind === 'var' && m.type === 'Any?'))) {
 				return { name: sym.name, isStatic: false };
 			}
+			if (includeSubclasses) return inheritedKitOwner(shimDecl, (cls) => this.t.kitRootOf(cls), (n) => this.index.has(n));
 			return null;
 		}
-		const resolvedT = this.t.type(type, e);
+		const resolvedT = this.t.type(type, where);
 		if (resolvedT === 'EventData' || isUntyped(spelledType(resolvedT))) return null;
 		// A module's default export class (`AbortSignal`): its declared name.
 		const decl = sym.valueDeclaration;
@@ -414,7 +422,30 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			if (owner.isStatic) return (this.index.get(owner.name) as (KitType & { object?: boolean }) | undefined)?.object ? `${recv}::${name}` : `${recv}.Companion::${name}`;
 			return recv.endsWith('?') ? `${recv.slice(0, -1)}?.let { __r -> __r::${name} }` : `${recv}::${name}`;
 		}
-		return this.fromKit(`${recv}.${name}`, m.type, t.typeOf(e), t.nullTolerant(e) || t.states.nilKept(e) || keepsNullable(e));
+		return this.fromKit(`${recv}.${name}`, m.type, t.typeOf(e), t.nullTolerant(e) || t.states.nilKept(e) || keepsNullable(e), e);
+	}
+
+	/** A destructured core property read (`const { ios, android, parent, customProp } = view`), routed through the same kit resolution & `fromKit` rules as `property()`. */
+	kotlinDestructuredCore(source: ts.Type, key: string, value: string, targetType: string, el: ts.BindingElement): string | null {
+		const rawOwner = this.kotlinOwnerOfType(source, el, true);
+		if (!rawOwner) return null;
+		const ownerName = platformClass(this.index, rawOwner.name, 'android');
+		if (isAppDeclaredProperty(source, key, true)) return null;
+		const t = this.t;
+		const name = this.kitName(ownerName, key);
+		if (name === 'ios' && this.isView(ownerName)) return 'null';
+		const ownAndroid = name === 'android' ? kitMember(this.index, ownerName, name) : null;
+		if (ownAndroid && this.index.has(ownAndroid.type.replace(/\?$/, ''))) return this.fromKit(`${value}.android`, ownAndroid.type, targetType, !!el.initializer || targetType.endsWith('?'));
+		if (NATIVE_MEMBERS.has(name) && this.isView(ownerName)) {
+			return isUntyped(spelledType(targetType)) ? `${value}.nativeView` : `(${value}.nativeView as ${targetType})`;
+		}
+		if (this.isView(ownerName) && !kitMember(this.index, ownerName, name)) {
+			return t.fromAnyCode(`${value}.get(${JSON.stringify(name)})`, targetType, true);
+		}
+		if (ownerName === 'iOSApplication' && !kitMember(this.index, ownerName, name)) return t.fromAnyCode('null', targetType, true);
+		const m = kitMember(this.index, ownerName, name);
+		if (!m || m.kind !== 'var') return null;
+		return this.fromKit(`${value}.${name}`, m.type, targetType, !!el.initializer || targetType.endsWith('?'));
 	}
 
 	/** A core-typed receiver's code: unwrapped where it is nullable and the access is not an optional one (code checked without strictNullChecks). */
@@ -430,7 +461,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (top?.type.endsWith('?')) return access.questionDotToken ? `${code}?` : this.t.present(code, key, target, write);
 		// One the kit holds present (`Device`), whatever the declarations type it.
 		if (top?.kind === 'var' && !access.questionDotToken) return code;
-		const nullable = this.t.typeOf(target).endsWith('?') || (!this.t.library && (this.t.declaredTypeOf(target)?.endsWith('?') ?? false)) || this.t.marks.isNullableCode(code) || ts.isOptionalChain(target);
+		const nonNullCast = !this.t.typeOf(target).endsWith('?') && /^\(.* as [^\s?]+\)$/.test(code);
+		const nullable = !nonNullCast && (this.t.typeOf(target).endsWith('?') || (!this.t.library && (this.t.declaredTypeOf(target)?.endsWith('?') ?? false)) || this.t.marks.isNullableCode(code) || ts.isOptionalChain(target));
 		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return `${code}?`;
 		return nullable ? this.t.present(code, key, target, write) : code;
 	}
@@ -463,6 +495,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		}
 		if (!owner.isStatic && (ownPropertyOnly(this.index, owner.name, left.name, t.resolve(left.name)) || augmentedProperty(this.index, owner.name, left.name, t.resolve(left.name)))) return `${recv}.jsSet(${kotlinString(name)}, ${t.coerce(value, 'Any?')})`;
 		const m = this.member(owner.name, name, left);
+		if (!owner.isStatic && m.kind === 'func') return `${RT.jsSet}(${recv}, ${kotlinString(name)}, ${t.untypedCallable(value)})`;
 		// Null or undefined for a member the kit types non-null (`label.text = null`): set by name, as script sets it.
 		const unset = value.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(value) && value.text === 'undefined');
 		if (unset && !m.type.trim().endsWith('?') && !owner.isStatic) return `${RT.jsSet}(${recv}, ${kotlinString(name)}, null)`;
@@ -529,7 +562,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		}
 		// A function held in a field the kit declares nullable (`CssAnimationProperty.register`): present where it is called.
 		const callee = held && /\)\?$/.test(m.type.trim()) ? `(${recv}.${name} ?: ${RT.jsNotAFunction}(${kotlinString(e.expression.getText().replace(/\s+/g, ''))}))` : `${recv}.${name}`;
-		return this.fromKit(`${callee}(${args.join(', ')})`, held ? held.ret : m.type, t.typeOf(e), keepsNullable(e) || t.states.nilKept(e) || t.nullOk.has(e));
+		return this.fromKit(`${callee}(${args.join(', ')})`, held ? held.ret : m.type, t.typeOf(e), keepsNullable(e) || t.states.nilKept(e) || t.nullOk.has(e), e);
 	}
 
 	construct(e: ts.NewExpression): string | null {
@@ -610,9 +643,9 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// The generated kit: a function of a module the app imports by path (`resolveModuleName` of module-name-resolver), its module's object's.
 		const module = !m && decl ? this.moduleObject(decl) : null;
 		const mm = module ? kitMember(this.index, module, name) : undefined;
-		if (module && mm) return this.fromKit(`${module}.${name}(${(this.restArgs(e, mm) ?? this.kitArgs(e, mm, this.t.args(e))).join(', ')})`, mm.type, this.t.typeOf(e), keepsNullable(e));
+		if (module && mm) return this.fromKit(`${module}.${name}(${(this.restArgs(e, mm) ?? this.kitArgs(e, mm, this.t.args(e))).join(', ')})`, mm.type, this.t.typeOf(e), keepsNullable(e), e);
 		if (!m) return null;
-		return this.fromKit(`org.nativescript.kit.${name}(${(this.restArgs(e, m) ?? this.kitArgs(e, m, this.t.args(e))).join(', ')})`, m.type, this.t.typeOf(e), keepsNullable(e));
+		return this.fromKit(`org.nativescript.kit.${name}(${(this.restArgs(e, m) ?? this.kitArgs(e, m, this.t.args(e))).join(', ')})`, m.type, this.t.typeOf(e), keepsNullable(e), e);
 	}
 
 	/**
@@ -717,7 +750,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 	 * A kit value as the TypeScript type reads it: kit Ints and Floats are Doubles.
 	 * An object only tested or dropped stays nullable: core declares some results non-null that are not.
 	 */
-	private fromKit(code: string, kitType: string, tsType: string, keepNull = false): string {
+	private fromKit(code: string, kitType: string, tsType: string, keepNull = false, node?: ts.Expression): string {
 		const k = kitType.trim();
 		const numeric = /^(Int|Long|Float|Short|Byte)\??$/.exec(k);
 		if (numeric && tsType.startsWith('Double')) return k.endsWith('?') ? `${code}?.toDouble()` : `${code}.toDouble()`;
@@ -734,7 +767,15 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (kb === 'Any' && isFn(tsType)) return this.t.fromAnyCode(code, tsType, true);
 		// One array of the kit's where TypeScript names another element class (`Frame._stack()`, FrameBase's).
 		if (/^JS(Array|WeakRef)<.*>$/.test(kb) && /^JS(Array|WeakRef)<.*>$/.test(tb) && kb.slice(0, kb.indexOf('<')) === tb.slice(0, tb.indexOf('<')) && kb !== tb) return this.t.unchecked(tsType, code);
-		if (kb !== tb && this.index.has(tb) && (kb === 'Any' || kitExtends(this.index, tb, kb))) return k.endsWith('?') && (tsType.endsWith('?') || keepNull) ? safeCast(code, tb) : `(${code} as ${tb})`;
+		const userKitSubclass =
+			!this.index.has(tb) &&
+			!!node &&
+			(() => {
+				const decl = this.t.checker.getNonNullableType(this.t.checker.getTypeAtLocation(node)).getSymbol()?.valueDeclaration;
+				const root = decl && ts.isClassLike(decl) ? this.t.kitRootOf(decl) : null;
+				return !!root && (kb === 'Any' || root === kb || kitExtends(this.index, root, kb));
+			})();
+		if (kb !== tb && ((this.index.has(tb) && (kb === 'Any' || kitExtends(this.index, tb, kb))) || userKitSubclass)) return k.endsWith('?') && (tsType.endsWith('?') || keepNull) ? safeCast(code, tb) : `(${code} as ${tb})`;
 		if (k.endsWith('?') && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) {
 			const zero = tsType === 'String' ? '""' : tsType === 'Double' ? '0.0' : tsType === 'Boolean' ? 'false' : null;
 			return zero ? (heldLoss('kitResult', zero, { native: !!this.t.native }), `(${code} ?: ${zero})`) : keepNull ? code : this.t.asserted(code);

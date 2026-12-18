@@ -6,6 +6,7 @@ import type { NativeAPI } from './api.ts';
 import { enumModule, lookupClass, lookupEnum, lookupMember, lookupStruct, type NativeMethod, type NativeProperty, type SwiftType } from './sdk.ts';
 import { isStatic } from '../../semantics/throws.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
+import { isAppDeclaredProperty } from '../../semantics/destructuring.ts';
 import { isWriteTarget, appMember } from '../../semantics/ast.ts';
 import { symbolField } from '../../semantics/spelled.ts';
 import { isNamed, isUntyped, spelledType } from '../../semantics/types.ts';
@@ -147,6 +148,31 @@ export const nativeMembersMethods = {
 		// A method tested for (`x.method && x.method(y)`): whether the object has it, as the runtime finds it on the object.
 		if (m.kind === 'method' && tested(e)) return `${r.isStatic ? `(${target}.self as AnyObject)` : target}.responds(to: NSSelectorFromString(${JSON.stringify(m.selector)}))`;
 		throw this.t.error(e, `${r.name}.${e.name.text} read as a value`, 'native');
+	},
+
+	/** A destructured property read (`const { x, y } = cgPoint`, `const { hidden } = uiView`) routed through the same SDK lookup & `fromSwift` bridging as `property()`. */
+	swiftDestructuredNative(this: NativeAPI, source: ts.Type, key: string, value: string, targetType: string, el: ts.BindingElement): string | null {
+		if (isAppDeclaredProperty(source, key)) return null;
+		const r = this.receiverOfType(source);
+		if (!r) return null;
+		const struct = lookupStruct(r.module, r.name);
+		if (struct) {
+			const field = struct.fields[key];
+			return field ? this.fromSwift(`${value}.${key}`, field, el, targetType) : null;
+		}
+		const propName = r.name === 'UIImagePickerController' && key === 'allowsImageEditing' ? 'allowsEditing' : key;
+		const m = this.found(lookupMember(r.module, r.name, propName, false));
+		if (!m) return null;
+		const newer = m.kind === 'property' && m.introduced && parseFloat(m.introduced) > DEPLOYMENT && !this.t.availabilityChecked(parseFloat(m.introduced)) ? parseFloat(m.introduced) : 0;
+		const absent = newer ? this.t.undefinedValue(targetType) : null;
+		if (!absent) this.checkAvailable(m, el, `${r.name}.${key}`);
+		if (absent && m.kind === 'property') {
+			const read = this.fromSwift(`${value}.${m.swift}`, m.type, el, targetType);
+			return `{ () -> ${targetType} in if #available(iOS ${newer}, *) { return ${read} } else { return ${absent} } }()`;
+		}
+		if (m.kind === 'property') return this.fromSwift(`${value}.${m.swift}`, m.type, el, targetType);
+		if (m.kind === 'method' && !m.params.length) return this.fromSwift(`${value}.${m.swift}()`, m.returns, el, targetType);
+		return null;
 	},
 
 	/** When a property access reads a 0-arg native method (which `property()` invokes directly), return its result type. */
@@ -403,20 +429,20 @@ export const nativeMembersMethods = {
 		const native = sym ? this.symbolModule(sym) : ts.isIdentifier(e.expression) ? this.globalNative(e.expression.text) : null;
 		if (!native) return null;
 		const en = lookupEnum(native.module, native.name);
+		// A C enum Swift imports as constants of no table (`qos_class_t.QOS_CLASS_DEFAULT`) where a number goes: its value, as the runtime gives it.
+		const value = this.t.checker.getConstantValue(e);
+		if (!en && typeof value === 'number' && (this.t.checker.getContextualType(e)?.flags ?? 0) & ts.TypeFlags.NumberLike) return `Double(${value})`;
 		if (ambientEnum && !en) return null;
 		const c = en?.cases[e.name.text] ?? (e.name.text.length ? en?.cases[e.name.text[0].toLowerCase() + e.name.text.slice(1)] : undefined);
 		const enMod = enumModule(native.module, native.name) ?? native.module;
 		this.uses(enMod);
 		const enSwift = en?.swift ? this.qualifyNative(enMod, en.swift) : en?.swift;
 		// An option set's zero member has no Swift case: it is the empty set.
-		if (en && !c && en.kind === 'options' && this.t.checker.getConstantValue(e) === 0) return `${enSwift}([])`;
-		// A C enum Swift imports as constants of no table (`qos_class_t.QOS_CLASS_DEFAULT`) where a number goes: its value, as the runtime gives it.
-		const value = this.t.checker.getConstantValue(e);
+		if (en && !c && en.kind === 'options' && value === 0) return `${enSwift}([])`;
 		if (en && !c && typeof value === 'number') {
 			this.typeAvailable(en);
 			return en.kind === 'options' ? `${enSwift}(rawValue: ${value})` : `${RT.jsNativeEnum}(${enSwift}.self, ${value})`;
 		}
-		if (!en && typeof value === 'number' && (this.t.checker.getContextualType(e)?.flags ?? 0) & ts.TypeFlags.NumberLike) return `Double(${value})`;
 		if (!en || !c) {
 			if (ambientEnum) return null;
 			throw this.t.error(e, `${native.name}.${e.name.text} (no Swift counterpart)`, 'native');
@@ -428,6 +454,36 @@ export const nativeMembersMethods = {
 			if (tsType === 'Double' || isUntyped(spelledType(tsType))) return `Double(${rawCase}.rawValue)`;
 		}
 		return rawCase;
+	},
+
+	/** A native ObjC/Swift enum case read by runtime name (`AWSRegionType[region]`, `UIViewContentMode[mode]`). */
+	enumCaseByName(this: NativeAPI, e: ts.ElementAccessExpression): string | null {
+		const sym = this.t.resolve(e.expression);
+		const ambientEnum = (!sym && ts.isIdentifier(e.expression) && this.t.pluginFiles.has(e.getSourceFile().fileName)) || (!!sym && !!(sym.flags & ts.SymbolFlags.Variable));
+		if (!ambientEnum && (!sym || !(sym.flags & ts.SymbolFlags.Enum))) return null;
+		const native = sym ? this.symbolModule(sym) : ts.isIdentifier(e.expression) ? this.globalNative(e.expression.text) : null;
+		if (!native) return null;
+		const en = lookupEnum(native.module, native.name);
+		if (!en || !en.swift || !Object.keys(en.cases).length) return null;
+		const enMod = enumModule(native.module, native.name) ?? native.module;
+		this.uses(enMod);
+		this.typeAvailable(en);
+		const enSwift = this.qualifyNative(enMod, en.swift);
+		const asRaw = !!en.raw && (ambientEnum || this.t.typeOf(e) === 'Double' || isUntyped(spelledType(this.t.typeOf(e))));
+		const seen = new Set<string>();
+		const arms: string[] = [];
+		for (const [jsName, c] of Object.entries(en.cases)) {
+			const keys = [...new Set([jsName, c.swift, ...(jsName.length ? [jsName[0].toUpperCase() + jsName.slice(1)] : [])])].filter((k) => !seen.has(k));
+			if (!keys.length) continue;
+			for (const k of keys) seen.add(k);
+			const val = asRaw ? `Double(${enSwift}.${c.swift}.rawValue)` : `${enSwift}.${c.swift}`;
+			arms.push(`case ${keys.map((k) => JSON.stringify(k)).join(', ')}: return ${val}`);
+		}
+		if (!arms.length) return null;
+		const ret = asRaw ? 'Any?' : `${enSwift}?`;
+		const lookup = `({ (__k: String) -> ${ret} in switch __k { ${arms.join('; ')}; default: return nil } }(${this.t.propertyKey(e.argumentExpression)}))`;
+		const site = this.t.typeOf(e);
+		return isUntyped(spelledType(site)) || site.endsWith('?') ? lookup : this.t.convert(lookup, ret, site);
 	},
 
 	/** Swift property name for a native receiver's JS property key (e.g. `WKWebView['inspectable']` -> `isInspectable`), or null. */

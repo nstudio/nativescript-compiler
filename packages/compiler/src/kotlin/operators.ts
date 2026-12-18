@@ -42,7 +42,7 @@ export const operatorsMethods = {
 		if (keyed || entry) {
 			this.subst.set(
 				e,
-				this.entryRead(e.left, () => this.binary(asOperation(e))),
+				this.entryRead(e.left, () => (keyed && untyped?.kind === 'numeric' ? numericThrowing(this, untyped, this.expr(e.left), e.right) : this.binary(asOperation(e)))),
 			);
 			try {
 				return this.assignment(e.left, e);
@@ -300,7 +300,7 @@ export const operatorsMethods = {
 						.replace(/^typeof /, '')
 						.replace(/\?$/, '')
 						.replace(/<>$/, generic ? `<${Array(generic).fill('*').join(', ')}>` : '');
-				if (this.library && (tested === 'Any' || !tested) && !(rightSym && (rightSym.flags & ts.SymbolFlags.Class || isLibDeclaration(rightSym.declarations?.[0])))) {
+				if ((tested === 'Any' || !tested) && !(rightSym && (rightSym.flags & ts.SymbolFlags.Class || isLibDeclaration(rightSym.declarations?.[0])))) {
 					const alias = ts.isIdentifier(e.right) ? this.native?.identifier(e.right) : null;
 					return `${RT.jsInstanceOf}(${this.coerce(e.left, 'Any?')}, ${alias ?? this.coerce(e.right, 'Any?')})`;
 				}

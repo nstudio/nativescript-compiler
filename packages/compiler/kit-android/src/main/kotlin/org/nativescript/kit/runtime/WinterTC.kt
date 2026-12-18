@@ -223,10 +223,28 @@ class JSCryptoKeyPair internal constructor(var publicKey: JSCryptoKey, var priva
 
 /** `SubtleCrypto`: SHA digests, HMAC and RSA-OAEP, each settling a promise. */
 class JSSubtleCrypto : JSDynamic {
+    private fun <Native, T> cryptoJob(work: () -> Native, made: (Native) -> T): JSPromise<T> {
+        val realm = JSRealm.current()
+        if (realm.post == null) {
+            return JSPromise.resolve(made(work()))
+        }
+        val resolvers = JSPromiseWithResolvers<T>()
+        fetchExecutor.execute {
+            try {
+                val result = work()
+                realm.later { resolvers.resolve(made(result)) }
+            } catch (e: Throwable) {
+                val err = jsCaught(e)
+                realm.later { resolvers.reject(err) }
+            }
+        }
+        return resolvers.promise
+    }
+
     fun digest(algorithm: Any?, data: Any?): JSPromise<JSArrayBuffer> = settle {
         val hash = normalizedName(algorithm, HASH_NAMES)
         val input = bufferData(data, "digest", 2)
-        JSPromise.resolve(bufferOf(MessageDigest.getInstance(hash).digest(input)))
+        cryptoJob({ MessageDigest.getInstance(hash).digest(input) }, ::bufferOf)
     }
 
     /** `generateKey` for HMAC, the overload that gives one key. */
@@ -257,15 +275,21 @@ class JSSubtleCrypto : JSDynamic {
         if (privateUsages.isEmpty()) throw domException("SyntaxError", "Usages cannot be empty when creating a key.")
         val publicUsages = usages.filter { it == "encrypt" || it == "wrapKey" }
         val described = { JSKeyAlgorithm("name" to name, "modulusLength" to modulus.toDouble(), "publicExponent" to uint8ArrayOf(byteArrayOf(1, 0, 1)), "hash" to JSObject("name" to hash)) }
-        val pair: KeyPair = try {
-            KeyPairGenerator.getInstance("RSA").apply { initialize(RSAKeyGenParameterSpec(modulus, RSAKeyGenParameterSpec.F4), random) }.generateKeyPair()
-        } catch (e: java.security.GeneralSecurityException) {
-            throw domException("OperationError", "RSA key generation failed")
-        }
-        JSPromise.resolve(JSCryptoKeyPair(
-            JSCryptoKey("public", true, described(), publicUsages, pair.public, hash),
-            JSCryptoKey("private", extractable, described(), privateUsages, pair.private, hash),
-        ))
+        cryptoJob(
+            {
+                try {
+                    KeyPairGenerator.getInstance("RSA").apply { initialize(RSAKeyGenParameterSpec(modulus, RSAKeyGenParameterSpec.F4), random) }.generateKeyPair()
+                } catch (e: java.security.GeneralSecurityException) {
+                    throw domException("OperationError", "RSA key generation failed")
+                }
+            },
+            { pair: KeyPair ->
+                JSCryptoKeyPair(
+                    JSCryptoKey("public", true, described(), publicUsages, pair.public, hash),
+                    JSCryptoKey("private", extractable, described(), privateUsages, pair.private, hash),
+                )
+            },
+        )
     }
 
     fun sign(algorithm: Any?, key: JSCryptoKey, data: Any?): JSPromise<JSArrayBuffer> = settle {
@@ -298,12 +322,16 @@ class JSSubtleCrypto : JSDynamic {
         if (label != null && label !== JSNull && bufferData(label, operation, 1).isNotEmpty()) throw domException("NotSupportedError", "RSA-OAEP labels are not supported")
         // MGF1 over the key's hash, as WebCrypto has it (the JCA's "OAEPWith<hash>AndMGF1Padding" takes SHA-1 for MGF1).
         val spec = OAEPParameterSpec(key.hash, "MGF1", MGF1ParameterSpec(key.hash), PSource.PSpecified.DEFAULT)
-        val out = try {
-            Cipher.getInstance("RSA/ECB/OAEPPadding").apply { init(mode, rsaKey, spec) }.doFinal(input)
-        } catch (e: java.security.GeneralSecurityException) {
-            throw domException("OperationError", "The operation failed for an operation-specific reason")
-        }
-        JSPromise.resolve(bufferOf(out))
+        cryptoJob(
+            {
+                try {
+                    Cipher.getInstance("RSA/ECB/OAEPPadding").apply { init(mode, rsaKey, spec) }.doFinal(input)
+                } catch (e: java.security.GeneralSecurityException) {
+                    throw domException("OperationError", "The operation failed for an operation-specific reason")
+                }
+            },
+            ::bufferOf,
+        )
     }
 
     override fun jsGet(key: String): Any? = null
@@ -395,10 +423,12 @@ class FormData : JSDynamic {
     override fun jsHasMember(key: String): Boolean = false
 }
 
-private val fetchExecutor = java.util.concurrent.Executors.newCachedThreadPool()
+private val fetchExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+    Thread(r, "ns-io").apply { isDaemon = true }
+}
 
 /** WinterTC `fetch(input, init?)` over `java.net.HttpURLConnection`, resolving to a Response-shaped JSObject. */
-fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
+fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> = try {
     val flatInput = jsBox(input)
     val urlStr = if (flatInput is String) flatInput else jsToString(jsGetOptional(flatInput, "url") ?: flatInput)
     val opts = jsBox(init)
@@ -420,7 +450,7 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
         } else {
             val forEachFn = jsGetOptional(boxedHeaders, "forEach")
             if (jsTypeof(forEachFn) == "function") {
-                jsCall(forEachFn, jsFunction(2) { a ->
+                jsCallValue(forEachFn, boxedHeaders, false, jsFunction(2) { a ->
                     val v = a.getOrNull(0)
                     val k = a.getOrNull(1)
                     if (k != null && !jsIsNullish(k)) headerMap[jsToString(k)] = if (v == null || jsIsNullish(v)) "" else jsToString(v)
@@ -438,10 +468,34 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
         body == null || jsIsNullish(body) -> null
         body is String -> body.toByteArray(Charsets.UTF_8)
         body is JSBufferSource -> bytesOf(body)
+        body is JSURLSearchParams -> {
+            if (headerMap.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+                headerMap["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8"
+            }
+            body.toString().toByteArray(Charsets.UTF_8)
+        }
+        body is FormData -> {
+            val boundary = "----NSBoundary${java.util.UUID.randomUUID().toString().replace("-", "")}"
+            if (headerMap.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+                headerMap["Content-Type"] = "multipart/form-data; boundary=$boundary"
+            }
+            val sb = StringBuilder()
+            for ((k, rawV) in body.entries().storage) {
+                val v = jsToString(rawV)
+                sb.append("--").append(boundary).append("\r\n")
+                sb.append("Content-Disposition: form-data; name=\"").append(k.replace("\"", "\\\"")).append("\"\r\n\r\n")
+                sb.append(v).append("\r\n")
+            }
+            sb.append("--").append(boundary).append("--\r\n")
+            sb.toString().toByteArray(Charsets.UTF_8)
+        }
         else -> jsToString(body).toByteArray(Charsets.UTF_8)
     }
     val realm = JSRealm.current()
     val resolvers = JSPromiseWithResolvers<Any?>()
+    if (_NSVerifyTrace.enabled) {
+        _NSVerifyTrace.emit("network", "request", urlStr, "{\"method\":${_NSVerifyTrace.jsonString(method)}}")
+    }
     fetchExecutor.execute {
         var conn: java.net.HttpURLConnection? = null
         try {
@@ -460,6 +514,9 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
             val statusCode = conn.responseCode
             val statusText = conn.responseMessage ?: ""
             val finalUrl = conn.url?.toString() ?: urlStr
+            if (_NSVerifyTrace.enabled) {
+                _NSVerifyTrace.emit("network", "response", finalUrl, "{\"method\":${_NSVerifyTrace.jsonString(method)},\"status\":$statusCode}")
+            }
             val respHeaders = linkedMapOf<String, String>()
             for ((k, vals) in conn.headerFields) {
                 if (k != null && !vals.isNullOrEmpty()) respHeaders[k.lowercase()] = vals.joinToString(", ")
@@ -470,21 +527,25 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
                 conn.errorStream
             }
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
-            fun makeHeadersObj(): JSObject = JSObject(
-                "get" to jsFunction(1) { a ->
-                    val name = a.getOrNull(0)?.let { jsToString(it).lowercase() } ?: return@jsFunction JSNull
-                    respHeaders[name] ?: JSNull
-                },
-                "has" to jsFunction(1) { a ->
-                    val name = a.getOrNull(0)?.let { jsToString(it).lowercase() } ?: return@jsFunction false
-                    respHeaders.containsKey(name)
-                },
-                "forEach" to jsFunction(1) { a ->
-                    val cb = a.getOrNull(0)
-                    for ((k, v) in respHeaders) jsCall(cb, v, k)
-                    null
-                },
-            )
+            fun makeHeadersObj(): JSObject {
+                lateinit var headersObj: JSObject
+                headersObj = JSObject(
+                    "get" to jsFunction(1) { a ->
+                        val name = a.getOrNull(0)?.let { jsToString(it).lowercase() } ?: return@jsFunction JSNull
+                        respHeaders[name] ?: JSNull
+                    },
+                    "has" to jsFunction(1) { a ->
+                        val name = a.getOrNull(0)?.let { jsToString(it).lowercase() } ?: return@jsFunction false
+                        respHeaders.containsKey(name)
+                    },
+                    "forEach" to jsFunction(1) { a ->
+                        val cb = a.getOrNull(0)
+                        for ((k, v) in respHeaders) jsCall(cb, v, k, headersObj)
+                        null
+                    },
+                )
+                return headersObj
+            }
             fun makeResponse(): JSObject = JSObject(
                 "ok" to (statusCode in 200..299),
                 "status" to statusCode.toDouble(),
@@ -498,7 +559,7 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
                     try {
                         JSPromise.resolve<Any?>(jsJSONParse(String(bytes, Charsets.UTF_8)))
                     } catch (e: Throwable) {
-                        JSPromise.reject<Any?>(e)
+                        JSPromise.reject<Any?>(jsCaught(e))
                     }
                 },
                 "arrayBuffer" to jsFunction(0) { _ -> JSPromise.resolve<Any?>(bufferOf(bytes.copyOf())) },
@@ -513,7 +574,9 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> {
             try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
-    return resolvers.promise
+    resolvers.promise
+} catch (t: Throwable) {
+    JSPromise.reject(jsCaught(t))
 }
 
 /** WinterTC `URLSearchParams`: query-string builder and reader. */
@@ -531,7 +594,9 @@ class JSURLSearchParams(init: Any? = null) : JSDynamic {
                         val eq = part.indexOf('=')
                         val k = if (eq >= 0) part.substring(0, eq) else part
                         val valPart = if (eq >= 0) part.substring(eq + 1) else ""
-                        entries.add(jsDecodeURIComponent(k.replace('+', ' ')) to jsDecodeURIComponent(valPart.replace('+', ' ')))
+                        val dk = k.replace('+', ' ').let { try { jsDecodeURIComponent(it) } catch (_: JSException) { it } }
+                        val dv = valPart.replace('+', ' ').let { try { jsDecodeURIComponent(it) } catch (_: JSException) { it } }
+                        entries.add(dk to dv)
                     }
                 }
             }
@@ -579,7 +644,9 @@ class JSURLSearchParams(init: Any? = null) : JSDynamic {
     fun forEach(cb: Any?) { for ((k, v) in entries) jsCall(cb, v, k, this) }
 
     override fun toString(): String = entries.joinToString("&") { (k, v) ->
-        "${jsEncodeURIComponent(k).replace("%20", "+")}=${jsEncodeURIComponent(v).replace("%20", "+")}"
+        val ek = try { jsEncodeURIComponent(k) } catch (_: JSException) { k }
+        val ev = try { jsEncodeURIComponent(v) } catch (_: JSException) { v }
+        "${ek.replace("%20", "+")}=${ev.replace("%20", "+")}"
     }
 
     override val jsKeys: List<String> get() = emptyList()

@@ -4,7 +4,7 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
@@ -13,13 +13,24 @@ import { arrayUnionArms, heldOf, isKit, isUntyped, spelledType } from '../semant
 export const literalsMethods = {
 	array(this: Translator, e: ts.ArrayLiteralExpression, want?: string): string {
 		// `[]` alone is never[]; its element type comes from where it goes.
+		// `{ … } satisfies T` keeps its own type, and so do the literals in it: the satisfied type only checks them.
+		let up: ts.Node = e;
+		while (
+			(ts.isPropertyAssignment(up.parent) && ts.isObjectLiteralExpression(up.parent.parent)) ||
+			ts.isArrayLiteralExpression(up.parent) ||
+			ts.isParenthesizedExpression(up.parent)
+		) {
+			up = ts.isPropertyAssignment(up.parent) ? up.parent.parent : up.parent;
+		}
+		const satisfying = ts.isSatisfiesExpression(up.parent) && up.parent.expression === up;
 		// A binding pattern's contextual type is its own (`[any]` for `[a]`), not the value's.
 		const patterned = (ts.isVariableDeclaration(e.parent) || ts.isBindingElement(e.parent) || ts.isParameter(e.parent)) && e.parent.initializer === e && ts.isArrayBindingPattern(e.parent.name);
-		const context = patterned ? undefined : this.checker.getContextualType(e);
+		const context = patterned ? undefined : satisfying ? (up === e ? (this.checker.getContextualType(e.parent as ts.SatisfiesExpression) ?? undefined) : undefined) : this.checker.getContextualType(e);
 		let t = want ?? this.typeOf(e);
 		let contextArray = false;
-		if (!want && context && !(context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter))) {
-			const full = this.heldElements(e, this.type(context, e));
+		const arrayCtx = !want ? contextualArrayType(e, context, this.checker) : undefined;
+		if (arrayCtx) {
+			const full = this.heldElements(e, this.type(arrayCtx, e));
 			const c = full.replace(/\?$/, '');
 			// A spread's length is known only when it runs: no tuple.
 			if (!isUntyped(spelledType(full)) && (isKit(spelledType(c), 'JSArray') || (c.startsWith('(') && !e.elements.some(ts.isSpreadElement)) || (!e.elements.length && (c === 'JSMatch' || /^JSIterator</.test(c))))) {
@@ -27,7 +38,7 @@ export const literalsMethods = {
 				contextArray = isKit(spelledType(c), 'JSArray');
 			}
 			// Where an array or other kinds of value go (`data: Selector[][] | string`): that array.
-			const arrs = arrayUnionArms(context, this.checker);
+			const arrs = arrayUnionArms(arrayCtx, this.checker);
 			if (isUntyped(spelledType(full)) && arrs.length === 1) {
 				t = this.type(arrs[0], e);
 				contextArray = true;
@@ -133,7 +144,13 @@ export const literalsMethods = {
 		const destructured = (ts.isVariableDeclaration(e.parent) || ts.isParameter(e.parent) || ts.isBindingElement(e.parent)) && e.parent.initializer === e && !ts.isIdentifier(e.parent.name);
 		// `{ … } satisfies T` keeps its own type, and so do the literals in it: the satisfied type only checks them.
 		let up: ts.Node = e;
-		while (ts.isObjectLiteralExpression(up) && ts.isPropertyAssignment(up.parent) && ts.isObjectLiteralExpression(up.parent.parent)) up = up.parent.parent;
+		while (
+			(ts.isPropertyAssignment(up.parent) && ts.isObjectLiteralExpression(up.parent.parent)) ||
+			ts.isArrayLiteralExpression(up.parent) ||
+			ts.isParenthesizedExpression(up.parent)
+		) {
+			up = ts.isPropertyAssignment(up.parent) ? up.parent.parent : up.parent;
+		}
 		const satisfying = ts.isSatisfiesExpression(up.parent) && up.parent.expression === up;
 		const contextual = withoutThenables(destructured || spreadOperand(e) ? undefined : satisfying ? (up === e ? (this.checker.getContextualType(e.parent as ts.SatisfiesExpression) ?? undefined) : undefined) : (evolvingElementContext(e, this.checker, this.holeless) ?? contextualLiteralType(e, this.checker) ?? this.checker.getContextualType(e)));
 		const concreteReturn = isConcreteObjectReturn(e, this.returnType);
@@ -154,6 +171,7 @@ export const literalsMethods = {
 		}
 		const held = spelledType(name);
 		if (isKit(held, 'JSRecord')) {
+			if (e.properties.some(ts.isAccessor)) return this.fromAnyCode(this.dynamicObject(e), name);
 			const v = spell(held.args[0]);
 			if (e.properties.some(ts.isSpreadAssignment) || e.properties.length > 64) {
 				const r = this.fresh('__r');
@@ -165,8 +183,9 @@ export const literalsMethods = {
 					if (ts.isMethodDeclaration(p)) return `${r}.object[${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.untypedMethod(p)}`;
 					throw this.error(p, 'this member in a dictionary literal');
 				});
-				const throws = this.throwsInfo.expr(e) || steps.some((x) => x.includes('try '));
-				return `{ () ${throws ? 'throws ' : ''}-> ${name} in let ${r} = ${name}(); ${steps.join('; ')}; return ${r} }()`;
+				const throws = this.throwsInfo.expr(e) || steps.some((x) => x.startsWith('try ') || /^__r_\d+(?:\.object)?\[try\s/.test(x) || /^__r_\d+(?:\.object)?\[[^\]]+\] = try\s/.test(x));
+				const iife = `{ () ${throws ? 'throws ' : ''}-> ${name} in let ${r} = ${name}(); ${steps.join('; ')}; return ${r} }()`;
+				return throws && !this.throwsInfo.expr(e) ? this.marks.tryCode(iife) : iife;
 			}
 			const entries = e.properties.map((p) => {
 				if (ts.isPropertyAssignment(p)) return `(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, v)})`;
@@ -550,7 +569,9 @@ export const literalsMethods = {
 					st = pair.find(ts.isSetAccessorDeclaration);
 				const get = g ? `get: { (__this: Any?) throws -> Any? in${this.withThis(g, '__this', true, () => this.functionBody(g, 'Any?', this.indent)).slice(1)}` : '';
 				const v = st && (st.parameters[0].name as ts.Identifier);
-				const set = st && v ? `set: { (__this: Any?, ${ident(v.text)}: Any?) throws -> Void in${this.withThis(st, '__this', true, () => this.functionBody(st, 'Void', this.indent)).slice(1)}` : '';
+				const vt = st && v ? this.paramType(st.parameters[0]) : 'Any?';
+				const setBody = st && v ? this.withThis(st, '__this', true, () => this.functionBody(st, 'Void', this.indent)).slice(1) : '';
+				const set = st && v ? (isUntyped(spelledType(vt)) ? `set: { (__this: Any?, ${ident(v.text)}: Any?) throws -> Void in${setBody}` : `set: { (__this: Any?, __v: Any?) throws -> Void in let ${ident(v.text)}: ${vt} = ${this.presentFromAny('__v', vt, true, true)};${setBody}`) : '';
 				// A configurable property of an object being made: defining it cannot fail.
 				return [`_ = try? ${o}.defineProperty(${key(p.name)}, JSPropertyDescriptor(${[get, set, 'enumerable: true', 'configurable: true'].filter(Boolean).join(', ')}))`];
 			}

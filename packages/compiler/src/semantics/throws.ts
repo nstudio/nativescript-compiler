@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isStringRaw, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
+import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
 import { isWriteTarget } from './ast.ts';
 import { isIndexableTypeParameter } from './types.ts';
@@ -26,10 +26,18 @@ const THROWING_BUILTINS = new Set([
 	'String.replaceAll',
 	'Date.toISOString',
 	'Object.assign',
+	'Object.create',
+	'Object.getOwnPropertyDescriptors',
 	'Object.setPrototypeOf',
 	'Object.fromEntries',
 	'Object.defineProperty',
 	'Object.defineProperties',
+	'Reflect.ownKeys',
+	'Reflect.get',
+	'Reflect.has',
+	'Reflect.deleteProperty',
+	'Reflect.getOwnPropertyDescriptor',
+	'Reflect.getPrototypeOf',
 	'WeakMap.set',
 	'WeakSet.add',
 	'Iterator.next',
@@ -38,7 +46,7 @@ const THROWING_BUILTINS = new Set([
 	'Generator.next',
 	'Generator.return',
 	'Generator.throw',
-	...['Int8', 'Uint8', 'Uint8Clamped', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float32', 'Float64', 'BigInt64', 'BigUint64'].flatMap((t) => [`${t}Array.set`, `${t}Array.reduce`, `${t}Array.reduceRight`, `${t}Array.from`]),
+	...['Int8', 'Uint8', 'Uint8Clamped', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float32', 'Float64', 'BigInt64', 'BigUint64'].flatMap((t) => [`${t}Array.set`, `${t}Array.reduce`, `${t}Array.reduceRight`, `${t}Array.from`, `${t}Array.with`]),
 	...['Int8', 'Uint8', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float32', 'Float64', 'BigInt64', 'BigUint64'].flatMap((t) => [`DataView.get${t}`, `DataView.set${t}`]),
 	'Number.toLocaleString',
 	'BigInt.toLocaleString',
@@ -53,6 +61,10 @@ const THROWING_BUILTINS = new Set([
 	'DateTimeFormat.format',
 	'atob',
 	'btoa',
+	'encodeURI',
+	'encodeURIComponent',
+	'decodeURI',
+	'decodeURIComponent',
 	'Crypto.getRandomValues',
 	'TextDecoder.decode',
 	'Worker.postMessage',
@@ -174,7 +186,7 @@ export class Throws {
 		for (let changed = true; changed;) {
 			changed = false;
 			for (const fn of fns) {
-				if (this.throwing.has(fn) || isAsync(fn) || (fn as ts.FunctionLikeDeclaration).asteriskToken) continue;
+				if (this.throwing.has(fn) || (isAsync(fn) && !(fn as ts.FunctionLikeDeclaration).asteriskToken)) continue;
 				// A member the kit implements instead is a call into its Swift, which throws.
 				if (this.kitThrows(fn) === false) continue;
 				if (replaced(fn) || this.bodyThrows(fn)) {
@@ -339,11 +351,12 @@ export class Throws {
 	}
 
 	private bodyThrows(fn: Fn): boolean {
-		let found = !!fn.body && this.runThrows(fn.body, fn);
+		const isGen = !!(fn as ts.FunctionLikeDeclaration).asteriskToken;
+		let found = !isGen && !!fn.body && this.runThrows(fn.body, fn);
 		for (const p of fn.parameters) {
 			if (p.initializer && this.runThrows(p.initializer, fn)) found = true;
-			// Destructuring an untyped argument reads its members, which throws on undefined and null.
-			if ((ts.isObjectBindingPattern(p.name) || ts.isArrayBindingPattern(p.name)) && (this.untyped(p.name) || this.checked(p))) found = true;
+			// Destructuring an untyped argument reads its members, or evaluates nested defaults/iterators, which can throw.
+			if ((ts.isObjectBindingPattern(p.name) || ts.isArrayBindingPattern(p.name)) && (this.untyped(p.name) || this.checked(p) || this.runThrows(p.name, fn) || (ts.isArrayBindingPattern(p.name) && iterationThrows(this.checker.getTypeAtLocation(p.name), this.checker)))) found = true;
 		}
 		if (ts.isConstructorDeclaration(fn)) {
 			for (const m of fn.parent.members) if (ts.isPropertyDeclaration(m) && m.initializer && !isStatic(m) && this.runThrows(m.initializer, fn)) found = true;
@@ -360,7 +373,8 @@ export class Throws {
 		const visit = (n: ts.Node) => {
 			if (found || (n !== fn && (ts.isFunctionLike(n) || ts.isClassLike(n))) || this.quiet(n)) return;
 			if (ts.isTryStatement(n) && n.catchClause) {
-				// What the try block throws is caught; the catch and finally blocks can still throw.
+				// What the try block throws is caught; the catch binding, catch body, and finally blocks can still throw.
+				if (n.catchClause.variableDeclaration) visit(n.catchClause.variableDeclaration);
 				visit(n.catchClause.block);
 				if (n.finallyBlock) visit(n.finallyBlock);
 				return;
@@ -421,7 +435,22 @@ export class Throws {
 		if (ts.isBinaryExpression(n) && [ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.SlashEqualsToken, ts.SyntaxKind.PercentEqualsToken, ts.SyntaxKind.AsteriskAsteriskEqualsToken].includes(n.operatorToken.kind) && c.getTypeAtLocation(n.left).flags & ts.TypeFlags.BigIntLike) return true;
 		// Iterating a generator or a script's iterator runs its code.
 		if ((ts.isSpreadElement(n) || ts.isForOfStatement(n)) && (iterationThrows(c.getTypeAtLocation(n.expression), c) || this.untyped(n.expression))) return true;
+		if (ts.isForOfStatement(n)) {
+			const initName = ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations[0]?.name : n.initializer;
+			if (initName && (ts.isArrayBindingPattern(initName) || ts.isArrayLiteralExpression(initName))) {
+				const item = iteratedType(c.getTypeAtLocation(n.expression), c, n.expression);
+				if (item && iterationThrows(item, c)) return true;
+			}
+		}
+		// An empty object destructuring `{}` requires its source to be object-coercible (`jsRequireObjectCoercible`).
+		if (ts.isObjectBindingPattern(n) && n.elements.length === 0) return true;
 		if (ts.isVariableDeclaration(n) && ts.isArrayBindingPattern(n.name) && n.initializer && iterationThrows(c.getTypeAtLocation(n.initializer), c)) return true;
+		if (ts.isBindingElement(n) && ts.isArrayBindingPattern(n.name) && (this.untyped(n.name) || iterationThrows(c.getTypeAtLocation(n.name), c) || (!!n.initializer && (this.untyped(n.initializer) || iterationThrows(c.getTypeAtLocation(n.initializer), c))))) return true;
+		if (ts.isBindingElement(n) && (ts.isObjectBindingPattern(n.name) || ts.isArrayBindingPattern(n.name)) && ts.isObjectBindingPattern(n.parent)) {
+			const prop = c.getNonNullableType(c.getTypeAtLocation(n.parent)).getProperty((n.propertyName ?? n.name).getText());
+			const pt = prop ? c.getTypeOfSymbolAtLocation(prop, n) : undefined;
+			if (pt && (pt.flags & (ts.TypeFlags.Null | ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) return true;
+		}
 		// A native collection (`indexPathsForVisibleRows`) is iterated as the runtime gives it, running no script.
 		const scriptIterable = (a: ts.Expression) => iterationThrows(c.getTypeAtLocation(a), c) && !(c.getTypeAtLocation(a).getSymbol()?.declarations ?? []).some((d) => isNativeDeclaration(d.getSourceFile()));
 		if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.arguments?.some(scriptIterable)) {
@@ -442,6 +471,21 @@ export class Throws {
 		}
 		// `new Array(x)` of an untyped x: a length that is no valid one is a RangeError.
 		if ((ts.isNewExpression(n) || ts.isCallExpression(n)) && ts.isIdentifier(n.expression) && n.expression.text === 'Array' && n.arguments?.length === 1 && !isArrayLengthLiteral(n.arguments[0]) && (this.untyped(n.arguments[0]) || numberLike(c.getTypeAtLocation(n.arguments[0])))) return true;
+		// Passing a Symbol or object with throwing toString/valueOf/toPrimitive where a number or string parameter is expected throws in ToNumber/ToString.
+		if (ts.isCallExpression(n) && n.arguments.length) {
+			const sig = c.getResolvedSignature(n);
+			if (sig) {
+				const params = sig.getParameters();
+				for (let k = 0; k < n.arguments.length && k < params.length; k++) {
+					const arg = n.arguments[k];
+					const at = c.getTypeAtLocation(arg);
+					const hasSym = (at.isUnion() ? at.types : [at]).some((t) => !!(t.flags & ts.TypeFlags.ESSymbolLike));
+					if (!hasSym && !this.objectConversionThrows(arg)) continue;
+					const pt = c.getNonNullableType(c.getTypeOfSymbolAtLocation(params[k], n));
+					if (pt.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike)) return true;
+				}
+			}
+		}
 		if (ts.isCallExpression(n) || ts.isNewExpression(n)) return this.callThrows(n);
 		if (ts.isTaggedTemplateExpression(n)) return !isStringRaw(n.tag, c) && this.tagThrows(n);
 		if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
@@ -529,7 +573,9 @@ export class Throws {
 				// A function value that may be undefined is passed as Swift holds it, optional, to a `rethrows` overload taking one; a
 				// variable narrowed to undefined is still held as its declared type.
 				const held = named?.valueDeclaration && ts.isVariableDeclaration(named.valueDeclaration) ? c.getTypeOfSymbol(named) : c.getTypeAtLocation(arg);
-				return c.getNonNullableType(held).getCallSignatures().length > 0 || (!!param?.type && takesFunction(param.type, c) && this.untyped(arg));
+				const nonNullHeld = c.getNonNullableType(held);
+				if (nonNullHeld.getCallSignatures().length > 0) return true;
+				return !!param?.type && takesFunction(param.type, c) && (this.untyped(arg) || !nonNullHeld.getCallSignatures().length);
 			});
 		if (ts.isIdentifier(call.expression) && call.expression.text === 'RegExp') return true;
 		// A buffer or a view of an invalid length is a RangeError.
@@ -575,6 +621,7 @@ export class Throws {
 			if (owner === 'Number.toFixed') return !!args[0] && digitsLiteral(args[0], 0, 100, 0) === null;
 			if (owner === 'Number.toPrecision') return !!args[0] && digitsLiteral(args[0], 1, 100, null) === null;
 			if (owner === 'Number.toString') return !!args[0] && digitsLiteral(args[0], 2, 36, null) === null;
+			if (owner && /^Date\.set(?:UTC)?(?:Milliseconds|Seconds|Minutes|Hours|Date|Month|FullYear)$/.test(owner) && args.some((a) => !numberLike(c.getTypeAtLocation(a)))) return true;
 			if (owner && THROWING_BUILTINS.has(owner)) return /\.reduce(Right)?$/.test(owner) ? args.length < 2 || callbackThrows() : true;
 			// A timer runs its callback later, reporting what it throws.
 			if (owner && TIMERS.has(owner)) return false;
@@ -757,8 +804,9 @@ const TIMERS = new Set(['setTimeout', 'setInterval', 'queueMicrotask', 'requestA
 
 const isLibFile = (f: ts.SourceFile) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(f.fileName);
 
-/** An Objective-C framework's declarations (`objc!UIKit.d.ts`). */
-export const isNativeDeclaration = (f: ts.SourceFile) => /[\\/]objc![^\\/]*\.d\.ts$/.test(f.fileName);
+/** An Objective-C / Apple framework's declarations (`objc!UIKit.d.ts`, or `@nativescript/types-ios` 9.2+ `ns-native/ns!UIKit.d.ts` and `ns-native/global!UIKit.d.ts`). */
+export const IOS_NATIVE_DECL_RE = /[\\/](?:objc!|ns-native[\\/](?:ns|global)!)([^\\/]+)\.d\.ts$/;
+export const isNativeDeclaration = (f: ts.SourceFile) => IOS_NATIVE_DECL_RE.test(f.fileName);
 
 /** Whether a parameter's declared type can be a function the library calls. */
 function takesFunction(t: ts.TypeNode, c: ts.TypeChecker): boolean {
@@ -782,6 +830,7 @@ function builtinName(decl: ts.Declaration): string | null {
 	const name = (decl as ts.NamedDeclaration).name?.getText();
 	if (!name) return null;
 	if (ts.isInterfaceDeclaration(owner)) return `${owner.name.text.replace(/^ReadonlyArray$/, 'Array').replace(/Constructor$/, '')}.${name}`;
+	if (ts.isModuleBlock(owner) && ts.isModuleDeclaration(owner.parent)) return `${owner.parent.name.text}.${name}`;
 	return name;
 }
 

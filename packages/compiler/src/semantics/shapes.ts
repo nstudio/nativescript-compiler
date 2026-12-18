@@ -220,12 +220,30 @@ export function contextualLiteralType(e: ts.ObjectLiteralExpression, checker: ts
 }
 
 /**
+ * The contextual type an array literal may adopt: non-any/unknown/type-parameter, and compatible with its own
+ * elements when it sits on the fallback RHS of `??` or `||` (so an un-checked LHS hint like `string[]` on
+ * `names[0] ?? [Symbol()]` does not overwrite `symbol[]`, while explicit annotations like `const xs: T[] = [null]`
+ * keep their declared target type).
+ */
+export function contextualArrayType(e: ts.ArrayLiteralExpression, context: ts.Type | undefined, checker: ts.TypeChecker): ts.Type | undefined {
+	if (!context || context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) return undefined;
+	let up: ts.Node = e;
+	while (ts.isParenthesizedExpression(up.parent)) up = up.parent;
+	const fallbackRhs =
+		ts.isBinaryExpression(up.parent) &&
+		up.parent.right === up &&
+		(up.parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || up.parent.operatorToken.kind === ts.SyntaxKind.BarBarToken);
+	return !fallbackRhs || !e.elements.length || checker.isTypeAssignableTo(checker.getTypeAtLocation(e), context) ? context : undefined;
+}
+
+/**
  * Keys that are no identifiers (a lookup table or branded prototype like `~run` / `~@effect/ui/...`) cannot be
  * represented as a fixed shape class: an object literal becomes a dynamic `JSObject`, while non-literal or callable
  * types (branded functions, class instances, interfaces) stay untyped `Any?`.
  */
 export function nonIdentifierShapeType(t: ts.Type, where?: ts.Node): 'Any?' | 'JSObject' | null {
-	if (!t.getProperties().some((p) => !p.name.startsWith('__@') && !/^[A-Za-z$][\w$]*$|^_[\w$]+$/.test(p.name))) return null;
+	const hasComputedAccessor = t.getProperties().some((p) => p.declarations?.some((d) => (ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d)) && ts.isComputedPropertyName(d.name)));
+	if (!hasComputedAccessor && !t.getProperties().some((p) => !p.name.startsWith('__@') && !/^[A-Za-z$][\w$]*$|^_[\w$]+$/.test(p.name))) return null;
 	return t.getCallSignatures().length || !where || !ts.isObjectLiteralExpression(where) ? 'Any?' : 'JSObject';
 }
 

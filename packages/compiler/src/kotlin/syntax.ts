@@ -276,7 +276,7 @@ function topLevelArrow(t: string): boolean {
 	return false;
 }
 /** iOS SDK declarations an Android build types app code with: NativeScript leaves them undefined on Android. */
-export const IOS_TYPINGS = /(?:[\\/]@nativescript[\\/]types-ios[\\/]|[\\/]objc![^/\\]+\.d\.ts$)/;
+export const IOS_TYPINGS = /(?:[\\/]@nativescript[\\/]types-ios[\\/]|[\\/](?:objc!|ns-native[\\/](?:ns|global)!)[^/\\]+\.d\.ts$)/;
 /** The nullable property beside a field read before it is set (`Translator.earlyField`). */
 export const earlyBacking = (name: string) => `__early_${name.replace(/\W/g, '_')}`;
 
@@ -323,6 +323,7 @@ export const KOTLIN_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	untypedType: 'Any?',
 	fnType: (params, ret) => `(${params.join(', ')}) -> ${ret}`,
 	constant: (name, type, value) => `val ${name}${type ? `: ${type}` : ''} = ${value}`,
+	holdValue: (name, _type, value, body) => `kotlin.run { val ${name} = ${value}; ${body(name)} }`,
 	closure: (params, body, onError, i) => {
 		const list = params.map(([n, t]) => `${n}: ${t}`).join(', ');
 		const deeper = body.map((l) => '    ' + l);

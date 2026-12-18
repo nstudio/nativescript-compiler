@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { ident, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { ClosingLoop, PendingReturn, Translator } from './translator.ts';
-import { iteratesCheckedResult, redeclaredBeside } from '../semantics/lang.ts';
+import { asyncIteratorExpr, iteratesCheckedResult, redeclaredBeside } from '../semantics/lang.ts';
 import { capturedIn, continuesTo, containsJump, notIterable } from '../semantics/ast.ts';
 import { isBuiltinIterable } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -162,9 +162,13 @@ export const loopsMethods = {
 		const code = this.expr(e);
 		// Lenient code holds a generator a method returns implicitly unwrapped (`this.values()`): the generator itself.
 		if (/^JS(Iterator|Generator)</.test(t)) {
+			if (this.typeOf(e).endsWith('?')) return `${RT.jsIterated}(${code}, ${swiftString(notIterable(e))})`;
 			const decl = ts.isCallExpression(e) ? this.checker.getResolvedSignature(e)?.getDeclaration() : undefined;
 			const own = !!decl && !ts.isJSDocSignature(decl) && !decl.getSourceFile().isDeclarationFile && (ts.isMethodDeclaration(decl) || ts.isFunctionDeclaration(decl)) && !!decl.body;
-			return own && this.lenient && this.lenientRef(t) !== t ? `${RT.jsIterated}(${code}, ${swiftString(notIterable(e))})` : code;
+			if (own && this.lenient && this.lenientRef(t) !== t) return `${RT.jsIterated}(${code}, ${swiftString(notIterable(e))})`;
+			const d = ts.isIdentifier(e) ? this.resolve(e)?.valueDeclaration : undefined;
+			const iuoVar = !!d && ts.isVariableDeclaration(d) && (ts.isSourceFile(d.parent.parent.parent) || !d.initializer || this.forwardDeclared.has(d));
+			return iuoVar ? `(${code} as ${t})` : code;
 		}
 		// A match's groups; one that matched nothing is undefined, read as the string TypeScript types it.
 		if (t === 'JSMatch') return this.elementTypeOf(e) === 'String' && !this.unsetMatch(e) ? `${RT.jsIterator}(${code}.values.map { (s: String?) in s ?? "" })` : `${RT.jsIterator}(${code}.values)`;
@@ -190,14 +194,7 @@ export const loopsMethods = {
 		if (isKit(spelledType(t), 'JSAsyncIterable')) return `${code}.jsAsyncIterator()`;
 		if (isUntyped(spelledType(t)) || t === 'Any') return `${RT.jsAsyncIteratorOf}(${code})`;
 		const el = this.elementTypeOf(e);
-		if (
-			this.checker
-				.getTypeAtLocation(e)
-				.getProperties()
-				.some((p) => p.escapedName.toString().startsWith('__@asyncIterator@'))
-		)
-			return `JSAsyncIteratorAdapter<${el}>(${code}.jsSymbolAsyncIterator())`;
-		return `JSAsyncFromSyncIterator<${el}>(${this.iteratorCode(e)})`;
+		return asyncIteratorExpr(e, this.checker, code, el, RT.jsAsyncIteratorOf, () => this.iteratorCode(e));
 	},
 
 	/** The iterator `yield*` delegates to. */

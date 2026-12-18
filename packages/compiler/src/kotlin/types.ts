@@ -4,7 +4,7 @@ import { KIT_NAMES_ANDROID } from './library.ts';
 import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
 import { SPELLING, spell, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedSetNativeParam } from '../semantics/lang.ts';
+import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedRuntimeParam, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -12,7 +12,7 @@ import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf }
 import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
-import { classOfType, extendedClass, isEventData, jsAssignedOwnFields } from '../semantics/classes.ts';
+import { classOfType, dynamicEmptySubclass, extendedClass, isEventData, jsAssignedOwnFields } from '../semantics/classes.ts';
 import { symbolField } from '../semantics/spelled.ts';
 import { otherPlatformTypings } from '../semantics/platform-globals.ts';
 
@@ -33,7 +33,7 @@ export const typesMethods = {
 		if (iosDecls?.length && iosDecls.every((d) => otherPlatformTypings(this.ledger).test(d.getSourceFile().fileName))) return 'Any?';
 		// A component class of a plugin's framework entry: only the framework's runtime makes its instances, and the build declares no such class.
 		const component = t.getSymbol()?.flags! & ts.SymbolFlags.Class ? t.getSymbol()!.declarations?.[0] : undefined;
-		if (component && ts.isClassDeclaration(component) && this.pluginFiles.has(component.getSourceFile().fileName) && this.framework.componentClass(component)) return 'Any?';
+		if (component && ts.isClassDeclaration(component) && this.pluginFiles.has(component.getSourceFile().fileName) && (this.framework.componentClass(component) || (this.reach && !this.reach.keeps(component)))) return 'Any?';
 		// A Java package namespace as a value (`typeof androidx.appcompat`): untyped.
 		if (this.isJavaPackage(t.getSymbol())) return 'Any?';
 		// A namespace as a value (`{ Kinds: Trace.Kinds }`) or an ES module namespace (`typeof import('...')`).
@@ -122,6 +122,7 @@ export const typesMethods = {
 		if (sym?.declarations?.some((d) => otherPlatformTypings(this.ledger).test(d.getSourceFile().fileName))) return 'Any?';
 		// A component class as a value (`typeof SheetComponent`) is what creating and rendering it gives.
 		const classDecl = sym?.valueDeclaration;
+		if (classDecl && ts.isClassDeclaration(classDecl) && dynamicEmptySubclass(classDecl, this.checker)) return 'Any?';
 		if (classDecl && ts.isClassDeclaration(classDecl) && t.getConstructSignatures().length && this.framework.componentClass(classDecl, true)) return this.framework.hooks.componentValueType!;
 		// An app or plugin class as a value (`[Plain]`, a package's `schedulerActionCtor: typeof Action`): its Java class, untyped.
 		if (this.ledger.appClassValuesUntyped && !this.library && classDecl && ts.isClassLike(classDecl) && !classDecl.getSourceFile().isDeclarationFile && t.getConstructSignatures().length && !t.getCallSignatures().length && !this.namesClass(where) && where?.kind !== ts.SyntaxKind.ThisKeyword) return 'Any?';
@@ -293,7 +294,7 @@ export const typesMethods = {
 				.join(', ')}>`;
 		if (name && Object.hasOwn(KIT_NAMES_ANDROID, name) && isCoreDeclaration(sym?.declarations?.[0])) return KIT_NAMES_ANDROID[name];
 		const tokenBase = tokenClassBase(t, c, this.pluginFiles);
-		if (tokenBase) return this.type(c.getTypeAtLocation(tokenBase), where);
+		if (tokenBase) return tokenBase === 'any' ? 'Any?' : this.type(c.getTypeAtLocation(tokenBase), where);
 		if (isJsDocConstructorFunction(sym, this.facts.sourceFileSet())) return 'Any?';
 		const registerIfExternal = (usedName: string) => {
 			if (this.interfaces.has(usedName) || (sym && sym.flags & ts.SymbolFlags.Class)) return;
@@ -306,7 +307,7 @@ export const typesMethods = {
 				this.used.add(renamed.name);
 				registerIfExternal(renamed.name);
 			}
-			return ts.isClassDeclaration(renamed.decl) ? `${renamed.name}${this.declaredTypeArguments(t, renamed.decl, where)}` : renamed.name;
+			return ts.isClassDeclaration(renamed.decl) ? `${this.className(renamed.decl)}${this.declaredTypeArguments(t, renamed.decl, where)}` : renamed.name;
 		}
 		if (sym?.valueDeclaration && ts.isClassExpression(sym.valueDeclaration) && !sym.valueDeclaration.getSourceFile().isDeclarationFile) return `${this.classExprs.name(sym.valueDeclaration)}${this.declaredTypeArguments(t, sym.valueDeclaration, where)}`;
 		// A mixin's class is the core class it is applied to.
@@ -323,7 +324,7 @@ export const typesMethods = {
 			}
 			const classDecl = sym?.declarations?.find((d): d is ts.ClassDeclaration => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
 			// A plugin's generic class is untyped in its parameters, as its code treats them.
-			return classDecl ? `${name}${this.declaredTypeArguments(t, classDecl, where)}` : name;
+			return classDecl ? `${this.className(classDecl)}${this.declaredTypeArguments(t, classDecl, where)}` : name;
 		}
 		if (eventDataTypeLiteral(t, this.checker)) return 'EventData';
 		return this.shape(t, where);
@@ -348,6 +349,7 @@ export const typesMethods = {
 			if (d && ts.isPropertyDeclaration(d) && isStatic(d) && !d.initializer) return optionalType(this.typeOf(d.name));
 		}
 		if (ts.isParenthesizedExpression(n)) return this.typeOf(n.expression);
+		if (!this.library && untypedRuntimeParam(n, this.checker)) return 'Any?';
 		if (isArguments(n, this.checker)) return 'JSArray<Any?>';
 		if (this.isAugmentedLibMember(n) || (this.lenient && untypedSetNativeParam(n, this.checker))) return 'Any?';
 		const evolving = evolvingArrayRead(n, this.checker);
@@ -453,7 +455,7 @@ export const typesMethods = {
 			const pd = parameterDeclOf(n, this.checker);
 			if (pd) {
 				if (isUntyped(spelledType(declared)) && pd.dotDotDotToken) return 'JSArray<Any?>';
-				if (!this.library && !isThisParameter(pd) && (declared === 'Unit' || declared === 'Unit?')) return 'Any?';
+				if (!this.library && this.ledger.checkedParameters && !isThisParameter(pd) && (declared === 'Unit' || declared === 'Unit?')) return 'Any?';
 			}
 		}
 		const own = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) ? n : (n.parent as ts.NamedDeclaration | undefined)?.name === n ? n.parent : undefined;
@@ -551,7 +553,7 @@ export const typesMethods = {
 	 * declarations do. Kotlin declares it nullable, and a read unwraps it unless it only tests or passes the value on.
 	 */
 	lenientRef(this: Translator, t: string): string {
-		return this.lenient && !t.endsWith('?') && !['Nothing', 'JSSymbol', 'JSBigInt'].includes(t) && this.isObjectType(t) ? optionalType(t) : t;
+		return this.lenient && !t.endsWith('?') && !['Nothing', 'JSSymbol', 'JSBigInt'].includes(t) && this.isObjectType(t) && (!/^(Pair|Triple)</.test(t) || !this.ledger.tuplesBeyondThree) ? optionalType(t) : t;
 	},
 
 	/** A variable, parameter or field the program declares, in lenient code. */

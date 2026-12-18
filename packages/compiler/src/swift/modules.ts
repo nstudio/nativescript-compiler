@@ -125,7 +125,8 @@ export const modulesMethods = {
 				// A function the kit implements in its place (core calling an npm package): references call the kit's.
 				if (ts.isFunctionDeclaration(st) && st.name && this.library?.counterpart?.(sf.fileName, st.name.text) && !this.functionCounterpart(st)) continue;
 				if (ts.isFunctionDeclaration(st)) {
-					if (st.name && st.body && !isMemoizeDecoratorFn(st)) member([...this.docLines(st, ''), this.memberFunc(st, ident(library ? st.name.text : this.topName(st, st.name.text)), library ? 'static ' : '')].join('\n'));
+					const fnName = st.name?.text ?? this.topNames().get(st);
+					if (fnName && st.body && !isMemoizeDecoratorFn(st)) member([...this.docLines(st, ''), this.memberFunc(st, ident(library ? fnName : this.topName(st, fnName)), library ? 'static ' : '')].join('\n'));
 					continue;
 				}
 				if (ts.isClassDeclaration(st)) {
@@ -928,7 +929,7 @@ ${members.join('\n')}
 	/** `code`'s object as the shape class `name`: the one view of it, or in library code and for a class written without a view mode, a new object read from its keys. */
 	viewOf(this: Translator, name: string, code: string): string {
 		if (name === 'Any') return code;
-		if (this.shapes.named(name)?.fields.some((f) => f.accessor)) return `(${code} as! ${name})`;
+		if (this.shapes.named(name)?.fields.some((f) => f.accessor)) return `${name}.jsView(${code})`;
 		if ((this.library && !resultShapeNamed(this, name)) || this.unviewable.has(name) || (this.shapesWritten.has(name) && !this.viewed.has(name))) return `${name}(jsObject: ${code})`;
 		this.viewed.add(name);
 		return `${name}.jsView(${code})`;

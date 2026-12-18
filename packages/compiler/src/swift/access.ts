@@ -19,8 +19,9 @@ import { programSymbolKey } from '../program/stable-names.ts';
 import { tested } from './native/bridging.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { byKey, symbolField } from '../semantics/spelled.ts';
+import { planDestructuredProperty } from '../semantics/destructuring.ts';
 import { definedField } from '../semantics/shapes.ts';
-import { baseMethod, declaredClassName, heldClassName, prototypeClassSymbol } from '../semantics/classes.ts';
+import { baseMethod, declaredCallableName, declaredClassName, heldClassName, prototypeClassSymbol } from '../semantics/classes.ts';
 import { MODELLED_BUFFER_PROTOTYPES } from '../semantics/refuse-receivers.ts';
 
 export const accessMethods = {
@@ -67,6 +68,8 @@ export const accessMethods = {
 		if (!own?.length || own.some((x) => x.getSourceFile().isDeclarationFile)) return null;
 		const d = this.resolve(target)?.valueDeclaration;
 		if (!d || !ts.isFunctionDeclaration(d) || !d.body || d.getSourceFile().isDeclarationFile) return null;
+		const localMethod = this.thisFunctionLocals.get(d);
+		if (localMethod) return localMethod;
 		return this.boxDeclared(this.declaredValue(this.refName(target), d), d);
 	},
 
@@ -114,9 +117,15 @@ export const accessMethods = {
 		if (declaredName !== null) return swiftString(declaredName);
 		const fnProp = functionProperty(e, this.checker);
 		if (fnProp) return fnProp.kind === 'length' ? `Double(${fnProp.value})` : swiftString(fnProp.value);
+		const callableName = declaredCallableName(e, this.checker);
+		if (callableName !== null) return swiftString(callableName);
 		if (name === 'length' && !isWriteTarget(e)) {
 			const fnType = functionParts(this.typeOf(target).replace(/^\((.*)\)[?!]$/, '$1')) ?? functionParts(this.typeOf(target));
 			if (fnType) return `Double(${fnType.params.length})`;
+		}
+		if (name === 'name' && !isWriteTarget(e) && !e.questionDotToken) {
+			const targetT = this.typeOf(target);
+			if (functionParts(targetT.replace(/^\((.*)\)[?!]$/, '$1')) ?? functionParts(targetT)) return '""';
 		}
 		if (!this.library && !e.questionDotToken && heldClassName(e, this.checker)) return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${this.expr(target)}, "name")`);
 		// `this.name` in a static member and `this.constructor.name` (library mode): the class's name, of the class the code runs for.
@@ -132,6 +141,7 @@ export const accessMethods = {
 		if (name === 'prototype' && ts.isIdentifier(target) && MODELLED_BUFFER_PROTOTYPES.has(target.text) && isLibGlobal(this, target)) return `JS${target.text}.jsPrototype`;
 		// `Function.prototype`: a function that does nothing.
 		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return '({ (_: [Any?]) throws -> Any? in nil } as JSFunction)';
+		if (name === 'prototype' && ts.isIdentifier(target) && errorClassName(target.text) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${errorClassName(target.text)!}.self)`;
 		// `Cls.prototype`: what script defines there, which the class's instances read.
 		const protoSym = prototypeClassSymbol(target, name, this);
 		if (protoSym) {
@@ -140,11 +150,18 @@ export const accessMethods = {
 		}
 		if (name === 'prototype' && this.library && this.typeOf(target).endsWith('.Type')) return `JSPrototypes.of(${this.expr(target)})`;
 		// `value.constructor`: its class, which script tests for static members.
-		if (name === 'constructor' && (this.library || this.checker.getSymbolAtLocation(e.name)?.declarations?.every((d) => isLibDeclaration(d))) && !isWriteTarget(e) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && e.parent.name.text === 'name')) return `${RT.jsConstructor}(${this.coerce(target, 'Any?')})`;
+		if (name === 'constructor' && (this.library || this.checker.getSymbolAtLocation(e.name)?.declarations?.every((d) => isLibDeclaration(d))) && !isWriteTarget(e)) return `${RT.jsConstructor}(${this.coerce(target, 'Any?')})`;
 		// `TypeError.name`, `Number.name`: the built-in's own name.
 		if (name === 'name' && ts.isIdentifier(target) && (errorClassName(target.text) || ['Number', 'String', 'Boolean'].includes(target.text)) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return swiftString(target.text);
 		// `value.constructor.name`: its class's name.
-		if (name === 'name' && ts.isPropertyAccessExpression(target) && target.name.text === 'constructor' && !isWriteTarget(e)) return `${RT.jsConstructorName}(${this.coerce(target.expression, 'Any?')})`;
+		if (name === 'name' && ts.isPropertyAccessExpression(target) && target.name.text === 'constructor' && !isWriteTarget(e)) {
+			const base = this.coerce(target.expression, 'Any?');
+			if (ts.isOptionalChain(e)) {
+				if (this.optionalReads.has(e)) this.optionalReads.set(e, true);
+				return `({ (__v: Any?) -> String? in ${RT.jsIsNullish}(__v) ? nil : ${RT.jsConstructorName}(__v) }(${base}))`;
+			}
+			return `${RT.jsConstructorName}(${base})`;
+		}
 		if (ts.isIdentifier(target) && isLibGlobal(this, target)) {
 			const constant = LIB_CONSTANTS[`${target.text}.${name}`];
 			if (constant) return constant;
@@ -161,7 +178,7 @@ export const accessMethods = {
 			if (libFn === 'fromCodePoint') return this.convert(`{ (__args: JSRest<Double>) throws -> String in try ${RT.jsFromCodePoint}(codes: __args.storage) }`, '(JSRest<Double>) throws -> String', this.typeOf(e));
 			if (libFn === 'mathRandom') return this.convert('{ () -> Double in Double.random(in: 0..<1) }', '() throws -> Double', this.typeOf(e));
 			if (libFn === 'mathVariadic') return this.convert(`{ (__args: JSRest<Double>) -> Double in ${name === 'min' ? RT.jsMathMin : RT.jsMathMax}(values: __args.storage) }`, '(JSRest<Double>) throws -> Double', this.typeOf(e));
-			if (libFn === 'typedArrayFrom') return this.convert(`{ (__v: Any?) throws -> JS${target.text} in try JS${target.text}.from(__v) }`, `(Any?) throws -> JS${target.text}`, this.typeOf(e));
+			if (libFn === 'typedArrayFrom') return this.convert(`{ (_: Any?) throws -> JS${target.text} in throw JSException(JSTypeError("${target.text}.from requires a constructor receiver")) }`, `(Any?) throws -> JS${target.text}`, this.typeOf(e));
 			if (libFn === 'isArray') return this.convert(`{ (__v: Any?) -> Bool in JSArray<Any?>.isArray(__v) }`, '(Any?) throws -> Bool', this.typeOf(e));
 			if (libFn === 'numberCheck') {
 				const test = name === 'isInteger' ? `${RT.jsIsInteger}($0)` : name === 'isSafeInteger' ? `${RT.jsIsSafeInteger}($0)` : `$0.${name}`;
@@ -483,6 +500,8 @@ export const accessMethods = {
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) ? this.superGet(e, superBase) : this.fromAny(this.superGet(e, superBase), rt);
 		}
+		const nativeEnum = !isWriteTarget(e) ? this.native.enumCaseByName(e) : null;
+		if (nativeEnum) return nativeEnum;
 		const target = this.expr(e.expression);
 		const key = e.argumentExpression;
 		if (ts.isIdentifier(e.expression) && e.expression.text === 'Math' && isLibGlobal(this, e.expression) && !isWriteTarget(e)) {
@@ -646,9 +665,10 @@ export const accessMethods = {
 			}
 			const recv = q === '?' && target.endsWith('!') ? target.slice(0, -1) : target;
 			const unparen = ts.skipParentheses(e.expression);
-			const paramDecl = !q && ts.isIdentifier(unparen) ? this.resolve(unparen)?.valueDeclaration : undefined;
+			const emittedNode = (ts.isAsExpression(unparen) || ts.isTypeAssertionExpression(unparen)) && (this.typeOf(unparen) === 'Never' || this.typeOf(unparen) === 'Never?') ? bare : unparen;
+			const paramDecl = !q && ts.isIdentifier(emittedNode) ? this.resolve(emittedNode)?.valueDeclaration : undefined;
 			const nonOptCast = /\bas!\s+[^?)]+\)?$/.test(recv);
-			const optRecv = !q && !nonOptCast && (this.typeOf(e.expression).endsWith('?') || (!!paramDecl && ts.isParameter(paramDecl) && !paramDecl.dotDotDotToken && !paramDecl.initializer && (isOptional(this.paramType(paramDecl)) || this.optionalWidened(paramDecl))));
+			const optRecv = !q && !nonOptCast && (this.typeOf(emittedNode).endsWith('?') || (!!paramDecl && ts.isParameter(paramDecl) && !paramDecl.dotDotDotToken && !paramDecl.initializer && (isOptional(this.paramType(paramDecl)) || this.optionalWidened(paramDecl))));
 			const code = `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
@@ -826,5 +846,78 @@ export const accessMethods = {
 			return this.isObjectRef(e) && this.declaredTypeOf(e)?.replace(/[?!]$/, '') !== to ? this.narrowCast(e, this.propertyRead(e), to) : this.forcedCast(this.propertyRead(e), to);
 		}
 		return this.propertyRead(e);
+	},
+
+	/** Renders a destructured object property read on Swift from the shared `planDestructuredProperty` decision. */
+	swiftDestructuredProperty(this: Translator, name: ts.ObjectBindingPattern, el: ts.BindingElement, value: string, source: ts.Type, _type: string): { read: string; directField: boolean } {
+		const plan = planDestructuredProperty(
+			{
+				checker: this.checker,
+				states: this.states,
+				shapeFacts: () => this.shapeFacts(),
+				isAny: (n) => this.isAny(n),
+				typeOf: (n) => this.typeOf(n),
+				hasEventMember: (k) => this.core.hasEventMember(k),
+				eventValueKeys: ['value', 'item', 'newValue'],
+				allowEventObjectCast: true,
+			},
+			name,
+			el,
+			source,
+			_type,
+		);
+		const recv = _type.endsWith('?') ? `${value}!` : value;
+		const target = ts.isIdentifier(el.name) ? this.typeOf(el.name) : 'Any?';
+		const readTarget = plan.kind === 'typed' && plan.hasDefault && !isOptional(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
+		switch (plan.kind) {
+			case 'nullish': {
+				const raw = plan.untypedSource ? this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(plan.key)})`) : `${value}[jsKey: ${swiftString(plan.key)}]`;
+				return { read: this.fromAny(raw, this.typeOf(el.name)), directField: false };
+			}
+			case 'keyed':
+				return { read: `${RT.jsField}(${value}, ${swiftString(plan.key)})`, directField: false };
+			case 'untyped': {
+				const swRaw = this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(plan.key)})`);
+				if (!plan.convert || isUntyped(spelledType(readTarget))) return { read: swRaw, directField: false };
+				const swWant = el.initializer && this.states.bindingDefault(el) !== 'never' && !isOptional(readTarget) ? optionalType(readTarget) : readTarget;
+				return { read: this.checkedBinding(el, swRaw, swWant) ?? this.fromAny(swRaw, swWant), directField: false };
+			}
+			case 'defined':
+				return { read: this.fromAnyCode(`${value}[jsKey: ${swiftString(plan.key)}]`, this.typeOf(plan.node), true), directField: false };
+			case 'record': {
+				const sub = `${recv}[${swiftString(plan.key)}]`;
+				return { read: plan.keepOptional ? sub : this.undefinedAs(sub, ts.isIdentifier(el.name) ? target : plan.valueType), directField: false };
+			}
+			case 'stringLength':
+				return { read: `Double(${recv}.utf16.count)`, directField: false };
+			case 'tupleLength':
+				return { read: `Double(${plan.length})`, directField: false };
+			case 'arrayIndex': {
+				const swElem = this.marks.elementOf(recv, plan.index);
+				const swWant = ((el.initializer && this.states.bindingDefault(el) !== 'never') || this.states.optionalObjectPiece(el)) && !isOptional(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
+				if (isUntyped(spelledType(plan.elemType)) && !isUntyped(spelledType(swWant))) return { read: this.fromAny(this.marks.orNil(swElem), swWant), directField: false };
+				if (!isOptional(swWant) && !isUntyped(spelledType(swWant))) return { read: this.undefinedAs(swElem, swWant), directField: false };
+				return { read: isUntyped(spelledType(plan.elemType)) ? this.marks.orNil(swElem) : swElem, directField: false };
+			}
+			case 'interopValue':
+				return { read: isUntyped(spelledType(readTarget)) ? `${recv}.value` : this.fromAnyCode(`${recv}.value`, readTarget, true), directField: false };
+			case 'eventObject': {
+				const bare = readTarget.replace(/[?!]$/, '');
+				if (!['Observable', 'Any', 'Double', 'String', 'Bool'].includes(bare) && !isUntyped(spelledType(readTarget))) {
+					return { read: isOptional(readTarget) ? `(${recv}.object as? ${bare})` : `(${recv}.object as! ${bare})`, directField: false };
+				}
+				return { read: `${recv}.object`, directField: true };
+			}
+			case 'eventDynamic': {
+				const dynTarget = el.initializer && this.states.bindingDefault(el) !== 'never' && !isOptional(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
+				return { read: isUntyped(spelledType(dynTarget)) ? `${recv}[jsKey: ${swiftString(plan.key)}]` : this.fromAnyCode(`${recv}[jsKey: ${swiftString(plan.key)}]`, dynTarget, true), directField: false };
+			}
+			case 'eventValue':
+				return { read: isUntyped(spelledType(readTarget)) ? `${recv}.${plan.key}` : this.fromAny(`${recv}.${plan.key}`, readTarget), directField: false };
+			case 'typed': {
+				const bridged = this.core.swiftDestructuredCore(source, plan.key, recv, readTarget, el) ?? this.native.swiftDestructuredNative(source, plan.key, recv, readTarget, el);
+				return bridged !== null ? { read: bridged, directField: false } : { read: this.marks.tryIf(this.getterThrows(source, plan.key), `${recv}.${this.throwingGetterRead(source, plan.key) ?? ident(plan.key)}`), directField: true };
+			}
+		}
 	},
 };

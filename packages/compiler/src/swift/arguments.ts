@@ -9,6 +9,7 @@ import { isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { baseMethod, overloadInstantiatedParam, resolvedCallImplementation } from '../semantics/classes.ts';
 import { boundRestParameter, namesKeptTypeParameter } from '../semantics/shapes.ts';
+import { untypedRuntimeParam } from '../semantics/lang.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 
 export const argumentsMethods = {
@@ -17,7 +18,7 @@ export const argumentsMethods = {
 		return (
 			(!!decl && ts.isParameter(decl) && ts.isClassLike(decl.parent.parent) && !!decl.parent.parent.typeParameters?.length && this.erasesGenerics(decl.parent.parent)) ||
 			(!!decl && ts.isParameter(decl) && ts.isMethodSignature(decl.parent) && this.erasingProtocol(decl.parent)) ||
-			(!!decl && ts.isParameter(decl) && !!decl.type && !decl.getSourceFile().isDeclarationFile && !!(decl.parent as ts.SignatureDeclaration).typeParameters?.some((tp) => (this.erasesTypeParameter(tp) || (!this.library && this.erasesGenerics(decl.parent))) && new RegExp(`\\b${tp.name.text}\\b`).test(decl.type!.getText())))
+			(!!decl && ts.isParameter(decl) && !!decl.type && !decl.getSourceFile().isDeclarationFile && !!(decl.parent as ts.SignatureDeclaration).typeParameters?.some((tp) => (this.erasesTypeParameter(tp) || this.erasesGenerics(decl.parent)) && new RegExp(`\\b${tp.name.text}\\b`).test(decl.type!.getText())))
 		);
 	},
 
@@ -29,12 +30,19 @@ export const argumentsMethods = {
 		const erased = this.erasedParam(decl);
 		// An array of the class or a subclass where the function takes `JSArray<some C>`: the array itself.
 		if (decl && ts.isParameter(decl) && this.opaqueArrayParam(decl)) return slot(this.typeOf(a));
+		// A function parameter whose body binds a receiver (`fn.bind(this)`): keep the function object, not a this-less closure.
+		if (!this.library && decl && ts.isParameter(decl) && untypedRuntimeParam(decl, this.checker)) return slot('Any?');
 		// In code the checker finds unreachable a parameter's type is never: its declared type.
 		let at = decl && this.states.nullish().held.has(decl) ? 'Any?' : decl && this.states.nullishHeld(decl) ? nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)) : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
 		const overParam = overloadInstantiatedParam(sig, impl, k, at);
 		if (overParam) at = this.type(this.checker.getTypeOfSymbolAtLocation(overParam, e), e);
 		// A parameter property's parameter held `JSNullish` while its field is loose: the parameter's form, not the field's.
-		if (decl && this.states.nullishHeld(decl)) return slot(at, { nullish: true });
+		if (decl && this.states.nullishHeld(decl)) {
+			if (ts.isParameter(decl) && decl.type && !decl.getSourceFile().isDeclarationFile && (this.isBareTypeParameter(decl.type) || this.heldParameter(decl))) {
+				return slot(nullishType('Any?'), { nullish: true });
+			}
+			return slot(at, { nullish: true });
+		}
 		// A function where the program's parameter is a bare type parameter: the function object, which Swift binds the parameter to (`heldRead`).
 		if (decl && ts.isParameter(decl) && decl.type && !decl.getSourceFile().isDeclarationFile && !isUntyped(spelledType(at)) && isUntyped(spelledType(heldType(at))) && (this.isBareTypeParameter(decl.type) || this.heldParameter(decl))) return slot('Any?');
 		// A function where the parameter's type is computed from type parameters (`handler: Delegate[K]`, core's too): Swift
@@ -202,7 +210,7 @@ export const argumentsMethods = {
 				const hasRest = this.checker.isTupleType(st) && ((st as ts.TypeReference).target as ts.TupleType).hasRestElement;
 				// A rest parameter of a tuple type is an array in Swift where its reads are typed as a tuple.
 				const restParam = ts.isIdentifier(a.expression) && this.resolve(a.expression)?.valueDeclaration;
-				if (restParam && ts.isParameter(restParam) && restParam.dotDotDotToken && this.typeOf(a.expression).startsWith('(') && !functionParts(this.typeOf(a.expression))) throw this.error(a, 'a spread argument', 'spread-argument');
+				const restTupleParam = !!(restParam && ts.isParameter(restParam) && restParam.dotDotDotToken && this.typeOf(a.expression).startsWith('(') && !functionParts(this.typeOf(a.expression)));
 				if (k === list.length - 1 && ts.isIdentifier(a.expression) && restAt >= 0 && appDeclared) {
 					const arr = this.coerce(a.expression, 'JSArray<Any?>');
 					for (let i = 0; k + i < restAt; i++) {
@@ -231,7 +239,7 @@ export const argumentsMethods = {
 					const cp = calleeParams?.[k + i];
 					const given = cp && !cp.startsWith('JSRest<') ? cp.replace(/^@escaping /, '') : this.type(this.checker.getTypeOfSymbolAtLocation(params[k + i], e), e);
 					const slot = this.spreadSlot(e, params[k + i], k + i, this.filledDefault(params[k + i].valueDeclaration) ? optionalType(given) : given);
-					out.push(held.startsWith('(') && !functionParts(held) ? this.convert(`${code}.${i}`, this.type(el, e), slot.target) : this.presentFromAny(`${RT.jsArg}(${canBind ? code : this.coerce(a.expression, 'JSArray<Any?>')}.storage, ${i})`, slot.target, true));
+					out.push(!restTupleParam && held.startsWith('(') && !functionParts(held) ? this.convert(`${code}.${i}`, this.type(el, e), slot.target) : this.presentFromAny(`${RT.jsArg}(${canBind || restTupleParam ? code : this.coerce(a.expression, 'JSArray<Any?>')}.storage, ${i})`, slot.target, true));
 				});
 				covered = k + tuple.length;
 				break;
@@ -265,6 +273,11 @@ export const argumentsMethods = {
 		const held = ts.isCallExpression(e) && this.isClosureValue(e.expression);
 		const missing = restAt >= 0 || !decl || ts.isJSDocSignature(decl) ? undefined : (count === undefined || held) && (held || ts.isFunctionTypeNode(decl) || ts.isCallSignatureDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl)) ? 'empty' : (ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl) || ts.isFunctionDeclaration(decl) || ts.isConstructorDeclaration(decl)) && !decl.getSourceFile().isDeclarationFile && !this.readsArguments(decl) ? 'undefined' : undefined;
 		for (let k = covered; missing && k < params.length; k++) {
+			const pdecl = params[k].valueDeclaration;
+			if (pdecl && ts.isParameter(pdecl) && pdecl.dotDotDotToken) {
+				const pt = this.checker.getTypeOfSymbolAtLocation(params[k], e);
+				if (this.checker.isTupleType(pt) && !((pt as ts.TypeReference).target as ts.TupleType).hasRestElement && !this.checker.getTypeArguments(pt as ts.TypeReference).length) continue;
+			}
 			const slot = this.missingSlot(e, params[k], k, missing);
 			if (!slot) break;
 			out.push(this.missingArgument(slot));

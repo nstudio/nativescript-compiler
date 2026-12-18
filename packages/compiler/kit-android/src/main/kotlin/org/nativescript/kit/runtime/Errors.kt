@@ -16,9 +16,11 @@ open class JSError(message: String = "", cause: Any? = null) : JSDynamic {
         private set
     var ownsCause: Boolean = cause != null
         private set
-    open var message: String = message
+    private var storedMessage: String = message
+    open var message: String
+        get() = if (ownsMessage) storedMessage else JSPrototypes.holder(this.javaClass, "message")?.get("message", this)?.let { jsToString(it) } ?: storedMessage
         set(value) {
-            field = value
+            storedMessage = value
             ownsMessage = true
         }
     open var cause: Any? = cause
@@ -43,15 +45,61 @@ open class JSError(message: String = "", cause: Any? = null) : JSDynamic {
         get() = storedStack ?: "$jsErrorString\n${origin.frames()}"
         set(value) { storedStack = value }
 
-    override fun jsGet(key: String): Any? = when (key) {
-        "name" -> name
-        "message" -> message
-        "stack" -> stack
-        "cause" -> cause
-        else -> properties?.get(key)
+    internal fun defineOwn(key: String, d: JSPropertyDescriptor) {
+        val props = properties ?: JSObject().also { properties = it }
+        if (!props.has(key) && jsErrorOwns(this, key)) {
+            props.defineProperty(key, JSPropertyDescriptor(value = jsGet(key), hasValue = true, writable = true, enumerable = false, configurable = true))
+        }
+        props.defineProperty(key, d)
+        if (d.hasValue) when (key) {
+            "name" -> name = jsToString(d.value)
+            "message" -> message = jsToString(d.value)
+            "stack" -> stack = jsToString(d.value)
+            "cause" -> cause = d.value
+        }
+    }
+
+    internal fun ownDescriptor(key: String): JSObject? {
+        properties?.descriptor(key)?.let { return it }
+        if (jsErrorOwns(this, key)) {
+            return JSObject(listOf(Pair("value", jsGet(key)), Pair("writable", true), Pair("enumerable", false), Pair("configurable", true)))
+        }
+        return null
+    }
+    internal fun deleteOwn(key: String): Boolean {
+        properties?.let { if (it.has(key) && !it.delete(key)) return false }
+        when (key) {
+            "message" -> { storedMessage = ""; ownsMessage = false }
+            "cause" -> { cause = null; ownsCause = false }
+        }
+        return true
+    }
+    internal fun hasOwnProp(key: String): Boolean = properties?.has(key) == true
+
+    override fun jsGet(key: String): Any? {
+        properties?.let { if (it.has(key)) return it.get(key, this) }
+        return when (key) {
+            "name" -> name
+            "message" -> message
+            "stack" -> stack
+            "cause" -> cause
+            else -> null
+        }
     }
 
     override fun jsSet(key: String, value: Any?) {
+        properties?.let { props ->
+            if (props.has(key)) {
+                props.put(key, value)
+                when (key) {
+                    "name" -> name = jsToString(value)
+                    "message" -> message = jsToString(value)
+                    "stack" -> stack = jsToString(value)
+                    "cause" -> cause = value
+                }
+                return
+            }
+        }
         when (key) {
             "name" -> name = jsToString(value)
             "message" -> message = jsToString(value)
@@ -93,6 +141,14 @@ open class JSSyntaxError(message: String = "", cause: Any? = null) : JSError(mes
 
 open class JSReferenceError(message: String = "", cause: Any? = null) : JSError(message, cause) {
     init { name = "ReferenceError" }
+}
+
+open class JSEvalError(message: String = "", cause: Any? = null) : JSError(message, cause) {
+    init { name = "EvalError" }
+}
+
+open class JSURIError(message: String = "", cause: Any? = null) : JSError(message, cause) {
+    init { name = "URIError" }
 }
 
 open class JSAggregateError(var errors: JSArray<Any?>, message: String = "", cause: Any? = null) : JSError(message, cause) {
@@ -242,6 +298,13 @@ fun jsObjectRequired(): Nothing = throw JSException(JSTypeError("Cannot convert 
 
 /** Undefined given to a field Kotlin holds present (`name`): a TypeError naming it, never a value made up for it. */
 fun <T : Any> jsRequired(value: T?, name: String): T = value ?: throw JSException(JSTypeError("$name is undefined"))
+
+/** `RequireObjectCoercible(value)`: throws TypeError on `null` or `undefined` (e.g. empty `{}` destructuring). */
+fun jsRequireObjectCoercible(value: Any?) {
+    if (value == null || value === JSNull) {
+        throw JSException(JSTypeError("Cannot destructure '${if (value == null) "undefined" else "null"}' as it is ${if (value == null) "undefined" else "null"}."))
+    }
+}
 
 /**
  * A destructured parameter's value, `key` its pattern's first property or null for an array pattern: undefined or

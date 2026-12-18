@@ -3,15 +3,16 @@ import ts from 'typescript';
 import { MATH, MATH_OF_SPREAD } from './library.ts';
 import { mathFunction } from '../semantics/apis/math.ts';
 import type { Translator } from './translator.ts';
-import { arrayMember, typedFlatPlan } from '../semantics/apis/array.ts';
+import { arrayCallbackShape, arrayMember, typedFlatPlan } from '../semantics/apis/array.ts';
 import { collectionMember } from '../semantics/apis/mapset.ts';
 import { argumentRunsConversion, numberMember } from '../semantics/apis/number.ts';
 import { promiseMember } from '../semantics/apis/promise.ts';
 import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
-import { cast, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, optionalType, splitTopLevel, undefinedAbsent, RT, adaptOf } from './syntax.ts';
+import { cast, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, kotlinString, optionalType, splitTopLevel, undefinedAbsent, RT, adaptOf } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays } from '../semantics/lang.ts';
 import { callbackArity } from '../semantics/ast.ts';
+import { isLibGlobal } from '../semantics/globals.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { elementStoreOf } from '../semantics/placement.ts';
 import { isPromiseType, returnsPromise } from '../semantics/spelled.ts';
@@ -148,8 +149,17 @@ export const builtinMethods = {
 				return `${t}.${name}(${e.arguments.map((x) => this.toNumber(x)).join(', ')})`;
 			case 'indexOf':
 			case 'lastIndexOf':
-			case 'includes':
-				return `${t}.${name}(${[this.restArgument(e, e.arguments[0], isKit(spelledType(element), 'JSNullish') ? element : optionalType(element)), ...e.arguments.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
+			case 'includes': {
+				const arg0 = e.arguments[0];
+				// `JSArray.includes`/`indexOf`/`lastIndexOf` take `Any?` and compare with SameValueZero/`===`:
+				// avoid coercing mismatched types (e.g. `"42"` on `number[]`) into the element type.
+				const searchSlot = isKit(spelledType(element), 'JSNullish')
+					? element
+					: arg0 && ((isNullable(element) && ts.skipOuterExpressions(arg0).kind === ts.SyntaxKind.NullKeyword) || this.typeOf(arg0).replace(/\?$/, '') === element.replace(/\?$/, ''))
+						? optionalType(element)
+						: 'Any?';
+				return `${t}.${name}(${[this.restArgument(e, arg0, searchSlot), ...e.arguments.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
+			}
 			case 'join':
 				return `${t}.join(${e.arguments[0] ? this.joinSeparator(e.arguments[0]) : ''})`;
 			case 'concat':
@@ -168,10 +178,15 @@ export const builtinMethods = {
 			case 'forEach':
 			case 'flatMap': {
 				const f = e.arguments[0];
-				const arity = ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? Math.max(1, f.parameters.filter((q) => !isThisParameter(q)).length) : this.functionArity(f);
+				const literal = ts.isArrowFunction(f) || ts.isFunctionExpression(f);
+				const isLibBool = ts.isIdentifier(f) && f.text === 'Boolean' && isLibGlobal(this, f);
+				const cbShape = arrayCallbackShape(f, name, this.checker, this.isAny(f), (d) => this.readsArguments(d), isLibBool);
+				if (cbShape.kind === 'nonCallable') {
+					return this.ignoringThisArg(e, target, () => `${RT.jsCallMethod}(${t}, ${kotlinString(name)}, ${this.coerce(f, 'Any?')})`);
+				}
+				const arity = literal ? Math.max(1, f.parameters.filter((q) => !isThisParameter(q)).length) : this.functionArity(f);
 				// Library mode: map's result is the element type the call gives, so a function value can be adapted to it.
 				// So is `map<U>(…)`'s, whose U the callback's results are held as, and one of a function held untyped (a union of function types).
-				const literal = ts.isArrowFunction(f) || ts.isFunctionExpression(f);
 				const fnParts0 = !literal ? functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1')) : null;
 				const hasSingleRest = !!fnParts0 && fnParts0.params.length === 1 && /^JSArray</.test(fnParts0.params[0]) && !element.startsWith('JSArray<');
 				const mapped =
@@ -181,7 +196,7 @@ export const builtinMethods = {
 								.replace(/^JSArray<(.*)>$/, '$1')
 						: null;
 				// A literal declaring no parameters still takes the element: the runtime's overloads start at one.
-				const bare = (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && !f.parameters.length ? this.returnTypeOf(f) : null;
+				const bare = literal && !f.parameters.length ? this.returnTypeOf(f) : null;
 				const ret = name === 'forEach' ? 'Unit' : ['map', 'flatMap'].includes(name) ? (mapped ?? bare) : 'Boolean';
 				const out =
 					name === 'forEach'
@@ -193,6 +208,13 @@ export const builtinMethods = {
 							: name === 'flatMap'
 								? undefined
 								: 'Boolean';
+				if (cbShape.kind === 'readsArguments') {
+					const cbRet = this.returnTypeOf(cbShape.decl);
+					const rawCall = `${ts.isIdentifier(f) ? this.expr(f) : `(${this.expr(f)})`}(${RT.jsArrayOf}<Any?>(__e, __i, __a))`;
+					if (cbShape.isPredicate) return this.ignoringThisArg(e, target, () => `${t}.${name}({ __e: ${element}, __i: Double, __a: JSArray<${element}> -> ${cbRet === 'Unit' ? `kotlin.run { ${rawCall}; false }` : `${RT.jsTruthy}(${rawCall})`} })`);
+					if (name === 'forEach') return this.ignoringThisArg(e, target, () => `${t}.${name}({ __e: ${element}, __i: Double, __a: JSArray<${element}> -> ${rawCall}; Unit })`);
+					if (name === 'map') return this.ignoringThisArg(e, target, () => `${t}.${name}({ __e: ${element}, __i: Double, __a: JSArray<${element}> -> ${this.convert(rawCall, cbRet, out ?? 'Any?')} })`);
+				}
 				const adapted = (out && this.optionalElementChoice(f, target, element, [element, 'Double', `JSArray<${element}>`], [0], out)) || this.optionalElementCallback(f, target, element, [element, 'Double', `JSArray<${element}>`], [0]);
 				if (adapted) return this.ignoringThisArg(e, target, () => `${t}.${name}(${adapted})`);
 				const params = [element, 'Double', `JSArray<${element}>`].slice(0, Math.min(3, arity));
@@ -201,6 +223,15 @@ export const builtinMethods = {
 					const names = params.map((_, k) => `__p${k}`);
 					const truthy = () => `${this.fn(f, `(${params.join(', ')}) -> Any?`)}.let { __f -> ${adaptOf(params.length)}<${[...params, 'Boolean'].join(', ')}>(__f) { ${names.join(', ')} -> ${RT.jsTruthy}(__f(${names.join(', ')})) } }`;
 					return this.ignoringThisArg(e, target, () => `${t}.${name}(${truthy()})`);
+				}
+				// A typed non-literal predicate returning a non-Boolean value (`function cb(v, i, a): number`) decides by its truthiness.
+				if (!literal && cbShape.kind === 'truthyPredicate') {
+					const pTypes = [element, 'Double', `JSArray<${element}>`].slice(0, Math.max(1, cbShape.arity));
+					const pNames = pTypes.map((_, k) => `__e${k}`);
+					const callArgs = pNames.slice(0, cbShape.arity);
+					const fnExpr = this.fn(f, `(${callArgs.map((_, k) => pTypes[k]).join(', ')}) -> ${cbShape.isVoid ? 'Unit' : 'Any?'}`);
+					const callExpr = `(${fnExpr})(${callArgs.join(', ')})`;
+					return this.ignoringThisArg(e, target, () => `${t}.${name}({ ${pTypes.map((pt, k) => `${pNames[k]}: ${pt}`).join(', ')} -> ${cbShape.isVoid ? `kotlin.run { ${callExpr}; false }` : `${RT.jsTruthy}(${callExpr})`} })`);
 				}
 				// A literal declaring types for an untyped array's elements is adapted to the slot (`closure`), which needs its result.
 				const adapts =
@@ -571,7 +602,7 @@ export const builtinMethods = {
 		if (!e.parameters.length) return this.closure(e, `(Any?) -> ${ret ?? this.returnTypeOf(e)}`);
 		const p = e.parameters[0];
 		const r = ret ?? this.returnTypeOf(e);
-		if (this.isAny(p.name) && ts.isIdentifier(p.name)) return this.closure(e, `(Any?) -> ${r}`);
+		if (this.isAny(p.name) || !ts.isIdentifier(p.name)) return this.closure(e, `(Any?) -> ${r}`);
 		const reason = this.fresh('__reason');
 		const body = this.functionBody(e, r, this.indent);
 		const bind = this.nested(() => this.bindTo(p.name, ts.isIdentifier(p.name) ? this.fromAny(reason, this.typeOf(p.name)) : reason, '', false));
@@ -604,22 +635,61 @@ export const builtinMethods = {
 				};
 				if (!adopt && !this.library && (hasMixedPromise(f) || hasMixedPromise(g))) {
 					const onF = f && this.fn(f, `(${value}) -> Any?`);
-					return `${t}.thenAdoptAny<${result}>(${[onF, g && this.rejectionHandler(g, 'Any?')].filter(Boolean).join(', ')})`;
+					const onR = g && this.rejectionHandler(g, 'Any?');
+					const conv = !isUntyped(spelledType(result)) && result !== 'Unit' ? `convert = { __r -> ${this.fromAny('__r', result)} }` : null;
+					return `${t}.thenAdoptAny<${result}>(${[onF, onR, conv].filter(Boolean).join(', ')})`;
 				}
 				const ret = adopt ? this.adoptedResult([f, g], result) : result;
-				const onF = f && this.fn(f, `(${value}) -> ${ret}`);
-				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${[onF, g && this.rejectionHandler(g, ret)].filter(Boolean).join(', ')})`;
+				const isNullishLit = (node: ts.Expression | undefined) => !node || node.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(node) && node.text === 'undefined');
+				const optCallback = (node: ts.Expression | undefined) => !!node && !isNullishLit(node) && !ts.isArrowFunction(node) && !ts.isFunctionExpression(node) && !this.isAny(node) && (isNullable(this.typeOf(node)) || !!this.states.nullishHeld(node) || this.states.nullishRead(node) !== null);
+				const cbParts = (node: ts.Expression) => functionTypeParts(this.typeOf(node).replace(/^JSNullish<(.*)>$/, '$1').replace(/^\((.*)\)\?$/, '$1'));
+				const passVal = result === value ? '__v' : isUntyped(spelledType(result)) ? (value === 'Unit' ? 'null' : this.convert('__v', value, 'Any?')) : this.fromAnyCode('__v', result, true);
+				const pass = adopt ? `JSPromise.resolve<${result}>(${passVal})` : passVal;
+				let onF = !isNullishLit(f) ? this.fn(f!, `(${value}) -> ${ret}`) : undefined;
+				if (isNullishLit(f) && g && !isNullishLit(g)) {
+					onF = `{ __v: ${value} -> ${pass} }`;
+				} else if (optCallback(f)) {
+					const parts = cbParts(f!);
+					const call = parts?.params.length === 0 ? '__f()' : '__f(__v)';
+					const invoke = parts?.ret === 'Unit' && isNullable(ret) ? `{ ${call}; null }` : call;
+					onF = `{ __v: ${value} -> val __f = ${onF}; if (__f != null) ${invoke} else ${pass} }`;
+				}
+				let onR = !isNullishLit(g) ? this.rejectionHandler(g!, ret) : undefined;
+				if (optCallback(g)) {
+					const parts = cbParts(g!);
+					const call = parts?.params.length === 0 ? '__g()' : '__g(__r)';
+					const invoke = parts?.ret === 'Unit' && isNullable(ret) ? `{ ${call}; null }` : call;
+					onR = `{ __r: Any? -> val __g = ${onR}; if (__g != null) ${invoke} else throw JSException(__r) }`;
+				}
+				if (!onF && !onR) return t;
+				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${[onF, onR].filter(Boolean).join(', ')})`;
 			}
 			case 'catch': {
 				// `promise.catch()` with no handler (or null/undefined) passes the promise through unchanged.
 				if (!f || f.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(f) && f.text === 'undefined')) return t;
 				const adopt = returnsPromise(this, f);
-				if (result === value) return `${t}.${adopt ? 'catchAdopt' : 'catch'}(${this.rejectionHandler(f, adopt ? this.adoptedResult([f], result) : result)})`;
-				if (isUntyped(spelledType(result)) && !adopt) return `${t}.catchAny(${this.rejectionHandler(f, 'Any?')})`;
+				const optF = !ts.isArrowFunction(f) && !ts.isFunctionExpression(f) && !this.isAny(f) && (isNullable(this.typeOf(f)) || !!this.states.nullishHeld(f) || this.states.nullishRead(f) !== null);
+				const wrapOptR = (code: string, voidToNull = false) => {
+					const parts = functionTypeParts(this.typeOf(f).replace(/^JSNullish<(.*)>$/, '$1').replace(/^\((.*)\)\?$/, '$1'));
+					const call = parts?.params.length === 0 ? '__g()' : '__g(__r)';
+					return `{ __r: Any? -> val __g = ${code}; if (__g != null) ${voidToNull ? `{ ${call}; null }` : call} else throw JSException(__r) }`;
+				};
+				if (result === value) {
+					const h = this.rejectionHandler(f, adopt ? this.adoptedResult([f], result) : result);
+					return `${t}.${adopt ? 'catchAdopt' : 'catch'}(${optF ? wrapOptR(h) : h})`;
+				}
+				if (isUntyped(spelledType(result)) && !adopt) {
+					const h = this.rejectionHandler(f, 'Any?');
+					return `${t}.catchAny(${optF ? wrapOptR(h) : h})`;
+				}
 				// A promise of undefined passes undefined (`Promise<void>`'s catch giving `number | void`).
 				const passed = value === 'Unit' && isNullable(result) ? 'null' : '__value';
 				const pass = `{ __value: ${value} -> ${adopt ? `JSPromise.resolve<${result}>(${passed})` : passed} }`;
-				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${pass}, ${this.rejectionHandler(f, adopt ? this.adoptedResult([f], result) : result)})`;
+				const handlerResult = this.checker.getNonNullableType(this.checker.getTypeAtLocation(f)).getCallSignatures()[0]?.getReturnType();
+				const voidHandler = !adopt && !!handlerResult && !!(handlerResult.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined)) && isNullable(result);
+				const rawH = this.rejectionHandler(f, voidHandler ? 'Unit' : adopt ? this.adoptedResult([f], result) : result);
+				const handler = optF ? wrapOptR(rawH, voidHandler) : voidHandler ? `{ __reason: Any? -> (${rawH})(__reason); null }` : rawH;
+				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${pass}, ${handler})`;
 			}
 			case 'finally': {
 				const fn = this.fn(f, '() -> Unit');

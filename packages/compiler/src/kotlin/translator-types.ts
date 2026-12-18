@@ -35,6 +35,7 @@ export interface KotlinNative {
 	jvmHoldsNil?(d: ts.Declaration): boolean;
 	identifier(e: ts.Identifier): string | null;
 	property(e: ts.PropertyAccessExpression): string | null;
+	kotlinDestructuredCore?(source: ts.Type, key: string, value: string, targetType: string, el: ts.BindingElement): string | null;
 	isNullableProperty?(e: ts.PropertyAccessExpression | ts.ElementAccessExpression): boolean;
 	/** A Java class named through an untyped package root (`(<any>com).foo.Bar`). */
 	untypedClass?(e: ts.Expression): object | null;
@@ -62,6 +63,8 @@ export interface KotlinNative {
 	toJava(e: ts.Expression, desc: string, nullableParam?: boolean, nonNullParam?: boolean, signature?: string, typeVar?: (name: string) => string): string;
 	/** A Java value of descriptor `desc` read into script's representation. */
 	fromJava(code: string, desc: string, nullable?: boolean): string;
+	/** A field read when destructuring a Java object (`const { widthPixels } = metrics`), widened as `fromJava` reads it. */
+	kotlinDestructuredNative?(type: ts.Type, name: string, value: string, targetType: string): string | null;
 	/** A variable initialized from `Array.create(…) as androidNative.Array<T>`, kept as the mutable Java array. */
 	createdArrayVar?(d: ts.VariableDeclaration): { code: string; desc: string; kt: string } | null;
 	/** A Java class read as a value (`android?.provider?.Settings?.Global`), as `Class::class.java`. */
@@ -105,6 +108,7 @@ export interface KotlinCore {
 	nativeClassOf(e: ts.Expression): string | null;
 	type(t: ts.Type): string | null;
 	property(e: ts.PropertyAccessExpression): string | null;
+	kotlinDestructuredCore?(source: ts.Type, key: string, value: string, targetType: string, el: ts.BindingElement): string | null;
 	isNullableProperty?(e: ts.PropertyAccessExpression | ts.ElementAccessExpression): boolean;
 	lvalue(e: ts.PropertyAccessExpression): string | null;
 	call(e: ts.CallExpression): string | null;

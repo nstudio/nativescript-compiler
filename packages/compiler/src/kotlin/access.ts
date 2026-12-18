@@ -16,8 +16,9 @@ import { accessedDeclaration, augmentedPropertyRead, functionProperty, wellKnown
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { constClassExpr, declaredClassName } from '../semantics/classes.ts';
+import { constClassExpr, declaredCallableName, declaredClassName } from '../semantics/classes.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
+import { planDestructuredProperty } from '../semantics/destructuring.ts';
 import { definedField } from '../semantics/shapes.ts';
 import { erasedField } from '../semantics/conversion.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -112,6 +113,11 @@ export const accessMethods = {
 		if (name === 'prototype') this.refuseClassPrototype(e);
 		// `Function.prototype`: a function doing nothing.
 		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && this.resolve(target)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return 'JSFunction { null }';
+		if (name === 'prototype' && ts.isIdentifier(target) && ERRORS[target.text] && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${ERRORS[target.text]}::class.java)`;
+		if (name === 'prototype' && ts.isIdentifier(target) && !isWriteTarget(e)) {
+			const fnDecl = this.resolve(target)?.valueDeclaration;
+			if (fnDecl && ts.isFunctionDeclaration(fnDecl) && !fnDecl.getSourceFile().isDeclarationFile) return `${RT.jsGet}(${this.functionValue(target)}, "prototype")`;
+		}
 		// A class's prototype, the registry's object for it.
 		const protoSym = prototypeClassSymbol(target, name, this);
 		if (protoSym) {
@@ -138,7 +144,7 @@ export const accessMethods = {
 			if (libFn === 'fromCodePoint') return this.convert(`{ __args: JSArray<Double> -> ${RT.jsFromCodePoint}(*__args.storage.toDoubleArray()) }`, '(JSArray<Double>) -> String', this.typeOf(e));
 			if (libFn === 'mathRandom') return this.convert('{ Math.random() }', '() -> Double', this.typeOf(e));
 			if (libFn === 'mathVariadic') return this.convert(`{ __args: JSArray<Double> -> ${name === 'min' ? RT.jsMathMin : RT.jsMathMax}(*__args.storage.toDoubleArray()) }`, '(JSArray<Double>) -> Double', this.typeOf(e));
-			if (libFn === 'typedArrayFrom') return this.convert(`{ __v: Any? -> JS${target.text}.from(__v) }`, `(Any?) -> JS${target.text}`, this.typeOf(e));
+			if (libFn === 'typedArrayFrom') return this.convert(`{ _: Any? -> throw JSException(JSTypeError("${target.text}.from requires a constructor receiver")) }`, `(Any?) -> JS${target.text}`, this.typeOf(e));
 			if (libFn === 'isArray') return this.convert(`{ __v: Any? -> JSArray.isArray(__v) }`, '(Any?) -> Boolean', this.typeOf(e));
 			if (libFn === 'numberCheck') {
 				const test = name === 'isInteger' ? `${RT.jsIsInteger}(it)` : name === 'isSafeInteger' ? `${RT.jsIsSafeInteger}(it)` : name === 'isFinite' ? `${RT.jsIsFinite}(it)` : 'it.isNaN()';
@@ -169,18 +175,34 @@ export const accessMethods = {
 		}
 		// `object.constructor`, the class of the instance.
 		if (name === 'constructor' && !this.isAny(target) && this.checker.getSymbolAtLocation(e.name)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) {
-			const primCtor = ({ String: 'jsStringConstructor', Double: 'jsNumberConstructor', Boolean: 'jsBooleanConstructor' } as Record<string, string>)[this.typeOf(target)];
-			if (primCtor) return primCtor;
+			const baseT = this.typeOf(target).replace(/\?$/, '');
+			const primCtor = ({ String: 'jsStringConstructor', Double: 'jsNumberConstructor', Boolean: 'jsBooleanConstructor' } as Record<string, string>)[baseT];
+			if (primCtor) return e.questionDotToken ? `(${this.expr(target)})?.let { ${primCtor} }` : primCtor;
 			const code = this.expr(target);
+			if (baseT.startsWith('JSRecord<') || baseT === 'JSObject' || !!this.shapes.named(baseT)) {
+				const rawTarget = ts.skipOuterExpressions(target, ts.OuterExpressionKinds.Parentheses);
+				const unwrapped = ts.isAsExpression(rawTarget) || ts.isTypeAssertionExpression(rawTarget) ? rawTarget.expression : target;
+				const rawCode = this.expr(unwrapped);
+				return e.questionDotToken ? `(${rawCode})?.let { ${RT.jsConstructorOf}(it) }` : `${RT.jsConstructorOf}(${rawCode})`;
+			}
+			if (e.questionDotToken) return `${code}?.javaClass`;
 			return `${this.typeOf(target).endsWith('?') || this.isAsserted(code) ? this.present(code, name, target) : code}.javaClass`;
 		}
 		// A constructor's name: the library's error classes by their JavaScript names, a class held as a value by its own.
 		if (name === 'name' && !isWriteTarget(e)) {
 			const declared = declaredClassName(e, this.checker);
 			if (declared !== null) return kotlinString(declared);
+			const callable = declaredCallableName(e, this.checker);
+			if (callable !== null) return kotlinString(callable);
 			if (ts.isIdentifier(target) && ERRORS[target.text] && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return kotlinString(target.text);
 			const ctor = ts.isPropertyAccessExpression(target) && target.name.text === 'constructor' && !this.isAny(target.expression) && !!this.checker.getSymbolAtLocation(target.name)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile);
-			if (ctor || this.typeOf(target).replace(/\?$/, '').startsWith('Class<')) return `${RT.jsConstructorName}(${this.expr(target)})`;
+			if (ctor || this.typeOf(target).replace(/\?$/, '').startsWith('Class<')) {
+				const targetCode = this.expr(target);
+				if (ts.isOptionalChain(e)) return `(${targetCode})?.let { ${RT.jsConstructorName}(it) }`;
+				return `${RT.jsConstructorName}(${targetCode})`;
+			}
+			const targetT = this.typeOf(target).replace(/^\((.*)\)\?$/, '$1');
+			if (!e.questionDotToken && isFunctionType(targetT)) return '""';
 		}
 		// A match's `groups` is the runtime's plain object: read as the dictionary its type says.
 		if (name === 'groups' && !isWriteTarget(e) && isNamed(spelledType(this.typeOf(target)), 'JSMatch', false) && /^JSRecord<.*>\??$/.test(this.typeOf(e))) {
@@ -244,7 +266,7 @@ export const accessMethods = {
 		}
 		const base = this.typeOf(target);
 		// An event's data beyond its name, object and value (a drawer's `side`): read by key.
-		if (isNamed(spelledType(base), 'EventData', false) && !(this.library ? ['eventName', 'object'] : ['value', 'item', 'eventName', 'object', 'index', 'view', 'type', 'state', 'deltaX', 'deltaY', 'scale', 'rotation', 'direction', 'action', 'newValue']).includes(name)) {
+		if (isNamed(spelledType(base), 'EventData', false) && !(this.core ? !!this.core.kitMember('EventData', name) : (this.library ? ['eventName', 'object'] : ['value', 'item', 'eventName', 'object', 'index', 'view', 'type', 'state', 'deltaX', 'deltaY', 'scale', 'rotation', 'direction', 'action', 'newValue']).includes(name))) {
 			if (this.library) {
 				const t = this.typeOf(e);
 				const code = `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
@@ -292,10 +314,10 @@ export const accessMethods = {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			// Library mode: a member an untyped object may lack, as script reads it (its type's undefined).
-			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.nullOk.has(e) || isCompared(e) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
+			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.nullOk.has(e) || isCompared(e) || (!this.library && this.nullTolerant(e) && /^JSRecord</.test(t)) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
 		}
 		if (byKey(this, e)) {
-			const read = base.endsWith('?') ? `${this.expr(target)}?.get(${kotlinString(name)})` : `${this.expr(target)}[${kotlinString(name)}]`;
+			const read = e.questionDotToken || inChain || base.endsWith('?') ? `${this.expr(target)}?.get(${kotlinString(name)})` : `${recv()}[${kotlinString(name)}]`;
 			const t = this.typeOf(e);
 			if (!this.library && !isWriteTarget(e) && /^JSRecord<Any\?>\??$/.test(base) && !isUntyped(spelledType(t)) && t !== 'Unit') return this.fromAny(read, t);
 			if (isWriteTarget(e) || t.endsWith('?')) return read;
@@ -576,8 +598,9 @@ export const accessMethods = {
 			return this.undefinedAs(this.maybeUndefined(e)!, rt);
 		}
 		if (t === 'JSMatch') {
-			const mq = q || (this.declaredTypeOf(e.expression)?.endsWith('?') ? '?' : '');
-			const read = `${uncheckedMatch(e.expression, this.checker) ? `(${target} ?: ${RT.jsCannotReadNull}(${this.keyText(key)}))` : target}${mq}.get(${this.toNumber(key)})`;
+			const nullable = this.typeOf(e.expression).endsWith('?') || !!this.declaredTypeOf(e.expression)?.endsWith('?') || this.marks.isNullableCode(target);
+			const recv = !q && (uncheckedMatch(e.expression, this.checker) || nullable) ? `(${target} ?: ${RT.jsCannotReadNull}(${this.keyText(key)}))` : target;
+			const read = `${recv}${q}.get(${this.toNumber(key)})`;
 			return this.typeOf(e).endsWith('?') ? read : this.undefinedAs(read, this.typeOf(e));
 		}
 		if ((t.startsWith('Pair<') || t.startsWith('Triple<')) && ts.isNumericLiteral(key)) {
@@ -711,5 +734,77 @@ export const accessMethods = {
 		// A compound assignment or update reads the element first.
 		const set = ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && e.parent.left === e;
 		return this.typeOf(e.expression).endsWith('?') || held ? this.present(read, e.argumentExpression, e.expression, set) : target;
+	},
+
+	/** Renders a destructured object property read on Kotlin from the shared `planDestructuredProperty` decision. */
+	kotlinDestructuredProperty(this: Translator, name: ts.ObjectBindingPattern, el: ts.BindingElement, value: string, source: ts.Type, type: string): { read: string; directField: boolean } {
+		const plan = planDestructuredProperty(
+			{
+				checker: this.checker,
+				states: this.states,
+				shapeFacts: () => this.shapeFacts(),
+				isAny: (n) => this.isAny(n),
+				typeOf: (n) => this.typeOf(n),
+				hasEventMember: (k) => (this.core ? !!this.core.kitMember('EventData', k) : (this.library ? ['eventName', 'object'] : ['value', 'item', 'eventName', 'object', 'index', 'view', 'type', 'state', 'deltaX', 'deltaY', 'scale', 'rotation', 'direction', 'action', 'newValue']).includes(k)),
+				eventValueKeys: ['value', 'item'],
+				allowEventObjectCast: !!this.generatedKit,
+			},
+			name,
+			el,
+			source,
+			type,
+		);
+		const t = this.typeOf(el.name);
+		const target = ts.isIdentifier(el.name) ? t : 'Any?';
+		const readTarget = plan.kind === 'typed' && plan.hasDefault && !isNullable(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
+		switch (plan.kind) {
+			case 'nullish':
+				return { read: this.fromAny(`${RT.jsGet}(${value}, ${kotlinString(plan.key)})`, t), directField: false };
+			case 'keyed':
+				return { read: `${RT.jsField}(${value}, ${kotlinString(plan.key)})`, directField: false };
+			case 'untyped': {
+				const raw = `${RT.jsGet}(${value}, ${kotlinString(plan.key)})`;
+				if (plan.convert && !isUntyped(spelledType(readTarget))) {
+					const ktWant = el.initializer && this.states.bindingDefault(el) !== 'never' && !isNullable(readTarget) ? optionalType(readTarget) : readTarget;
+					return { read: this.checkedBinding(el, raw, ktWant) ?? this.fromAny(raw, ktWant), directField: false };
+				}
+				return { read: raw, directField: false };
+			}
+			case 'defined':
+				return { read: this.fromAnyCode(`${RT.jsGet}(${value}, ${kotlinString(plan.key)})`, this.typeOf(plan.node), true), directField: false };
+			case 'record': {
+				const sub = `${value}[${kotlinString(plan.key)}]`;
+				return { read: plan.keepOptional ? sub : this.undefinedAs(sub, ts.isIdentifier(el.name) ? t : plan.valueType), directField: false };
+			}
+			case 'stringLength':
+				return { read: `${value}.length.toDouble()`, directField: false };
+			case 'tupleLength':
+				return { read: `${plan.length}.0`, directField: false };
+			case 'arrayIndex': {
+				const ktElem = `${value}.element(${plan.index}.0)`;
+				const ktWant = ((el.initializer && this.states.bindingDefault(el) !== 'never') || this.states.optionalObjectPiece(el)) && !isNullable(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
+				if (isUntyped(spelledType(plan.elemType)) && !isUntyped(spelledType(ktWant))) return { read: this.fromAny(ktElem, ktWant), directField: false };
+				return { read: !isNullable(ktWant) && !isUntyped(spelledType(ktWant)) ? this.undefinedAs(ktElem, ktWant) : ktElem, directField: false };
+			}
+			case 'interopValue':
+				return { read: `${value}.value`, directField: true };
+			case 'eventObject': {
+				if (!isUntyped(spelledType(readTarget)) && !/^Observable\??$/.test(readTarget)) {
+					return { read: isNullable(readTarget) ? `(${value}.\`object\` as? ${readTarget.replace(/\?$/, '')})` : `(${value}.\`object\` as ${readTarget})`, directField: false };
+				}
+				return { read: `${value}.\`object\``, directField: true };
+			}
+			case 'eventDynamic': {
+				const dynTarget = el.initializer && this.states.bindingDefault(el) !== 'never' && !isNullable(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
+				const code = this.library ? `${RT.jsGet}(${value}, ${kotlinString(plan.key)})` : `${value}.jsGet(${kotlinString(plan.key)})`;
+				return { read: isUntyped(spelledType(dynTarget)) ? code : this.fromAnyCode(code, dynTarget, true), directField: false };
+			}
+			case 'eventValue':
+				return { read: isUntyped(spelledType(readTarget)) ? `${value}.${plan.key}` : this.fromAny(`${value}.${plan.key}`, readTarget), directField: false };
+			case 'typed': {
+				const bridged = this.core?.kotlinDestructuredCore?.(source, plan.key, value, readTarget, el) ?? this.native?.kotlinDestructuredNative?.(source, plan.key, value, readTarget) ?? null;
+				return bridged !== null ? { read: bridged, directField: false } : { read: `${value}.${ident(plan.key)}`, directField: true };
+			}
+		}
 	},
 };

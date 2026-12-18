@@ -2,7 +2,7 @@
 
 Official nStudio NativeScript CLI plugin (`ns compile`) and framework adapters that compile NativeScript apps (TypeScript, `@nativescript/core`, framework templates, and plugins) directly to native **Swift** (iOS) and **Kotlin** (Android) — with **no JavaScript runtime** in the release binary.
 
-[Why NativeScript](#why-nativescript-makes-this-possible) · [Packages](#packages) · [Quick Start](#quick-start-end-users) · [Examples](#examples) · [Crash Traces](#crash-traces) · [Speed & Footprint](#speed-and-footprint-compiled-vs-js-v8-release) · [Correctness & test262](#correctness-node-parity--ecma-262-test262-coverage) · [Local Development](#local-development) · [Generating Kits](#generating-swift--kotlin-kits-from-nativescriptcore)
+[Why NativeScript](#why-nativescript-makes-this-possible) · [Packages](#packages) · [Quick Start](#quick-start-end-users) · [Examples](#examples) · [Crash Traces](#crash-traces) · [Verification](#verification-ns-compile-verify) · [Speed & Footprint](#speed-and-footprint-compiled-vs-js-v8-release) · [Correctness & test262](#correctness-node-parity--ecma-262-test262-coverage) · [Local Development](#local-development) · [Generating Kits](#generating-swift--kotlin-kits-from-nativescriptcore)
 
 ---
 
@@ -24,7 +24,7 @@ NativeScript is particularly well positioned to address both challenges because 
 
 - **Whole-program semantic analysis with explicit runtime guardrails:** Building on established compiler and sound-typing techniques, a shared semantic front (`packages/compiler/src/semantics/`) analyzes value representations, `null`/`undefined` distinctions, and object shapes across both backends. Rather than relying solely on TypeScript annotations as runtime guarantees, the compiler combines semantic analysis, targeted runtime checks, representation-aware conversions, and native support libraries to preserve JavaScript behavior. Fundamental limitations, intentional exclusions (such as `Proxy`), and outstanding implementation gaps are explicitly documented in [LIMITS.md](packages/compiler/docs/LIMITS.md).
 
-- **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across over 1,090 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests, real-world library idioms, and type-violation fuzzing.
+- **Native toolchains & differential verification against Node.js (V8):** Emitting Swift and Kotlin source enables direct integration with standard Xcode and Android build toolchains, including native optimization, code shrinking, signing, debugging, and crash symbolication mapped back to the original TypeScript source. Rather than introducing a new language with different semantics, the compiler targets JavaScript-compatible behavior for supported programs, continuously verified against Node.js across over 1,100 differential TypeScript cases, `wtfjs` edge cases, selected `tc39/test262` conformance tests (with a fast PR canary and sharded nightly ratchet), real-world library idioms, and type-violation fuzzing.
 
 See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-why-swift-and-kotlin-source) for a deeper comparison with related AOT compilers.
 
@@ -32,7 +32,7 @@ See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-wh
 
 | Package | Path | Description |
 | --- | --- | --- |
-| `@nstudio/nativescript-compiler` | `packages/compiler` | CLI extension (`ns compile ios\|android\|verify\|retrace\|doctor`), Swift/Kotlin compiler, runtime kits, and public APIs (`adapter-api`, `binding-api`, `config`) |
+| `@nstudio/nativescript-compiler` | `packages/compiler` | CLI extension (`ns compile ios\|android\|verify\|retrace\|doctor`), Swift/Kotlin compiler, runtime kits, and public APIs (`adapter-api`, `binding-api`, `verification`, `config`) |
 | `@nstudio/nativescript-compiler-angular` | `packages/angular` | Angular 22 adapter (templates, signals, DI, routing, forms) |
 | `@nstudio/nativescript-compiler-vue` | `packages/vue` | Vue 3 SFC adapter (`<script setup>`, reactivity, slots) |
 | `@nstudio/nativescript-compiler-svelte` | `packages/svelte` | Svelte 4 & Svelte 5 runes adapter |
@@ -62,6 +62,9 @@ ns compile doctor
 # 5. Build and run native Swift (iOS) or Kotlin (Android) releases
 ns compile ios --run
 ns compile android --run
+
+# 6. Verify visual, layout, accessibility, behavioral, and launch parity vs the JS release
+ns compile verify ios --strict
 ```
 
 > **`@nativescript/core` version requirement:** Each `@nstudio/nativescript-compiler` release bundles pre-generated Swift and Kotlin kits (`NativeScriptKit`) compiled from a specific `@nativescript/core` release, while the native widgets (`TNSWidgets`, `widgets-release.aar`) come from your project's installed `@nativescript/core`. Because the two must match, `ns compile` enforces exact version parity:
@@ -154,6 +157,43 @@ For full technical details, see [REFERENCE.md](packages/compiler/docs/REFERENCE.
 
 </details>
 
+## Verification (`ns compile verify`)
+
+`ns compile verify` builds both the JavaScript release and the compiled native release, runs both through identical interaction workflows on an iOS simulator or Android emulator, and fails closed with three explicit verdicts (`pass`, `fail`, or `incomplete` when required evidence is missing or unparseable):
+
+- **Visual, layout & accessibility parity:** pixel-level screenshot diffing with diff heatmaps and region clustering (`--tolerance`, `--max-diff-percent`, `--channel-tolerance`), native UI layout-tree and accessibility attribute parity with ephemeral simulator UUID normalization (`--max-missing-nodes`, `--max-extra-nodes`, `--max-layout-shift`, `--max-layout-resize`, `--max-a11y-mismatches`), and `--reduce-motion` to disable ambient OS animations for deterministic screenshots.
+- **Route discovery, route sweeps & coverage:** static route discovery (`ns compile verify routes [--json]`) across Angular `Routes` trees (`loadChildren`, named outlets, guards, enums, `:param` segments) and NativeScript XML pages, in-session route sweeps (`--routes`, `["navigate", "/path"]` over the built-in `--verify-trace` `ns-verify://route/<path>` bridge), and automatic `route-manifest.json` / `route-coverage.json` reporting.
+- **Deterministic auth, fixtures & system-dialog handling:** one-time `setup` phase in `verify.json` (e.g. sign-in before screen/route runs), `--state-fixture <path>` to seed OS permissions and `ApplicationSettings` (`UserDefaults` / `SharedPreferences`), automatic non-blocking dismissal of iOS ATT/permission/AutoFill alerts and Android runtime permission dialogs (`--no-auto-dismiss-alerts` to disable), plus explicit `waitFor`, `dismissAlert`, and `navigate` step ops.
+- **Behavioral equivalence & side-effect probes:** structured `NS_VERIFY_EVENT` trace protocol with native `--verify-trace` auto-instrumentation for `AngularRouter` navigations and `HttpClient`/`fetch` requests in the Swift and Kotlin kits, secret/PII redaction and volatile-value normalizers, side-effect probes (network, storage, SQLite, lifecycle, events, workers, state), and a zero-overhead public API (`@nstudio/nativescript-compiler/verification`, including `Verification.checkpoint(...)` and `Verification.instrumentRuntime(...)` for JS baseline parity; no-op in production releases).
+- **Stateful exploration, record/replay & held-out inputs:** automated safe interactive probing (`--explore <N>`, `--explore-depth <D>`, including icon-only `TabBar` buttons) emitting `exploration-graph.json` and Mermaid `.mmd` graphs with `ddmin` failure minimization, deterministic `--record` / `--replay` sessions, and `--held-out` boundary input synthesis (empty, whitespace, Unicode/RTL, long strings, special delimiters, repeated taps).
+- **7-layer release certification & provenance:** `--strict`, `--require-behavioral`, `--certify` (7-layer release gate including verification that no JavaScript engine is embedded in the compiled bundle and detection of Angular `Global Error Handler` faults), provenance manifests (`--write-manifest` / `--manifest` with commit, lockfile hash, SHA-256 artifact digests, and expiring reviewed divergences), and a 22-case planted-defect mutation self-test (`ns compile verify selftest`).
+- **Cold-launch / TTI budgets & auto-optimization:** repeated cold-launch and time-to-interactive comparisons (`--runs`, `--max-launch-regression-pct`, `--max-tti-regression-pct`) with `NS_VERIFY_STARTUP` module-level breakdowns, plus `--auto-optimize` to apply safe deferred-initializer profiles (`ns-compiled.profile.json`) with automatic rollback if anything regresses.
+
+```sh
+# Discover all app routes (static manifest + guard/outlet/param inventory)
+ns compile verify routes
+
+# Strict visual, layout/a11y, behavioral, and launch verification on iOS or Android
+ns compile verify ios --strict --certify --reduce-motion --explore 6 --explore-depth 2
+ns compile verify ios --strict --routes --state-fixture verify.fixture.json
+ns compile verify android --strict --record session.json
+
+# Run the 22-case planted-defect verification self-test
+ns compile verify selftest
+```
+
+```ts
+import { Verification } from '@nstudio/nativescript-compiler/verification';
+
+// Optional: mirror --verify-trace auto-instrumentation on the JS baseline build (no-op unless tracing is enabled)
+Verification.instrumentRuntime({ router, application: Application, applicationSettings: ApplicationSettings });
+
+// No-op in ordinary production builds; emitted as NS_VERIFY_EVENT when verify tracing is active
+Verification.checkpoint('checkout.submitted', { itemCount: cart.length, totalCents });
+```
+
+See [compile-verify.md](packages/compiler/docs/cli/compile-verify.md) for all flags, step ops, `verify.json` schema, and options.
+
 ## Speed and footprint: Compiled vs JS (V8) Release
 
 Measured in alternating 5-round A/B runs (`ns compile` vs `--release --no-compiled`, built from the same TypeScript benchmark app and `@nativescript/core`) on a fresh iPhone 17 Pro simulator (iOS 26.5) and Pixel 9 emulator (Android API 36, speed-compiled via `cmd package compile -m speed`). Numbers are medians across 5 alternating runs (simulator/emulator indications, not physical-device guarantees):
@@ -175,56 +215,58 @@ Measured in alternating 5-round A/B runs (`ns compile` vs `--release --no-compil
 | **`nav-round-trip`** | 16.0 ms | 24.9 ms | 1.56× | 84.3 ms | **85.6 ms** | **parity** |
 | **`json-parse` / `json-stringify`** | 3.8 / 1.9 ms | 12.9 / 11.4 ms | 3.4× / 5.9× | 3.4 / 1.3 ms | 6.1 / 11.1 ms | 1.8× / 8.9× |
 
-**Recent runtime & compiler optimizations (host `tests/perf/run.ts`, 24/24 workloads passing on Swift & Kotlin):**
+**Latest host runtime & compiler benchmarks (`tests/perf/run.ts`, 24/24 workloads passing with matching checksums on Swift & Kotlin):**
 - **iOS UI hot paths (`-Osize -wmo`, 5-level `View`/`Label`/`Style` `Property.set`):** `views-500-build-sim` **87.53 ms → 40.25 ms** (**2.17× faster**, −54.0%), `relayout-200-sim` **25.85 ms → 13.81 ms** (**1.87× faster**, −46.6%).
-- **Swift compute & JSON (`-Osize -wmo` vs Node `--jitless`):** `class-methods` **0.85 ms vs 84.9 ms** (**100× faster**), `nbody` **8.21 ms vs 127 ms** (**15.5× faster**), `num-sort` **63.7 ms vs 262 ms** (**4.1× faster**), `object-literal` **10.8 ms vs 44.0 ms** (**4.1× faster**), and `JSON.stringify` (`JSJSONFastSerializable` + UTF-8 buffer) **24.8 ms → 4.81 ms** (**5.2× faster**).
-- **Kotlin compute, pipelines & JSON (JVM C2 vs Node JIT):** `class-methods` **0.84 ms vs 5.96 ms** (**7.1× faster**), `nbody` **2.75 ms vs 9.72 ms** (**3.5× faster**), `obj-map-filter-reduce` **1.25 ms vs 2.52 ms** (**2.0× faster**), `map-number` **3.79 ms vs 8.03 ms** (**2.1× faster**), and `json-stringify` **11.1 ms → 7.40 ms**.
+- **Swift compute & JSON (`-Osize -wmo -lto=llvm-full` vs Node `--jitless`, iOS reference):** `class-methods` **0.96 ms vs 98.5 ms** (**103× faster**; **6.5× faster** than Node JIT), `nbody` **9.74 ms vs 163 ms** (**16.7× faster**; **1.10× faster** than Node JIT), `class-alloc` **10.9 ms vs 48.6 ms** (**4.5× faster**), `object-literal` **12.1 ms vs 51.4 ms** (**4.2× faster**), `num-sort` **76.8 ms vs 320 ms** (**4.2× faster**; **2.6× faster** than Node JIT), `virtual-calls` **6.59 ms vs 23.4 ms** (**3.6× faster**), `matmul` **48.8 ms vs 84.7 ms** (**1.74× faster**), and `json-stringify` (`JSJSONFastSerializable` + UTF-8 buffer) **24.8 ms → 5.48 ms** (**4.5× faster**).
+- **Kotlin compute, collections & JSON (JVM C2 vs Node JIT):** `class-methods` **0.81 ms vs 5.89 ms** (**7.3× faster**), `nbody` **2.64 ms vs 9.55 ms** (**3.6× faster**), `map-number` **3.68 ms vs 7.75 ms** (**2.1× faster**), `map-string` **2.73 ms vs 3.76 ms** (**1.38× faster**), `set-number` **3.21 ms vs 4.26 ms** (**1.33× faster**), `obj-sort` **33.2 ms vs 42.5 ms** (**1.28× faster**), `closures` **5.51 ms vs 6.62 ms** (**1.20× faster**), `class-alloc` **2.32 ms vs 2.39 ms** (**parity**), `string-concat` **0.44 ms vs 0.38 ms** (`1.16×`), and `json-stringify` (`JSJSONFastSerializable`) **11.1 ms → 2.34 ms** (**4.7× faster**, `1.26×` vs Node JIT).
 
-**Where compiled wins today:** dropping the JavaScript engine cuts package size dramatically (**2.5 MB vs 94.5 MB** universal Android APK; **29.9 MB vs 55.9 MB** iOS `.app`), cuts memory roughly in half on iOS and by **61%** under load on Android (80 MB flat vs 205 MB), speeds up cold launch on both platforms, and — because iOS forbids JIT — runs the full iOS compute suite **1.5× faster overall** (up to **99× faster** on typed class methods and **13× faster** on `nbody`, with **0.00%** list jank). On Android, UI benchmarks (`list-open`, `views-500-to-frame`, `nav-round-trip`) are at parity or faster.
+**Where compiled wins today:** dropping the JavaScript engine cuts package size dramatically (**2.5 MB vs 94.5 MB** universal Android APK; **29.9 MB vs 55.9 MB** iOS `.app`), cuts memory roughly in half on iOS and by **61%** under load on Android (80 MB flat vs 205 MB), speeds up cold launch on both platforms, and — because iOS forbids JIT — runs the full iOS compute suite **1.5× faster overall** (up to **99×–103× faster** on typed class methods and **13×–16× faster** on `nbody`, with **0.00%** list jank). On Android, UI benchmarks (`list-open`, `views-500-to-frame`, `nav-round-trip`) are at parity or faster, and recent runtime fast paths (specialized `JSMap`/`JSSet`, dense `JSArray`, unboxed `DoubleArray`, and `JSJSONFastSerializable`) put Kotlin ahead of or near V8 JIT across compute, collection, and `JSON.stringify` workloads.
 
 **Where V8 is still faster (active optimization targets):**
-- **iOS dynamic CSS-property reads:** building 500 views and 200-row relayouts (already cut by ~50% via per-class `jsClassShape`, `JSExpando.jsSymbolFieldsPlain`, cached `JSHolding.setter`, and 32-slot `jsRecentShapes`) still pay dynamic expando lookups where V8 uses inline caches. Generating typed slots for core's CSS properties is the next targeted optimization.
-- **Android JIT-heavy pure JS microbenchmarks:** V8 on Android runs full TurboFan JIT, so tight numeric-array loops (`matmul` on boxed `JSArray<Double>` vs V8 unboxed double arrays) and repeated `+=` string concatenation loops favor V8 JIT today.
-- **JSON (`json-parse`/`json-stringify`):** V8's C++ JSON engine is currently 2×–9× faster than the Swift/Kotlin runtime JSON helpers.
+- **iOS dynamic CSS-property reads:** building 500 views and 200-row relayouts (already cut by ~50% via per-class `jsClassShape`, fast symbol slots in `JSObject`, cached `JSHolding.setter`, and 32-slot `jsRecentShapes`) still pay dynamic expando lookups where V8 uses inline caches. Generating typed slots for core's CSS properties is the next targeted optimization.
+- **JIT-heavy string scanning, async & numeric pipelines:** V8 TurboFan JIT still leads on tight string-scanning (`string-scan-*`), `async-await` microbenchmarks, and `num-map-filter-reduce`, and the simulator/emulator A/B table above precedes the latest Kotlin `DoubleArray`, specialized `JSMap`/`JSSet`, and `JSJSONFastSerializable` fast paths.
+- **`JSON.parse` (and Swift `JSON.stringify`):** V8's C++ JSON engine is currently ~2.2× faster than Kotlin on `json-parse` and ~2.3×–5.3× faster than Swift (`json-stringify`/`json-parse`), while Kotlin `json-stringify` has narrowed to `1.26×` of V8 JIT.
 
 ## Correctness, Node Parity & ECMA-262 (test262) Coverage
 
 The compiler is continuously verified against **Node.js (V8) as the semantic oracle** across typed TypeScript programs, JavaScript edge cases (`wtfjs`), and the official `tc39/test262` conformance suite:
 
-### 1. Differential Node Parity (Typed TypeScript — 1,093 Cases)
+### 1. Differential Node Parity (Typed TypeScript — 1,103 Cases)
 
 Every case runs under Node.js and as a compiled native binary (Swift on macOS, Kotlin on JVM), comparing stdout, stderr, and exit status:
 
 | Suite | Swift (iOS) | Kotlin (Android) |
 | --- | ---: | ---: |
-| **Runnable cases matching Node** | **1,023 / 1,042 (98.2%)** *(42 declared refusals, 4 known failures)* | **975 / 985 (99.0%)** *(38 declared refusals, 2 known failures)* |
+| **Runnable cases matching Node** | **1,049 / 1,053 (99.6%)** *(41 declared refusals, 4 known failures)* | **993 / 995 (99.8%)** *(38 declared refusals, 2 known failures)* |
 | **wtfjs edge cases (61 applicable)** | **54 / 54 runnable match Node** *(0 failures, 7 refused)* | **54 / 54 runnable match Node** *(0 failures, 7 refused)* |
 | **Real-world library corpus (6 suites)** | **6 / 6 pass** *(reactive streams, schema, store, binary, AST, Intl)* | **6 / 6 pass** *(same)* |
 | **Worker & runtime concurrency** | **36 / 36 worker checks pass** | **40 / 40 worker checks pass** |
-| **Shared-front decision parity** | **11,408,275** decisions across 48 cases — **0** answered differently *(PR CI gated)* | *(same)* |
-| **Architecture & layering gates** | **317** modules, **0** cycles · **138 / 138** semantics tests · **85 / 85** expression-parser checks | *(same)* |
+| **Shared-front decision parity** | **11,788,010** decisions across 48 cases — **0** answered differently *(PR CI gated)* | *(same)* |
+| **Architecture & layering gates** | **341** modules, **0** cycles · **179 / 179** semantics tests · **85 / 85** expression-parser checks | *(same)* |
+| **Verification mutation self-test** | **22 / 22** planted compiler, behavioral, layout, evidence & provenance defects detected (`ns compile verify selftest`) | *(same)* |
 
 *(2 of Swift's 4 remaining known failures are inherent UTF-16 lone-surrogate limits of Swift `String`; full details in [tests/README.md](packages/compiler/tests/README.md#the-suite-today) and [WTFJS.md](packages/compiler/tests/diff/WTFJS.md).)*
 
 ### 2. ECMA-262 `tc39/test262` Native Conformance
 
-`test262` is untyped JavaScript mechanically adapted to TypeScript modules (`18,817` selected tests, `3,657` rejected by TypeScript's own type checker and `~3,000–3,200` intentionally refused for out-of-scope constructs like `eval`, `Proxy`, `Reflect`, and `with`). Across accepted tests, **4,575 Swift** and **4,791 Kotlin** official ECMAScript conformance tests pass natively with no JavaScript engine — with standout accepted pass rates across core built-ins:
+`test262` is untyped JavaScript mechanically adapted to TypeScript modules (`18,817` selected tests, `3,657` rejected by TypeScript's own type checker and `~2,950–3,140` intentionally refused for out-of-scope constructs like `eval`, `Proxy`, `Reflect`, and `with`). Across accepted tests, **4,748 Swift (63.4% accepted)** and **5,184 Kotlin (67.4% accepted)** official ECMAScript conformance tests pass natively with no JavaScript engine — with standout accepted pass rates across core built-ins:
 
 | test262 Area | Swift Accepted Pass Rate | Kotlin Accepted Pass Rate | Notes |
 | --- | ---: | ---: | --- |
 | **Math** | **84.4%** *(130 pass)* | **94.8%** *(146 pass)* | — |
-| **JSON** | **89.9%** *(71 pass)* | **91.3%** *(73 pass)* | — |
+| **`typeof` & Equality** | **80.6%** *(25 pass)* | **93.5%** *(29 pass)* | — |
 | **Number** | **85.4%** *(152 pass)* | **92.4%** *(158 pass)* | — |
-| **`typeof` & Equality** | **67.7%** *(21 pass)* | **93.5%** *(29 pass)* | — |
-| **Optional Chaining & Nullish** | **70.5%** *(31 pass)* | **86.4%** *(38 pass)* | — |
-| **String** | **75.7%** *(255 pass)* | **87.0%** *(295 pass)* | — |
+| **JSON** | **89.9%** *(71 pass)* | **91.3%** *(73 pass)* | — |
+| **String** | **78.6%** *(265 pass)* | **87.3%** *(296 pass)* | — |
 | **Map** | **87.2%** *(41 pass)* | **87.2%** *(41 pass)* | 0 wrong outputs on both |
-| **Set** | **73.8%** *(45 pass)* | **86.9%** *(53 pass)* | 0 wrong outputs on both |
-| **RegExp** | **92.7%** *(242 pass)* | **84.0%** *(225 pass)* | — |
-| **Object** | **82.1%** *(307 pass)* | **80.5%** *(302 pass)* | — |
-| **Date** | **76.2%** *(144 pass)* | **69.8%** *(132 pass)* | — |
+| **Set** | **75.4%** *(46 pass)* | **86.9%** *(53 pass)* | 0 wrong outputs on both |
+| **RegExp** | **92.7%** *(242 pass)* | **85.4%** *(229 pass)* | — |
+| **Optional Chaining & Nullish** | **68.9%** *(31 pass)* | **84.4%** *(38 pass)* | 0 wrong outputs on Swift |
+| **Object** | **83.4%** *(312 pass)* | **81.9%** *(307 pass)* | — |
+| **Array** | **74.3%** *(942 pass)* | **76.4%** *(997 pass)* | — |
+| **Destructuring** | **65.0%** *(134 pass)* | **71.6%** *(156 pass)* | — |
+| **Date** | **76.2%** *(144 pass)* | **70.0%** *(133 pass)* | — |
 | **BigInt** | **70.0%** *(21 pass)* | **70.0%** *(21 pass)* | 0 wrong outputs on both |
-| **Array** | **71.8%** *(911 pass)* | **75.1%** *(980 pass)* | — |
 
 See the full per-area report and reproduction instructions in [packages/compiler/tests/test262/README.md](packages/compiler/tests/test262/README.md#results).
 

@@ -7,13 +7,13 @@ import type { Translator } from './translator.ts';
 import { KOTLIN_NATIVE_TYPES } from './syntax.ts';
 import { ambientAddedMemberOf, augmentedPropertyRead, isDomGlobalDeclaration, mergedInterfaceMemberOf, runtimeTypeName, tokenClassBase, undeclaredMemberOf, undeclaredReadOf, isArguments } from '../semantics/lang.ts';
 import { THREAD_ANNOTATIONS } from '../semantics/threading.ts';
-import { boundNames, hasModifier, isLibDeclaration, moduleBlockVars, withoutDefault } from '../semantics/ast.ts';
+import { hasModifier, isLibDeclaration, moduleBlockVars, withoutDefault } from '../semantics/ast.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { runtimeKitIndex } from './core-index.ts';
 import { usedBefore } from '../semantics/async.ts';
-import { clashingFunctionObjectTypes, declarationsNamedWith, keptDeclaration, moduleSuffixedName, namedObjectType, recordTopDecl } from '../semantics/top-names.ts';
-import { COLLECTION_OVERRIDE_METHODS, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
+import { clashingFunctionObjectTypes, collectNamespaceTypes, collectTopDecls, declarationsNamedWith, keptDeclaration, moduleSuffixedName, recordNamespaceClasses } from '../semantics/top-names.ts';
+import { COLLECTION_OVERRIDE_METHODS, dynamicEmptySubclass, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { assignsClassFields } from '../semantics/class-plan.ts';
 
@@ -217,6 +217,25 @@ export const overridesMethods = {
 		const numeric = /^(Int|Long|Float|Short|Byte)\??$/.exec(from);
 		if (numeric && to.startsWith('Double')) return from.endsWith('?') ? `${code}?.toDouble()` : `${code}.toDouble()`;
 		if (!this.library && from.replace(/\?$/, '') === 'String' && to.replace(/\?$/, '') === 'Double') return this.fromAny(code, to);
+		if (!this.library && (from === 'Boolean' || from === 'Boolean?') && (to === 'Double' || to === 'Double?')) {
+			if (from === 'Boolean?' && to === 'Double?') return `(${code})?.let { if (it) 1.0 else 0.0 }`;
+			if (from === 'Boolean?') return `(if ((${code}) == true) 1.0 else 0.0)`;
+			return `(if (${code}) 1.0 else 0.0)`;
+		}
+		if (!this.library && (from === 'JSSymbol' || from === 'JSSymbol?') && (to === 'Double' || to === 'Double?')) {
+			return from === 'JSSymbol?' && to === 'Double?' ? `(${code})?.let { ${RT.jsToNumber}(it) }` : `${RT.jsToNumber}(${code})`;
+		}
+		if (!this.library && (from === 'JSSymbol' || from === 'JSSymbol?') && (to === 'String' || to === 'String?')) {
+			return from === 'JSSymbol?' && to === 'String?' ? `(${code})?.let { ${RT.jsToStringThrowing}(it) }` : `${RT.jsToStringThrowing}(${code})`;
+		}
+		if (!this.library && (from === 'Double' || from === 'Double?') && (to === 'String' || to === 'String?')) {
+			if (from === 'Double?' && to === 'String?') return `(${code})?.let { ${RT.jsToString}(it) }`;
+			if (from === 'Double?') return `((${code})?.let { ${RT.jsToString}(it) } ?: "")`;
+			return `${RT.jsToString}(${code})`;
+		}
+		if (!this.library && (to === 'Double' || to === 'Double?') && (from.replace(/\?$/, '') === 'JSObject' || this.isShapeType(from.replace(/\?$/, '')))) {
+			return from.endsWith('?') && to === 'Double?' ? `(${code})?.let { ${RT.jsToNumber}(it) }` : `${RT.jsToNumber}(${code})`;
+		}
 		// An object of a known shape where a dictionary is wanted: a dictionary of its entries.
 		const record = /^JSRecord<(.+)>$/.exec(to.replace(/\?$/, ''));
 		const fromShape = from.replace(/\?$/, '');
@@ -548,9 +567,9 @@ export const overridesMethods = {
 		return null;
 	},
 
-	/** A class whose objects script gives members it doesn't declare, or whose fields' decorators put accessors on its prototype, which keep what they like on the instance. */
+	/** A class whose objects script gives members it doesn't declare, a plugin's class, or one whose fields' decorators put accessors on its prototype. */
 	keepsAdded(this: Translator, cls: ts.ClassLikeDeclaration): boolean {
-		return this.givenUndeclared().has(cls) || cls.members.some((m) => prototypeDecorated(this, m));
+		return this.pluginFiles.has(cls.getSourceFile().fileName) || this.givenUndeclared().has(cls) || cls.members.some((m) => prototypeDecorated(this, m));
 	},
 
 	/** The program class's method `obj.m = …` writes over. */
@@ -644,33 +663,15 @@ export const overridesMethods = {
 	 */
 	topNames(this: Translator): Map<ts.Node, string> {
 		if (this.renamedTop) return this.renamedTop;
-		const byName = new Map<string, { decl: ts.Node; file: ts.SourceFile }[]>();
-		const sameFileTypes: { name: string; decl: ts.Node; file: ts.SourceFile }[] = [];
-		for (const sf of this.sourceFiles) {
-			if (sf.isDeclarationFile) continue;
-			const add = (name: string, decl: ts.Node) => recordTopDecl(byName, sameFileTypes, name, decl, sf);
-			for (const st of sf.statements) {
-				if (ts.isClassDeclaration(st) && st.name) add(st.name.text, st);
-				// An object type becomes a class of its name too, so it shares the namespace with the classes.
-				if (this.library ? ts.isInterfaceDeclaration(st) || (ts.isTypeAliasDeclaration(st) && ts.isTypeLiteralNode(st.type)) : namedObjectType(st, this.checker)) add((st as ts.InterfaceDeclaration | ts.TypeAliasDeclaration).name.text, st);
-				if (ts.isModuleDeclaration(st) && ts.isIdentifier(st.name) && !hasModifier(st, ts.SyntaxKind.DeclareKeyword)) add(st.name.text, st);
-				if (ts.isEnumDeclaration(st) && !hasModifier(st, ts.SyntaxKind.DeclareKeyword)) add(st.name.text, st);
-				// Library mode: a module's functions and variables are its object's, named by it.
-				if (ts.isFunctionDeclaration(st) && st.name && !this.library) add(st.name.text, st);
-				if (ts.isVariableStatement(st) && !this.library)
-					for (const d of st.declarationList.declarations) {
-						if (ts.isIdentifier(d.name)) add(d.name.text, d);
-						else for (const n of boundNames(d.name)) add(n.text, n.parent);
-					}
-			}
+		const { byName, sameFileTypes } = collectTopDecls(this.sourceFiles, this.checker, () => !!this.library, (sf, add) => {
 			if (!this.library) for (const ds of moduleBlockVars(sf, this.checker)) add((ds[0].name as ts.Identifier).text, ds[0]);
-			// Classes declared in functions are declared at the top level too.
+			// Classes declared inside blocks or functions are hoisted to the top level too.
 			const local = (n: ts.Node): void => {
-				if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && ts.findAncestor(n.parent, ts.isFunctionLike)) add(n.name.text, n);
+				if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !ts.isModuleBlock(n.parent) && !dynamicEmptySubclass(n, this.checker)) add(n.name.text, n);
 				ts.forEachChild(n, local);
 			};
 			ts.forEachChild(sf, local);
-		}
+		});
 		this.renamedTop = new Map(this.typeRenames);
 		// Core's functions the program imports (`booleanConverter`), which kit-android declares at its top level: a program's
 		// function or variable of that name would hide them from every file of the app's package.
@@ -694,6 +695,10 @@ export const overridesMethods = {
 		const renamed = (name: string, file: ts.SourceFile) => moduleSuffixedName(name, file.fileName, taken, true);
 		for (const x of sameFileTypes) this.renamedTop.set(x.decl, this.library ? `${x.name}Interface` : renamed(`${x.name}Interface`, x.file));
 		for (const [name, list] of byName) {
+			if (name === '__default') {
+				for (const x of list) this.renamedTop.set(x.decl, renamed('__default', x.file));
+				continue;
+			}
 			// A plugin's or the app's type named as a kit-android type takes its module's name too: a class (one extending core's
 			// `Observable`), and outside the kit a namespace, enum, interface or object type (ui-chart's `Utils`), since a declaration
 			// of the app's package hides the kit's of its name, imported with `org.nativescript.kit.*`, from every file of the app.
@@ -709,7 +714,7 @@ export const overridesMethods = {
 				if (x === keep) continue;
 				const to = renamed(name, x.file);
 				this.renamedTop.set(x.decl, to);
-				for (const d of declarationsNamedWith(x.decl, x.file, name, this.checker)) this.renamedTop.set(d, to);
+				for (const d of declarationsNamedWith(x.decl, x.file, x.rawName ?? name, this.checker)) this.renamedTop.set(d, to);
 			}
 		}
 		// Names apart only in case (`ios`, `iOS`, or two type declarations) share one `.class` file on case-insensitive disks: all but the first take their module's name.
@@ -729,7 +734,7 @@ export const overridesMethods = {
 					if (!this.library && !isJvmTypeDecl(x.decl)) continue;
 					const to = renamed(name, x.file);
 					this.renamedTop.set(x.decl, to);
-					for (const d of declarationsNamedWith(x.decl, x.file, name, this.checker)) this.renamedTop.set(d, to);
+					for (const d of declarationsNamedWith(x.decl, x.file, x.rawName ?? name, this.checker)) this.renamedTop.set(d, to);
 				}
 			}
 		}
@@ -747,26 +752,11 @@ export const overridesMethods = {
 				visit(sf);
 			}
 		// A class a namespace declares is the namespace's nested class.
-		const nested = (md: ts.ModuleDeclaration) => {
-			if (!md.body || !ts.isModuleBlock(md.body)) return;
-			for (const st of md.body.statements) {
-				if (ts.isClassDeclaration(st) && st.name) this.renamedTop!.set(st, `${this.namespacePath(md)}.${st.name.text}`);
-				if (ts.isModuleDeclaration(st)) nested(st);
-			}
-		};
-		for (const sf of this.sourceFiles) if (!sf.isDeclarationFile) for (const st of sf.statements) if (ts.isModuleDeclaration(st)) nested(st);
+		recordNamespaceClasses(this.sourceFiles, (md) => this.namespacePath(md), this.renamedTop);
 		// A namespace's interface is a class of the app's package (see `namespaceDecl`): where another declaration of the package,
 		// another namespace's interface or the kit has its name, it takes its namespace's.
 		if (!this.library) {
-			const hoisted = new Map<string, { decl: ts.Node; ns: ts.ModuleDeclaration }[]>();
-			const collect = (md: ts.ModuleDeclaration) => {
-				if (!md.body || !ts.isModuleBlock(md.body) || hasModifier(md, ts.SyntaxKind.DeclareKeyword)) return;
-				for (const st of md.body.statements) {
-					if (ts.isInterfaceDeclaration(st) || (ts.isTypeAliasDeclaration(st) && ts.isTypeLiteralNode(st.type))) hoisted.set(st.name.text, [...(hoisted.get(st.name.text) ?? []), { decl: st, ns: md }]);
-					if (ts.isModuleDeclaration(st)) collect(st);
-				}
-			};
-			for (const sf of this.sourceFiles) if (!sf.isDeclarationFile) for (const st of sf.statements) if (ts.isModuleDeclaration(st)) collect(st);
+			const hoisted = collectNamespaceTypes(this.sourceFiles);
 			for (const [name, list] of hoisted) {
 				if (!byName.has(name) && list.length < 2 && !this.core?.has(name) && !this.kotlinTypeClash(name)) continue;
 				for (const x of list) {

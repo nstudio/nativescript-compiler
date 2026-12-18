@@ -246,7 +246,7 @@ internal fun jsClassName(cls: Class<*>): String = simpleNames.computeIfAbsent(cl
 
 /** `Cls.prototype` and `Cls.member` of a class held as a value; else the Java class's own statics. */
 internal fun jsClassGet(cls: Class<*>, key: String): Any? {
-    if (key == "prototype") return JSPrototypes.of(cls)
+    if (key == "prototype") return jsTypedArrayClassPrototype(cls) ?: JSPrototypes.of(cls)
     JSPrototypes.staticMember(cls, key)?.let { return it.value }
     // A class's `name` is its own, as script declared it, before any static Java member.
     if (key == "name") return jsClassName(cls)
@@ -289,6 +289,7 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
     is JSObject -> JSPrototypes.prototypeOf(v)
     is JSRecord<*> -> JSPrototypes.prototypeOf(v.obj)
     is Class<*> -> JSPrototypes.prototypeOfClass(v)
+    is JSTypedArray<*, *> -> JSPrototypes.customPrototypeOf(v) ?: if (v.isPrototype) JSPrototypes.builtin("TypedArray") else jsTypedArrayPrototype(v.kind)
     is JSArray<*>, is Pair<*, *>, is Triple<*, *, *> -> JSPrototypes.builtin("Array")
     is String -> JSPrototypes.builtin("String")
     is Boolean -> JSPrototypes.builtin("Boolean")
@@ -308,14 +309,17 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
 
 /** `Object.prototype.hasOwnProperty.call(object, key)`. */
 fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) {
-    is JSError -> jsErrorOwns(v, key) || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys
+    is Class<*> -> (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(v) != null
+    is JSError -> jsErrorOwns(v, key) || v.hasOwnProp(key) || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys
+    is JSTypedArray<*, *> -> (v.isPrototype && (v.protoProps?.has(key) == true || key == "BYTES_PER_ELEMENT" || (key == "constructor" && !v.deletedConstructor))) || key in v.jsKeys
     is JSObject -> v.has(key)
+    is JSRecord<*> -> v.obj.has(key) || (v.backing?.let { jsHasOwn(it, key) } == true)
     is JSDefinable -> v.jsDefined?.has(key) == true || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys
     is JSExpando -> v.jsExpando?.has(key) == true || key in v.jsKeys
     is JSDynamic -> key in v.jsKeys
     is JSArray<*> -> key == "length" || (jsArrayIndex(key)?.let { it < v.storage.size && v.jsHoles?.get(it.toInt()) != true } ?: (v.jsProperties?.has(key) == true))
     is String -> key == "length" || (jsArrayIndex(key)?.let { it < v.length } ?: false)
-    is Function<*>, is JSFunction -> key == "length" || key == "name" || jsFunctionProperties(v, false)?.has(key) == true
+    is Function<*>, is JSFunction -> jsFunctionProperties(v, false)?.has(key) == true || (!jsFunctionIsDeleted(v, key) && (key == "length" || key == "name" || (key == "prototype" && v is JSMethod && v.constructible)))
     else -> false
 }
 

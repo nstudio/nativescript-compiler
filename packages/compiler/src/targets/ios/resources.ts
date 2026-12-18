@@ -48,7 +48,7 @@ export function iosDeploymentTarget(app: string, stubbed: ReadonlySet<string> = 
  */
 const SCENE_MANIFEST: PlistDict = { UIApplicationPreferredDefaultSceneSessionRole: 'UIWindowSceneSessionRoleApplication', UIApplicationSupportsMultipleScenes: false };
 
-export function iosProjectResources(o: { app: string; appDir: string; out: string; name: string; pods: boolean; say: (m: string) => void; stubbed?: ReadonlySet<string> }): IOSProjectResources {
+export function iosProjectResources(o: { app: string; appDir: string; out: string; name: string; pods: boolean; say: (m: string) => void; stubbed?: ReadonlySet<string>; verifyTrace?: boolean }): IOSProjectResources {
 	const res = join(appResourcesDir(o.app), 'iOS');
 	const plugins = productionPlugins(o.app, 'ios', o.stubbed).map((p) => join(p.dir, 'platforms', 'ios'));
 	const settings: Record<string, string> = {};
@@ -64,11 +64,20 @@ export function iosProjectResources(o: { app: string; appDir: string; out: strin
 			o.say(`${relative(o.app, appPlist)} declares no UIApplicationSceneManifest: the template's is added, as an app built with the current SDK must adopt scenes`);
 			plist.UIApplicationSceneManifest = SCENE_MANIFEST;
 		}
+		if (o.verifyTrace) {
+			plist = mergePlist(plist, {
+				CFBundleURLTypes: [{ CFBundleTypeRole: 'Editor', CFBundleURLName: 'ns-verify', CFBundleURLSchemes: ['ns-verify'] }],
+			});
+		}
 		writeIfChanged(join(o.out, 'Info.plist'), writePlist(plist));
 		settings.INFOPLIST_FILE = 'Info.plist';
 	} else {
 		// No App_Resources Info.plist: Xcode writes one from the build settings, into this one, which adopts scenes.
-		writeIfChanged(join(o.out, 'Info.plist'), writePlist({ UIApplicationSceneManifest: SCENE_MANIFEST }));
+		const fallbackPlist: PlistDict = {
+			UIApplicationSceneManifest: SCENE_MANIFEST,
+			...(o.verifyTrace ? { CFBundleURLTypes: [{ CFBundleTypeRole: 'Editor', CFBundleURLName: 'ns-verify', CFBundleURLSchemes: ['ns-verify'] }] } : {}),
+		};
+		writeIfChanged(join(o.out, 'Info.plist'), writePlist(fallbackPlist));
 		Object.assign(settings, {
 			INFOPLIST_FILE: 'Info.plist',
 			GENERATE_INFOPLIST_FILE: 'YES',
@@ -93,9 +102,12 @@ export function iosProjectResources(o: { app: string; appDir: string; out: strin
 	if (merged.length) writeIfChanged(join(o.out, 'build.xcconfig'), writeXcconfig(merged));
 	else rmSync(join(o.out, 'build.xcconfig'), { force: true });
 	// With pods, the app target's configuration is the pods' merged with build.xcconfig (`mergePodsXcconfig`) once `pod install` has written theirs.
+	// Only seed missing files before pod install so incremental builds don't thrash mtimes before `mergePodsXcconfig` runs `writeIfChanged`.
 	for (const c of ['debug', 'release']) {
-		if (o.pods) writeFileSync(join(o.out, `build.${c}.xcconfig`), merged.length ? writeXcconfig(merged) : '');
-		else rmSync(join(o.out, `build.${c}.xcconfig`), { force: true });
+		const targetFile = join(o.out, `build.${c}.xcconfig`);
+		if (o.pods) {
+			if (!existsSync(targetFile)) writeFileSync(targetFile, merged.length ? writeXcconfig(merged) : '');
+		} else rmSync(targetFile, { force: true });
 	}
 	// The runtime template's default, which an app's build.xcconfig overrides.
 	if (!configured('TARGETED_DEVICE_FAMILY')) settings.TARGETED_DEVICE_FAMILY = '"1,2"';
@@ -254,7 +266,8 @@ type XcconfigEntry = { kind: 'include'; line: string } | { kind: 'setting'; key:
 function parseXcconfig(file: string): XcconfigEntry[] {
 	const out: XcconfigEntry[] = [];
 	for (const raw of readFileSync(file, 'utf8').split('\n')) {
-		const line = raw.replace(/\/\/.*$/, '').trim();
+		// Strip `//` comments without truncating URL schemes (`https://`, `http://`, `file://`).
+		const line = raw.replace(/(^|[^:])\/\/.*$/, '$1').trim();
 		if (!line) continue;
 		const include = /^#include(\??)\s+"([^"]+)"/.exec(line);
 		if (include) {

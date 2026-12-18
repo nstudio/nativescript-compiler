@@ -562,7 +562,21 @@ open class JSAsyncIterator<Element>: JSAsyncIterable<Element>, JSAsyncIteratorPr
     public func `throw`(_ error: Any?) -> JSPromise<Any?> { jsThrowPromise(error) ?? JSPromise<Any?>.reject(error) }
 
     public subscript(jsKey key: String) -> Any? {
-        get { nil }
+        get {
+            switch key {
+            case "next": return JSFunctionObject("next", 1) { this, arguments in ((jsFlat(this) as? JSAsyncIteratorProtocol) ?? self).jsNextPromise(jsArg(arguments, 0)) }
+            case "return": return JSFunctionObject("return", 1) { this, arguments in
+                let target = (jsFlat(this) as? JSAsyncIteratorProtocol) ?? self
+                return target.jsReturnPromise(jsArg(arguments, 0)) ?? JSPromise<Any?>.resolve(jsIterResultObject(JSStep(jsArg(arguments, 0), true)))
+            }
+            case "throw": return JSFunctionObject("throw", 1) { this, arguments in
+                let target = (jsFlat(this) as? JSAsyncIteratorProtocol) ?? self
+                return target.jsThrowPromise(jsArg(arguments, 0)) ?? JSPromise<Any?>.reject(jsArg(arguments, 0))
+            }
+            case JSSymbol.asyncIterator.key: return JSFunctionObject("[Symbol.asyncIterator]", 0) { this, _ in this }
+            default: return nil
+            }
+        }
         set {}
     }
     public var jsKeys: [String] { [] }
@@ -648,9 +662,64 @@ public final class JSAsyncFromSyncIterator<Element>: JSAsyncIterator<Element> {
     }
 }
 
+/// An async iterator object of no async iterator class: its `next` read once, when the iteration starts; its `return`/`throw` read on demand.
+private final class JSObjectAsyncIterator: JSAsyncIterator<Any?> {
+    nonisolated deinit {}
+    private let object: Any
+    private let nextMethod: Any?
+
+    init(_ object: Any, next: Any?) {
+        self.object = object
+        nextMethod = next
+        super.init(tag: "Object")
+    }
+
+    override func jsNextPromise(_ value: Any?) -> JSPromise<Any?> {
+        do {
+            guard let f = jsFlat(nextMethod), jsIsFunction(f) else {
+                return JSPromise<Any?>.reject(JSTypeError("next is not a function"))
+            }
+            return JSPromise<Any?>.resolve(try jsCallValue(f, this: object, optional: false, [value]))
+        } catch {
+            return JSPromise<Any?>.reject(jsCaught(error))
+        }
+    }
+
+    override func jsReturnPromise(_ value: Any?) -> JSPromise<Any?>? {
+        let method: Any?
+        do { method = try jsGet(object, "return") } catch { return JSPromise<Any?>.reject(jsCaught(error)) }
+        guard let f = jsFlat(method), !(f is JSNull) else { return nil }
+        guard jsIsFunction(f) else { return JSPromise<Any?>.reject(JSTypeError("return is not a function")) }
+        do { return JSPromise<Any?>.resolve(try jsCallValue(f, this: object, optional: false, [value])) } catch { return JSPromise<Any?>.reject(jsCaught(error)) }
+    }
+
+    override func jsThrowPromise(_ error: Any?) -> JSPromise<Any?>? {
+        let method: Any?
+        do { method = try jsGet(object, "throw") } catch { return JSPromise<Any?>.reject(jsCaught(error)) }
+        guard let f = jsFlat(method), !(f is JSNull) else { return nil }
+        guard jsIsFunction(f) else { return JSPromise<Any?>.reject(JSTypeError("throw is not a function")) }
+        do { return JSPromise<Any?>.resolve(try jsCallValue(f, this: object, optional: false, [error])) } catch { return JSPromise<Any?>.reject(jsCaught(error)) }
+    }
+}
+
+public func jsAsyncIteratorResult(_ iterator: Any?) throws -> JSAsyncIterator<Any?> {
+    if let made = jsFlat(iterator) as? JSAsyncIteratorProtocol { return JSAsyncIteratorAdapter(made) }
+    guard let made = jsFlat(iterator), !(made is JSNull), jsIsObject(made) else {
+        throw JSException(JSTypeError("Result of the Symbol.asyncIterator method is not an object"))
+    }
+    return JSObjectAsyncIterator(made, next: try jsGet(made, "next"))
+}
+
 /// GetIterator(value, async) for an untyped value.
 public func jsAsyncIteratorOf(_ value: Any?) throws -> JSAsyncIterator<Any?> {
     if let iterable = jsFlat(value) as? JSAsyncIterableValue { return JSAsyncIteratorAdapter(try iterable.jsAnyAsyncIterator()) }
+    if let object = jsFlat(value), !(object is JSNull), jsIsObject(object) {
+        let method = try jsGet(object, JSSymbol.asyncIterator.key)
+        if let f = jsFlat(method), !(f is JSNull) {
+            guard jsIsFunction(f) else { throw JSException(JSTypeError("Symbol(Symbol.asyncIterator) is not a function")) }
+            return try jsAsyncIteratorResult(try jsCallValue(f, this: object, optional: false, []))
+        }
+    }
     return JSAsyncFromSyncIterator(try jsIteratorOf(value))
 }
 

@@ -121,7 +121,7 @@ public func jsKeysOf(_ value: Any?) -> [String] {
     if !(value is AnyClass), let dynamic = value as? JSDynamic { return dynamic.jsKeys }
     if let dictionary = value as? [String: Any] { return Array(dictionary.keys).sorted() }
     if let array = value as? JSArrayProtocol { return (0..<array.jsLength).filter(array.jsHasElement).map(String.init) + (jsSideProperties(array, create: false)?.keys ?? []) }
-    if let v = jsFlat(value), !(v is Any.Type), !(v is JSNull), !(v is NSObject), type(of: v) is AnyClass {
+    if let v = jsFlat(value), !(v is Any.Type), !(v is JSNull), !(v is JSSymbol), !(v is NSObject), type(of: v) is AnyClass {
         var keys: [String] = []
         var m: Mirror? = Mirror(reflecting: v)
         while let cur = m {
@@ -141,7 +141,8 @@ public func jsHasKey(_ object: Any?, _ key: String) -> Bool {
         return jsExpandoHas(jsExpando(jsClassInstance(v), as: shape.expandoType!), key, symbolPlain: shape.symbolPlain, symbolFieldsPlain: shape.symbolFieldsPlain)
     }
     // Error.prototype's `message` and `name`.
-    if let error = jsFlat(object) as? JSError, key == "message" || key == "name" || jsErrorOwns(error, key) { return true }
+    if let error = jsFlat(object) as? JSError, key == "message" || key == "name" || jsErrorOwns(error, key) || error.hasOwnProp(key) { return true }
+    if let record = jsFlat(object) as? JSRecordWrapper { return jsHasKey(record.jsRecordObject, key) }
     if let plain = jsFlat(object) as? JSObject {
         if plain.has(key) { return true }
         let proto = plain.jsPrototype != nil ? jsFlat(plain.jsPrototype) : JSPrototypes.prototypeOf(object: plain)
@@ -550,7 +551,7 @@ func jsStringMethod(_ s: String, _ key: String) -> JSMethod? {
         }
     case "slice": return { _, args in jsSlice(s, number(args, 0) ?? 0, number(args, 1)) }
     case "substring": return { _, args in jsSubstring(s, number(args, 0) ?? 0, number(args, 1)) }
-    case "includes": return { _, args in jsIncludes(s, jsToString(jsArg(args, 0))) }
+    case "includes": return { _, args in jsIncludes(s, jsToString(jsArg(args, 0)), number(args, 1)) }
     case "startsWith": return { _, args in jsStartsWith(s, jsToString(jsArg(args, 0)), number(args, 1)) }
     case "endsWith": return { _, args in jsEndsWith(s, jsToString(jsArg(args, 0)), number(args, 1)) }
     case "indexOf": return { _, args in jsIndexOf(s, jsToString(jsArg(args, 0)), number(args, 1)) }
@@ -625,10 +626,22 @@ public protocol JSStaticKeyed: AnyObject {
 /// `value.constructor`: the class of the object.
 public func jsConstructor(_ value: Any?) -> Any? {
     guard let object = jsFlat(value) else { return nil }
+    if let r = object as? JSRecordWrapper {
+        if let b = r.jsRecordBacking { return jsConstructor(b) }
+        return jsConstructor(r.jsRecordObject)
+    }
+    if let o = object as? JSObject {
+        if let c = o["constructor"] { return c }
+        return (o.jsPrototype is JSNull) ? nil : jsObjectBuiltin
+    }
+    if let d = object as? JSDynamic, d.jsClassName == nil {
+        return d[jsKey: "constructor"] ?? jsObjectBuiltin
+    }
     switch object {
     case is String: return jsStringConstructor
     case is Double: return jsNumberConstructor
     case is Bool: return jsBooleanConstructor
+    case is JSArrayProtocol: return jsArrayBuiltin
     default: return type(of: object) as Any
     }
 }

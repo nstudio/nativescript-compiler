@@ -291,7 +291,25 @@ private fun jsCannotAssign(value: Any?, name: String, type: String) = JSExceptio
 fun jsPropertyKey(value: Any?): String = if (value is JSSymbol) value.key else jsToString(value)
 
 /** `value instanceof type` of a class held in a value (a Java class an alias names, a class passed in). */
-fun jsInstanceOf(value: Any?, type: Any?): Boolean = type is Class<*> && value != null && value !== JSNull && type.isInstance(jsIdentity(jsBox(value)))
+fun jsInstanceOf(value: Any?, type: Any?): Boolean {
+    if (type == null || type === JSNull) return false
+    val hi = try { jsGet(type, JSSymbol.hasInstance.key) } catch (_: Throwable) { null }
+    if (hi != null && jsIsFunction(hi)) return jsTruthy(jsCallValue(hi, type, false, value))
+    val v = jsIdentity(jsBox(value))
+    if (v == null || v === JSNull) return false
+    if (type is Class<*>) return type.isInstance(v)
+    val proto = try { jsGet(type, "prototype") } catch (_: Throwable) { null }
+    if (proto != null && proto !== JSNull && (jsTypeof(proto) == "object" || jsIsFunction(proto))) {
+        var cur = try { jsGetPrototypeOf(v) } catch (_: Throwable) { null }
+        var hops = 0
+        while (cur != null && cur !== JSNull && hops < 64) {
+            if (jsStrictEquals(cur, proto)) return true
+            cur = try { jsGetPrototypeOf(cur) } catch (_: Throwable) { null }
+            hops++
+        }
+    }
+    return false
+}
 
 /** `value instanceof Object`: an object or function whose prototype chain reaches Object.prototype (`Object.create(null)`'s does not). */
 fun jsInstanceOfObject(value: Any?): Boolean {
@@ -880,6 +898,25 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
         return if (result != null && result !== JSNull && (jsTypeof(result) == "object" || jsIsFunction(result))) result else obj
     }
     val c = cls as? Class<*> ?: throw JSException(JSTypeError("${jsTypeof(cls)} is not a constructor"))
+    if (JSTypedArray::class.java.isAssignableFrom(c)) {
+        val a0 = args.getOrNull(0)
+        val a1 = args.getOrNull(1)?.let { if (it === JSNull) 0.0 else jsToNumberThrowing(it) }
+        val a2 = args.getOrNull(2)?.let { if (it === JSNull) 0.0 else jsToNumberThrowing(it) }
+        return when (c) {
+            JSInt8Array::class.java -> if (args.isEmpty()) JSInt8Array() else JSInt8Array.from(a0, a1, a2)
+            JSUint8Array::class.java -> if (args.isEmpty()) JSUint8Array() else JSUint8Array.from(a0, a1, a2)
+            JSUint8ClampedArray::class.java -> if (args.isEmpty()) JSUint8ClampedArray() else JSUint8ClampedArray.from(a0, a1, a2)
+            JSInt16Array::class.java -> if (args.isEmpty()) JSInt16Array() else JSInt16Array.from(a0, a1, a2)
+            JSUint16Array::class.java -> if (args.isEmpty()) JSUint16Array() else JSUint16Array.from(a0, a1, a2)
+            JSInt32Array::class.java -> if (args.isEmpty()) JSInt32Array() else JSInt32Array.from(a0, a1, a2)
+            JSUint32Array::class.java -> if (args.isEmpty()) JSUint32Array() else JSUint32Array.from(a0, a1, a2)
+            JSFloat32Array::class.java -> if (args.isEmpty()) JSFloat32Array() else JSFloat32Array.from(a0, a1, a2)
+            JSFloat64Array::class.java -> if (args.isEmpty()) JSFloat64Array() else JSFloat64Array.from(a0, a1, a2)
+            JSBigInt64Array::class.java -> if (args.isEmpty()) JSBigInt64Array() else JSBigInt64Array.from(a0, a1, a2)
+            JSBigUint64Array::class.java -> if (args.isEmpty()) JSBigUint64Array() else JSBigUint64Array.from(a0, a1, a2)
+            else -> throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
+        }
+    }
     val chosen = membersOf(c).resolveConstructor(args)
         ?: throw JSException(JSTypeError("${c.name}: no constructor takes these ${args.size} arguments"))
     return try {
@@ -907,6 +944,23 @@ fun jsNew(cls: Any?, vararg args: Any?): Any? {
     } catch (e: java.lang.reflect.InvocationTargetException) {
         throw e.targetException
     }
+}
+
+/** `class Name extends Parent {}` inside a function where `Parent` is a runtime value. */
+fun jsSubclass(parent: Any?, name: String): JSMethod {
+    val fn = JSMethod(name, 0) { _, args ->
+        when {
+            parent === jsObjectBuiltin -> null
+            else -> jsNew(parent, *args)
+        }
+    }
+    val subProto = JSObject()
+    val parentProto = try { jsGet(parent, "prototype") } catch (_: Throwable) { null }
+    if (parentProto != null && parentProto !== JSNull && (jsTypeof(parentProto) == "object" || jsIsFunction(parentProto))) {
+        jsSetPrototypeOf(subProto, parentProto)
+    }
+    jsSet(fn, "prototype", subProto)
+    return fn
 }
 
 /** How well a script value fits a Java parameter type: lower is closer, null is not at all. */

@@ -242,7 +242,10 @@ export const typeFactsMethods = {
 		// A `.js` class property synthesized by `jsAssignedOwnFields` / `jsAssignedStaticFields` has no `PropertyDeclaration` and is emitted as `Any?`.
 		if (isJsSynthesizedField(e, decl, this.library)) return 'Any?';
 		// A local variable declared `Any?` in Swift (`declarations.ts` uses `this.typeOf(d.name)`), even if `undefinedVars` or TypeScript narrowing says a concrete class.
-		if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && isUntyped(spelledType(this.typeOf(decl.name)))) return 'Any?';
+		if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
+			const dt = this.typeOf(decl.name);
+			if (isUntyped(spelledType(dt)) || dt === 'InteropReference' || dt === 'InteropPointer') return dt;
+		}
 		const maybe = this.undefinedVars.get(sym) ?? (ts.isVariableDeclaration(decl) ? this.heldUndefined(decl) : this.states.arrayPiece(decl) || this.states.optionalObjectPiece(decl) ? optionalType(this.typeOf((decl as ts.BindingElement).name)) : null);
 		if (maybe) return maybe;
 		if (ts.isIdentifier(e) && this.unsetGroups(e) && !/^JSMatch[?!]?$/.test(this.typeOf(decl))) return 'JSArray<String?>';
@@ -272,6 +275,8 @@ export const typeFactsMethods = {
 			const iface = (this.appInterfaces ??= this.appInterfaceList()).find((i) => i.name === recvName);
 			const ifaceProp = iface?.type.getProperty(e.name.text);
 			if (ifaceProp && ifaceProp.flags & ts.SymbolFlags.Optional) return optionalType(t);
+			const shapeField = this.shapes.named(recvName)?.fields.find((f) => f.name === e.name.text);
+			if (shapeField && isOptional(shapeField.type)) return shapeField.type;
 		}
 		const cls = ts.isPropertyAccessExpression(e) && e.expression.kind === ts.SyntaxKind.ThisKeyword ? ts.findAncestor(e, ts.isClassLike) : undefined;
 		const ownProp = ts.isPropertyDeclaration(decl) ? decl : cls?.members.find((m): m is ts.PropertyDeclaration => ts.isPropertyDeclaration(m) && !isStatic(m) && ts.isIdentifier(m.name) && m.name.text === (e as ts.PropertyAccessExpression).name.text);
@@ -461,14 +466,14 @@ export const typeFactsMethods = {
 		return z ? `${declared} = ${z}` : declared;
 	},
 	/** A declaration's type and initial value when no read can see it before its real value is assigned (`deadZoneBinding`). */
-	setBeforeRead(this: Translator, t: string): string {
+	setBeforeRead(this: Translator, t: string, present = false): string {
 		const z = this.zero(t);
-		if (z) return `${t} = ${z}`;
+		if (z) return `${z === 'nil' || present ? t : this.lenientRef(t)} = ${z}`;
 		return implicitType(t);
 	},
 	deferred(this: Translator, t: string): string {
 		const z = this.zero(t);
-		if (z) return z === 'nil' && !isOptional(t) && !t.endsWith('!') ? `${implicitType(t)} = nil` : `${t} = ${z}`;
+		if (z) return z === 'nil' && !isOptional(t) && !t.endsWith('!') ? `${implicitType(t)} = nil` : `${z === 'nil' ? t : this.lenientRef(t)} = ${z}`;
 		if (this.lenient && this.nullableRef(t) !== t) return this.nullableRef(t);
 		return implicitType(t);
 	},

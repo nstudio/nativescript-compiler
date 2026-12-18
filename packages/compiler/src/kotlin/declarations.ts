@@ -8,7 +8,7 @@ import { givenBy, onlyNullOrPresent, reassigned } from '../semantics/nullish.ts'
 import { classStaticsPattern, isConstant, prototypeAlias } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programBase } from '../semantics/classes.ts';
-import { definedField } from '../semantics/shapes.ts';
+import { destructuredKey } from '../semantics/destructuring.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const declarationsMethods = {
@@ -309,7 +309,7 @@ export const declarationsMethods = {
 		const statics = this.staticBindings(d, !constant);
 		if (statics !== null) return statics;
 		const tmp = this.fresh('__d');
-		return `${i}val ${tmp}${this.destructured(d.name, d.initializer!)}\n${this.bindTo(d.name, tmp, this.untypedPattern(d.name, d.initializer!) ? 'Any?' : '', !constant)}`;
+		return `${i}val ${tmp}${this.destructured(d.name, d.initializer!)}\n${this.bindTo(d.name, tmp, this.destructuredType(d.name, d.initializer!), !constant)}`;
 	},
 
 	/**
@@ -366,10 +366,21 @@ export const declarationsMethods = {
 		if (ts.isIdentifier(name)) return declare(name, this.typeOf(name), isUntyped(spelledType(type)) && !this.isAny(name) ? this.fromAnyCode(value, this.typeOf(name), true) : value);
 		const lines: string[] = [];
 		const source = this.checker.getNonNullableType(this.checker.getTypeAtLocation(name));
-		const held = (type || this.typeOf(name)).replace(/\?$/, '');
+		let held = (type || this.typeOf(name)).replace(/\?$/, '');
 		const count = this.checker.isTupleType(source) ? this.checker.getTypeArguments(source as ts.TypeReference).length : held.startsWith('Pair<') ? 2 : held.startsWith('Triple<') ? 3 : 0;
 		// A short tuple Kotlin holds as an array (one with a rest element, or on a recursive alias's cycle) is read as an array.
 		const tuple = count <= 3 && isKit(spelledType(held), 'JSArray') ? 0 : count;
+		// An array pattern over a non-array source (e.g. `null`/`undefined`/iterable) iterates through `jsIteratorOf`.
+		let iteratedAny = false;
+		if (ts.isArrayBindingPattern(name) && !tuple && !isUntyped(spelledType(type)) && !isKit(spelledType(held), 'JSArray') && held !== 'JSMatch') {
+			const iterTmp = this.fresh('__arr');
+			const hasRest = name.elements.some((el) => ts.isBindingElement(el) && !!el.dotDotDotToken);
+			lines.push(`${i}val ${iterTmp} = JSArray(ArrayList(${RT.jsIteratorOf}(${value}).${hasRest ? 'jsCollect()' : `jsTake(${name.elements.length})`}))`);
+			value = iterTmp;
+			held = 'JSArray<Any?>';
+			iteratedAny = true;
+		}
+		if (ts.isObjectBindingPattern(name) && !name.elements.length) return `${i}${RT.jsRequireObjectCoercible}(${value})`;
 		// A tuple of more than three elements is an untyped array: each element read as the pattern types it.
 		const elementType = (k: number) => this.typeOf((name.elements[k] as ts.BindingElement).name);
 		const tupleField = (k: number) => (isUntyped(spelledType(type)) ? this.fromAnyCode(`${RT.jsField}(${value}, "${k}")`, elementType(k), true) : tuple === 2 || tuple === 3 ? `${value}.${['first', 'second', 'third'][k]}` : isUntyped(spelledType(elementType(k))) ? `${value}[${k}]` : this.fromAnyCode(`${value}[${k}]`, elementType(k), true));
@@ -402,43 +413,53 @@ export const declarationsMethods = {
 				}
 				const restType = ts.isIdentifier(el.name) ? this.typeOf(el.name) : held;
 				const sliced = isKit(spelledType(held), 'JSArray') ? this.convert(`${value}.slice(${k}.0)`, held, restType) : this.convert(`JSArray(ArrayList(${RT.jsIteratorOf}(${value}).jsCollect())).slice(${k}.0)`, 'JSArray<Any?>', restType);
-				lines.push(this.bindTo(el.name, sliced, '', mutable));
+				if (ts.isIdentifier(el.name)) {
+					lines.push(this.bindTo(el.name, sliced, '', mutable));
+				} else {
+					const tmp = this.fresh('__d');
+					lines.push(`${i}val ${tmp} = ${sliced}`, this.bindTo(el.name, tmp, isKit(spelledType(restType), 'JSArray') ? restType : 'Any?', mutable));
+				}
 				return;
 			}
 			let read: string;
+			let untypedField = false;
 			const t = this.typeOf(el.name);
 			const meets = this.states.bindingDefault(el);
 			if (ts.isObjectBindingPattern(name)) {
-				const key = (el.propertyName ?? el.name).getText();
-				const record = /^JSRecord<(.*)>$/.exec(this.typeOf(name).replace(/\?$/, ''));
-				const defined = definedField(this.states, () => this.shapeFacts(), name, key);
-				const heldNullish = ts.isIdentifier(el.name) && (this.states.nullishHeld(el) || this.states.nullish().held.has(el));
-				read = heldNullish ? this.fromAny(`${RT.jsGet}(${value}, ${kotlinString(key)})`, t) : meets === 'keyed' ? `${RT.jsField}(${value}, ${kotlinString(key)})` : this.isAny(name) || isUntyped(spelledType(type)) ? `${RT.jsGet}(${value}, ${kotlinString(key)})` : defined ? this.fromAnyCode(`${RT.jsGet}(${value}, ${kotlinString(key)})`, this.typeOf(defined.name!), true) : record ? this.undefinedAs(`${value}[${kotlinString(key)}]`, ts.isIdentifier(el.name) ? this.typeOf(el.name) : record[1]) : `${value}.${ident(key)}`;
-				// Lenient code: a field Kotlin declares nullable (optional, or left unset) binds as its type reads undefined.
-				const field = !heldNullish && !this.isAny(name) && !record ? this.checker.getTypeAtLocation(name).getProperty(key) : undefined;
-				const fd = field?.valueDeclaration;
-				const lenientOptional = this.lenient && field && (this.nullableDecls.has(field) || (fd && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && fd.questionToken));
-				// A field the checker calls present that Kotlin holds nullable (one assigned `null!`): read as present, as script does.
-				const heldOptional = !this.lenient && fd && (ts.isPropertyDeclaration(fd) || ts.isParameter(fd)) && isNullable(this.declaredTypeOf(fd.name as ts.Identifier) ?? '');
-				if (field && !el.initializer && !isNullable(t) && !isUntyped(spelledType(t)) && (lenientOptional || heldOptional)) read = this.undefinedAs(read, t);
-				// A field emitted untyped (erased generic on a plugin interface/class) destructured as a typed binding: convert from Any?.
-				if (field && fd && !el.initializer && !isUntyped(spelledType(t)) && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && isUntyped(spelledType(this.typeOf(fd.name)))) read = this.fromAny(read, t);
-				const shapeFieldType = !el.initializer && !isUntyped(spelledType(t)) ? (this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type ?? (!this.library ? this.shapeOrInterfaceFieldType(name, key) : undefined)) : undefined;
-				if (shapeFieldType === 'Any?') read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
-				else if (!this.library && shapeFieldType && /^JS(?:Array|Record|Map|Set|Promise)</.test(shapeFieldType.replace(/\?$/, '')) && /^JS(?:Array|Record|Map|Set|Promise)</.test(t.replace(/\?$/, '')) && shapeFieldType.replace(/\?$/, '') !== t.replace(/\?$/, '')) {
-					read = this.convert(read, shapeFieldType, t);
+				const key = destructuredKey(el);
+				const { read: propRead, directField } = this.kotlinDestructuredProperty(name, el, value, source, type);
+				read = propRead;
+				if (directField) {
+					// Lenient code: a field Kotlin declares nullable (optional, or left unset) binds as its type reads undefined.
+					const field = this.checker.getTypeAtLocation(name).getProperty(key);
+					const fd = field?.valueDeclaration;
+					const lenientOptional = this.lenient && field && (this.nullableDecls.has(field) || (fd && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && fd.questionToken));
+					// A field the checker calls present that Kotlin holds nullable (one assigned `null!`): read as present, as script does.
+					const heldOptional = !this.lenient && fd && (ts.isPropertyDeclaration(fd) || ts.isParameter(fd)) && isNullable(this.declaredTypeOf(fd.name as ts.Identifier) ?? '');
+					const shapeFieldType = this.shapes.named((type || this.typeOf(name)).replace(/\?$/, ''))?.fields.find((f) => f.name === key)?.type ?? (!this.library ? this.shapeOrInterfaceFieldType(name, key) : undefined);
+					if (shapeFieldType === 'Any?' || shapeFieldType === 'Unit' || shapeFieldType === 'Unit?' || shapeFieldType === 'Nothing?') untypedField = true;
+					if (field && !el.initializer && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit' && !untypedField && (lenientOptional || heldOptional)) read = this.undefinedAs(read, t);
+					// A field emitted untyped (erased generic on a plugin interface/class) destructured as a typed binding: convert from Any?.
+					if (field && fd && !el.initializer && !isUntyped(spelledType(t)) && (ts.isPropertySignature(fd) || ts.isPropertyDeclaration(fd)) && isUntyped(spelledType(this.typeOf(fd.name)))) {
+						untypedField = true;
+						if (ts.isIdentifier(el.name)) read = this.fromAny(read, t);
+					}
+					if (!el.initializer && shapeFieldType === 'Any?' && !isUntyped(spelledType(t)) && ts.isIdentifier(el.name)) read = this.isTypeParameterName(t.replace(/\?$/, '')) ? this.unchecked(t, read) : this.fromAny(read, t);
+					else if (!el.initializer && !this.library && shapeFieldType && !isUntyped(spelledType(t)) && /^JS(?:Array|Record|Map|Set|Promise)</.test(shapeFieldType.replace(/\?$/, '')) && /^JS(?:Array|Record|Map|Set|Promise)</.test(t.replace(/\?$/, '')) && shapeFieldType.replace(/\?$/, '') !== t.replace(/\?$/, '')) {
+						read = this.convert(read, shapeFieldType, t);
+					}
+					// Library mode: a literal the pattern gives untyped fields (`{ m: r, m: g } = { m: … }`) builds them as `Any?`.
+					const literal = ts.isVariableDeclaration(name.parent) && name.parent.initializer && ts.isObjectLiteralExpression(name.parent.initializer) ? name.parent.initializer : undefined;
+					const built = literal && this.checker.getContextualType(literal)?.getProperty(key);
+					if (this.library && built && !isUntyped(spelledType(t)) && isUntyped(spelledType(this.type(this.checker.getTypeOfSymbolAtLocation(built, literal!), literal)))) read = this.fromAnyCode(read, t, true);
 				}
-				// Library mode: a literal the pattern gives untyped fields (`{ m: r, m: g } = { m: … }`) builds them as `Any?`.
-				const literal = ts.isVariableDeclaration(name.parent) && name.parent.initializer && ts.isObjectLiteralExpression(name.parent.initializer) ? name.parent.initializer : undefined;
-				const built = literal && this.checker.getContextualType(literal)?.getProperty(key);
-				if (this.library && built && !isUntyped(spelledType(t)) && isUntyped(spelledType(this.type(this.checker.getTypeOfSymbolAtLocation(built, literal!), literal)))) read = this.fromAnyCode(read, t, true);
 			} else if (tuple && isUntyped(spelledType(type)) && !ts.isIdentifier(el.name) && !this.isAny(el.name)) read = `${RT.jsField}(${value}, "${k}")`;
 			else if (tuple) read = (isUntyped(spelledType(type)) && ts.isIdentifier(el.name) && !el.initializer && this.checkedBinding(el, `${RT.jsField}(${value}, "${k}")`, elementType(k))) || tupleField(k);
 			else if (isUntyped(spelledType(type))) read = `${RT.jsGet}(${value}, "${k}")`;
 			else if (meets === 'element') read = `(if (${k}.0 < ${value}.length) ${value}[${k}] else ${this.coerce(el.initializer!, t)})`;
 			else {
 				// An array pattern past the array's end binds undefined.
-				read = (count || !!el.initializer) && held === 'JSArray<Any?>' && !isUntyped(spelledType(t)) ? this.fromAny(`${value}.element(${k}.0)`, optionalType(t)) : `${value}.element(${k}.0)`;
+				read = (count || !!el.initializer || iteratedAny) && held === 'JSArray<Any?>' && !isUntyped(spelledType(t)) ? this.fromAny(`${value}.element(${k}.0)`, optionalType(t)) : `${value}.element(${k}.0)`;
 				if (this.matchGroupBinding(el) && ts.isIdentifier(el.name)) {
 					const sym = this.resolve(el.name);
 					if (sym) this.undefinedVars.set(sym, 'String?');
@@ -467,14 +488,14 @@ export const declarationsMethods = {
 					read = this.undefinedAs(read, t);
 				}
 			}
-			if (el.initializer && meets !== 'never' && meets !== 'element') read = `(${read} ?: ${(meets !== 'keyed' && this.patternDefault(el.initializer, el, t)) || this.coerce(el.initializer, meets === 'keyed' ? 'Any?' : t)})`;
+			if (el.initializer && meets !== 'never' && meets !== 'element') read = `(${read} ?: ${(meets !== 'keyed' && this.patternDefault(el.initializer, el, t)) || this.coerce(el.initializer, meets === 'keyed' || untypedField || t === 'Unit' ? 'Any?' : t)})`;
 			if (ts.isIdentifier(el.name)) {
-				const held = this.states.optionalObjectPiece(el) ? (mutable === 'assign' ? optionalType(t) : this.bindsOptional(el.name, t)) : t;
-				lines.push(declare(el.name, held, (this.isAny(name) || (isUntyped(spelledType(type)) && !tuple) || meets === 'keyed') && !isUntyped(spelledType(t)) ? (this.checkedBinding(el, read, held) ?? this.fromAny(read, held)) : read));
+				const held = t === 'Unit' && el.initializer ? 'Any?' : this.states.optionalObjectPiece(el) ? (mutable === 'assign' ? optionalType(t) : this.bindsOptional(el.name, t)) : t;
+				lines.push(declare(el.name, held, (this.isAny(name) || (isUntyped(spelledType(type)) && !tuple) || meets === 'keyed') && !isUntyped(spelledType(held)) ? (this.checkedBinding(el, read, held) ?? this.fromAny(read, held)) : read));
 			} else {
 				const tmp = this.fresh('__d');
 				// A typed pattern's part of an untyped value is untyped too.
-				const untypedPart = (this.isAny(name) || isUntyped(spelledType(type)) || meets === 'keyed') && !this.isAny(el.name);
+				const untypedPart = untypedField || ((this.isAny(name) || isUntyped(spelledType(type)) || meets === 'keyed' || iteratedAny) && !this.isAny(el.name));
 				lines.push(`${i}val ${tmp} = ${read}`, this.bindTo(el.name, tmp, untypedPart ? 'Any?' : '', mutable));
 			}
 		});
@@ -550,6 +571,15 @@ export const declarationsMethods = {
 	/** A pattern reading from a value held `Any?` (`destructured` keeps it so) whose own type is not untyped. */
 	untypedPattern(this: Translator, name: ts.BindingName, init: ts.Expression): boolean {
 		return !this.isAny(name) && !ts.isObjectLiteralExpression(init) && this.isAny(init) && !(ts.isArrayBindingPattern(name) && this.jsIteration(init));
+	},
+
+	/** The Kotlin type `destructured(name, init)` holds, so `bindTo` knows an iterated pattern is already a `JSArray`. */
+	destructuredType(this: Translator, name: ts.BindingName, init: ts.Expression): string {
+		if (this.untypedPattern(name, init)) return 'Any?';
+		if (ts.isArrayBindingPattern(name) && !/^JSMatch\??$/.test(this.typeOf(init)) && this.patternIteration(init)) {
+			return `JSArray<${this.isAny(init) ? 'Any?' : this.elementTypeOf(init)}>`;
+		}
+		return '';
 	},
 
 	/** The type and value a destructuring pattern reads from: an iterator yields only as many values as an array pattern names. */

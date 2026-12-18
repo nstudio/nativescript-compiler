@@ -11,7 +11,7 @@ ns extension install @nstudio/nativescript-compiler
 
 # Plain XML + TypeScript apps need nothing else.
 # Framework apps also install their framework adapter as a project devDependency:
-npm install --save-dev @nstudio/nativescript-compiler-angular   # or -vue, -svelte, -react, -solid, -octane
+npm install --save-dev @nstudio/nativescript-compiler-angular   # or -vue, -svelte, -react, -solid, -octane, -effect-ui
 
 ns compile ios                                    # simulator .app (Swift)
 ns compile ios --for-device --team-id <TEAM>      # signed device archive and .ipa
@@ -20,7 +20,7 @@ ns compile android                                # release APK (Kotlin; debug-s
 ns compile android --aab --key-store-path release.keystore --key-store-password … \
   --key-store-alias … --key-store-alias-password …    # signed Play Store bundle + APK
 ns compile android --run                          # build, install, and launch on emulator/device
-ns compile verify                                 # compare compiled vs JavaScript release on simulator
+ns compile verify                                 # verify visual, layout/a11y, behavioral, and launch parity vs JS release
 ns compile retrace platforms/compiled/ios crash.ips   # symbolicate crash report to TypeScript lines
 ```
 
@@ -60,7 +60,7 @@ lazy-loaded `nativescript.commands` in `package.json`:
 | --- | --- | --- |
 | `ns compile ios` | `dist/cli/commands/compile-ios.cjs` | Generates `platforms/compiled/ios`, runs `xcodebuild` (simulator `.app` or device `.xcarchive`/`.ipa`), optional `--copy-to` and `--run` |
 | `ns compile android` | `dist/cli/commands/compile-android.cjs` | Generates `platforms/compiled/android`, runs Gradle `:assembleRelease` / `:bundleRelease`, optional `--copy-to` and `--run` |
-| `ns compile verify` | `dist/cli/commands/compile-verify.cjs` | Builds JavaScript + compiled releases and runs `ns-compiled-verify` visual & crash comparison |
+| `ns compile verify` | `dist/cli/commands/compile-verify.cjs` | Builds JavaScript + compiled releases and runs `ns-compiled-verify` visual, layout/a11y, behavioral, launch/TTI, and certification checks |
 | `ns compile retrace` | `dist/cli/commands/compile-retrace.cjs` | Runs `ns-compiled-retrace` for iOS/Android crash symbolication, R8 mapping composition, and Kotlin build-log mapping |
 | `ns compile doctor` | `dist/cli/commands/compile-doctor.cjs` | Checks toolchains, kits, `@nativescript/core` parity, framework adapters, and plugins before compiling |
 

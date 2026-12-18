@@ -4,7 +4,7 @@ import { isTypedArrayType } from './library.ts';
 import { ERRORS, TYPED_ARRAYS, constructedGlobalName, errorArguments, isWebClass, isLibGlobal } from '../semantics/globals.ts';
 import { ident, isOptional, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { intlConstructor } from '../semantics/lang.ts';
+import { intlConstructor, optionalBufferArgKind } from '../semantics/lang.ts';
 import { isArrayLengthLiteral, isAsync } from '../semantics/throws.ts';
 import { isLibDeclaration, mapSourceEntryTypes } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -25,20 +25,30 @@ export const constructionMethods = {
 		return null;
 	},
 
+	/** Optional numeric argument (`byteOffset`, `byteLength`) for `DataView` or `TypedArray`: preserves `undefined` as `nil` and `null` as `0`. */
+	optBufferNum(this: Translator, x: ts.Expression): string {
+		switch (optionalBufferArgKind(x, (n) => this.typeOf(n))) {
+			case 'zero':
+				return '0';
+			case 'omitted':
+				return 'nil';
+			case 'double':
+				return this.expr(x);
+			case 'untyped':
+				return `(${this.coerce(x, 'Any?')}.map { ${RT.jsToNumber}($0) })`;
+			default:
+				return this.toNumber(x);
+		}
+	},
+
 	/** `new Float32Array(x, …)`: a length, a view of a buffer's bytes, or values converted. */
 	newTypedArray(this: Translator, t: string, args: readonly ts.Expression[]): string {
 		const a = args[0];
 		if (!a) return `${t}(length: 0)`;
 		const at = this.typeOf(a).replace(/!$/, '');
 		if (at === 'Double') return `${t}(length: ${this.expr(a)})`;
-		const optNum = (x: ts.Expression) => {
-			const xt = this.typeOf(x);
-			if (xt === 'Double?') return this.expr(x);
-			if (isUntyped(spelledType(xt))) return `(${this.expr(x)}.map { ${RT.jsToNumber}($0) })`;
-			return this.toNumber(x);
-		};
-		if (at === 'JSArrayBuffer') return `${t}(buffer: ${[this.expr(a), ...args.slice(1).map(optNum)].join(', ')})`;
-		if (args.length > 1) return `${t}.from(${[this.coerce(a, 'Any?'), ...args.slice(1).map(optNum)].join(', ')})`;
+		if (at === 'JSArrayBuffer') return `${t}(buffer: ${[this.expr(a), ...args.slice(1).map((x) => this.optBufferNum(x))].join(', ')})`;
+		if (args.length > 1) return `${t}.from(${[this.coerce(a, 'Any?'), ...args.slice(1).map((x) => this.optBufferNum(x))].join(', ')})`;
 		return this.typedArrayOf(t, a);
 	},
 
@@ -87,12 +97,14 @@ export const constructionMethods = {
 			// `new (Cls as any)(…)`: the class itself constructed; a cast left in would be parenthesized again.
 			let inner: ts.Expression = e.expression;
 			while (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isNonNullExpression(inner)) inner = inner.expression;
-			// A call (`new (NSObject.extend({…}))()`) stays parenthesized: `new` would take the call's callee for its own.
+			// A call (`new (NSObject.extend({…}))()`), binary, or conditional stays parenthesized: `updateNewExpression` re-wraps non-LHS expressions.
 			if (!ts.isParenthesizedExpression(inner) && !ts.isCallExpression(inner)) {
 				const cls = this.resolve(inner);
 				const made = ts.factory.updateNewExpression(e, inner as ts.LeftHandSideExpression, e.typeArguments, e.arguments);
-				if (cls && cls.flags & ts.SymbolFlags.Class) this.constructedTypes.set(made, this.type(this.checker.getDeclaredTypeOfSymbol(cls), e));
-				return this.newExpr(made);
+				if (!ts.isParenthesizedExpression(made.expression)) {
+					if (cls && cls.flags & ts.SymbolFlags.Class) this.constructedTypes.set(made, this.type(this.checker.getDeclaredTypeOfSymbol(cls), e));
+					return this.newExpr(made);
+				}
 			}
 		}
 		const t = this.constructedTypes.get(e) ?? this.typeOf(e);
@@ -215,11 +227,12 @@ export const constructionMethods = {
 		if ((name === 'WeakMap' || name === 'WeakSet') && isGlobalBuiltin) return args.length ? `${t}(${this.iterable(args[0])})` : `${t}()`;
 		// `new interop.Reference(type, value)`: the type is only the runtime's; a sole argument of `interop.types` is a type too.
 		// `new interop.Pointer()`: the null pointer; one at an address is a value no compiled code has.
-		if (t === 'InteropPointer') {
+		const interopMember = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'interop' ? callee.name.text : null;
+		if (t === 'InteropPointer' || interopMember === 'Pointer') {
 			if (args.length) throw this.error(e, 'interop.Pointer at an address');
 			return 'InteropPointer()';
 		}
-		if (t === 'InteropReference') {
+		if (t === 'InteropReference' || interopMember === 'Reference') {
 			const isType = (x: ts.Expression) => ts.isPropertyAccessExpression(x) && x.expression.getText() === 'interop.types';
 			const value = args.length > 1 ? args[1] : args[0] && !isType(args[0]) ? args[0] : undefined;
 			return `InteropReference(${value ? this.coerce(value, 'Any?') : ''})`;
@@ -228,12 +241,7 @@ export const constructionMethods = {
 		if (name === 'ArrayBuffer' && isGlobalBuiltin) return `JSArrayBuffer(${args[0] ? this.toNumber(args[0]) : ''})`;
 		if (TYPED_ARRAYS.includes(name) && isGlobalBuiltin) return this.newTypedArray(`JS${name}`, args);
 		if (name === 'DataView' && isGlobalBuiltin) {
-			const rest = args.slice(1).map((x) => {
-				const xt = this.typeOf(x);
-				if (xt === 'Double?') return this.expr(x);
-				if (isUntyped(spelledType(xt))) return `(${this.expr(x)}.map { ${RT.jsToNumber}($0) })`;
-				return this.toNumber(x);
-			});
+			const rest = args.slice(1).map((x) => this.optBufferNum(x));
 			if (args[0] && this.typeOf(args[0]).replace(/!$/, '') === 'JSArrayBuffer') return `JSDataView(buffer: ${[this.expr(args[0]), ...rest].join(', ')})`;
 			return `JSDataView.from(${[args[0] ? this.coerce(args[0], 'Any?') : 'nil', ...rest].join(', ')})`;
 		}

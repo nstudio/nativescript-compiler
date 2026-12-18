@@ -45,18 +45,37 @@ jobs:
       - name: Typecheck compiler and adapters
         run: npm run typecheck
 
-      - name: Compiler layers, CLI extension, and expression-parser parity
+      - name: Compiler layers, CLI extension, XML, and expression-parser parity
         env:
           NS_CORE_REPO: ${{ github.workspace }}/core
-        run: npm run test:compiler
+        run: |
+          npm run test:compiler
+          node packages/compiler/tests/xml-bindings-check.ts
+          node packages/compiler/tests/xml-contexts-check.ts
 
-      - name: Backend parity, twins, runtime ops, semantics & docs checks
+      - name: Backend parity, twins, runtime ops, semantics, verification & adapter tests
         run: |
           node packages/compiler/tests/checks/twins.ts
           node packages/compiler/tests/checks/runtime-ops.ts
           node packages/compiler/tests/checks/both-backends.ts
-          node --test packages/compiler/tests/semantics/*.test.ts
-          node --test packages/effect-ui/tests/*.test.ts
+          NS_COMPILER_ADAPTERS="${{ github.workspace }}/packages" node packages/compiler/tests/no-trap-check.ts --kotlin
+          node --test packages/compiler/tests/semantics/*.test.ts \
+            packages/compiler/tests/verification/behavioral-equivalence.test.ts \
+            packages/compiler/tests/mutation/selftest.test.ts \
+            packages/compiler/tests/android-qualification.test.ts \
+            packages/compiler/tests/ios-qualification.test.ts \
+            packages/compiler/tests/issues-58-65.test.ts \
+            packages/compiler/tests/issues-76-83.test.ts \
+            packages/compiler/tests/issues-92-102.test.ts \
+            packages/compiler/tests/issue-103-destructuring-parity.test.ts \
+            packages/compiler/tests/preflight-eval-guard.test.ts
+          node --test packages/effect-ui/tests/*.test.ts \
+            packages/vue/tests/vue.test.ts \
+            packages/octane/tests/octane.test.ts \
+            packages/react/tests/react.test.ts \
+            packages/solid/tests/solid.test.ts
+          node packages/compiler/tests/bindings/run.ts
+          node packages/compiler/tests/worker-state/run.ts
           node packages/compiler/tests/checks/docs.ts
           node packages/compiler/tests/checks/api-consumer.ts
           node packages/compiler/tests/diff/wtfjs.ts --check
@@ -112,20 +131,29 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Cache kotlinc 2.2.20
+        id: kotlinc-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/kotlinc-2.2.20
+          key: kotlinc-2.2.20-${{ runner.os }}
+
       - name: Install kotlinc 2.2.20
         run: |
-          curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.2.20/kotlin-compiler-2.2.20.zip -o /tmp/kotlinc.zip
-          unzip -q /tmp/kotlinc.zip -d /tmp/kotlinc-dist
-          echo "/tmp/kotlinc-dist/kotlinc/bin" >> "$GITHUB_PATH"
-          /tmp/kotlinc-dist/kotlinc/bin/kotlinc -version
+          if [ ! -x "$HOME/.cache/kotlinc-2.2.20/kotlinc/bin/kotlinc" ]; then
+            mkdir -p "$HOME/.cache/kotlinc-2.2.20"
+            curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.2.20/kotlin-compiler-2.2.20.zip -o /tmp/kotlinc.zip
+            unzip -q /tmp/kotlinc.zip -d "$HOME/.cache/kotlinc-2.2.20"
+          fi
+          echo "$HOME/.cache/kotlinc-2.2.20/kotlinc/bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/kotlinc-2.2.20/kotlinc/bin/kotlinc" -version
 
       - name: Restore Kotlin differential cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ns-diff-cache
-          key: ns-diff-smoke-kotlin-${{ hashFiles('packages/compiler/kit-android/**', 'packages/compiler/src/**') }}-${{ github.sha }}
+          key: ns-diff-smoke-kotlin-${{ hashFiles('packages/compiler/kit-android/**', 'packages/compiler/src/**', 'packages/compiler/tests/diff/smoke-cases.json') }}
           restore-keys: |
-            ns-diff-smoke-kotlin-${{ hashFiles('packages/compiler/kit-android/**', 'packages/compiler/src/**') }}-
             ns-diff-smoke-kotlin-
 
       - name: Install workspace dependencies
@@ -133,8 +161,23 @@ jobs:
           npm install --no-audit --no-fund
           npm ci --prefix packages/compiler/tests --no-audit --no-fund
 
+      - name: Restore Test262 canary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ns-test262
+          key: ns-test262-canary-${{ runner.os }}-${{ hashFiles('packages/compiler/tests/test262/run.ts', 'packages/compiler/tests/test262/canary.txt') }}
+          restore-keys: |
+            ns-test262-canary-${{ runner.os }}-
+            ns-test262-${{ runner.os }}-
+
       - name: Run Kotlin differential smoke suite
         run: node packages/compiler/tests/diff/run.ts --kotlin --set smoke
+
+      - name: Run Kotlin Test262 canary
+        env:
+          TZ: UTC
+          NS_TEST262_MIN_FREE_GB: '4'
+        run: node packages/compiler/tests/test262/run.ts --kotlin --canary
 
   diff-smoke-swift:
     name: Differential smoke — Swift (macOS)
@@ -157,12 +200,11 @@ jobs:
           xcrun swiftc --version
 
       - name: Restore Swift differential cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/ns-diff-cache
-          key: ns-diff-smoke-swift-${{ hashFiles('packages/compiler/kit-apple/**', 'packages/compiler/src/**') }}-${{ github.sha }}
+          key: ns-diff-smoke-swift-${{ hashFiles('packages/compiler/kit-apple/**', 'packages/compiler/src/**', 'packages/compiler/tests/diff/smoke-cases.json') }}
           restore-keys: |
-            ns-diff-smoke-swift-${{ hashFiles('packages/compiler/kit-apple/**', 'packages/compiler/src/**') }}-
             ns-diff-smoke-swift-
 
       - name: Install workspace dependencies
@@ -170,8 +212,26 @@ jobs:
           npm install --no-audit --no-fund
           npm ci --prefix packages/compiler/tests --no-audit --no-fund
 
+      - name: Restore Test262 canary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ns-test262
+          key: ns-test262-canary-${{ runner.os }}-${{ hashFiles('packages/compiler/tests/test262/run.ts', 'packages/compiler/tests/test262/canary.txt') }}
+          restore-keys: |
+            ns-test262-canary-${{ runner.os }}-
+            ns-test262-${{ runner.os }}-
+
+      - name: Run iOS qualification tests (macOS Apple SDK)
+        run: node --test packages/compiler/tests/ios-qualification.test.ts
+
       - name: Run Swift differential smoke suite
         run: node packages/compiler/tests/diff/run.ts --swift --set smoke
+
+      - name: Run Swift Test262 canary
+        env:
+          TZ: UTC
+          NS_TEST262_MIN_FREE_GB: '4'
+        run: node packages/compiler/tests/test262/run.ts --swift --canary
 
   kit-android:
     name: Kotlin kit generation & Gradle compile smoke (Linux)
@@ -201,7 +261,7 @@ jobs:
           java-version: '21'
 
       - name: Cache Gradle dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -209,6 +269,12 @@ jobs:
           key: kit-android-gradle-${{ hashFiles('packages/compiler/kit-android/build.gradle.kts', 'packages/compiler/kit-android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             kit-android-gradle-
+
+      - name: Cache ktfmt jar
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/nativescript/compiled/ktfmt
+          key: ktfmt-${{ runner.os }}-${{ hashFiles('packages/compiler/src/kotlin/ktfmt.ts') }}
 
       - name: Build @nativescript/core declarations
         working-directory: core
@@ -276,6 +342,17 @@ jobs:
           NS_CORE_REPO: ${{ github.workspace }}/core
           NS_COMPILER_ADAPTERS: ${{ github.workspace }}/packages
         run: npm run kit:android -- --gradle
+
+      - name: Run Kotlin kit qualification & regression tests
+        env:
+          NS_REQUIRE_KOTLIN_KIT: '1'
+        run: |
+          node --test packages/compiler/tests/android-qualification.test.ts \
+            packages/compiler/tests/issues-58-65.test.ts \
+            packages/compiler/tests/issues-76-83.test.ts \
+            packages/compiler/tests/issues-92-102.test.ts \
+            packages/compiler/tests/issue-103-destructuring-parity.test.ts \
+            packages/compiler/tests/preflight-eval-guard.test.ts
 
   windows-smoke:
     name: Windows typecheck, CLI extension & path/Gradle smoke (Windows)

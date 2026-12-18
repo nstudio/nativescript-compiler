@@ -38,10 +38,16 @@ public final class Owner {
     public func dispose() {
         guard !disposed else { return }
         disposed = true
-        for child in children { child.dispose() }
+        let kids = children
+        children = []
+        if let parent {
+            self.parent = nil
+            parent.children.removeAll { $0 === self }
+        }
+        for child in kids { child.dispose() }
         for effect in effects { effect.dispose() }
         for cleanup in cleanups.reversed() { cleanup() }
-        children = []; effects = []; cleanups = []
+        effects = []; cleanups = []
     }
 }
 
@@ -156,9 +162,11 @@ public enum Reactivity {
     public static func event(_ handler: () -> Void) {
         if schedule == .task { scheduleFlush() }
         eventDepth += 1
+        defer {
+            eventDepth -= 1
+            if eventDepth == 0 && schedule != .task { flush() }
+        }
         handler()
-        eventDepth -= 1
-        if eventDepth == 0 && schedule != .task { flush() }
     }
 
     /// An update scheduled as a write schedules one, or with `now` run at once.
@@ -183,9 +191,11 @@ public enum Reactivity {
 /// Groups writes so each affected effect runs once, after the last write.
 public func batch(_ body: () -> Void) {
     batchDepth += 1
+    defer {
+        batchDepth -= 1
+        if batchDepth == 0 { flush() }
+    }
     body()
-    batchDepth -= 1
-    if batchDepth == 0 { flush() }
 }
 
 private func scheduleFlush() {
@@ -218,6 +228,7 @@ private func scheduledFlush() {
 private func flush() {
     if flushing { return }
     flushing = true
+    defer { flushing = false }
     if eventDepth == 0 && !holding.isEmpty {
         for signal in holding { signal.release() }
         holding = []
@@ -232,7 +243,6 @@ private func flush() {
         queue = []
         for effect in pending { effect.runIfStale() }
     }
-    flushing = false
 }
 
 /// The order a framework commits its bindings in, as a key per effect: the
@@ -313,10 +323,10 @@ public enum EffectOrder {
         return try run(Scope(prefix: [components]), body)
     }
 
-    /// An independent root (a modal dialog, a routed page): clears the enclosing view context while preserving ambient.
-    public static func detached<T>(_ body: () throws -> T) rethrows -> T {
+    /// An independent root (a modal dialog, a routed page): clears or sets the enclosing view context while preserving ambient.
+    public static func detached<T>(context: AnyObject? = nil, _ body: () throws -> T) rethrows -> T {
         components += 1
-        return try run(Scope(prefix: [components], context: nil, ambient: ambient), body)
+        return try run(Scope(prefix: [components], context: context, ambient: ambient), body)
     }
 
     /// Control-flow content: one level deeper than the template that holds it.
@@ -810,7 +820,7 @@ public func stateSignal<T>(_ signal: Signal<T>) -> Signal<T> {
 }
 
 /// Runs `body` now and again whenever a signal it read changes.
-public final class Effect: Subscriber {
+public final class Effect: Subscriber, JSDynamic, JSMemberKeyed {
     nonisolated deinit {}
     private var body: (() -> Void)?
     private var sources: [ObjectIdentifier: Source] = [:]
@@ -858,6 +868,20 @@ public final class Effect: Subscriber {
 
     /// Stops it: it runs no more, and what its runs made is disposed.
     public func destroy() { dispose() }
+
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            switch key {
+            case "destroy", "dispose":
+                return { [weak self] this, _ in ((jsFlat(this) as? Effect) ?? self)?.destroy(); return nil } as JSMethod
+            default: return nil
+            }
+        }
+        set {}
+    }
+    public var jsKeys: [String] { [] }
+    public var jsClassName: String? { "EffectRef" }
+    public func jsHasMember(_ key: String) -> Bool { key == "destroy" || key == "dispose" }
 
     /// Called with each effect as it is made, for a framework that re-runs them all.
     static var created: ((Effect) -> Void)?

@@ -155,7 +155,13 @@ export const lenientMethods = {
 		if (ts.isConditionalExpression(p)) return p.condition === x || this.looseTolerated(p);
 		if (ts.isTemplateSpan(p)) return true;
 		if (ts.isVariableDeclaration(p)) return p.initializer === x && ts.isIdentifier(p.name);
-		if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) return this.dynamicLiterals.has(p.parent) || this.shapeFieldTakesUndefined(p);
+		if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
+			if (ts.isObjectLiteralExpression(p.parent) && ts.isNewExpression(p.parent.parent) && p.parent.parent.arguments?.[0] === p.parent) {
+				const native = this.native.constructorArgOptional(p.parent.parent, p.name.getText());
+				if (native !== undefined) return native;
+			}
+			return this.dynamicLiterals.has(p.parent) || this.shapeFieldTakesUndefined(p);
+		}
 		if (ts.isSpreadAssignment(p) || (ts.isPropertyDeclaration(p) && p.initializer === x)) return true;
 		if (ts.isReturnStatement(p)) {
 			const fn = ts.findAncestor(p, ts.isFunctionLike);
@@ -311,11 +317,12 @@ export const lenientMethods = {
 		if (ts.isBinaryExpression(p)) {
 			const op = p.operatorToken.kind;
 			if (op === ts.SyntaxKind.EqualsToken) return p.left === x || isOptional(this.declaredTypeOf(p.left) ?? this.typeOf(p.left));
-			// `a ?? b`, `a || b`: the left is tested; the right is the value.
-			return [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(op) ? p.left === x : true;
+			// `a ?? b`, `a || b`, `a && b`: the left is tested; the right is tolerated whenever the whole expression is (e.g. `if (a || b)`).
+			return [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(op) ? p.left === x || this.strictTolerated(p) : true;
 		}
 		if (ts.isPrefixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isVoidExpression(p) || ts.isExpressionStatement(p) || ts.isTemplateSpan(p)) return true;
 		if ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isForInStatement(p)) && p.expression === x) return true;
+		if (ts.isForStatement(p) && p.condition === x) return true;
 		if (ts.isConditionalExpression(p)) return p.condition === x || this.optionalChoice(p);
 		if (ts.isVariableDeclaration(p) && p.initializer === x && ts.isIdentifier(p.name)) return isOptional(this.typeOf(p.name));
 		if (ts.isReturnStatement(p)) return isOptional(this.returnType);

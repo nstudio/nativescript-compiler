@@ -149,8 +149,10 @@ export const expressionsMethods = {
 			const declared = this.declaredTypeOf(a.left) ?? this.typeOf(a.left);
 			const t = this.lenientRef(declared) !== declared ? optionalType(declared) : declared;
 			const exprType = this.typeOf(a);
-			const unwrapAssigned = this.canUnwrapAssignedValue(a, t, exprType);
-			const rt = (isUntyped(spelledType(t)) || unwrapAssigned) && !isUntyped(spelledType(exprType)) && exprType !== 'Void' ? exprType : t;
+			const bareRight = ts.skipOuterExpressions(a.right, ts.OuterExpressionKinds.Parentheses);
+			const emptyColAssign = ts.isNewExpression(bareRight) && ts.isIdentifier(bareRight.expression) && ['Map', 'Set'].includes(bareRight.expression.text) && !bareRight.arguments?.length && /^JS(?:Map|Set)<.+>\?$/.test(t);
+			const unwrapAssigned = emptyColAssign || this.canUnwrapAssignedValue(a, t, exprType);
+			const rt = emptyColAssign ? t.slice(0, -1) : (isUntyped(spelledType(t)) || unwrapAssigned) && !isUntyped(spelledType(exprType)) && exprType !== 'Void' ? exprType : t;
 			const retType = !unwrapAssigned && this.lenientRef(rt) !== rt ? optionalType(rt) : rt;
 			const tp = this.tryPrefix(a);
 			const write = this.binary(a);
@@ -215,6 +217,8 @@ export const expressionsMethods = {
 			// App mode: a function expression's own `this`, which no receiver binds where Swift calls it as a closure: undefined, as a module's plain call gives it.
 			const owner = enclosingThisFunction(e);
 			if (!this.library && owner && ts.isFunctionExpression(owner) && !ts.isPropertyAssignment(owner.parent) && !isInstanceFieldFunctionExpr(owner) && this.isAny(e)) return 'nil';
+			// Module top-level `this` (including inside top-level arrow functions) is `undefined` in strict ESM.
+			if (!this.library && !owner && !ts.findAncestor(e, ts.isClassLike)) return 'nil';
 			this.refuseStoredThis(e);
 			return 'self';
 		}

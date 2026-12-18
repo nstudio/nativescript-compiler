@@ -1223,6 +1223,13 @@ public func jsObjectCreate(_ proto: Any?) -> JSObject {
     return object
 }
 
+/// `Object.create(proto, propertiesObject)`: creates an object with prototype and defines `propertiesObject` descriptors on it.
+public func jsObjectCreate(_ proto: Any?, _ props: Any?) throws -> JSObject {
+    let object = jsObjectCreate(proto)
+    if !jsIsNullish(props) { _ = try jsDefineProperties(object, props) }
+    return object
+}
+
 public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
     let object = jsFlat(object)
     let shape = object.flatMap { jsClassShape(of: $0) }
@@ -1269,7 +1276,7 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         }
     }
     // A class itself (`cls.prototype`), before any cast a class object could wrongly pass as an instance.
-    if shape == nil, let cls = object as? AnyClass { return key == "prototype" ? JSPrototypes.of(cls) : JSPrototypes.staticMember(cls, key) ?? (key == "name" ? jsClassValueName(cls) : nil) }
+    if shape == nil, let cls = object as? AnyClass { return key == "prototype" ? (jsTypedArrayClassPrototype(cls) ?? JSPrototypes.of(cls)) : JSPrototypes.staticMember(cls, key) ?? (key == "name" ? jsClassValueName(cls) : nil) }
     switch object {
     case nil:
         throw JSException(JSTypeError("Cannot read properties of undefined (reading '\(key)')"))
@@ -1377,6 +1384,16 @@ func jsStructMember(_ value: Any?, _ key: String) -> Any? {
 public func jsRequired<T>(_ value: T?, _ name: String) throws -> T {
     guard let value else { throw jsUndefinedValue(name) }
     return value
+}
+
+/// `RequireObjectCoercible(value)`: throws TypeError on `null` or `undefined` (e.g. empty `{}` destructuring).
+@inline(__always)
+public func jsRequireObjectCoercible(_ value: Any?) throws {
+    let flat = jsFlat(value)
+    if flat == nil || flat is JSNull {
+        let what = flat == nil ? "undefined" : "null"
+        throw JSException(JSTypeError("Cannot destructure '\(what)' as it is \(what)."))
+    }
 }
 
 @inline(never)
@@ -1499,6 +1516,9 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
     case is JSNull:
         throw JSException(JSTypeError("Cannot set properties of null (setting '\(key)')"))
     case let cls as AnyClass:
+        if (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(cls) != nil {
+            throw JSException(JSTypeError("Cannot assign to read only property '\(key)'"))
+        }
         JSPrototypes.declareStatics(cls, [(key, { value })])
     case let function? where (key == "name" || key == "length") && jsIsFunction(function):
         throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of function '\(jsToString(function))'"))
@@ -2269,13 +2289,14 @@ private func jsBuiltinFunction(_ name: String, _ length: Int, _ body: @escaping 
 public var jsGlobalThis: JSObject { JSRealm.current().global }
 
 /// `Object` held as a value (`(<any>Object).entries(o)`): its functions over objects, called as script calls them.
-public let jsFunctionConstructor = jsBuiltinFunction("Function", 1, { _ in jsFunction("", 0) { _ in nil } }, [])
+public let jsFunctionConstructor = jsBuiltinFunction("Function", 1, { _ in throw JSException(JSEvalError("Code generation from strings disallowed for this context")) }, [])
 public let jsObjectBuiltin = jsBuiltinFunction("Object", 1, { a in jsIsNullish(jsArg(a, 0)) ? JSObject() : jsArg(a, 0) }, [
     ("keys", jsFunction("keys", 1) { a in jsObjectKeys(jsArg(a, 0)) }),
     ("values", jsFunction("values", 1) { a in jsObjectValues(jsArg(a, 0)) }),
     ("entries", jsFunction("entries", 1) { a in JSArray<Any?>(jsObjectEntries(jsArg(a, 0)).storage.map { JSArray<Any?>([$0.0, $0.1]) as Any? }) }),
     ("assign", jsFunction("assign", 2) { a in try jsObjectAssign(jsArg(a, 0), spread: Array(a.dropFirst())) }),
-    ("create", jsFunction("create", 1) { a in jsObjectCreate(jsArg(a, 0)) }),
+    ("create", jsFunction("create", 2) { a in try jsObjectCreate(jsArg(a, 0), a.count > 1 ? jsArg(a, 1) : nil) }),
+    ("getOwnPropertyDescriptors", jsFunction("getOwnPropertyDescriptors", 1) { a in try jsOwnPropertyDescriptors(jsArg(a, 0)) }),
     ("getPrototypeOf", jsFunction("getPrototypeOf", 1) { a in try jsGetPrototypeOf(jsArg(a, 0)) }),
     ("setPrototypeOf", jsFunction("setPrototypeOf", 2) { a in try jsSetPrototypeOf(jsArg(a, 0), jsArg(a, 1)) }),
     ("defineProperty", jsFunction("defineProperty", 3) { a in try jsDefineProperty(jsArg(a, 0), jsPropertyKey(jsArg(a, 1)), jsArg(a, 2)) }),
@@ -2315,9 +2336,11 @@ public func jsConstructorName(_ value: Any?) -> String {
     case is String: return "String"
     case is Double: return "Number"
     case is Bool: return "Boolean"
+    case is JSFunctionObject: return "Function"
     case nil: return ""
     default:
         let name = String(describing: type(of: v!))
+        if name.contains("->") { return "Function" }
         return name.split(separator: "__").first.map(String.init) ?? name
     }
 }

@@ -5,6 +5,7 @@ import { BUILTIN_CLASSES } from './library.ts';
 import { ERRORS } from '../semantics/globals.ts';
 import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalElementsType, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
+import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
 import { asOperation, assignmentOf, readWrite } from '../semantics/lang.ts';
 import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/placement.ts';
 import { notedField } from '../semantics/shapes.ts';
@@ -343,9 +344,9 @@ export const operatorsMethods = {
 					return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
 				}
 				if ((this.lenient || this.lenientApp) && op === K.AmpersandAmpersandToken && leftValue === v && leftType.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '') && !isUntyped(spelledType(t))) {
+					if (this.lenientRef(t) !== t || (this.lenientApp && !isFunctionType(t) && this.zero(t) === null)) return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
 					const z = this.zero(t);
 					if (z) return `({ () ${throws}-> ${t} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : ${z} }())`;
-					if (this.lenientRef(t) !== t || (this.lenientApp && !isFunctionType(t))) return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : nil }())`);
 				}
 				// `a || b` of objects of one class: an object is truthy exactly when it is there.
 				const leftShapeField = op === K.BarBarToken && ts.isPropertyAccessExpression(inner) ? this.shapeOrInterfaceFieldType(inner.expression, inner.name.text) : undefined;
@@ -460,7 +461,7 @@ export const operatorsMethods = {
 		const target = ts.isCallExpression(x) ? x.expression : x;
 		if (!ts.isPropertyAccessExpression(target)) return false;
 		const decl = this.checker.getSymbolAtLocation(target.name)?.declarations?.[0];
-		return !!decl && /[\\/]objc![^\\/]+\.d\.ts$/.test(decl.getSourceFile().fileName);
+		return !!decl && IOS_NATIVE_DECL_RE.test(decl.getSourceFile().fileName);
 	},
 
 	/** Whether a value's type is a class the program declares (not the SDK's or the runtime's). */
@@ -530,7 +531,7 @@ export const operatorsMethods = {
 			return `${maybe} ${negate ? '!=' : '=='} nil`;
 		}
 		// A member of an untyped object compared with null or undefined: the value as read, before any conversion to the declared type.
-		const untypedRead = (x: ts.Expression) => (ts.isElementAccessExpression(x) || (ts.isPropertyAccessExpression(x) && !this.namespaceMember(x))) && this.isAny(x.expression) && !this.isAny(x);
+		const untypedRead = (x: ts.Expression) => (ts.isElementAccessExpression(x) || (ts.isPropertyAccessExpression(x) && !this.namespaceMember(x) && !(x.name.text === 'name' && ts.isPropertyAccessExpression(x.expression) && x.expression.name.text === 'constructor'))) && this.isAny(x.expression) && !this.isAny(x);
 		const raw = (x: ts.Expression) => {
 			if (!untypedRead(x)) return this.observe(x);
 			const target = (x as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;

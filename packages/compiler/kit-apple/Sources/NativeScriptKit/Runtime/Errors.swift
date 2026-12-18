@@ -18,7 +18,15 @@ public struct JSException: Error, @unchecked Sendable, CustomStringConvertible {
 open class JSError: JSDynamic, CustomStringConvertible {
     nonisolated deinit {}
     open var name: String = "Error"
-    open var message: String { didSet { ownsMessage = true } }
+    private var storedMessage: String
+    open var message: String {
+        get {
+            if ownsMessage { return storedMessage }
+            if let holder = JSPrototypes.holder(type(of: self), "message"), let v = try? holder.get("message", receiver: self) { return jsToString(v) }
+            return storedMessage
+        }
+        set { storedMessage = newValue; ownsMessage = true }
+    }
     open var cause: Any? { didSet { ownsCause = true } }
     /// `message` and `cause` are own properties when the constructor is given them (a message other than "", any cause) or once set.
     public private(set) var ownsMessage: Bool
@@ -31,7 +39,7 @@ open class JSError: JSDynamic, CustomStringConvertible {
     private let origin: [UInt] = NativeStack.enabled ? [] : NativeStack.returnAddresses()
 
     public init(_ message: String = "", cause: Any? = nil) {
-        self.message = message
+        storedMessage = message
         self.cause = cause
         ownsMessage = !message.isEmpty
         ownsCause = cause != nil
@@ -56,17 +64,61 @@ open class JSError: JSDynamic, CustomStringConvertible {
         set { storedStack = newValue }
     }
 
+    func defineOwn(_ key: String, _ d: JSPropertyDescriptor) throws {
+        if properties == nil { properties = JSObject() }
+        if !properties!.has(key), jsErrorOwns(self, key) {
+            try properties!.defineProperty(key, JSPropertyDescriptor(value: .some(self[jsKey: key]), enumerable: false, writable: true, configurable: true))
+        }
+        try properties!.defineProperty(key, d)
+        if key == "name", case .some(let v) = d.value { name = jsToString(v) }
+        else if key == "message", case .some(let v) = d.value { message = jsToString(v) }
+        else if key == "stack", case .some(let v) = d.value { stack = jsToString(v) }
+        else if key == "cause", case .some(let v) = d.value { cause = v }
+    }
+
+    func ownDescriptor(_ key: String) -> JSObject? {
+        if let d = properties?.descriptor(key) { return d }
+        if jsErrorOwns(self, key) {
+            return JSObject([("value", self[jsKey: key]), ("writable", true), ("enumerable", false), ("configurable", true)])
+        }
+        return nil
+    }
+    func deleteOwn(_ key: String) -> Bool {
+        if let properties, properties.has(key) {
+            if !properties.delete(key) { return false }
+        }
+        if key == "message" { storedMessage = ""; ownsMessage = false }
+        else if key == "cause" { cause = nil; ownsCause = false }
+        return true
+    }
+    func hasOwnProp(_ key: String) -> Bool { properties?.has(key) == true }
+
     open subscript(jsKey key: String) -> Any? {
         get {
+            if let properties, properties.has(key) {
+                do { return try properties.get(key, receiver: self) } catch { jsReportUncaught(jsCaught(error)); return nil }
+            }
             switch key {
             case "name": return name
             case "message": return message
             case "stack": return stack
             case "cause": return cause
-            default: return properties?[key]
+            default: return nil
             }
         }
         set {
+            if let properties, properties.has(key) {
+                if let setter = properties.setter(key) {
+                    do { try setter(self, newValue) } catch { jsReportUncaught(jsCaught(error)) }
+                    return
+                }
+                properties[key] = newValue
+                if key == "name" { name = jsToString(newValue) }
+                else if key == "message" { message = jsToString(newValue) }
+                else if key == "stack" { stack = jsToString(newValue) }
+                else if key == "cause" { cause = newValue }
+                return
+            }
             switch key {
             case "name": name = jsToString(newValue)
             case "message": message = jsToString(newValue)
@@ -132,6 +184,24 @@ open class JSReferenceError: JSError {
     public override init(_ message: String = "", cause: Any? = nil) {
         super.init(message, cause: cause)
         name = "ReferenceError"
+    }
+}
+
+/// JavaScript `EvalError`.
+open class JSEvalError: JSError {
+    nonisolated deinit {}
+    public override init(_ message: String = "", cause: Any? = nil) {
+        super.init(message, cause: cause)
+        name = "EvalError"
+    }
+}
+
+/// JavaScript `URIError`.
+open class JSURIError: JSError {
+    nonisolated deinit {}
+    public override init(_ message: String = "", cause: Any? = nil) {
+        super.init(message, cause: cause)
+        name = "URIError"
     }
 }
 

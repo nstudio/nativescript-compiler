@@ -9,6 +9,7 @@ public enum _NSVerifyTrace {
         let lock = NSLock()
         var enabled = false
         var seq = 0
+        var routeHandler: (@MainActor @Sendable (String) -> Void)?
     }
 
     nonisolated private static let state = State()
@@ -34,6 +35,31 @@ public enum _NSVerifyTrace {
         state.enabled = false
         state.lock.unlock()
         jsGlobalThis[jsKey: "__NS_VERIFY__"] = false
+    }
+
+    /// Registers the active router's handler for in-session `ns-verify://route/<path>` deep-route sweeps.
+    nonisolated public static func registerRouteHandler(_ handler: @escaping @MainActor @Sendable (String) -> Void) {
+        state.lock.lock()
+        state.routeHandler = handler
+        state.lock.unlock()
+    }
+
+    /// Dispatches a `ns-verify://route/<path>` verification URL to the registered router handler.
+    @discardableResult
+    nonisolated public static func handleRouteUrl(_ rawUrl: String, prefix: String = "ns-verify://route") -> Bool {
+        guard rawUrl.hasPrefix(prefix) else { return false }
+        let suffix = String(rawUrl.dropFirst(prefix.count))
+        let routePath = suffix.hasPrefix("/") ? suffix : "/\(suffix)"
+        emit("navigation", "verify-route", target: routePath)
+        state.lock.lock()
+        let handler = state.routeHandler
+        state.lock.unlock()
+        if let handler {
+            DispatchQueue.main.async {
+                handler(routePath)
+            }
+        }
+        return true
     }
 
     /// Emits a single-line `NS_VERIFY_EVENT <json>` record to OSLog when verification tracing is enabled.
@@ -75,14 +101,19 @@ public enum _NSVerifyTrace {
     nonisolated private static func escapeJson(_ s: String) -> String {
         var out = ""
         out.reserveCapacity(s.count)
-        for ch in s {
-            switch ch {
-            case "\\": out += "\\\\"
-            case "\"": out += "\\\""
-            case "\n": out += "\\n"
-            case "\r": out += "\\r"
-            case "\t": out += "\\t"
-            default: out.append(ch)
+        for scalar in s.unicodeScalars {
+            switch scalar.value {
+            case 0x5C: out += "\\\\"
+            case 0x22: out += "\\\""
+            case 0x0A: out += "\\n"
+            case 0x0D: out += "\\r"
+            case 0x09: out += "\\t"
+            case 0x08: out += "\\b"
+            case 0x0C: out += "\\f"
+            case 0x00..<0x20:
+                let hex = String(scalar.value, radix: 16, uppercase: false)
+                out += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
+            default: out.unicodeScalars.append(scalar)
             }
         }
         return out

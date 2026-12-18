@@ -227,11 +227,24 @@ export const conversionMethods = {
 			code = value.code;
 		if (to.replace(/[?!]$/, '') === 'Double' && /^[A-Z]\w*\.[A-Za-z_]\w*$/.test(code) && this.native.isEnumType(code.split('.')[0])) return `Double(${code}.rawValue)`;
 		if (from === to) return code;
-		// Lenient string-to-number and number-to-string coercion (`params['id']` stored in a `number` field, or a kit `String` property redeclared numeric).
+		// Lenient string/bool/symbol-to-number and number-to-string coercion.
 		if ((from === 'String' || from === 'String?') && (to === 'Double' || to === 'Double?')) {
 			if (from === 'String?' && to === 'Double?') return `(${code}).map { ${RT.jsNumberFromString}($0) }`;
 			if (from === 'String?') return `${RT.jsNumberFromString}(${code} ?? "")`;
 			return `${RT.jsNumberFromString}(${code})`;
+		}
+		if ((from === 'Bool' || from === 'Bool?') && (to === 'Double' || to === 'Double?')) {
+			if (from === 'Bool?' && to === 'Double?') return `(${code}).map { $0 ? 1.0 : 0.0 }`;
+			if (from === 'Bool?') return `((${code}) == true ? 1.0 : 0.0)`;
+			return `((${code}) ? 1.0 : 0.0)`;
+		}
+		if ((from === 'JSSymbol' || from === 'JSSymbol?') && (to === 'Double' || to === 'Double?')) {
+			if (to === 'Double?') return this.marks.ownTried(`(${code} as JSSymbol?).map { try ${RT.jsToNumberThrowing}($0) }`);
+			return this.marks.ownTried(`${RT.jsToNumberThrowing}(${code})`);
+		}
+		if ((from === 'JSSymbol' || from === 'JSSymbol?') && (to === 'String' || to === 'String?')) {
+			if (to === 'String?') return this.marks.ownTried(`(${code} as JSSymbol?).map { try ${RT.jsStringThrowing}($0) }`);
+			return this.marks.ownTried(`${RT.jsStringThrowing}(${code})`);
 		}
 		if ((from === 'Double' || from === 'Double?') && (to === 'String' || to === 'String?')) {
 			if (from === 'Double?' && to === 'String?') return `(${code}).map { ${RT.jsToString}($0) }`;
@@ -340,7 +353,7 @@ export const conversionMethods = {
 		if (arrEl && toTuple && !functionParts(to.replace(/[?!]$/, ''))) {
 			const items = splitTopLevel(toTuple[1]);
 			if (items.length > 1) {
-				const converted = items.map((it, k) => this.convert(`__a[${k}]`, arrEl, it));
+				const converted = items.map((it, k) => this.convert(arrEl === 'Any?' ? `${RT.jsArg}(__a.storage, ${k})` : `__a[${k}]`, arrEl, it));
 				const throws = converted.some((c) => /\btry\s/.test(c));
 				const tup = `(${converted.join(', ')})`;
 				const opt = isOptional(from) || from.endsWith('!');
@@ -475,7 +488,8 @@ export const conversionMethods = {
 			this.underTry = true;
 			let body: string;
 			try {
-				body = g.result === 'Void' ? `_ = ${call}` : f.result === 'Void' && isOptional(g.result) ? `${call}; return nil` : `return ${this.convert(called, f.result, g.result)}`;
+				const voidRet = isOptional(g.result) ? 'return nil' : g.result === 'Double' ? 'return Double.nan' : g.result === 'String' ? 'return "undefined"' : g.result === 'Bool' ? 'return false' : `throw JSException(JSTypeError("Cannot convert undefined to ${g.result}"))`;
+				body = g.result === 'Void' ? `_ = ${call}` : f.result === 'Void' ? `${call}; ${voidRet}` : `return ${this.convert(called, f.result, g.result)}`;
 			} finally {
 				[this.optionalSlot, this.underTry] = outer;
 			}
@@ -637,7 +651,7 @@ export const conversionMethods = {
 			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
 		}
 		// A typed array where an untyped one is wanted (an erased generic's `T[]`): the one array.
-		if (!this.library && /^JSArray<.+>[?!]?$/.test(from) && /^JSArray<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSArray<Any?>')) {
+		if (/^JSArray<.+>[?!]?$/.test(from) && /^JSArray<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSArray<Any?>')) {
 			observers.keep?.('swift', 'widen', from, to, this.currentFile, !!this.library);
 			const optional = isOptional(from) || from.endsWith('!');
 			const shared = this.untypedArray(code, from, to, optional);
