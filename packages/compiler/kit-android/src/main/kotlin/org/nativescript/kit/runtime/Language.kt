@@ -31,6 +31,12 @@ class JSSymbol(val jsDescription: String?) {
     override fun toString(): String = "Symbol(${jsDescription ?: ""})"
     fun valueOf(): JSSymbol = this
 
+    /** Classes whose objects hold this symbol's key only as plain own data, checked once each (`JSSymbolData`). */
+    @JvmField internal val dataClasses: Array<Class<*>?> = arrayOfNulls(4)
+    @JvmField internal var dataNext = 0
+    /** A prototype has held this key: an object missing it may inherit it, so `jsGetSym` takes the general path. */
+    @Volatile @JvmField internal var onPrototype = false
+
     companion object {
         private val count = java.util.concurrent.atomic.AtomicInteger()
         /** Weak: a symbol nothing holds any more is gone, though an object may still have a property under its key. */
@@ -416,6 +422,7 @@ fun jsBoundTo(value: Any?, receiver: Any?): Any? = if (value is JSMethod) JSFunc
 /** Zero-vararg exact-arity fast paths for `jsCallMethod` (0–3 arguments). */
 fun jsCallMethod(target: Any?, key: String): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *JS_EMPTY_ARGS)
+    if (target is JSDynamic) { val r = target.jsInvoke(key, JS_EMPTY_ARGS); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.invoke0(target))
@@ -424,6 +431,7 @@ fun jsCallMethod(target: Any?, key: String): Any? {
 
 fun jsCallMethod(target: Any?, key: String, a0: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0))
+    if (target is JSDynamic) { val r = target.jsInvoke(key, arrayOf(a0)); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.invoke1(target, a0))
@@ -432,6 +440,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?): Any? {
 
 fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0, a1))
+    if (target is JSDynamic) { val r = target.jsInvoke(key, arrayOf(a0, a1)); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0, a1)))
@@ -440,6 +449,7 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?): Any? {
 
 fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?, a2: Any?): Any? {
     if ((key == "bind" || key == "call" || key == "apply") && jsIsFunction(target)) return jsCallMethod(target, key, *arrayOf(a0, a1, a2))
+    if (target is JSDynamic) { val r = target.jsInvoke(key, arrayOf(a0, a1, a2)); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
     if (f is JSMethod) return jsBox(f.call(target, arrayOf(a0, a1, a2)))
@@ -461,6 +471,7 @@ fun jsCallMethod(target: Any?, key: String, vararg args: Any?): Any? {
         val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method
         return if (method != null) jsBox(method.call(args.getOrNull(0), rest.toTypedArray())) else jsCall(target, *rest.toTypedArray())
     }
+    if (target is JSDynamic) { val r = target.jsInvoke(key, args); if (r !== jsNoMethod) return jsBox(r) }
     var f = jsGet(target, key)
     // What every object inherits (`hasOwnProperty`), where the object has nothing of that name.
     if (jsBox(f) == null && (jsBox(target) is JSDynamic || jsBox(target) is JSArray<*>) && JSPrototypes.objectPrototype.has(key)) f = JSPrototypes.objectPrototype[key]
@@ -552,14 +563,25 @@ fun jsOwnPropertyNames(value: Any?): JSArray<String> = when (val v = jsBox(value
 /** How far `Object.preventExtensions`, `seal` or `freeze` closed an object other than a plain one. */
 private val restricted = JSWeakIdentityTable<Int>()
 
+/** The classes with any restricted instance, compared by identity: an object of another class needs no table lookup. */
+@Volatile private var restrictedClasses: Array<Class<*>> = emptyArray()
+
 /** 0: open; 1: not extensible; 2: sealed; 3: frozen. */
-fun jsRestriction(obj: Any): Int = if (restricted.isEmpty) 0 else restricted.get(obj) ?: 0
+fun jsRestriction(obj: Any): Int {
+    if (restricted.isEmpty) return 0
+    val cls = obj.javaClass
+    for (c in restrictedClasses) if (c === cls) return restricted.get(obj) ?: 0
+    return 0
+}
 
 private fun restrict(value: Any?, level: Int) {
     when (val v = jsBox(value)) {
         is JSObject -> v.restrict(level >= 2, level >= 3)
         null, JSNull, is String, is Boolean, is Double, is JSSymbol -> {}
-        else -> synchronized(restricted) { restricted.set(v, maxOf(restricted.get(v) ?: 0, level)) }
+        else -> synchronized(restricted) {
+            if (restrictedClasses.none { it === v.javaClass }) restrictedClasses = restrictedClasses + v.javaClass
+            restricted.set(v, maxOf(restricted.get(v) ?: 0, level))
+        }
     }
 }
 

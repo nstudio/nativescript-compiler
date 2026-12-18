@@ -26,7 +26,18 @@ export const untypedValuesMethods = {
 			const base = thisType.replace(/\?$/, '');
 			binds.unshift(nullableThis ? `val __this: ${base}? = (__self as? ${base})` : `val __this: ${thisType} = (__self as ${thisType})`);
 		} else binds.unshift('val __this: Any? = __self');
-		const body = this.withThis(fn, '__this', nullableThis, () => this.functionBody(fn, ret, this.indent));
+		// Library mode: `this: T`, `T extends ViewBase` of the class (a property's setters), held as the bound (`classBoundThis`).
+		const heldAs = self ? this.classBoundThis(self) : null;
+		const heldBind = heldAs ? `val __thisT: ${heldAs} = ${RT.jsCastPresent}(__self, ${heldAs}::class.java)` : '';
+		if (heldAs) binds.splice(1, 0, heldBind);
+		const thisNodesOf = heldAs ? thisNodes(fn) : [];
+		for (const n of thisNodesOf) this.thisTypes.set(n, heldAs!);
+		let body: string;
+		try {
+			body = heldAs ? this.withThis(fn, '__thisT', false, () => this.functionBody(fn, ret, this.indent)) : this.withThis(fn, '__this', nullableThis, () => this.functionBody(fn, ret, this.indent));
+		} finally {
+			for (const n of thisNodesOf) this.thisTypes.delete(n);
+		}
 		const methodName = this.library ? '' : inferredFunctionName(fn);
 		const fastArity = !this.readsArguments(fn) && !params.some((q) => q.dotDotDotToken) && params.length <= 2;
 		if (fastArity) {
@@ -36,6 +47,7 @@ export const untypedValuesMethods = {
 				const base = thisType.replace(/\?$/, '');
 				fastBinds.unshift(nullableThis ? `val __this: ${base}? = (__self as? ${base})` : `val __this: ${thisType} = (__self as ${thisType})`);
 			} else fastBinds.unshift('val __this: Any? = __self');
+			if (heldAs) fastBinds.splice(1, 0, heldBind);
 			const factory = params.length === 0 ? 'JSMethod.nullary' : params.length === 1 ? 'JSMethod.unary' : 'JSMethod.binary';
 			const ctorCall = methodName ? `${factory}(${kotlinString(methodName)})` : factory;
 			return `${ctorCall} ${lambda(['__self', ...rawArgNames], `${fastBinds.map((b) => b + '; ').join('')}(fun()${ret === 'Unit' ? '' : `: ${ret}`} ${body})()`)}`;
@@ -288,7 +300,18 @@ export const untypedValuesMethods = {
 		}
 		const argBind = this.readsArguments(p) ? ['val __arguments = JSArray<Any?>(__a.toMutableList())'] : [];
 		const binds = [...argBind, ...p.parameters.filter((q) => !isThisParameter(q)).map((q, k) => `val ${ident((q.name as ts.Identifier).text)}: ${this.typeOf(q.name)} = ${q.dotDotDotToken ? `JSArray(__a.drop(${k}).map { ${this.fromAnyCode('it', this.typeOf(q.name).replace(/^JSArray<(.*)>$/, '$1'), true)} }.toMutableList())` : this.fromAnyCode(this.marks.pureCode(`__a.getOrNull(${k})`), this.typeOf(q.name), true)}`)];
-		const body = this.withThis(p, '__this', true, () => this.functionBody(p, ret, this.indent));
+		// Library mode: `set(this: T, …)` of a descriptor, `T extends Style` of the class: held as the bound (`classBoundThis`).
+		const selfParam = p.parameters.find((q) => isThisParameter(q));
+		const heldAs = selfParam ? this.classBoundThis(selfParam) : null;
+		if (heldAs) binds.unshift(`val __thisT: ${heldAs} = ${RT.jsCastPresent}(__this, ${heldAs}::class.java)`);
+		const held = heldAs ? thisNodes(p) : [];
+		for (const n of held) this.thisTypes.set(n, heldAs!);
+		let body: string;
+		try {
+			body = heldAs ? this.withThis(p, '__thisT', false, () => this.functionBody(p, ret, this.indent)) : this.withThis(p, '__this', true, () => this.functionBody(p, ret, this.indent));
+		} finally {
+			for (const n of held) this.thisTypes.delete(n);
+		}
 		return `JSMethod ${lambda(['__this', '__a'], `${binds.map((b) => b + '; ').join('')}(fun()${ret === 'Unit' ? '' : `: ${ret}`} ${body})()`)}`;
 	},
 
