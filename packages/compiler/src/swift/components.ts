@@ -31,6 +31,13 @@ export const componentMethods = {
 		const voidSlot = !!slot && !!(slot.getReturnType().flags & ts.TypeFlags.Void) && !isAsync(fn);
 		const own = this.returnTypeOf(fn);
 		const slotType = slot && !voidSlot && !(slot.getReturnType().flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) ? this.type(slot.getReturnType(), fn) : null;
+		// A promise handler's slot (`TResult | PromiseLike<TResult>`) names no shape: the closure gives its own.
+		const thenable = !!slot && withoutThenables(slot.getReturnType()) !== slot.getReturnType();
+		if (own === 'Never' && !fn.type && !thenable) {
+			if (voidSlot) return 'Void';
+			if (slotType && slotType !== 'Never' && !isKit(spelledType(slotType), 'JSPromise')) return slotType;
+			if (slot && slot.getReturnType().flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return 'Any?';
+		}
 		// An async callback's promise of a literal is the promise its slot declares (`Promise<IteratorResult<T>>`).
 		if (isAsync(fn)) return slotType && slotType !== own && /^JSPromise<Object_/.test(own) && isKit(spelledType(slotType), 'JSPromise') ? slotType : own;
 		// A callback returning nothing where its slot takes any value or an optional (`TFunction | void`, `Subscription | void`) returns undefined.
@@ -56,8 +63,6 @@ export const componentMethods = {
 		if (!voidSlot && isFunctionType(own) && slot && isUntyped(spelledType(this.type(slot.getReturnType(), fn)))) return 'Any?';
 		// A closure returning a function where its slot takes another function type (fewer parameters): the slot's.
 		if (!voidSlot && slotType && slotType !== own && isFunctionType(own) && isFunctionType(slotType)) return slotType;
-		// A promise handler's slot (`TResult | PromiseLike<TResult>`) names no shape: the closure gives its own.
-		const thenable = !!slot && withoutThenables(slot.getReturnType()) !== slot.getReturnType();
 		if (voidSlot) return 'Void';
 		// A class's object an object type reads by name (`ValueStates.viewedClass`), where the slot wants a shape: the slot's, a view of it.
 		const viewed = !!slotType && slotType !== own && !thenable && this.isObjectShape(slotType.replace(/[?!]$/, '')) && !!this.classNamed(own) && this.states.viewedClass(this.classNamed(own)!);

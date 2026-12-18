@@ -575,6 +575,23 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         return try sort { try compare!($0, $1) }
     }
 
+    /// `array.toReversed()`: returns a reversed copy without mutating `self`.
+    public func toReversed() -> JSTypedArray { slice().reverse() }
+
+    /// `array.toSorted()`: returns a sorted copy without mutating `self`.
+    public func toSorted() -> JSTypedArray { slice().sort() }
+
+    /// `array.toSorted(compare)`: returns a sorted copy without mutating `self`.
+    public func toSorted(_ compare: (Kind.Value, Kind.Value) throws -> Double) rethrows -> JSTypedArray {
+        try slice().sort(compare)
+    }
+
+    /// `array.toSorted(compare)` with a comparator that may be undefined.
+    public func toSorted(_ compare: ((Kind.Value, Kind.Value) throws -> Double)?) rethrows -> JSTypedArray {
+        guard compare != nil else { return slice().sort() }
+        return try slice().sort { try compare!($0, $1) }
+    }
+
     // MARK: Search
 
     /// `array.at(i)`: negative indexes count from the end; out of range is undefined.
@@ -767,6 +784,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     public func join(_ separator: String? = ",") -> String { (0..<count).map { Kind.string(value($0)) }.joined(separator: separator ?? ",") }
 
     public func toString() -> String { join() }
+    public func toLocaleString() -> String { join() }
 
     // MARK: JSDynamic
 
@@ -826,25 +844,33 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         case "fill": return fill(try Kind.convert(jsArg(args, 0)), number(1), number(2))
         case "copyWithin": return copyWithin(number(0) ?? 0, number(1), number(2))
         case "reverse": return reverse()
+        case "toReversed": return toReversed()
         case "sort":
-            if jsIsNullish(callback) { return sort() }
+            if jsFlat(callback) == nil { return sort() }
+            try jsCheckCallable(callback)
             return try sort { a, b in jsToNumber(try jsCall(callback, a, b)) }
+        case "toSorted":
+            if jsFlat(callback) == nil { return toSorted() }
+            try jsCheckCallable(callback)
+            return try toSorted { a, b in jsToNumber(try jsCall(callback, a, b)) }
         case "at": return .some(at(number(0) ?? 0))
         case "indexOf": return search().map { indexOf($0, number(1)) } ?? -1.0
         case "lastIndexOf": return search().map { args.count > 1 ? lastIndexOf($0, number(1) ?? 0) : lastIndexOf($0) } ?? -1.0
         case "includes": return search().map { includes($0, number(1)) } ?? false
         case "join": return join(jsIsNullish(jsArg(args, 0)) ? "," : jsToString(jsArg(args, 0)))
         case "toString": return toString()
-        case "forEach": _ = try first { v, k in _ = try test(v, k); return false }; return .some(nil)
-        case "map": return try mapped { v, k in try Kind.convert(try jsCall(callback, v, Double(k), self)) }
-        case "filter": return try filtered(test)
-        case "find": return .some(try first(test)?.1)
-        case "findIndex": return Double(try first(test)?.0 ?? -1)
-        case "findLast": return .some(try first(reversed: true, test)?.1)
-        case "findLastIndex": return Double(try first(reversed: true, test)?.0 ?? -1)
-        case "some": return try first(test) != nil
-        case "every": return try first { v, k in !(try test(v, k)) } == nil
+        case "toLocaleString": return toLocaleString()
+        case "forEach": try jsCheckCallable(callback); _ = try first { v, k in _ = try test(v, k); return false }; return .some(nil)
+        case "map": try jsCheckCallable(callback); return try mapped { v, k in try Kind.convert(try jsCall(callback, v, Double(k), self)) }
+        case "filter": try jsCheckCallable(callback); return try filtered(test)
+        case "find": try jsCheckCallable(callback); return .some(try first(test)?.1)
+        case "findIndex": try jsCheckCallable(callback); return Double(try first(test)?.0 ?? -1)
+        case "findLast": try jsCheckCallable(callback); return .some(try first(reversed: true, test)?.1)
+        case "findLastIndex": try jsCheckCallable(callback); return Double(try first(reversed: true, test)?.0 ?? -1)
+        case "some": try jsCheckCallable(callback); return try first(test) != nil
+        case "every": try jsCheckCallable(callback); return try first { v, k in !(try test(v, k)) } == nil
         case "reduce", "reduceRight":
+            try jsCheckCallable(callback)
             let reversed = key == "reduceRight"
             let step = { (a: Any?, v: Kind.Value, k: Int) throws -> Any? in try jsCall(callback, a, v, Double(k), self) }
             if args.count > 1 { return .some(try fold(jsArg(args, 1), reversed, step)) }
@@ -930,6 +956,61 @@ func jsTypedArrayClassPrototype(_ cls: AnyClass) -> AnyObject? {
     case is JSFloat64Array.Type: return JSFloat64Array.jsPrototype
     case is JSBigInt64Array.Type: return JSBigInt64Array.jsPrototype
     case is JSBigUint64Array.Type: return JSBigUint64Array.jsPrototype
+    default: return nil
+    }
+}
+
+private func jsTypedArrayFromValues(_ cls: AnyClass, _ values: [Any?]) throws -> AnyObject? {
+    switch cls {
+    case is JSInt8Array.Type: return try JSInt8Array(values)
+    case is JSUint8Array.Type: return try JSUint8Array(values)
+    case is JSUint8ClampedArray.Type: return try JSUint8ClampedArray(values)
+    case is JSInt16Array.Type: return try JSInt16Array(values)
+    case is JSUint16Array.Type: return try JSUint16Array(values)
+    case is JSInt32Array.Type: return try JSInt32Array(values)
+    case is JSUint32Array.Type: return try JSUint32Array(values)
+    case is JSFloat32Array.Type: return try JSFloat32Array(values)
+    case is JSFloat64Array.Type: return try JSFloat64Array(values)
+    case is JSBigInt64Array.Type: return try JSBigInt64Array(values)
+    case is JSBigUint64Array.Type: return try JSBigUint64Array(values)
+    default: return nil
+    }
+}
+
+func jsTypedArrayStaticMember(_ cls: AnyClass, _ key: String) -> Any? {
+    guard let bpe = jsTypedArrayClassBytesPerElement(cls) else { return nil }
+    switch key {
+    case "BYTES_PER_ELEMENT": return bpe
+    case "of":
+        let m: JSMethod = { _, args in try jsTypedArrayFromValues(cls, args) }
+        return m
+    case "from":
+        let m: JSMethod = { _, args in
+            let source = args.first ?? nil
+            let mapfn = args.count > 1 ? jsFlat(args[1]) : nil
+            let thisArg = args.count > 2 ? args[2] : nil
+            if let mapfn, !jsIsFunction(mapfn) { throw JSException(JSTypeError("\(jsInspect(mapfn)) is not a function")) }
+            guard let src = jsFlat(source), !(src is JSNull) else { throw JSException(JSTypeError("Cannot convert undefined or null to object")) }
+            let raw: [Any?]
+            if let iterated = try jsIteratedValues(src) {
+                raw = iterated
+            } else {
+                let reader = try jsArrayLikeReader(src)
+                let len = Int(reader.length)
+                var items: [Any?] = []
+                items.reserveCapacity(len)
+                for k in 0..<len { items.append(try reader.get(k)) }
+                raw = items
+            }
+            if let mapfn {
+                var mapped: [Any?] = []
+                mapped.reserveCapacity(raw.count)
+                for (k, v) in raw.enumerated() { mapped.append(try jsInvoke(mapfn, thisArg, [v, Double(k)])) }
+                return try jsTypedArrayFromValues(cls, mapped)
+            }
+            return try jsTypedArrayFromValues(cls, raw)
+        }
+        return m
     default: return nil
     }
 }

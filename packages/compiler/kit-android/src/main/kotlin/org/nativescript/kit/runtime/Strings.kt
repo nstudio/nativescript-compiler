@@ -187,17 +187,22 @@ fun jsReplaceAll(s: String, pattern: String, replacement: String): String {
     return out.toString()
 }
 
-fun jsPadStart(s: String, length: Double, fill: String = " "): String {
-    val missing = length.toInt() - s.length
-    if (missing <= 0 || fill.isEmpty()) return s
-    return fill.repeat(missing / fill.length + 1).substring(0, missing) + s
+private const val JS_MAX_STRING_LENGTH = 536_870_888.0
+
+private fun jsPadding(s: String, length: Double, fill: String): String {
+    val target = jsToIntegerOrInfinity(length)
+    val have = s.length.toDouble()
+    if (target <= have || fill.isEmpty()) return ""
+    if (target > JS_MAX_STRING_LENGTH) throw JSException(JSRangeError("Invalid string length"))
+    val missing = (target - have).toInt()
+    return fill.repeat(missing / fill.length + 1).substring(0, missing)
 }
 
-fun jsPadEnd(s: String, length: Double, fill: String = " "): String {
-    val missing = length.toInt() - s.length
-    if (missing <= 0 || fill.isEmpty()) return s
-    return s + fill.repeat(missing / fill.length + 1).substring(0, missing)
-}
+fun jsPadStart(s: String, length: Double, fill: String = " "): String = jsPadding(s, length, fill) + s
+fun jsPadStart(s: String, length: Double, fill: Any?): String = jsPadding(s, length, if (fill == null) " " else jsToStringThrowing(fill)) + s
+
+fun jsPadEnd(s: String, length: Double, fill: String = " "): String = s + jsPadding(s, length, fill)
+fun jsPadEnd(s: String, length: Double, fill: Any?): String = s + jsPadding(s, length, if (fill == null) " " else jsToStringThrowing(fill))
 
 fun jsRepeat(s: String, count: Double): String {
     if (count < 0 || count.isInfinite()) throw JSException(JSRangeError("Invalid count value: ${jsNumberToString(count)}"))
@@ -310,17 +315,18 @@ fun jsIsFinite(x: Double): Boolean = !x.isNaN() && !x.isInfinite()
 /** An array's methods read by name from untyped code (`value.map(fn)` where `value` is `any`): the common read-only ones; results are untyped arrays. */
 internal fun jsArrayMethod(array: JSArray<*>, key: String): JSMethod? {
     val elements = { array.storage.toList() }
-    fun each(callback: Any?, body: (Any?, Any?) -> Boolean) {
-        for ((i, element) in elements().withIndex()) if (!body(element, jsCall(callback, element, i.toDouble(), array))) return
+    fun each(callback: Any?, thisArg: Any? = null, body: (Any?, Any?) -> Boolean) {
+        if (!jsIsFunction(callback)) throw JSException(JSTypeError("${jsInspect(callback)} is not a function"))
+        for ((i, element) in elements().withIndex()) if (array.jsHoles?.get(i) != true && !body(element, jsCallValue(callback, thisArg, false, element, i.toDouble(), array))) return
     }
     fun arg(args: Array<out Any?>, i: Int) = if (i < args.size) args[i] else null
     return when (key) {
-        "map" -> JSMethod { _, args -> val out = ArrayList<Any?>(); each(arg(args, 0)) { _, r -> out.add(r); true }; JSArray(out) }
-        "filter" -> JSMethod { _, args -> val out = ArrayList<Any?>(); each(arg(args, 0)) { e, r -> if (jsTruthy(r)) out.add(e); true }; JSArray(out) }
-        "forEach" -> JSMethod { _, args -> each(arg(args, 0)) { _, _ -> true }; null }
-        "find" -> JSMethod { _, args -> var found: Any? = null; each(arg(args, 0)) { e, r -> if (jsTruthy(r)) { found = e; false } else true }; found }
-        "some" -> JSMethod { _, args -> var result = false; each(arg(args, 0)) { _, r -> if (jsTruthy(r)) { result = true; false } else true }; result }
-        "every" -> JSMethod { _, args -> var result = true; each(arg(args, 0)) { _, r -> if (!jsTruthy(r)) { result = false; false } else true }; result }
+        "map" -> JSMethod { _, args -> val out = ArrayList<Any?>(); each(arg(args, 0), arg(args, 1)) { _, r -> out.add(r); true }; JSArray(out) }
+        "filter" -> JSMethod { _, args -> val out = ArrayList<Any?>(); each(arg(args, 0), arg(args, 1)) { e, r -> if (jsTruthy(r)) out.add(e); true }; JSArray(out) }
+        "forEach" -> JSMethod { _, args -> each(arg(args, 0), arg(args, 1)) { _, _ -> true }; null }
+        "find" -> JSMethod { _, args -> var found: Any? = null; each(arg(args, 0), arg(args, 1)) { e, r -> if (jsTruthy(r)) { found = e; false } else true }; found }
+        "some" -> JSMethod { _, args -> var result = false; each(arg(args, 0), arg(args, 1)) { _, r -> if (jsTruthy(r)) { result = true; false } else true }; result }
+        "every" -> JSMethod { _, args -> var result = true; each(arg(args, 0), arg(args, 1)) { _, r -> if (!jsTruthy(r)) { result = false; false } else true }; result }
         "includes" -> JSMethod { _, args -> elements().any { jsSameValueZero(it, arg(args, 0)) } }
         "indexOf" -> JSMethod { _, args -> elements().indexOfFirst { jsStrictEquals(it, arg(args, 0)) }.toDouble() }
         "lastIndexOf" -> JSMethod { _, args -> elements().indexOfLast { jsStrictEquals(it, arg(args, 0)) }.toDouble() }
@@ -389,8 +395,8 @@ internal fun jsStringMethod(s: String, key: String): JSMethod? {
         "lastIndexOf" -> JSMethod { _, args -> jsLastIndexOf(s, jsToString(arg(args, 0)), number(args, 1)) }
         "trimStart" -> JSMethod { _, _ -> jsTrimStart(s) }
         "trimEnd" -> JSMethod { _, _ -> jsTrimEnd(s) }
-        "padStart" -> JSMethod { _, args -> jsPadStart(s, number(args, 0) ?: 0.0, arg(args, 1)?.let { jsToString(it) } ?: " ") }
-        "padEnd" -> JSMethod { _, args -> jsPadEnd(s, number(args, 0) ?: 0.0, arg(args, 1)?.let { jsToString(it) } ?: " ") }
+        "padStart" -> JSMethod { _, args -> jsPadStart(s, number(args, 0) ?: 0.0, arg(args, 1)) }
+        "padEnd" -> JSMethod { _, args -> jsPadEnd(s, number(args, 0) ?: 0.0, arg(args, 1)) }
         "repeat" -> JSMethod { _, args -> jsRepeat(s, number(args, 0) ?: 0.0) }
         else -> null
     }

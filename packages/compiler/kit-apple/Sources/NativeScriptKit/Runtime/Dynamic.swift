@@ -47,10 +47,11 @@ public func jsDelete(_ object: Any?, _ key: String) throws -> Bool {
     case is JSArrayProtocol where key == "length":
         throw JSException(JSTypeError("Cannot delete property 'length' of [object Array]"))
     case let array as JSArrayProtocol:
+        if let side = jsSideProperties(array, create: false), side.has(key) {
+            if !side.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of [object Array]")) }
+        }
         if let index = jsArrayIndex(key) {
             array.jsDeleteElement(at: Int(index))
-        } else if jsSideProperties(array, create: false)?.delete(key) == false {
-            throw JSException(JSTypeError("Cannot delete property '\(key)' of [object Array]"))
         }
         return true
     default: return true
@@ -268,19 +269,32 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
         if made, let record = expando as? JSKeysMade, record.jsMade != nil, !jsIsSymbolKey(key) { jsMadeAgain(&record.jsMade, key) }
     case let function as JSFunctionObject: try function.defineOwn(key, d)
     case let error as JSError: try error.defineOwn(key, d)
+    case let array as JSArrayProtocol:
+        if key == "length" {
+            if d.get != nil || d.set != nil { throw JSException(JSTypeError("Cannot redefine property: length")) }
+            if case .some(let v) = d.value { try jsSet(array, key, v) }
+        } else if let idx = jsArrayIndex(key) {
+            let existingSide = jsSideProperties(array, create: false)?.has(key) == true
+            if existingSide || d.get != nil || d.set != nil || d.writable == false || d.enumerable == false || d.configurable == false {
+                let side = jsSideProperties(array, create: true)!
+                if !side.has(key), Int(idx) < array.jsLength, array.jsHasElement(at: Int(idx)) {
+                    side[key] = array.jsElement(at: Int(idx))
+                }
+                try side.defineProperty(key, d)
+                if Int(idx) >= array.jsLength { try array.jsSetLength(Int(idx) + 1) }
+                if case .some(let v) = d.value { try array.jsSetElement(v, at: Int(idx)) }
+            } else if case .some(let v) = d.value {
+                try jsSet(array, key, v)
+            }
+        } else {
+            try jsSideProperties(array, create: true)!.defineProperty(key, d)
+        }
     case let dynamic as JSDynamic:
         // A field the class declares is a Swift stored property: it can take a value, not become an accessor.
         if d.get != nil || d.set != nil { throw JSException(JSTypeError("Cannot define an accessor on a typed object: \(key)")) }
         // A symbol key is in no key listing, enumerable or not.
         if d.writable == false || (d.enumerable == false && !jsIsSymbolKey(key)) || d.configurable == false { throw JSException(JSTypeError("Cannot restrict a typed object's field: \(key)")) }
         if case .some(let v) = d.value { dynamic[jsKey: key] = v }
-    case let array as JSArrayProtocol:
-        if key == "length" || jsArrayIndex(key) != nil {
-            if d.get != nil || d.set != nil { throw JSException(JSTypeError("Cannot define an accessor on an array element: \(key)")) }
-            if case .some(let v) = d.value { try jsSet(array, key, v) }
-        } else {
-            try jsSideProperties(array, create: true)!.defineProperty(key, d)
-        }
     default: throw JSException(JSTypeError("Object.defineProperty called on non-object"))
     }
     return object
@@ -364,11 +378,12 @@ public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
         return nil
     case let array as JSArrayProtocol:
         if key == "length" { return JSObject([("value", Double(array.jsLength)), ("writable", jsRestriction(array) < 3), ("enumerable", false), ("configurable", false)]) }
+        if let side = jsSideProperties(array, create: false), side.has(key) { return side.descriptor(key) }
         if let rawIdx = jsArrayIndex(key), let idx = Int(exactly: rawIdx), idx < array.jsLength, array.jsHasElement(at: idx) {
             let level = jsRestriction(array)
             return JSObject([("value", array.jsElement(at: idx)), ("writable", level < 3), ("enumerable", true), ("configurable", level < 2)])
         }
-        return jsSideProperties(array, create: false)?.descriptor(key)
+        return nil
     case let string as String:
         let units = JSStringUnits(string)
         if key == "length" { return JSObject([("value", Double(units.count)), ("writable", false), ("enumerable", false), ("configurable", false)]) }
@@ -554,19 +569,39 @@ public func jsObjectAssign(_ target: Any?, _ sources: Any?...) throws -> Any? {
     try jsObjectAssign(target, spread: sources)
 }
 
+/// `ToObject(value)` for `Object.assign`: throws TypeError on null/undefined, boxes primitives into a JSObject wrapper.
+private func jsToObject(_ value: Any?) throws -> Any {
+    guard let flat = jsFlat(value), !(flat is Void), !(flat is JSNull) else {
+        throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+    }
+    if !(flat is String) && !(flat is Double) && !(flat is Bool) && !(flat is JSSymbol) && !(flat is JSBigInt) { return flat }
+    let boxed = JSObject([])
+    try boxed.defineProperty("valueOf", JSPropertyDescriptor(value: .some(jsFunction("valueOf", 0) { _ in flat }), enumerable: false, writable: true, configurable: true))
+    try boxed.defineProperty("toString", JSPropertyDescriptor(value: .some(jsFunction("toString", 0) { _ in jsToString(flat) }), enumerable: false, writable: true, configurable: true))
+    if let s = flat as? String {
+        let units = Array(s.utf16)
+        for (idx, u) in units.enumerated() {
+            try boxed.defineProperty(String(idx), JSPropertyDescriptor(value: .some(String(utf16CodeUnits: [u], count: 1)), enumerable: true, writable: false, configurable: false))
+        }
+        try boxed.defineProperty("length", JSPropertyDescriptor(value: .some(Double(units.count)), enumerable: false, writable: false, configurable: false))
+    }
+    return boxed
+}
+
 /// `Object.assign(target, ...sources)` with the sources spread from an array.
 @discardableResult
 public func jsObjectAssign(_ target: Any?, spread sources: [Any?]) throws -> Any? {
+    let to = try jsToObject(target)
     for source in sources {
         let flat = jsFlat(source)
         if !(flat is AnyClass), let dynamic = flat as? JSDynamic {
-            for key in dynamic.jsKeys { try jsSet(target, key, dynamic[jsKey: key]) }
-            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(target, key, dynamic[jsKey: key]) }
+            for key in dynamic.jsKeys { try jsSet(to, key, dynamic[jsKey: key]) }
+            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(to, key, dynamic[jsKey: key]) }
         } else if let indexed = jsIndexedSource(source) {
-            for key in jsKeysOf(indexed) { try jsSet(target, key, jsField(indexed, key)) }
+            for key in jsKeysOf(indexed) { try jsSet(to, key, jsField(indexed, key)) }
         }
     }
-    return target
+    return to
 }
 
 /// An array or a string, whose own enumerable keys are its indexes (and an array's named keys) when it is spread or assigned from.
@@ -588,7 +623,8 @@ public func jsObjectSpread(_ target: JSObject, _ source: Any?) {
 }
 
 /// `const { a, b, ...rest } = source`: the source's own enumerable properties but those the pattern names.
-public func jsObjectRest(_ source: Any?, _ excluded: Set<String>) -> JSObject {
+public func jsObjectRest(_ source: Any?, _ excluded: Set<String>) throws -> JSObject {
+    try jsRequireObjectCoercible(source)
     let target = JSObject([])
     let flat = jsFlat(source)
     guard !(flat is AnyClass), let dynamic = flat as? JSDynamic else { return target }
@@ -632,9 +668,13 @@ public func jsTemplateObject(_ cooked: [String], raw: [String]) -> JSArray<Strin
 
 /// `strings.raw`.
 public func jsTemplateRaw(_ strings: JSArray<String>) -> JSArray<String> {
+    jsTemplateRawIfPresent(strings) ?? strings
+}
+
+func jsTemplateRawIfPresent(_ strings: AnyObject) -> JSArray<String>? {
     jsTemplateRawsLock.lock()
     defer { jsTemplateRawsLock.unlock() }
-    guard let entry = jsTemplateRaws[ObjectIdentifier(strings)], entry.strings === strings else { return strings }
+    guard let entry = jsTemplateRaws[ObjectIdentifier(strings)], entry.strings === strings else { return nil }
     return entry.raw
 }
 private var jsTemplateRaws: [ObjectIdentifier: JSTemplateRawEntry] = [:]

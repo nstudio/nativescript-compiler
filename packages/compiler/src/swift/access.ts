@@ -9,7 +9,7 @@ import { errorClassName, isLibGlobal } from '../semantics/globals.ts';
 import { balanced, escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
-import { ambientAddedMemberOf, augmentedPropertyRead, functionProperty, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, augmentedPropertyRead, functionProperty, signatureLength, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -121,7 +121,7 @@ export const accessMethods = {
 		if (callableName !== null) return swiftString(callableName);
 		if (name === 'length' && !isWriteTarget(e)) {
 			const fnType = functionParts(this.typeOf(target).replace(/^\((.*)\)[?!]$/, '$1')) ?? functionParts(this.typeOf(target));
-			if (fnType) return `Double(${fnType.params.length})`;
+			if (fnType) return `Double(${signatureLength(target, this.checker) ?? fnType.params.length})`;
 		}
 		if (name === 'name' && !isWriteTarget(e) && !e.questionDotToken) {
 			const targetT = this.typeOf(target);
@@ -669,7 +669,8 @@ export const accessMethods = {
 			const paramDecl = !q && ts.isIdentifier(emittedNode) ? this.resolve(emittedNode)?.valueDeclaration : undefined;
 			const nonOptCast = /\bas!\s+[^?)]+\)?$/.test(recv);
 			const optRecv = !q && !nonOptCast && (this.typeOf(emittedNode).endsWith('?') || (!!paramDecl && ts.isParameter(paramDecl) && !paramDecl.dotDotDotToken && !paramDecl.initializer && (isOptional(this.paramType(paramDecl)) || this.optionalWidened(paramDecl))));
-			const code = `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
+			const isMeta = this.typeOf(e.expression).replace(/[?!]$/, '').endsWith('.Type');
+			const code = isMeta ? `${q ? RT.jsGetIfPresent : RT.jsGet}(${recv}, ${this.propertyKey(key)})` : `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}

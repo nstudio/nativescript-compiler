@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { MATH, MATH_OF_SPREAD } from './library.ts';
 import { mathFunction } from '../semantics/apis/math.ts';
 import type { Translator } from './translator.ts';
-import { arrayCallbackShape, arrayMember, typedFlatPlan } from '../semantics/apis/array.ts';
+import { arrayCallbackShape, arrayMember, isDynamicCallback, typedFlatPlan } from '../semantics/apis/array.ts';
 import { collectionMember } from '../semantics/apis/mapset.ts';
 import { argumentRunsConversion, numberMember } from '../semantics/apis/number.ts';
 import { promiseMember } from '../semantics/apis/promise.ts';
@@ -181,8 +181,11 @@ export const builtinMethods = {
 				const literal = ts.isArrowFunction(f) || ts.isFunctionExpression(f);
 				const isLibBool = ts.isIdentifier(f) && f.text === 'Boolean' && isLibGlobal(this, f);
 				const cbShape = arrayCallbackShape(f, name, this.checker, this.isAny(f), (d) => this.readsArguments(d), isLibBool);
-				if (cbShape.kind === 'nonCallable') {
-					return this.ignoringThisArg(e, target, () => `${RT.jsCallMethod}(${t}, ${kotlinString(name)}, ${this.coerce(f, 'Any?')})`);
+				if (cbShape.kind === 'nonCallable' || (!literal && this.isAny(f))) {
+					const callArgs = e.arguments.map((x) => this.coerce(x, 'Any?')).join(', ');
+					const call = `${RT.jsCallMethod}(${t}, ${kotlinString(name)}${callArgs ? `, ${callArgs}` : ''})`;
+					const retT = this.typeOf(e);
+					return retT === 'Unit' ? `kotlin.run { ${call}; Unit }` : isUntyped(spelledType(retT)) ? call : this.fromAny(call, retT);
 				}
 				const arity = literal ? Math.max(1, f.parameters.filter((q) => !isThisParameter(q)).length) : this.functionArity(f);
 				// Library mode: map's result is the element type the call gives, so a function value can be adapted to it.
@@ -291,11 +294,16 @@ export const builtinMethods = {
 			case 'reduceRight': {
 				const init = e.arguments[1];
 				const f = e.arguments[0];
+				if (isDynamicCallback(f, name, this.checker, !!f && this.isAny(f), (d) => this.readsArguments(d), true)) {
+					const call = `${RT.jsCallMethod}(${t}, ${kotlinString(name)}${e.arguments.length ? `, ${e.arguments.map((x) => this.coerce(x, 'Any?')).join(', ')}` : ''})`;
+					const ret = this.typeOf(e);
+					return isUntyped(spelledType(ret)) ? call : this.fromAny(call, ret);
+				}
 				const literal = ts.isArrowFunction(f) || ts.isFunctionExpression(f);
 				const rawTarget = ts.skipOuterExpressions(target);
 				const shapeEl = !this.library && ts.isPropertyAccessExpression(rawTarget) ? /^JSArray<(.+)>\??$/.exec(this.shapes.named(this.typeOf(rawTarget.expression).replace(/\?$/, ''))?.fields.find((x) => x.name === rawTarget.name.text)?.type ?? '')?.[1] : undefined;
 				const elType = shapeEl === 'Any?' ? 'Any?' : element;
-				const arity = literal ? f.parameters.length : this.library ? (functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1'))?.params.length ?? 2) : 2;
+				const arity = literal ? f.parameters.length : (functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1'))?.params.length ?? 2);
 				const types = (acc: string) => [acc, elType, 'Double', `JSArray<${elType}>`].slice(0, Math.max(2, Math.min(literal ? 3 : 4, arity)));
 				if (init) {
 					let acc = this.typeOf(e);
@@ -324,7 +332,7 @@ export const builtinMethods = {
 					}
 					return `${t}.${name}${named}(${adapted ?? this.fn(f, `(${types(acc).join(', ')}) -> ${acc}`)}, ${this.coerce(init, acc)})`;
 				}
-				return `${t}.${name}(${this.fn(f, `(${this.library ? types(elType).join(', ') : `${elType}, ${elType}`}) -> ${elType}`)})`;
+				return `${t}.${name}(${this.fn(f, `(${types(elType).join(', ')}) -> ${elType}`)})`;
 			}
 		}
 		throw this.libErr(e, 'Array', name);
@@ -461,9 +469,9 @@ export const builtinMethods = {
 			case 'repeat':
 				return `${RT.jsRepeat}(${t}, ${n(0)})`;
 			case 'padStart':
-				return `${RT.jsPadStart}(${t}, ${n(0)}${e.arguments[1] ? `, ${s(1)}` : ''})`;
+				return `${RT.jsPadStart}(${t}, ${e.arguments[0] ? n(0) : '0.0'}${e.arguments[1] ? `, ${this.isString(e.arguments[1]) ? s(1) : this.coerce(e.arguments[1], 'Any?')}` : ''})`;
 			case 'padEnd':
-				return `${RT.jsPadEnd}(${t}, ${n(0)}${e.arguments[1] ? `, ${s(1)}` : ''})`;
+				return `${RT.jsPadEnd}(${t}, ${e.arguments[0] ? n(0) : '0.0'}${e.arguments[1] ? `, ${this.isString(e.arguments[1]) ? s(1) : this.coerce(e.arguments[1], 'Any?')}` : ''})`;
 			case 'concat':
 				return `(${[t, ...e.arguments.map((x) => this.str(x))].join(' + ')})`;
 			case 'localeCompare':
@@ -735,6 +743,7 @@ export const builtinMethods = {
 				return `${t}.${name}()`;
 			case 'forEach': {
 				const f = e.arguments[0];
+				if (isDynamicCallback(f, 'forEach', this.checker, !!f && this.isAny(f), (d) => this.readsArguments(d))) return `${RT.jsCallMethod}(${t}, "forEach"${e.arguments.length ? `, ${e.arguments.map((x) => this.coerce(x, 'Any?')).join(', ')}` : ''})`;
 				const types = v ? [v, k] : [k, k];
 				// The collection itself, third, where the callback names it.
 				if ((ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.filter((q) => !isThisParameter(q)).length > 2) types.push(type);

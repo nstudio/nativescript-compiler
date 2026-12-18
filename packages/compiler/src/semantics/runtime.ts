@@ -77,6 +77,8 @@ const SHARED = [
 	'jsCall',
 	'jsCallMethod',
 	'jsCallMethodIfPresent',
+	'jsCheckCallable',
+	'jsWithCallable',
 	'jsCallOptional',
 	'jsCallSymbolIterator',
 	'jsCallValue',

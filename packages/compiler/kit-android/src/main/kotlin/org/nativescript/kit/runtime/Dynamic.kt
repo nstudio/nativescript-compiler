@@ -19,6 +19,9 @@ import java.lang.reflect.Modifier
 class JSFunction(val body: (List<Any?>) -> Any?) {
     /** `fn.length`: the parameters before the first optional one, as script declares them. */
     var length = 0
+    /** `fn.name`: the script-visible name of this function, when explicitly assigned. */
+    var name: String? = null
+        internal set
     var original: Any? = null
         internal set
     /** `original` takes its arguments packed (a rest parameter's function, or one reading `arguments`): it is this function's typed form only where a rest goes. */
@@ -30,6 +33,8 @@ class JSFunction(val body: (List<Any?>) -> Any?) {
 fun jsFunction(body: (List<Any?>) -> Any?): JSFunction = JSFunction(body)
 
 fun jsFunction(length: Int, body: (List<Any?>) -> Any?): JSFunction = JSFunction(body).also { it.length = length }
+
+fun jsFunction(name: String, length: Int, body: (List<Any?>) -> Any?): JSFunction = JSFunction(body).also { it.name = name; it.length = length }
 
 fun jsFunction(length: Int, original: Any, body: (List<Any?>) -> Any?): JSFunction = JSFunction(body).also { it.length = length; it.original = original }
 
@@ -350,7 +355,14 @@ fun <A, B, C, D, R> jsAdapt4(original: Any, body: (A, B, C, D) -> R): (A, B, C, 
 private fun jsWrapped(f: Any?): Any? = (f as? JSFunction)?.takeUnless { it.packs }?.original ?: f
 
 /** A non-function value wrapped in a typed Kotlin function slot (e.g. `false` from `cond && fn`), keeping its JS truthiness. */
-internal interface JSNonCallable { val original: Any? }
+@PublishedApi internal interface JSNonCallable { val original: Any? }
+fun jsCheckCallable(f: Any?) {
+    if (f is JSNonCallable) throw JSException(JSTypeError("${jsInspect(f.original)} is not a function"))
+}
+inline fun <R> jsWithCallable(f: Any?, body: (Any?) -> R): R {
+    if (!jsIsFunction(f) && f !is Class<*> && f !is JSMethod) throw JSException(JSTypeError("${jsInspect(f)} is not a function"))
+    return body(f)
+}
 private class JSNonCallable0(override val original: Any?) : Function0<Any?>, JSNonCallable { override fun invoke(): Any? = jsCall(original) }
 private class JSNonCallable1(override val original: Any?) : Function1<Any?, Any?>, JSNonCallable { override fun invoke(a: Any?): Any? = jsCall(original, a) }
 private class JSNonCallable2(override val original: Any?) : Function2<Any?, Any?, Any?>, JSNonCallable { override fun invoke(a: Any?, b: Any?): Any? = jsCall(original, a, b) }
@@ -489,19 +501,37 @@ interface JSDeletable {
     fun jsDelete(key: String): Boolean
 }
 
+private fun jsToObject(value: Any?): Any {
+    if (value == null || value === Unit || value === JSNull) {
+        throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+    }
+    if (value !is String && value !is Number && value !is Boolean && value !is JSSymbol && value !is JSBigInt) return value
+    val boxed = JSObject()
+    boxed.defineProperty("valueOf", JSPropertyDescriptor(value = jsFunction(0) { value }, hasValue = true, enumerable = false, writable = true, configurable = true))
+    boxed.defineProperty("toString", JSPropertyDescriptor(value = jsFunction(0) { jsToString(value) }, hasValue = true, enumerable = false, writable = true, configurable = true))
+    if (value is String) {
+        for (i in value.indices) {
+            boxed.defineProperty(i.toString(), JSPropertyDescriptor(value = value[i].toString(), hasValue = true, enumerable = true, writable = false, configurable = false))
+        }
+        boxed.defineProperty("length", JSPropertyDescriptor(value = value.length.toDouble(), hasValue = true, enumerable = false, writable = false, configurable = false))
+    }
+    return boxed
+}
+
 /** `Object.assign(target, ...sources)` onto any value: each source's own enumerable string and symbol keys written in order. */
 fun jsAssign(target: Any?, vararg sources: Any?): Any? {
+    val to = jsToObject(target)
     for (source in sources) {
         when (source) {
             is JSDynamic -> {
-                for (key in source.jsKeys.toList()) jsSet(target, key, source.jsGet(key))
-                if (source is JSSymbolKeyed) for (key in source.jsSymbolKeys.toList()) jsSet(target, key, source.jsGet(key))
+                for (key in source.jsKeys.toList()) jsSet(to, key, source.jsGet(key))
+                if (source is JSSymbolKeyed) for (key in source.jsSymbolKeys.toList()) jsSet(to, key, source.jsGet(key))
             }
-            is JSArray<*>, is String -> for (key in jsKeysOf(source)) jsSet(target, key, jsField(source, key))
+            is JSArray<*>, is String -> for (key in jsKeysOf(source)) jsSet(to, key, jsField(source, key))
             else -> {}
         }
     }
-    return target
+    return to
 }
 
 /** `unescape(text)`: `%XX` and `%uXXXX` sequences as the characters they name. */

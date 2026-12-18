@@ -151,7 +151,7 @@ public func jsHasKey(_ object: Any?, _ key: String) -> Bool {
     // A class object passes a cast to a protocol its instances take; its keys are a function's own and its statics.
     if let v = jsFlat(object), jsIsClassObject(v) {
         if key == "name" || key == "length" || key == "prototype" { return true }
-        if let cls = v as? JSStaticKeyed.Type { return cls.jsStaticKeys.contains(key) }
+        if let cls = v as? JSStaticKeyed.Type, cls.jsStaticKeys.contains(key) { return true }
         return (v as? AnyClass).map { JSPrototypes.staticMember($0, key) != nil } ?? false
     }
     // A field given a descriptor is the object's own even where hidden from `jsKeys`.
@@ -303,6 +303,15 @@ public func jsReplaceAll(_ s: String, _ pattern: String, _ replacement: String) 
 
 public func jsPadEnd(_ s: String, _ length: Double, _ fill: String = " ") throws -> String {
     s + (try jsPadding(s, length, fill))
+}
+
+public func jsPadEnd(_ s: String, _ length: Double, _ fill: Any?) throws -> String {
+    s + (try jsPadding(s, length, try jsPadFill(fill)))
+}
+
+func jsPadFill(_ fill: Any?) throws -> String {
+    let f = jsFlat(fill)
+    return f == nil ? " " : try jsToStringThrowing(f)
 }
 
 /// V8's longest string, in UTF-16 units: a longer result is a RangeError.
@@ -582,8 +591,8 @@ func jsStringMethod(_ s: String, _ key: String) -> JSMethod? {
     case "codePointAt": return { _, args in jsCodePointAt(s, number(args, 0) ?? 0) }
     case "at": return { _, args in jsStringAt(s, number(args, 0) ?? 0) }
     case "lastIndexOf": return { _, args in jsLastIndexOf(s, jsToString(jsArg(args, 0)), number(args, 1)) }
-    case "padEnd": return { _, args in try jsPadEnd(s, number(args, 0) ?? 0, jsIsNullish(jsArg(args, 1)) ? " " : jsToString(jsArg(args, 1))) }
-    case "padStart": return { _, args in try jsPadStart(s, number(args, 0) ?? 0, jsIsNullish(jsArg(args, 1)) ? " " : jsToString(jsArg(args, 1))) }
+    case "padEnd": return { _, args in try jsPadEnd(s, number(args, 0) ?? 0, jsArg(args, 1)) }
+    case "padStart": return { _, args in try jsPadStart(s, number(args, 0) ?? 0, jsArg(args, 1)) }
     case "repeat": return { _, args in try jsRepeat(s, number(args, 0) ?? 0) }
     case "substr": return { _, args in jsSubstr(s, number(args, 0) ?? 0, number(args, 1)) }
     case "concat": return { _, args in s + args.map { jsToString($0) }.joined() }
@@ -621,6 +630,11 @@ func jsListNumbers(_ list: Any?) throws -> [Double] {
 /// A class whose static members script names (`'tapEvent' in view.constructor`): its own and its bases'.
 public protocol JSStaticKeyed: AnyObject {
     static var jsStaticKeys: [String] { get }
+    static func jsStaticGet(_ key: String) -> Any??
+}
+
+public extension JSStaticKeyed {
+    static func jsStaticGet(_ key: String) -> Any?? { nil }
 }
 
 /// `value.constructor`: the class of the object.

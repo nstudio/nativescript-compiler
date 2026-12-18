@@ -493,14 +493,53 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     /// Visits the indexes below the length at the start; indexes the callback removed are skipped.
     @inlinable @inline(__always)
-    final func each(_ body: (Element, Int) throws -> Bool) rethrows {
+    final func each(skipHoles: Bool = false, _ body: (Element, Int) throws -> Bool) rethrows {
         track()
         if held.isEmpty, shared != nil { return try eachViewed(body) }
+        if sparseLength != nil { return try eachSparse(skipHoles: skipHoles, body) }
         let length = held.count
         var k = 0
+        if !skipHoles {
+            while k < length {
+                if k < held.count, try !body(jsTracker == nil ? held[k] : jsReactive(held[k]), k) { return }
+                k += 1
+            }
+            return
+        }
         while k < length {
-            if k < held.count, try !body(jsTracker == nil ? held[k] : jsReactive(held[k]), k) { return }
+            if k < held.count {
+                if jsHoles?.contains(k) == true { k += 1; continue }
+                let v = jsTracker == nil ? held[k] : jsReactive(held[k])
+                if mayHaveHoles && JSArray.isHole(v) { k += 1; continue }
+                if try !body(v, k) { return }
+            }
             k += 1
+        }
+    }
+
+    @inlinable @inline(never) final func eachSparse(skipHoles: Bool, _ body: (Element, Int) throws -> Bool) rethrows {
+        let length = heldCount
+        var k = 0
+        while k < length && k < held.count {
+            if !skipHoles || (jsHoles?.contains(k) != true && !(mayHaveHoles && JSArray.isHole(held[k]))) {
+                let v = jsTracker == nil ? held[k] : jsReactive(held[k])
+                if try !body(v, k) { return }
+            }
+            k += 1
+        }
+        if skipHoles {
+            if let sp = sparseElements {
+                for key in sp.keys.sorted() where key >= k && key < length {
+                    if let v = sparseElements?[key] {
+                        if try !body(jsTracker == nil ? v : jsReactive(v), key) { return }
+                    }
+                }
+            }
+        } else {
+            while k < length {
+                if k < heldCount, try !body(read(k), k) { return }
+                k += 1
+            }
         }
     }
 
@@ -515,11 +554,39 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     }
 
     @inline(__always)
-    private func eachReversed(_ body: (Element, Int) throws -> Bool) rethrows {
+    private func isHoleAt(_ k: Int) -> Bool {
+        if let total = sparseLength {
+            if k >= total { return true }
+            if k >= held.count { return sparseElements?[k] == nil }
+        }
+        if k >= held.count { return true }
+        if jsHoles?.contains(k) == true { return true }
+        return mayHaveHoles && JSArray.isHole(held[k])
+    }
+
+    @inline(__always)
+    private func eachReversed(skipHoles: Bool = false, _ body: (Element, Int) throws -> Bool) rethrows {
         track()
+        if skipHoles, let total = sparseLength {
+            if let sp = sparseElements {
+                for key in sp.keys.sorted(by: >) where key >= held.count && key < total {
+                    if let v = sparseElements?[key] {
+                        if try !body(jsTracker == nil ? v : jsReactive(v), key) { return }
+                    }
+                }
+            }
+            var k = Swift.min(total - 1, held.count - 1)
+            while k >= 0 {
+                if k < held.count && !isHoleAt(k) {
+                    if try !body(read(k), k) { return }
+                }
+                k -= 1
+            }
+            return
+        }
         var k = heldCount - 1
         while k >= 0 {
-            if k < heldCount, try !body(read(k), k) { return }
+            if k < heldCount && (!skipHoles || !isHoleAt(k)), try !body(read(k), k) { return }
             k -= 1
         }
     }
@@ -901,6 +968,48 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         return false
     }
 
+    /// `array.indexOf(value, fromIndex)` with an untyped/differently-typed search value (`["true"].indexOf(true)`).
+    public final func indexOf(any value: Any?, _ fromIndex: Double? = nil) -> Double {
+        let fromIndex = fromIndex ?? 0
+        track()
+        let elements = storage
+        var k = jsRelativeIndex(fromIndex, elements.count)
+        while k < elements.count {
+            if !JSArray.isHole(elements[k]) && jsHoles?.contains(k) != true && jsStrictEquals(elements[k], value) { return Double(k) }
+            k += 1
+        }
+        return -1
+    }
+
+    /// `array.lastIndexOf(value, fromIndex)` with an untyped/differently-typed search value (`["true"].lastIndexOf(true)`).
+    public final func lastIndexOf(any value: Any?, _ fromIndex: Double? = nil) -> Double {
+        track()
+        let elements = storage
+        let length = elements.count
+        guard length > 0 else { return -1 }
+        let n = fromIndex.map(jsToIntegerOrInfinity) ?? Double(length - 1)
+        if n == -.infinity { return -1 }
+        var k = n >= 0 ? Int(Swift.min(n, Double(length - 1))) : jsClampedInt(Double(length) + n)
+        while k >= 0 {
+            if !JSArray.isHole(elements[k]) && jsHoles?.contains(k) != true && jsStrictEquals(elements[k], value) { return Double(k) }
+            k -= 1
+        }
+        return -1
+    }
+
+    /// `array.includes(value, fromIndex)` with an untyped/differently-typed search value.
+    public final func includes(any value: Any?, _ fromIndex: Double? = nil) -> Bool {
+        let fromIndex = fromIndex ?? 0
+        track()
+        let elements = storage
+        var k = jsRelativeIndex(fromIndex, elements.count)
+        while k < elements.count {
+            if jsSameValueZero(elements[k], value) { return true }
+            k += 1
+        }
+        return false
+    }
+
     @inlinable public final func find(_ predicate: (Element) throws -> Bool) rethrows -> Element? {
         var found: Element?
         try each { v, _ in
@@ -991,7 +1100,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     @inlinable public final func some(_ predicate: (Element) throws -> Bool) rethrows -> Bool {
         var result = false
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             if try predicate(v) { result = true; return false }
             return true
         }
@@ -1000,7 +1109,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public final func some(_ predicate: (Element, Double) throws -> Bool) rethrows -> Bool {
         var result = false
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             if try predicate(v, Double(i)) { result = true; return false }
             return true
         }
@@ -1013,7 +1122,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     @inlinable public final func every(_ predicate: (Element) throws -> Bool) rethrows -> Bool {
         var result = true
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             if try !predicate(v) { result = false; return false }
             return true
         }
@@ -1022,7 +1131,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public final func every(_ predicate: (Element, Double) throws -> Bool) rethrows -> Bool {
         var result = true
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             if try !predicate(v, Double(i)) { result = false; return false }
             return true
         }
@@ -1036,21 +1145,21 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     // MARK: Transforms
 
     @inlinable public final func forEach(_ body: (Element) throws -> Void) rethrows {
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             try body(v)
             return true
         }
     }
 
     @inlinable public final func forEach(_ body: (Element, Double) throws -> Void) rethrows {
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             try body(v, Double(i))
             return true
         }
     }
 
     @inlinable public final func forEach(_ body: (Element, Double, JSArray<Element>) throws -> Void) rethrows {
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             try body(v, Double(i), self)
             return true
         }
@@ -1059,7 +1168,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     @inlinable public final func map<U>(_ transform: (Element) throws -> U) rethrows -> JSArray<U> {
         var out: [U] = []
         out.reserveCapacity(heldCount)
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             out.append(try transform(v))
             return true
         }
@@ -1069,7 +1178,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     @inlinable public final func map<U>(_ transform: (Element, Double) throws -> U) rethrows -> JSArray<U> {
         var out: [U] = []
         out.reserveCapacity(heldCount)
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             out.append(try transform(v, Double(i)))
             return true
         }
@@ -1079,7 +1188,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     @inlinable public final func map<U>(_ transform: (Element, Double, JSArray<Element>) throws -> U) rethrows -> JSArray<U> {
         var out: [U] = []
         out.reserveCapacity(heldCount)
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             out.append(try transform(v, Double(i), self))
             return true
         }
@@ -1088,7 +1197,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     @inlinable public final func filter(_ predicate: (Element) throws -> Bool) rethrows -> JSArray<Element> {
         var out: [Element] = []
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             if try predicate(v) { out.append(v) }
             return true
         }
@@ -1097,7 +1206,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     @inlinable public final func filter(_ predicate: (Element, Double) throws -> Bool) rethrows -> JSArray<Element> {
         var out: [Element] = []
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             if try predicate(v, Double(i)) { out.append(v) }
             return true
         }
@@ -1106,7 +1215,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     @inlinable public final func filter(_ predicate: (Element, Double, JSArray<Element>) throws -> Bool) rethrows -> JSArray<Element> {
         var out: [Element] = []
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             if try predicate(v, Double(i), self) { out.append(v) }
             return true
         }
@@ -1115,7 +1224,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public final func flatMap<U>(_ transform: (Element) throws -> JSArray<U>) rethrows -> JSArray<U> {
         var out: [U] = []
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             out += try transform(v).elements
             return true
         }
@@ -1124,7 +1233,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public final func flatMap<U>(_ transform: (Element, Double) throws -> JSArray<U>) rethrows -> JSArray<U> {
         var out: [U] = []
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             out += try transform(v, Double(i)).elements
             return true
         }
@@ -1138,7 +1247,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     /// `array.reduce(f, initial)`.
     @inlinable public final func reduce<U>(_ next: (U, Element) throws -> U, _ initial: U) rethrows -> U {
         var accumulator = initial
-        try each { v, _ in
+        try each(skipHoles: true) { v, _ in
             accumulator = try next(accumulator, v)
             return true
         }
@@ -1147,7 +1256,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     @inlinable public final func reduce<U>(_ next: (U, Element, Double) throws -> U, _ initial: U) rethrows -> U {
         var accumulator = initial
-        try each { v, i in
+        try each(skipHoles: true) { v, i in
             accumulator = try next(accumulator, v, Double(i))
             return true
         }
@@ -1164,16 +1273,19 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     }
 
     public final func reduce(_ next: (Element, Element, Double) throws -> Element) throws -> Element {
-        track()
-        let length = heldCount
-        guard length > 0 else { throw JSException(JSTypeError("Reduce of empty array with no initial value")) }
-        var accumulator = read(0)
-        var k = 1
-        while k < length {
-            if k < heldCount { accumulator = try next(accumulator, read(k), Double(k)) }
-            k += 1
+        var accumulator: Element?
+        var hasValue = false
+        try each(skipHoles: true) { v, i in
+            if !hasValue {
+                accumulator = v
+                hasValue = true
+            } else {
+                accumulator = try next(accumulator!, v, Double(i))
+            }
+            return true
         }
-        return accumulator
+        guard hasValue else { throw JSException(JSTypeError("Reduce of empty array with no initial value")) }
+        return accumulator!
     }
 
     public final func reduce(_ next: (Element, Element, Double, JSArray<Element>) throws -> Element) throws -> Element {
@@ -1182,7 +1294,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public final func reduceRight<U>(_ next: (U, Element) throws -> U, _ initial: U) rethrows -> U {
         var accumulator = initial
-        try eachReversed { v, _ in
+        try eachReversed(skipHoles: true) { v, _ in
             accumulator = try next(accumulator, v)
             return true
         }
@@ -1191,7 +1303,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public final func reduceRight<U>(_ next: (U, Element, Double) throws -> U, _ initial: U) rethrows -> U {
         var accumulator = initial
-        try eachReversed { v, i in
+        try eachReversed(skipHoles: true) { v, i in
             accumulator = try next(accumulator, v, Double(i))
             return true
         }
@@ -1207,16 +1319,19 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     }
 
     public final func reduceRight(_ next: (Element, Element, Double) throws -> Element) throws -> Element {
-        track()
-        guard heldCount > 0 else { throw JSException(JSTypeError("Reduce of empty array with no initial value")) }
-        var k = heldCount - 1
-        var accumulator = read(k)
-        k -= 1
-        while k >= 0 {
-            if k < heldCount { accumulator = try next(accumulator, read(k), Double(k)) }
-            k -= 1
+        var accumulator: Element?
+        var hasValue = false
+        try eachReversed(skipHoles: true) { v, i in
+            if !hasValue {
+                accumulator = v
+                hasValue = true
+            } else {
+                accumulator = try next(accumulator!, v, Double(i))
+            }
+            return true
         }
-        return accumulator
+        guard hasValue else { throw JSException(JSTypeError("Reduce of empty array with no initial value")) }
+        return accumulator!
     }
 
     public final func reduceRight(_ next: (Element, Element, Double, JSArray<Element>) throws -> Element) throws -> Element {
@@ -1697,12 +1812,14 @@ func jsMergeSort<T>(_ values: inout [T], _ less: (T, T) throws -> Bool) rethrows
 /// its own element type, and throw a TypeError for a value it cannot hold.
 func jsArrayMethod(_ array: JSArrayProtocol, _ key: String) -> JSMethod? {
     let each = { (callback: Any?, body: (Any?, Any?) throws -> Bool) throws in
+        try jsCheckCallable(callback)
         for (i, element) in array.jsAnyElements.enumerated() where try !body(element, try jsCall(callback, element, Double(i), array)) { return }
     }
     let number = { (args: [Any?], i: Int) -> Double? in jsIsNullish(jsArg(args, i)) ? nil : jsToNumber(jsArg(args, i)) }
     /// The position a relative index argument names, `fallback` when it is absent.
     let position = { (args: [Any?], i: Int, fallback: Int) -> Int in number(args, i).map { jsRelativeIndex($0, array.jsLength) } ?? fallback }
     let fold = { (args: [Any?], indices: [Int]) throws -> Any? in
+        try jsCheckCallable(jsArg(args, 0))
         let elements = array.jsAnyElements
         var order = indices[...]
         var accumulator: Any?
@@ -1716,6 +1833,7 @@ func jsArrayMethod(_ array: JSArrayProtocol, _ key: String) -> JSMethod? {
         return accumulator
     }
     let findLast = { (args: [Any?]) throws -> Int? in
+        try jsCheckCallable(jsArg(args, 0))
         let elements = array.jsAnyElements
         return try elements.indices.reversed().first { jsTruthy(try jsCall(jsArg(args, 0), elements[$0], Double($0), array)) }
     }
