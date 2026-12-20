@@ -23,12 +23,16 @@ object JSPrototypes {
     private val builtins = ConcurrentHashMap<String, JSObject>()
     /** A class's static members by name, each read when script reads it (`Handler.initWithOwner`). */
     private val statics = ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, () -> Any?>>()
+    @Volatile internal var hasStaticName = false
     private val prototypeVersion = java.util.concurrent.atomic.AtomicInteger()
 
     /** The static methods and properties a class declares, for script that holds the class as a value. */
     fun declareStatics(cls: Class<*>, members: List<Pair<String, () -> Any?>>) {
         val own = statics.computeIfAbsent(cls) { ConcurrentHashMap() }
-        for ((key, read) in members) own[key] = read
+        for ((key, read) in members) {
+            if (key == "name") hasStaticName = true
+            own[key] = read
+        }
     }
 
     /** A static member of a class or of a class it extends, as JavaScript's classes inherit statics; null where none has it. */
@@ -247,6 +251,7 @@ internal fun jsClassName(cls: Class<*>): String = simpleNames.computeIfAbsent(cl
 /** `Cls.prototype` and `Cls.member` of a class held as a value; else the Java class's own statics. */
 internal fun jsClassGet(cls: Class<*>, key: String): Any? {
     if (key == "prototype") return jsTypedArrayClassPrototype(cls) ?: JSPrototypes.of(cls)
+    if (key == "name" && !JSPrototypes.hasStaticName) return jsClassName(cls)
     JSPrototypes.staticMember(cls, key)?.let { return it.value }
     runCatching { cls.getDeclaredField("Companion").get(null) }
     JSPrototypes.staticMember(cls, key)?.let { return it.value }
