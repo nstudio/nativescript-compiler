@@ -656,10 +656,14 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 	 */
 	private kitArgs(e: ts.CallExpression | ts.NewExpression, m: KitMember, args: string[]): string[] {
 		const varParams = m.kind === 'var' ? functionTypeParts(m.type.trim().replace(/^\((.*)\)\?$/, '$1'))?.params : undefined;
-		if (!m.params?.trim() && !varParams?.length) return args;
+		const hasVararg = !!m.params && /\bvararg\b/.test(m.params);
+		// Core's `.d.ts` may declare extra optional parameters (e.g. `Animation.play(resetOnFinish?: boolean)`) that
+		// `t.args(e)` pads with `null` even though the kit method takes fewer parameters (`fun play()`).
+		if (!m.params?.trim() && !varParams?.length) return m.kind === 'func' || varParams ? [] : args;
 		const types = varParams ?? splitTopLevel(m.params!).map((p) => /^\s*(?:vararg\s+)?[\w`]+\s*:\s*(.+?)(?:\s+=\s+.+)?$/.exec(p)?.[1]?.trim());
+		const capped = !hasVararg && args.length > types.length ? args.slice(0, types.length) : args;
 		const PRIMITIVES = ['String', 'Double', 'Boolean'];
-		return args.map((code, k) => {
+		return capped.map((code, k) => {
 			const a = e.arguments?.[k],
 				want = types[k];
 			if (!a || !want || ts.isSpreadElement(a)) return code;

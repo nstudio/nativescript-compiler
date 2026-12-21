@@ -127,7 +127,7 @@ export const callsMethods = {
 				if (nativeOpt) return nativeOpt;
 			}
 			if (ts.isElementAccessExpression(callee) && callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
-				return `${RT.jsCallOptional}(super.jsGet(${this.propertyKey(callee.argumentExpression)})${this.untypedArgs(e)})`;
+				return `${RT.jsCallValue}(super.jsGet(${this.propertyKey(callee.argumentExpression)}), this, true${this.untypedArgs(e)})`;
 			}
 			return `${RT.jsCallOptional}(${this.expr(callee)}${this.untypedArgs(e)})`;
 		}
@@ -523,7 +523,7 @@ export const callsMethods = {
 				const keyed = decl && !ts.isJSDocSignature(decl) && ts.isMethodDeclaration(decl) && !decl.getSourceFile().isDeclarationFile ? this.symbolMember(decl.name) : null;
 				const named = keyed ? this.symbolMember(ts.factory.createComputedPropertyName(callee.argumentExpression)) : null;
 				const own = keyed && named && named.member !== keyed.member ? named : keyed;
-				return own ? `super.${own.member}(${this.args(e).join(', ')})` : `${RT.jsCall}(super.jsGet(${key})${this.untypedArgs(e)})`;
+				return own ? `super.${own.member}(${this.args(e).join(', ')})` : `${RT.jsCallValue}(super.jsGet(${key}), this, false${this.untypedArgs(e)})`;
 			}
 			return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${key}${this.untypedArgs(e)})`;
 		}
@@ -542,7 +542,7 @@ export const callsMethods = {
 			const setterDecl = property && holder && ts.isClassLike(holder) ? findSetter(holder) : undefined;
 			if (property && !this.library && holder && ts.isClassDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && !setterDecl) {
 				if (callee.expression.kind === ts.SyntaxKind.SuperKeyword) {
-					return `${RT.jsCall}(super.jsGet((${this.expr(callee.argumentExpression)} as JSSymbol).key)${this.untypedArgs(e)})`;
+					return `${RT.jsCallValue}(super.jsGet((${this.expr(callee.argumentExpression)} as JSSymbol).key), this, false${this.untypedArgs(e)})`;
 				}
 				return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, (${this.expr(callee.argumentExpression)} as JSSymbol).key${this.untypedArgs(e)})`;
 			}

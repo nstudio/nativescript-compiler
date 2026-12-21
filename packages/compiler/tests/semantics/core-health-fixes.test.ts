@@ -16,6 +16,7 @@ import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
 import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
 import { ClassPath } from '../../src/kotlin/native/classfiles.ts';
 import { AndroidNativeAPI } from '../../src/kotlin/native/api.ts';
+import { CoreKotlin } from '../../src/kotlin/core-api.ts';
 
 const modulesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
 const skip = !existsSync(join(modulesDir, '@nativescript/types-ios')) ? 'needs the suite modules (npm ci --prefix tests)' : false;
@@ -258,6 +259,106 @@ test('Kotlin (global as any).<javaPkg> emits JSJavaPackage when package root is 
 		(t as unknown as { native: AndroidNativeAPI }).native = new AndroidNativeAPI(t, cp);
 		const out = t.module(sf).code;
 		assert.ok(out.includes('JSJavaPackage("okhttp3")'), `expected JSJavaPackage("okhttp3") for (global as any).okhttp3:\n${out}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('super[prop.setNative](v) uses jsSuperGet + jsCallValue on Swift and passes this on Kotlin', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-super-sym-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export const sym: unique symbol = Symbol('setNative');
+export const prop = { setNative: sym };
+export class Base {
+	tag = 'base';
+	[prop.setNative](v: number) { return this.tag + v; }
+}
+export class Sub extends Base {
+	[prop.setNative](v: number) {
+		return super[prop.setNative]?.(v);
+	}
+	direct(v: number) {
+		return super[prop.setNative](v);
+	}
+}
+export function runSub(s: Sub) {
+	return s.direct(1);
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]);
+		const ktOut = kt.module(sf).code;
+		assert.ok(ktOut.includes('jsCallValue(super.jsGet(') && ktOut.includes(', this, true'), `expected Kotlin super[sym]?.() to pass this via jsCallValue:\n${ktOut}`);
+		const sw = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]) });
+		const swOut = sw.module(sf).code;
+		assert.ok(swOut.includes('jsSuperGet(super.jsSymbolMethod(') && swOut.includes('optional: false,'), `expected Swift super[sym]() to resolve through jsSuperGet + jsCallValue:\n${swOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Kotlin assignment to subclass getter typed any overriding base callback field adapts lambda arity', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-kt-override-cb-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export class BaseView {
+	completionBlock: (finished: boolean) => void;
+}
+export class AndroidView extends BaseView {
+	_cb: any;
+	get completionBlock(): any { return this._cb; }
+	set completionBlock(v: any) { this._cb = v; }
+}
+export function wire(v: AndroidView, done: () => void) {
+	v.completionBlock = () => { done(); };
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]) });
+		const ktOut = kt.module(sf).code;
+		assert.ok(ktOut.includes('__u0: Boolean') || ktOut.includes('_: Boolean'), `expected 1-arg Boolean callback adaptation for AndroidView.completionBlock:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Kotlin Animation.play() drops padded .d.ts optional arg when kit method takes 0 params', { skip }, () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-kt-anim-play-')));
+	try {
+		const app = join(root, 'app');
+		mkdirSync(join(app, 'node_modules'), { recursive: true });
+		symlinkSync(join(modulesDir, '@nativescript'), join(app, 'node_modules', '@nativescript'), 'dir');
+		const f = join(app, 'src', 'index.ts');
+		write(
+			f,
+			`import { Animation } from '@nativescript/core';
+export function go(a: Animation) {
+	return a.play();
+}
+`,
+		);
+		const { program } = createProgram([f], new Map(), 'android', join(app, 'node_modules'));
+		const sf = program.getSourceFile(f)!;
+		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], {
+			core: (t) => {
+				const c = new CoreKotlin(t);
+				const members = new Map([['play', [{ kind: 'func' as const, params: '', type: 'JSPromise<Unit>?', static: false }]]]);
+				(c as unknown as { index: Map<string, unknown> }).index.set('Animation', { name: 'Animation', members });
+				return c;
+			},
+		});
+		const ktOut = kt.module(sf).code;
+		assert.ok(ktOut.includes('.play()'), `expected Animation.play() with 0 args:\n${ktOut}`);
+		assert.ok(!ktOut.includes('.play(null)'), `must not pad Animation.play() with null:\n${ktOut}`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

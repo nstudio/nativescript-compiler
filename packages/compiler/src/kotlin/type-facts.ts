@@ -51,6 +51,14 @@ export const typeFactsMethods = {
 		if (!(ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl) || ts.isBindingElement(decl) || ts.isGetAccessorDeclaration(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl))) return null;
 		if (ts.isParameter(decl) && this.typeTested(decl)) return 'Any?';
 		if (this.library && this.untypedJavaFields().has(decl)) return 'Any?';
+		// App mode: an instance getter overriding a base class's property declaration emits `override var` with the base field's
+		// Kotlin type (see `class-accessors.ts`), even if the subclass getter is typed more loosely (e.g. `any` in a `.android.ts` plugin).
+		if (!this.library && ts.isGetAccessorDeclaration(decl) && !isStatic(decl) && ts.isClassLike(decl.parent)) {
+			const baseField = this.redeclaredField(decl as unknown as ts.PropertyDeclaration);
+			if (baseField && ts.isPropertyDeclaration(baseField) && baseField.parent !== decl.parent) {
+				return this.declaredTypeOf(baseField.name as ts.Expression) ?? this.typeOf(baseField.name);
+			}
+		}
 		const evolved = ts.isVariableDeclaration(decl) ? evolvingArrayType(decl, this.checker) : null;
 		let t = laundered ?? this.type(evolved ?? this.checker.getTypeOfSymbolAtLocation(sym, decl), decl);
 		if (!this.library && ts.isGetAccessorDeclaration(decl)) t = this.heldElements(decl, t);
