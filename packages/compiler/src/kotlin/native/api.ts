@@ -62,7 +62,7 @@ export class AndroidNativeAPI implements KotlinNative {
 	}
 
 	packageRoots(): Set<string> {
-		return this.classpath.packageRoots();
+		return typeof this.classpath.packageRoots === 'function' ? this.classpath.packageRoots() : new Set<string>();
 	}
 
 	/**
