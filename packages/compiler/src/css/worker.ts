@@ -190,7 +190,10 @@ async function viteSheets(configPath: string): Promise<Sheet[]> {
 	const { parse } = createRequire(join(nsVite, 'package.json'))('css');
 	const config = await vite.resolveConfig({ configFile: configPath, mode: 'production' }, 'build', 'production', 'production');
 	defines = collectDefines(config.define ?? {});
-	const appCss: string | null = resolveProjectGlobalCssPath(app);
+	const appDir = join(app, project.getAppDirectoryRelativePath());
+	const appCss: string | null =
+		[`.${platform}.scss`, `.${platform}.css`, '.scss', '.css'].map((ext) => join(appDir, 'app' + ext)).find((f) => fs.existsSync(f)) ??
+		resolveProjectGlobalCssPath(app);
 	const imported = stylesheets.filter((f) => f !== appCss && !(f in componentCss));
 	if (imported.length) throw new Error(`${imported.join(', ')}: stylesheets imported from modules are not read for vite apps yet`);
 	const sheet = async (file: string, raw: string): Promise<Sheet> => {

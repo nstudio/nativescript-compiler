@@ -207,6 +207,9 @@ function globalCall(t: Translator, name: string, e: ts.CallExpression, decl: ts.
     return `toSignal(${t.expr(arg(0))}${initial ? `, initialValue: ${t.coerce(initial.initializer, inner)}` : ''})`;
   }
   if (name === 'firstValueFrom' && lib) return `rxFirstValueFrom(${t.expr(arg(0))})`;
+  if (name === 'map' && lib) return `rxMap(${t.expr(arg(0))})`;
+  if (name === 'filter' && lib) return `rxFilter(${t.expr(arg(0))})`;
+  if (name === 'take' && lib) return `rxTake(${t.coerce(arg(0), 'Double')})`;
   if (name === 'registerElement' && (lib || core.adapterRuntimeFile(decl?.getSourceFile().fileName) === 'runtime/angular-rx.ts')) {
     return e.arguments.length >= 3 && arg(2)
       ? `kitRegisterViewMeta(${t.str(arg(0))}, ${t.coerce(arg(1), 'Any?')}, ${t.coerce(arg(2), 'Any?')})`
@@ -221,6 +224,24 @@ function methodCall(t: Translator, owner: string, method: string, e: ts.CallExpr
     const value = /^(?:OutputEmitterRef|EventEmitter|Emitter)<(.*)>[?!]?$/.exec(t.typeOf(target))?.[1];
     const a = e.arguments[0];
     return `${t.expr(target)}.emit(${a ? (value && value !== 'Void' && value !== 'Unit' ? t.coerce(a, value) : t.expr(a)) : ''})`;
+  }
+  if ((owner === 'OutputEmitterRef' || owner === 'EventEmitter') && method === 'subscribe') {
+    const baseSub = t.checker.getNonNullableType(t.checker.getTypeAtLocation(target)).getBaseTypes()?.[0]?.getProperty('subscribe');
+    const subReturn = baseSub ? t.checker.getSignaturesOfType(t.checker.getTypeOfSymbolAtLocation(baseSub, e), ts.SignatureKind.Call)[0]?.getReturnType() : undefined;
+    const subDecl = subReturn?.symbol?.valueDeclaration;
+    const isShim = !!subDecl && subDecl.getSourceFile().fileName.startsWith('/__shims__/');
+    const subType = subReturn && subDecl && !isShim ? t.type(subReturn, e).replace(/[?!]$/, '') : '';
+    const subThrows = !!subDecl && ts.isClassDeclaration(subDecl) && !subDecl.getSourceFile().isDeclarationFile && t.throwsInfo.initThrows(subDecl);
+    if (subType && subType !== 'TeardownHandle' && subType !== 'Any' && subType !== 'Void' && !subType.startsWith('Rx') && (!subThrows || t.throwsInfo.expr(e))) {
+      const value = /^(?:OutputEmitterRef|EventEmitter|Emitter)<(.*)>[?!]?$/.exec(t.typeOf(target))?.[1];
+      const args =
+        e.arguments.length === 1 && ts.isFunctionLike(e.arguments[0]) && value
+          ? t.coerce(e.arguments[0], `(${value}) throws -> Void`)
+          : e.arguments.map((a) => t.coerce(a, 'Any?')).join(', ');
+      return subThrows
+        ? `try { let __h = ${t.expr(target)}.subscribe(${args}); return try ${subType}({ __h.unsubscribe() }) }()`
+        : `{ let __h = ${t.expr(target)}.subscribe(${args}); return ${subType}({ __h.unsubscribe() }) }()`;
+    }
   }
   if ((owner === 'OutputEmitterRef' || owner === 'EventEmitter') && method === 'pipe') {
     const obsType = t.typeOf(e).replace(/[?!]$/, '');

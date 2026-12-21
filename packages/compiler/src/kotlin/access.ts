@@ -75,8 +75,8 @@ export const accessMethods = {
 		}
 		// A name of the global object (`global.X`, which a binding installs): read by name, as script reads it.
 		if (arm === 'global') {
-			// A Java package's root (`global.android`): the runtime's package object, as NativeScript's global has it.
-			if (this.isJavaPackage(this.resolve(e.name))) return `JSJavaPackage(${kotlinString(name)})`;
+			// A Java package's root (`global.android`, `(global as any).okhttp3`): the runtime's package object, as NativeScript's global has it.
+			if (this.isJavaPackage(this.resolve(e.name)) || this.native?.packageRoots?.().has(name)) return `JSJavaPackage(${kotlinString(name)})`;
 			const t = this.typeOf(e);
 			return isUntyped(spelledType(t)) ? `${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})` : this.fromAnyCode(`${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})`, t, true);
 		}

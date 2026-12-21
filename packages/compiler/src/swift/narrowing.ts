@@ -100,6 +100,8 @@ export const narrowingMethods = {
 			const p = e.parent;
 			if (ts.isOptionalChain(e) && (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === e && ts.isOptionalChain(p)) return null;
 			if (this.optionalReads.has(e)) return 'optional';
+			// Lenient code holds object fields as optional though TypeScript types them present: keep optional in null-tolerant positions (`a || b`, `a?.b`, `!a ? a : ...`).
+			if (this.lenient && this.nullableRef(actual) !== actual && this.looseTolerated(e)) return 'optional';
 			// `Error.stack`, optional in the ES library, is always a string in the runtime (`JSError.stack`).
 			if (ts.isPropertyAccessExpression(e) && e.name.text === 'stack' && isLibDeclaration(this.checker.getSymbolAtLocation(e.name)?.declarations?.[0])) return null;
 			const propSym = ts.isPropertyAccessExpression(e) ? this.checker.getSymbolAtLocation(e.name) : undefined;
@@ -116,6 +118,8 @@ export const narrowingMethods = {
 		if (/^JS(Array|Record)</.test(declared) && /^JS(Array|Record)</.test(actual)) {
 			if (declared.endsWith('?') && !actual.endsWith('?')) {
 				if (this.optionalReads.has(e)) return 'optional';
+			// Lenient code holds object fields as optional though TypeScript types them present: keep optional in null-tolerant positions (`a || b`, `a?.b`, `!a ? a : ...`).
+			if (this.lenient && this.nullableRef(actual) !== actual && this.looseTolerated(e)) return 'optional';
 				const p = e.parent;
 				if (ts.isOptionalChain(e) && (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === e && ts.isOptionalChain(p)) return null;
 				return ts.isOptionalChain(e) ? (code) => this.marks.unwrappedCode(`(${code})`) : (code) => this.marks.unwrappedCode(code);

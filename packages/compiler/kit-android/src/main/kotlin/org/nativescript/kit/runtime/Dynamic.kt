@@ -145,7 +145,7 @@ fun jsConvertedBooleanOrNull(value: Any?, name: String): Boolean? {
     return jsPrimitiveBoolean(value) ?: throw jsCannotAssign(value, name, "boolean")
 }
 
-// Where the place reads undefined as its type's zero (an argument of a method called by name): "", 0 and false.
+// Where the place reads undefined as its type's empty value (an argument of a method called by name): "", NaN (0 for null) and false.
 
 fun jsConvertedStringOrEmpty(value: Any?): String {
     if (value is String) return value
@@ -155,7 +155,8 @@ fun jsConvertedStringOrEmpty(value: Any?): String {
 
 fun jsConvertedNumberOrZero(value: Any?): Double {
     if (value is Double) return value
-    if (jsIsNullish(value) || jsIsEmptyMarker(value)) return 0.0
+    if (value === JSNull) return 0.0
+    if (value == null || value === Unit || jsIsEmptyMarker(value)) return Double.NaN
     return jsPrimitiveNumber(value) ?: throw jsNotA(value, "number")
 }
 

@@ -581,7 +581,7 @@ export const functionsMethods = {
 				.map((p) => p.slice(p.indexOf(':') + 1).trim());
 			return `kotlin.run { lateinit var ${fnName}: (${pTypes.join(', ')}) -> ${ret}; ${fnName} = fun(${params})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(fn, ret, this.indent)}; ${fnName} }`;
 		}
-		return this.asLambda(fn, params, ret) ?? `fun(${params})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(fn, ret, this.indent)}`;
+		return this.asLambda(fn, params, ret, slot) ?? `fun(${params})${ret === 'Unit' ? '' : `: ${ret}`} ${this.functionBody(fn, ret, this.indent)}`;
 	},
 
 	/** A function literal's result slot, where `slotRet` is the result of the function type it is given as: nothing where that returns void, else its own type. */
@@ -604,8 +604,11 @@ export const functionsMethods = {
 	 * (`return@fn1`). Null where only an anonymous function will do: an async function or a generator, which suspend through
 	 * `return`s of their own, or one with a result whose body does not end in a `return`, which Kotlin would type by it.
 	 */
-	asLambda(this: Translator, fn: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration, params: string, ret: string): string | null {
+	asLambda(this: Translator, fn: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration, params: string, ret: string, slot?: string): string | null {
 		if (isAsync(fn) || fn.asteriskToken || !fn.body || this.readsArguments(fn)) return null;
+		// A void block lambda passed to an untyped (`Any?`) slot would have Kotlin infer its return type from its last statement's expression
+		// (e.g. `new Observable(o => { p.then(...); })` leaking the Promise as a teardown); an anonymous `fun(...) { ... }` always returns `Unit`.
+		if (ret === 'Unit' && ts.isBlock(fn.body) && (!slot || isUntyped(spelledType(slot)))) return null;
 		// A lambda's result is inferred: a function it returns (a teardown) would take its last expression's type for `Unit`.
 		if (/^\(/.test(ret) && functionTypeParts(ret.replace(/^\((.*)\)\?$/, '$1'))?.ret === 'Unit') return null;
 		// A lambda checks its non-null parameters, which an anonymous function does not: script may pass undefined (null) to one

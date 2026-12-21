@@ -64,7 +64,7 @@ public struct RxOperatorFunction<T, R> {
 
 /// `map(project)`: each value projected, with its index among the values this subscription saw.
 /// A projection that throws reports the error, and its value is not passed on.
-public func map<T, R>(_ project: @escaping (T, Double) throws -> R) -> RxOperatorFunction<T, R> {
+public func rxMap<T, R>(_ project: @escaping (T, Double) throws -> R) -> RxOperatorFunction<T, R> {
     RxOperatorFunction { source in
         RxObservable { next in
             var index = 0.0
@@ -77,12 +77,12 @@ public func map<T, R>(_ project: @escaping (T, Double) throws -> R) -> RxOperato
     }
 }
 
-public func map<T, R>(_ project: @escaping (T) throws -> R) -> RxOperatorFunction<T, R> {
-    map { value, _ in try project(value) }
+public func rxMap<T, R>(_ project: @escaping (T) throws -> R) -> RxOperatorFunction<T, R> {
+    rxMap { value, _ in try project(value) }
 }
 
 /// `filter(predicate)`: the values the predicate holds for, with each value's index among those this subscription saw.
-public func filter<T>(_ predicate: @escaping (T, Double) throws -> Bool) -> RxOperatorFunction<T, T> {
+public func rxFilter<T>(_ predicate: @escaping (T, Double) throws -> Bool) -> RxOperatorFunction<T, T> {
     RxOperatorFunction { source in
         RxObservable { next in
             var index = 0.0
@@ -95,12 +95,12 @@ public func filter<T>(_ predicate: @escaping (T, Double) throws -> Bool) -> RxOp
     }
 }
 
-public func filter<T>(_ predicate: @escaping (T) throws -> Bool) -> RxOperatorFunction<T, T> {
-    filter { value, _ in try predicate(value) }
+public func rxFilter<T>(_ predicate: @escaping (T) throws -> Bool) -> RxOperatorFunction<T, T> {
+    rxFilter { value, _ in try predicate(value) }
 }
 
 /// `take(count)`: the first `count` values of each subscription, then none.
-public func take<T>(_ count: Double) -> RxOperatorFunction<T, T> {
+public func rxTake<T>(_ count: Double) -> RxOperatorFunction<T, T> {
     RxOperatorFunction { source in
         RxObservable { next in
             var taken = 0.0

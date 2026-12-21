@@ -372,9 +372,19 @@ export const expressionsMethods = {
 			return `${target}.also { ${target} = it ${e.operator === ts.SyntaxKind.PlusPlusToken ? '+' : '-'} ${this.one(e.operand)} }`;
 		}
 		if (ts.isConditionalExpression(e)) {
-			const t = this.typeOf(e);
+			let t = this.typeOf(e);
 			const fixed = this.staticTruth(e.condition);
 			if (fixed !== undefined) return this.coerce(fixed ? e.whenTrue : e.whenFalse, t);
+			if (!isNullable(t) && this.isObjectType(t) && !isFunctionType(t) && !isUntyped(spelledType(t))) {
+				let x: ts.Node = e;
+				while (ts.isParenthesizedExpression(x.parent)) x = x.parent;
+				const p = x.parent;
+				const optionalOuter =
+					(ts.isBinaryExpression(p) && p.left === x && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(p.operatorToken.kind)) ||
+					(ts.isReturnStatement(p) && isNullable(this.returnType) && !isUntyped(spelledType(this.returnType))) ||
+					(ts.isVariableDeclaration(p) && p.initializer === x && ts.isIdentifier(p.name) && isNullable(this.typeOf(p.name)) && !isUntyped(spelledType(this.typeOf(p.name))));
+				if (optionalOuter) t = optionalType(t);
+			}
 			const symDefault = isUntyped(spelledType(t)) ? symbolPresenceDefault(this.checker, e, (k) => this.propertyKey(k)) : null;
 			if (symDefault) return `${RT.jsGetSymOr}(${this.coerce(symDefault.target, 'Any?')}, ${symDefault.sym}) { ${this.coerce(symDefault.fallback, 'Any?')} }`;
 			const condBare = ts.skipOuterExpressions(e.condition, ts.OuterExpressionKinds.Parentheses);

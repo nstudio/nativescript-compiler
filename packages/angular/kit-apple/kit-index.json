@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"core": "9.2.0-next.9",
+	"core": "9.2.0-next.20",
 	"types": {
 		"ActivatedRoute": {
 			"kind": "class",
@@ -410,6 +410,12 @@
 				"standalone": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"type","type":"Any.Type"},{"label":"_","name":"imports","type":"Any?"},{"label":"_","name":"make","type":"() throws -> T"}]}]
 			}
 		},
+		"JSArrayBuffer": {
+			"kind": "extension",
+			"origin": "runtime",
+			"members": {},
+			"names": ["add","slice","subtract"]
+		},
 		"JSInjectableType": {
 			"kind": "protocol",
 			"origin": "runtime",
@@ -679,6 +685,7 @@
 				"createUrlTree": [{"kind":"func","type":"UrlTree","params":[{"label":"_","name":"commands","type":"Any?"},{"label":"_","name":"extras","type":"Any?","default":"nil"}]}],
 				"events": [{"kind":"var","type":"RxSubject<NavigationEnd>"}],
 				"getCurrentNavigation": [{"kind":"func","type":"Any?","params":[]}],
+				"init": [{"kind":"init","static":true,"type":"Router","params":[]}],
 				"initial": [{"kind":"var","type":"String"}],
 				"isActive": [{"kind":"func","type":"Bool","params":[{"label":"_","name":"url","type":"Any?"},{"label":"_","name":"exact","type":"Any?","default":"false"}]}],
 				"navigate": [{"kind":"func","type":"JSPromise<Bool>","params":[{"label":"_","name":"commands","type":"[Any]"},{"label":"_","name":"extras","type":"Any?","default":"nil"}]}, {"kind":"func","type":"JSPromise<Bool>","params":[{"label":"_","name":"commands","type":"JSArray<Any?>"},{"label":"_","name":"extras","type":"Any?","default":"nil"}]}],
@@ -878,14 +885,12 @@
 		"bootstrapApplication": [{"kind":"func","static":true,"type":"JSPromise<Any?>","params":[{"label":"_","name":"rootComponent","type":"Any?"},{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
 		"convertToParamMap": [{"kind":"func","static":true,"type":"ParamMap","params":[{"label":"_","name":"params","type":"Any?"}],"origin":"runtime"}],
 		"createRouterStateSnapshot": [{"kind":"func","static":true,"type":"JSObject","params":[{"label":"_","name":"url","type":"String","default":"\"/\""}],"origin":"runtime"}],
-		"filter": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"predicate","type":"@escaping (T, Double) throws -> Bool"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"predicate","type":"@escaping (T) throws -> Bool"}],"origin":"runtime"}],
 		"forwardRef": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"fn","type":"@escaping () throws -> Any?"}],"origin":"runtime"}],
 		"importProvidersFrom": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"modules","type":"Any?..."}],"origin":"runtime"}],
 		"isPlatformBrowser": [{"kind":"func","static":true,"type":"Bool","params":[{"label":"_","name":"platformId","type":"Any?"}],"origin":"runtime"}],
 		"isPlatformServer": [{"kind":"func","static":true,"type":"Bool","params":[{"label":"_","name":"platformId","type":"Any?"}],"origin":"runtime"}],
 		"kitGenerateNativeScriptView": [{"kind":"func","static":true,"type":"JSObject","params":[{"label":"_","name":"component","type":"Any?"},{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
 		"makeEnvironmentProviders": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"providers","type":"Any?"}],"origin":"runtime"}],
-		"map": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T, Double) throws -> R"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T) throws -> R"}],"origin":"runtime"}],
 		"numberAttribute": [{"kind":"func","static":true,"type":"Double","params":[{"label":"_","name":"value","type":"Any?"},{"label":"_","name":"fallbackValue","type":"Double","default":".nan"}],"origin":"runtime"}],
 		"provideAppInitializer": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"fn","type":"@escaping () throws -> Any?"}],"origin":"runtime"}],
 		"provideEnvironmentInitializer": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"fn","type":"@escaping () throws -> Any?"}],"origin":"runtime"}],
@@ -898,8 +903,10 @@
 		"provideZonelessChangeDetection": [{"kind":"func","static":true,"type":"Any?","params":[],"origin":"runtime"}],
 		"resolveForwardRef": [{"kind":"func","static":true,"type":"Any?","params":[{"label":"_","name":"value","type":"Any?"}],"origin":"runtime"}],
 		"runNativeScriptAngularApp": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"options","type":"Any?","default":"nil"}],"origin":"runtime"}],
+		"rxFilter": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"predicate","type":"@escaping (T, Double) throws -> Bool"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"predicate","type":"@escaping (T) throws -> Bool"}],"origin":"runtime"}],
 		"rxFirstValueFrom": [{"kind":"func","static":true,"type":"JSPromise<T>","params":[{"label":"_","name":"source","type":"RxObservable<T>"}],"origin":"runtime"}],
-		"take": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"count","type":"Double"}],"origin":"runtime"}],
+		"rxMap": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T, Double) throws -> R"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"RxOperatorFunction<T, R>","params":[{"label":"_","name":"project","type":"@escaping (T) throws -> R"}],"origin":"runtime"}],
+		"rxTake": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"count","type":"Double"}],"origin":"runtime"}],
 		"takeUntilDestroyed": [{"kind":"func","static":true,"type":"RxOperatorFunction<T, T>","params":[{"label":"_","name":"destroyRef","type":"DestroyRef?","default":"nil"}],"origin":"runtime"}],
 		"toSignal": [{"kind":"func","static":true,"type":"Signal<T>","params":[{"label":"_","name":"source","type":"RxObservable<T>"},{"label":"initialValue","name":"initialValue","type":"T"}],"origin":"runtime"}, {"kind":"func","static":true,"type":"Signal<T?>","params":[{"label":"_","name":"source","type":"RxObservable<T>"}],"origin":"runtime"}],
 		"withFetch": [{"kind":"func","static":true,"type":"Any?","params":[],"origin":"runtime"}],

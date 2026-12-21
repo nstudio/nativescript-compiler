@@ -43,7 +43,7 @@ open class RxObservable<out T> private constructor(
 class RxOperatorFunction<in T, out R> internal constructor(internal val apply: (RxObservable<T>) -> RxObservable<R>)
 
 /** `map(project)`: each value projected, with its index among the values this subscription saw. */
-fun <T, R> map(project: (T, Double) -> R): RxOperatorFunction<T, R> = RxOperatorFunction { source ->
+fun <T, R> rxMap(project: (T, Double) -> R): RxOperatorFunction<T, R> = RxOperatorFunction { source ->
     RxObservable { next ->
         var index = 0.0
         source.subscribe { value ->
@@ -54,11 +54,11 @@ fun <T, R> map(project: (T, Double) -> R): RxOperatorFunction<T, R> = RxOperator
     }
 }
 
-@JvmName("mapValue")
-fun <T, R> map(project: (T) -> R): RxOperatorFunction<T, R> = map { value: T, _: Double -> project(value) }
+@JvmName("rxMapValue")
+fun <T, R> rxMap(project: (T) -> R): RxOperatorFunction<T, R> = rxMap { value: T, _: Double -> project(value) }
 
 /** `filter(predicate)`: the values the predicate holds for, with each value's index among those this subscription saw. */
-fun <T> filter(predicate: (T, Double) -> Boolean): RxOperatorFunction<T, T> = RxOperatorFunction { source ->
+fun <T> rxFilter(predicate: (T, Double) -> Boolean): RxOperatorFunction<T, T> = RxOperatorFunction { source ->
     RxObservable { next ->
         var index = 0.0
         source.subscribe { value ->
@@ -73,11 +73,11 @@ fun <T> filter(predicate: (T, Double) -> Boolean): RxOperatorFunction<T, T> = Rx
     }
 }
 
-@JvmName("filterValue")
-fun <T> filter(predicate: (T) -> Boolean): RxOperatorFunction<T, T> = filter { value: T, _: Double -> predicate(value) }
+@JvmName("rxFilterValue")
+fun <T> rxFilter(predicate: (T) -> Boolean): RxOperatorFunction<T, T> = rxFilter { value: T, _: Double -> predicate(value) }
 
 /** `take(count)`: the first `count` values of each subscription, then none. */
-fun <T> take(count: Double): RxOperatorFunction<T, T> = RxOperatorFunction { source ->
+fun <T> rxTake(count: Double): RxOperatorFunction<T, T> = RxOperatorFunction { source ->
     RxObservable { next ->
         var taken = 0.0
         var subscription: TeardownHandle? = null

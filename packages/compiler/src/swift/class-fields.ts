@@ -167,20 +167,32 @@ export const classFieldsMethods = {
 			}
 			return true;
 		}
-		// A view class narrowing its native view's type (`nativeViewProtected: CHIBasePageControl`) reads the kit's `nativeView`.
-		if (k.isView && !m.initializer && ['nativeViewProtected', 'ios'].includes(m.name.getText())) {
-			if (isUntyped(spelledType(t))) return true;
+		// A view class narrowing its native view's type (`nativeViewProtected: CHIBasePageControl` or
+		// `nativeTextViewProtected: NSLabel | NSTextView`) reads the kit's underlying view property instead of
+		// creating a disconnected shadowing field.
+		if (k.isView && !m.initializer && ['nativeViewProtected', 'nativeTextViewProtected', 'ios'].includes(m.name.getText())) {
+			const baseProp = m.name.getText() === 'nativeTextViewProtected' ? 'self.nativeTextViewProtected' : 'nativeView';
+			if (isUntyped(spelledType(t))) {
+				if (m.name.getText() === 'nativeTextViewProtected' && n !== m.name.getText()) {
+					lines.push(`    var ${ident(n)}: Any? { ${baseProp} }`);
+					this.declare(n, { kind: 'var', type: 'Any?' });
+				}
+				return true;
+			}
 			const native = t.replace(/[?!]$/, '');
-			lines.push(`    var ${ident(n)}: ${native}! { nativeView as? ${native} }`);
+			lines.push(`    var ${ident(n)}: ${native}! { ${baseProp} as? ${native} }`);
 			this.declare(n, { kind: 'var', type: `${native}!` });
 			return true;
 		}
-		// A plugin's field with no value over a kit property (`borderRadius: number` on its view): only a type, as its
-		// build defines no fields on the instance; the kit's property, read as that type.
+		// A plugin's field with no value over a kit property (`borderRadius: number` or `text: string | NSAttributedString` on its view):
+		// only a type, as its build defines no fields on the instance; forward to the kit's property, converted as that type.
 		const typeOnly = !m.initializer && this.pluginFiles.has(cls.getSourceFile().fileName) ? this.kitRedeclared(m) : null;
-		if (typeOnly && !typeOnly.same && this.convert('__x', typeOnly.type, t) !== '__x') {
+		if (typeOnly && !typeOnly.same) {
 			const gt = this.lenient && this.lenientRef(t) !== t ? optionalType(t) : t;
-			lines.push(`    var ${ident(n)}: ${gt} {`, `        get { ${this.convert(`self.${ident(m.name.getText())}`, typeOnly.type, gt)} }`, `        set { self.${ident(m.name.getText())} = ${this.convert('newValue', gt, typeOnly.type)} }`, '    }');
+			const getExpr = this.convert(`self.${ident(m.name.getText())}`, typeOnly.type, gt);
+			const setExpr = this.convert('newValue', gt, typeOnly.type);
+			const setBody = setExpr.includes('try ') ? `${RT.jsReport} { self.${ident(m.name.getText())} = ${setExpr} }` : `self.${ident(m.name.getText())} = ${setExpr}`;
+			lines.push(`    var ${ident(n)}: ${gt} {`, `        get { ${getExpr} }`, `        set { ${setBody} }`, '    }');
 			this.declare(n, { kind: 'var', type: gt });
 			return true;
 		}

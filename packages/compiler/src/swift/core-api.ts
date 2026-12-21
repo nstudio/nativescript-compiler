@@ -452,7 +452,7 @@ export class CoreAPI extends KitTypes {
 		while (ts.isParenthesizedExpression(outer)) outer = outer.parent;
 		const untyped = (ts.isAsExpression(outer) || ts.isTypeAssertionExpression(outer)) && outer.type.kind === ts.SyntaxKind.AnyKeyword;
 		const read = isUntyped(spelledType(m.type.trim())) && untyped && ['String', 'Double', 'Bool'].includes(t.typeOf(e)) ? 'Any?' : t.typeOf(e);
-		const optional = (inChain || /[?!]$/.test(m.type.trim())) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (t.readOptional(e) || (!t.lenient && t.states.nilKept(e)));
+		const optional = (inChain || /[?!]$/.test(m.type.trim())) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (t.readOptional(e) || (t.lenient ? t.nullableRef(read) !== read && t.looseTolerated(e) : t.states.nilKept(e)));
 		return this.fromKit(this.t.marks.memberOf(recv, '.', name), inChain ? m.type.replace(/[?!]?$/, '?') : m.type, optional ? optionalType(read) : read);
 	}
 
@@ -690,7 +690,7 @@ export class CoreAPI extends KitTypes {
 	moduleCall(decl: ts.Declaration, code: string, tsType: string, e?: ts.CallExpression): string {
 		const result = this.moduleResult(decl);
 		if (!result) return code;
-		const kept = !!e && /[?!]$/.test(result.trim()) && !isUntyped(spelledType(tsType)) && !tsType.endsWith('?') && (this.t.rawOptional.has(e) || (!this.t.lenient && this.t.states.nilKept(e)));
+		const kept = !!e && /[?!]$/.test(result.trim()) && !isUntyped(spelledType(tsType)) && !tsType.endsWith('?') && (this.t.rawOptional.has(e) || (this.t.lenient ? this.t.nullableRef(tsType) !== tsType && this.t.looseTolerated(e) : this.t.states.nilKept(e)));
 		return this.fromKit(code, result, kept ? optionalType(tsType) : tsType);
 	}
 
@@ -806,7 +806,7 @@ export class CoreAPI extends KitTypes {
 		}
 		const read = t.typeOf(e),
 			returnedOptional = ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && t.returnType === optionalType(read),
-			kept = /[?!]$/.test(m.type.trim()) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (returnedOptional || t.rawOptional.has(e) || (!t.lenient && t.states.nilKept(e)));
+			kept = /[?!]$/.test(m.type.trim()) && !isUntyped(spelledType(read)) && !read.endsWith('?') && (returnedOptional || t.rawOptional.has(e) || (t.lenient ? t.nullableRef(read) !== read && t.looseTolerated(e) : t.states.nilKept(e)));
 		return this.fromKit(this.t.marks.leading(`${recv}.${name}(${args.join(', ')})`, recv), chained && m.type !== 'Void' ? m.type.replace(/\??$/, '?') : m.type, kept ? optionalType(read) : read);
 	}
 

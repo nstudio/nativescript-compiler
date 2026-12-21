@@ -154,11 +154,19 @@ public final class JSArrayBuffer: JSDynamic, JSToStringTag, JSBufferSource, JSHo
     public var jsKeys: [String] { [] }
     public var jsClassName: String? { "ArrayBuffer" }
 
-    /// `slice`, called by untyped code.
+    /// `slice` (and `interop.Pointer`'s `add`/`subtract` on `interop.alloc` buffers), called by untyped code.
     public func jsInvoke(_ key: String, _ arguments: [Any?]) throws -> Any?? {
-        guard key == "slice" else { return nil }
-        let number = { (i: Int) -> Double? in jsIsNullish(jsArg(arguments, i)) ? nil : jsToNumber(jsArg(arguments, i)) }
-        return .some(slice(number(0), number(1)))
+        switch key {
+        case "slice":
+            let number = { (i: Int) -> Double? in jsIsNullish(jsArg(arguments, i)) ? nil : jsToNumber(jsArg(arguments, i)) }
+            return .some(slice(number(0), number(1)))
+        case "add", "subtract":
+            let delta = Int(jsToNumber(jsArg(arguments, 0)).rounded(.towardZero))
+            let offset = max(0, min(count, key == "add" ? delta : -delta))
+            return .some(JSUint8Array(buffer: self, offset: offset, count: max(0, count - offset)))
+        default:
+            return nil
+        }
     }
     public subscript(jsKey key: String) -> Any? {
         get { key == "byteLength" ? byteLength : nil }

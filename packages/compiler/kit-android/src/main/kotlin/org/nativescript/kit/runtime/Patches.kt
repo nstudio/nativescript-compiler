@@ -42,9 +42,14 @@ object JSPatches {
         val holder = JSPrototypes.holder(self.javaClass, key) ?: return null
         val owner = JSPrototypes.ownerOf(holder) ?: return null
         if (!declaring.isAssignableFrom(owner)) return null
-        // A subclass declaring the method itself (an app class's own `_parentChanged`, registered on its prototype) ran its
-        // body first and reached this one through `super`: JavaScript's super call reads the prototype above it, not its own.
-        if (owner !== declaring && declares(owner, key)) return null
+        // A patch on `owner.prototype` intercepts the method at the lowest class at or above `owner` that declares `key`
+        // (e.g. `View.prototype._setupAsRootView` intercepts `ViewCommon._setupAsRootView`, not `ViewBase._setupAsRootView`
+        // reached through `super`). Any declaring class strictly below `declaring` already ran and handled or bypassed it.
+        var cur: Class<*>? = owner
+        while (cur != null && cur !== declaring) {
+            if (declares(cur, key)) return null
+            cur = cur.superclass
+        }
         val v = holder.get(key, self)
         return if (jsIsFunction(v)) v else null
     }
@@ -61,7 +66,10 @@ object JSPatches {
 
     /** A replacement called for `self` with the method's arguments: a method sees `self` as `this`. */
     @JvmStatic
-    fun call(fn: Any, self: Any, vararg args: Any?): Any? = (fn as? JSMethod ?: (fn as? JSMethodHolder)?.method)?.let { jsBox(it.call(self, args)) } ?: jsCall(fn, *args)
+    fun call(fn: Any, self: Any, vararg args: Any?): Any? {
+        val method = fn as? JSMethod ?: (fn as? JSMethodHolder)?.method
+        return if (method != null) jsBox(method.call(self, args)) else jsCall(fn, *args)
+    }
 
     /** Whether `cls` has an instance method named `key` the kit can patch. */
     internal fun hasMethod(cls: Class<*>, key: String): Boolean = original(cls, key) != null

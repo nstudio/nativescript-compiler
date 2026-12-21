@@ -219,6 +219,7 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
     // `cls.new()` of a native class object: an instance of its plain initializer, as `[cls new]`.
     if key == "new", arguments.isEmpty, let cls = jsFlat(object) as? NSObject.Type { return cls.init() }
     if key == "toString", let cls = jsFlat(object) as? Any.Type { return jsClassString(cls) }
+    if let asyncResult = try jsCallAsyncFileIO(flat, key, arguments) { return asyncResult }
     if !(flat is Any.Type), let host = flat as? JSHostObject, let result = try host.jsInvoke(key, arguments) { return result }
     if let native = jsFlat(object).flatMap(jsAsNSObject) {
         if let result = try JSNativeDispatch.call?(native, key, arguments) { return result }

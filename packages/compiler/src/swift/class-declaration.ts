@@ -202,9 +202,9 @@ export const classDeclMethods = {
 	},
 
 	cssTypeMember(this: Translator, k: ClassParts): void {
-		// A view class's type selector: its `@CSSType` name, else its class name, as core's `cssType` falls back to `typeName`.
+		// A view class's type selector: its `@CSSType` name, else its source class name (never its file-disambiguated Swift name), as core's `cssType` falls back to `typeName`.
 		if (k.isView) {
-			const { name } = cssTypeOf(k.cls, k.name);
+			const { name } = cssTypeOf(k.cls, k.cls.name?.text ?? k.name);
 			k.lines.push(`    override var cssType: String { get { ${swiftString(name)} } set {} }`);
 			this.declare('cssType', { kind: 'var', mods: 'override ', type: 'String' });
 		}

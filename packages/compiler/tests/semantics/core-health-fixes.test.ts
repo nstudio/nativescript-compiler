@@ -242,3 +242,23 @@ test('Kotlin topNames renames top-level variable shadowing a Java root package o
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('Kotlin (global as any).<javaPkg> emits JSJavaPackage when package root is on classpath', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-kotlin-global-pkg-')));
+	try {
+		const dts = join(root, 'global.d.ts');
+		const f = join(root, 'index.ts');
+		write(dts, `declare const global: any;\n`);
+		write(f, `export function check(x: any): boolean { return x instanceof (global as any).okhttp3.OkHttpClient; }\n`);
+		const program = ts.createProgram([dts, f], { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const cp = new ClassPath([], new Map([['okhttp3:okhttp', '4.12.0']]));
+		assert.ok(cp.packageRoots().has('okhttp3'));
+		const t = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]);
+		(t as unknown as { native: AndroidNativeAPI }).native = new AndroidNativeAPI(t, cp);
+		const out = t.module(sf).code;
+		assert.ok(out.includes('JSJavaPackage("okhttp3")'), `expected JSJavaPackage("okhttp3") for (global as any).okhttp3:\n${out}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

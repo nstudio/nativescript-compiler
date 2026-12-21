@@ -1012,3 +1012,128 @@ public func jsDispatchCurrentQueue() -> DispatchQueue {
 @inlinable public func jsNativeEnum<T: RawRepresentable>(_ type: T.Type, _ raw: T.RawValue) -> T {
     T(rawValue: raw) ?? jsNativeZero(T.self)
 }
+
+/// Async Foundation file I/O helpers matching TNSWidgets' `NSString+Async`, `NSData+Async`, and `NSFileHandle+Async`
+/// categories when called dynamically (e.g. `@nativescript/core`'s `(NSString as any).stringWithContentsOfFileEncodingCompletion`).
+func jsCallAsyncFileIO(_ flat: Any?, _ key: String, _ arguments: [Any?]) throws -> Any?? {
+    switch key {
+    case "stringWithContentsOfFileEncodingCompletion":
+        guard flat is NSString.Type else { return nil }
+        let path = jsToString(jsArg(arguments, 0))
+        let enc = UInt(jsNativeInteger(jsToNumber(jsArg(arguments, 1)), UInt.self))
+        let cb = JSCarried(jsArg(arguments, 2))
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let text = try NSString(contentsOfFile: path, encoding: enc)
+                let carriedText = JSCarried(text)
+                DispatchQueue.main.async {
+                    jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [carriedText.value, nil]) }
+                    Microtasks.taskRan()
+                    Microtasks.checkpoint()
+                }
+            } catch {
+                let err = JSCarried(error as NSError)
+                DispatchQueue.main.async {
+                    jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [nil, err.value]) }
+                    Microtasks.taskRan()
+                    Microtasks.checkpoint()
+                }
+            }
+        }
+        return .some(nil)
+    case "dataWithContentsOfFileCompletion":
+        guard flat is NSData.Type else { return nil }
+        let path = jsToString(jsArg(arguments, 0))
+        let cb = JSCarried(jsArg(arguments, 1))
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = NSData(contentsOfFile: path)
+            let carried = JSCarried(data)
+            DispatchQueue.main.async {
+                jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [carried.value]) }
+                Microtasks.taskRan()
+                Microtasks.checkpoint()
+            }
+        }
+        return .some(nil)
+    case "writeToFileAtomicallyEncodingCompletion":
+        let text: NSString
+        if let ns = flat as? NSString { text = ns }
+        else if let s = flat as? String { text = s as NSString }
+        else { return nil }
+        let path = jsToString(jsArg(arguments, 0))
+        let atomically = jsTruthy(jsArg(arguments, 1))
+        let enc = UInt(jsNativeInteger(jsToNumber(jsArg(arguments, 2)), UInt.self))
+        let cb = JSCarried(jsArg(arguments, 3))
+        let carriedText = JSCarried(text)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try carriedText.value.write(toFile: path, atomically: atomically, encoding: enc)
+                DispatchQueue.main.async {
+                    jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [nil]) }
+                    Microtasks.taskRan()
+                    Microtasks.checkpoint()
+                }
+            } catch {
+                let err = JSCarried(error as NSError)
+                DispatchQueue.main.async {
+                    jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [err.value]) }
+                    Microtasks.taskRan()
+                    Microtasks.checkpoint()
+                }
+            }
+        }
+        return .some(nil)
+    case "writeToFileAtomicallyCompletion":
+        let data: NSData
+        if let d = flat as? NSData { data = d }
+        else if let d = flat as? Data { data = d as NSData }
+        else { return nil }
+        let path = jsToString(jsArg(arguments, 0))
+        let atomically = jsTruthy(jsArg(arguments, 1))
+        let cb = JSCarried(jsArg(arguments, 2))
+        let carriedData = JSCarried(data)
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = carriedData.value.write(toFile: path, atomically: atomically)
+            DispatchQueue.main.async {
+                jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, []) }
+                Microtasks.taskRan()
+                Microtasks.checkpoint()
+            }
+        }
+        return .some(nil)
+    case "appendDataCompletion":
+        guard let handle = flat as? FileHandle else { return nil }
+        let payload: Data
+        if let d = jsFlat(jsArg(arguments, 0)) as? Data { payload = d }
+        else if let d = jsFlat(jsArg(arguments, 0)) as? NSData { payload = d as Data }
+        else { payload = Data() }
+        let cb = JSCarried(jsArg(arguments, 1))
+        let carriedHandle = JSCarried(handle)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                if #available(iOS 13.4, macOS 10.15.4, *) {
+                    try carriedHandle.value.seekToEnd()
+                    try carriedHandle.value.write(contentsOf: payload)
+                } else {
+                    carriedHandle.value.seekToEndOfFile()
+                    carriedHandle.value.write(payload)
+                }
+                DispatchQueue.main.async {
+                    jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [nil]) }
+                    Microtasks.taskRan()
+                    Microtasks.checkpoint()
+                }
+            } catch {
+                let err = JSCarried(error as NSError)
+                DispatchQueue.main.async {
+                    jsReport { _ = try jsCallValue(cb.value, this: nil, optional: false, [err.value]) }
+                    Microtasks.taskRan()
+                    Microtasks.checkpoint()
+                }
+            }
+        }
+        return .some(nil)
+    default:
+        return nil
+    }
+}

@@ -685,6 +685,13 @@ class Router {
             if (outlet != null) buildingOutlets.removeAt(buildingOutlets.size - 1)
             entry.component = rendering.removeAt(rendering.size - 1)
         }
+        // If the component navigated this same outlet while rendering (e.g. a boot splash redirecting in ngOnInit),
+        // this entry has already been superseded — don't push the stale page on top of the new destination.
+        if (outlet != null && outlet.entries.lastOrNull() !== entry) {
+            owner.dispose()
+            outlet.entries.remove(entry)
+            return
+        }
         if (view !== page) page.content = view
         if (Reactivity.schedule == Reactivity.Schedule.TASK) Reactivity.detectChanges(after = pending)
         entry.component?.let { comp ->

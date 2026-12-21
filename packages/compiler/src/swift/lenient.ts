@@ -343,6 +343,9 @@ export const lenientMethods = {
 			const t = this.declaredTypeOf(p.left) ?? this.typeOf(p.left);
 			return isOptional(t) && !isUntyped(spelledType(t));
 		}
+		if (ts.isBinaryExpression(p) && p.left === x && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(p.operatorToken.kind)) {
+			return true;
+		}
 		return false;
 	},
 

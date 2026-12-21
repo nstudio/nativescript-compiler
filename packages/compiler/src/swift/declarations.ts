@@ -50,8 +50,12 @@ export const declarationsMethods = {
 			if ((ts.isArrowFunction(initBare) || ts.isFunctionExpression(initBare)) && refersTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
 				return `${i}var ${name}: ${this.deferred(t)}\n${i}${name} = ${this.stored(d.initializer, d, t)}`;
 			}
-			// A non-strict app's object variable starting as null (`let ctrl: SegmentedBar = null`): unset until assigned.
+			// A non-strict app's object variable starting as null (`let ctrl: SegmentedBar = null`) or read from an untyped
+			// slot (`let layer: CAGradientLayer = (view as any)[KEY]; if (!layer) ...`): unset until assigned.
 			if (this.lenientApp && !lowered && isNullish(d.initializer) && /^[A-Z][\w.]*(<.*>)?$/.test(t) && (this.zero(t) === null || /^JS(Array|Map|Set)</.test(t))) return `${i}var ${name}: ${t}! = nil`;
+			if (this.lenientApp && !lowered && !constant && this.isAny(d.initializer) && /^[A-Z][\w.]*(<.*>)?$/.test(t) && !isUntyped(spelledType(t)) && this.zero(t) === null && !this.native.isStructType(t)) {
+				return `${i}var ${name}: ${t}! = ${this.marks.tryBefore(this.tryPrefix(d.initializer), this.fromAny(this.expr(d.initializer), `${t}?`))}`;
+			}
 			// An object whose functions read the variable itself (`const sub = { done: () => off(sub) }`): declared, then assigned.
 			if ((ts.isObjectLiteralExpression(initBare) || ts.isNewExpression(initBare) || ts.isCallExpression(initBare)) && !lowered && functionsReferTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
 				return `${i}var ${name}: ${this.deferred(t)}\n${i}${name} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), this.stored(d.initializer, d, t))}`;

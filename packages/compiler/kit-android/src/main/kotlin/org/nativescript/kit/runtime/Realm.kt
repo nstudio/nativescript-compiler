@@ -26,6 +26,8 @@ class JSRealm internal constructor() {
         it["org"] = JSJavaPackage("org")
         it["io"] = JSJavaPackage("io")
         it["kotlin"] = JSJavaPackage("kotlin")
+        it["okhttp3"] = JSJavaPackage("okhttp3")
+        it["okio"] = JSJavaPackage("okio")
         it["DOMException"] = JSDOMException::class.java
         it["performance"] = jsDateBuiltin
         it["Array"] = jsArrayBuiltin

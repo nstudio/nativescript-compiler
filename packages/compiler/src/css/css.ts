@@ -117,6 +117,8 @@ export function importedStylesheets(entry: string, appDir: string, components: r
 		for (const own of owned.get(resolve(file)) ?? []) if (!sheets.includes(own)) sheets.push(own);
 	};
 	walk(entry);
+	// Include component stylesheets from lazy-loaded routes or path-aliased modules not reached by static relative imports.
+	for (const c of components) if (!sheets.includes(c.file)) sheets.push(c.file);
 	return sheets;
 }
 
