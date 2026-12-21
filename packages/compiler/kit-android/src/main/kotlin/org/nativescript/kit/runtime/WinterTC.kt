@@ -717,6 +717,14 @@ class JSBlob(parts: Any? = null, options: Any? = null) : JSDynamic {
     override fun jsSet(key: String, value: Any?) {}
 }
 
+val jsJSON: JSObject by lazy {
+    jsObjectOf(
+        JSSymbol.toStringTag.key to "JSON",
+        "parse" to jsFunction(2) { a -> jsJSONParse(jsToString(jsArg(a, 0)), jsArg(a, 1)) },
+        "stringify" to jsFunction(3) { a -> jsJSONStringify(jsArg(a, 0), jsArg(a, 2), jsArg(a, 1)) },
+    )
+}
+
 val jsMath: JSObject by lazy {
     jsObjectOf(
         "PI" to Math.PI,

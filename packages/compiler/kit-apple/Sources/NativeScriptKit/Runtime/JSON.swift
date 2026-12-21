@@ -1,5 +1,11 @@
 import Foundation
 
+public let jsJSON: JSObject = JSObject([
+    (JSSymbol.toStringTag.key, "JSON"),
+    ("parse", jsFunction("parse", 2) { a in try jsJSONParse(jsToStringThrowing(jsArg(a, 0)), reviver: jsArg(a, 1)) }),
+    ("stringify", jsFunction("stringify", 3) { a in try jsJSONStringifyChecked(jsArg(a, 0), jsArg(a, 2), replacer: jsArg(a, 1)) }),
+])
+
 // MARK: - JSON.parse
 
 /// `JSON.parse(text)`: objects become `JSObject` (key order kept), arrays `JSArray<Any?>`, numbers

@@ -211,6 +211,7 @@ fun jsIteratorOf(value: Any?, message: String? = null): JSIterator<Any?> = when 
     is JSIterableValue -> JSIteratorAdapter(v.jsAnyIterator())
     is JSTypedArray<*, *> -> { val values = v.jsAnyValues.iterator(); JSIterator { if (values.hasNext()) values.next() else JSIterator.END } }
     is JSArray<*> -> { var i = 0; JSIterator { if (i < v.storage.size) v.storage[i++] else JSIterator.END } }
+    is Pair<*, *>, is Triple<*, *, *> -> { val items = jsTupleList(v); var i = 0; JSIterator { if (i < items.size) items[i++] else JSIterator.END } }
     is String -> JSIteratorAdapter(jsIterator(v))
     is JSMatch -> jsIteratorOf(v.values)
     is JSSet<*> -> { val values = v.jsValues.iterator(); JSIterator { if (values.hasNext()) values.next() else JSIterator.END } }

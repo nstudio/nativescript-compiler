@@ -125,7 +125,7 @@ export const namesMethods = {
 			return 'jsMath';
 		}
 		if (name === 'JSON' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) {
-			return 'JSObject()';
+			return 'jsJSON';
 		}
 		// Before the global object's names: an import from an untyped package resolves to nothing.
 		const moot = this.mootImport(e);

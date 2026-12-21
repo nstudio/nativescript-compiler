@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarget } from './ast.ts';
+import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarget, untypedArrayDestructuringParam } from './ast.ts';
 import { SHIM_GLOBAL_OBJECT_VARS } from './globals.ts';
 import { isKit, isUntyped, spelledType } from './types.ts';
 import { assertedOperand, implementedInterfaces } from './lang/members.ts';
@@ -426,7 +426,7 @@ function unannotatedNeverSetterParam(n: ts.Node, checker: ts.TypeChecker): boole
 
 /** Whether a parameter (or reference to it) must stay untyped (`Any?`) to preserve runtime receiver binding or overloaded call signatures. */
 export function untypedRuntimeParam(n: ts.Node, checker: ts.TypeChecker): boolean {
-	return bindsReceiverParam(n, checker) || overloadedContextualParam(n, checker) || unannotatedNeverSetterParam(n, checker);
+	return bindsReceiverParam(n, checker) || overloadedContextualParam(n, checker) || unannotatedNeverSetterParam(n, checker) || (ts.isParameter(n) && untypedArrayDestructuringParam(n, checker));
 }
 
 /**
