@@ -643,8 +643,8 @@ export const callsMethods = {
 		if (this.library && ts.isElementAccessExpression(callee) && (this.isAny(callee.expression) || this.isAny(callee))) {
 			return `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(callee.argumentExpression)}${this.untypedArgs(e)})`;
 		}
-		// App mode: a function held untyped (`closeModalGetter(args)(result)` of a `Function`, `knownFolders.ios[name]()`): called as script calls it.
-		if (!this.library && (ts.isElementAccessExpression(callee) || ts.isCallExpression(callee)) && this.isAny(callee)) {
+		// A function held untyped (`Animation._createiOSAnimationFunction(...)()`, `closeModalGetter(args)(result)` of a `Function`, `knownFolders.ios[name]()`): called as script calls it.
+		if ((ts.isCallExpression(callee) || (!this.library && ts.isElementAccessExpression(callee))) && this.isAny(callee)) {
 			const code = ts.isElementAccessExpression(callee) ? `${RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(callee.argumentExpression)}${this.untypedArgs(e)})` : `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;
 			const t = this.typeOf(e);
 			return isUntyped(spelledType(t)) || t === 'Void' ? code : this.fromAnyCode(code, t, true);
