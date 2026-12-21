@@ -651,6 +651,26 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         return false
     }
 
+    public func indexOf(any search: Any?, _ fromIndex: Double? = nil) -> Double {
+        guard count > 0 else { return -1 }
+        _ = jsRelativeIndex(fromIndex ?? 0, count)
+        guard let v = jsFlat(search) as? Kind.Value else { return -1 }
+        return indexOf(v, fromIndex)
+    }
+
+    public func lastIndexOf(any search: Any?, _ fromIndex: Double? = nil) -> Double {
+        guard count > 0 else { return -1 }
+        guard let v = jsFlat(search) as? Kind.Value else { return -1 }
+        return lastIndexOf(v, fromIndex)
+    }
+
+    public func includes(any search: Any?, _ fromIndex: Double? = nil) -> Bool {
+        guard count > 0 else { return false }
+        _ = jsRelativeIndex(fromIndex ?? 0, count)
+        guard let v = jsFlat(search) as? Kind.Value else { return false }
+        return includes(v, fromIndex)
+    }
+
     /// The first element, from the start or the end, the test accepts; the length is the one at the start.
     private func first(reversed: Bool = false, _ test: (Kind.Value, Int) throws -> Bool) rethrows -> (Int, Kind.Value)? {
         let n = count
@@ -1088,7 +1108,7 @@ private func jsCheckContentType(_ source: JSTypedArrayKind, _ target: JSTypedArr
 
 /// ToBigInt, as a BigInt array converts what is written to it: an object by its primitive; a number or a symbol is
 /// a TypeError.
-func jsToBigIntElement(_ value: Any?) throws -> JSBigInt {
+public func jsToBigIntElement(_ value: Any?) throws -> JSBigInt {
     switch try jsToPrimitiveThrowing(value, "number") {
     case let big as JSBigInt: return big
     case let d as Double: throw JSException(JSTypeError("Cannot convert \(jsNumberToString(d)) to a BigInt"))

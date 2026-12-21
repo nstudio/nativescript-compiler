@@ -6,7 +6,7 @@ import { ProgramFacts } from '../semantics/facts.ts';
 import { AsyncLowering, type AsyncCtx, type AsyncSyntax, type AsyncTranslator } from '../semantics/async.ts';
 import { functionValueCall, typedButHeldUntyped, untypedContext, type AwaitSlot, type ConditionBackend, type PlacementBackend, type ReceiverBackend, type ReturnBackend } from '../semantics/placement.ts';
 import { SPELLING, PRIMITIVE_CLASSES, SWIFT_SYNTAX, blockNamesUnique, declaresUndefined, escapingParam, functionParts, ident, isFunctionType, isOptional, optionalType, postfixChain, postfixOnly, swiftString, type CellStatic, RT } from './syntax.ts';
-import { isKit, isNamed, isUntyped, parseNativeType, spelledType, type TypeView } from '../semantics/types.ts';
+import { isNamed, isUntyped, parseNativeType, spelledType, type TypeView } from '../semantics/types.ts';
 import { CoreAPI } from './core-api.ts';
 import { Framework } from '../adapters/hooks.ts';
 import type { KitDeclarations, RecordedMember } from '../kit/manifest.ts';
@@ -16,7 +16,7 @@ import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { ShapeMap, type ShapeFacts } from '../semantics/shapes.ts';
 import type { SwiftTranslatorView } from '../api/adapter-api.ts';
 import { IOS_NATIVE_DECL_RE, Throws, isAsync, isStatic } from '../semantics/throws.ts';
-import { assertedOperand, implementedInterfaces, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
+import { assertedOperand, hasLooseJoinSeparator, implementedInterfaces, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
 import { unsetGroupTyping, type UnsetGroupTyping } from '../semantics/regexp.ts';
 import { strictFile, type TrustScope } from '../semantics/trust.ts';
 import { ValueStates } from '../semantics/states/value-states.ts';
@@ -895,16 +895,7 @@ export class Translator implements AsyncTranslator {
 
 	/** `join`'s separator: only undefined reads as the comma; null, as any other value, joins as its string. */
 	joinSeparator(a: ts.Expression): string {
-		const untyped = (x: ts.Expression) => assertedOperand(x, (y) => this.isAny(y));
-		const leaves = (x: ts.Expression): ts.Expression[] => {
-			const b = ts.skipParentheses(x);
-			return ts.isConditionalExpression(b) ? [...leaves(b.whenTrue), ...leaves(b.whenFalse)] : [x];
-		};
-		const loose = (x: ts.Expression) => {
-			const t = this.typeOf(x);
-			return ts.skipParentheses(x).kind === ts.SyntaxKind.NullKeyword || !!untyped(x) || t.endsWith('?') || isKit(spelledType(t), 'JSNullish');
-		};
-		if (!leaves(a).some(loose)) return this.typeOf(a) === 'String' ? this.expr(a) : this.str(a);
+		if (!hasLooseJoinSeparator(a, (y) => this.isAny(y), (y) => this.typeOf(y))) return this.typeOf(a) === 'String' ? this.expr(a) : this.str(a);
 		// A nested conditional is typed `Any?` itself: Swift types its branches (JSNull, String) without the outer context.
 		const held = (x: ts.Expression, nested = false): string => {
 			const b = ts.skipParentheses(x);
@@ -913,7 +904,7 @@ export class Translator implements AsyncTranslator {
 				return nested ? `(${code} as Any?)` : code;
 			}
 			if (b.kind === ts.SyntaxKind.NullKeyword) return 'jsNull';
-			const op = untyped(x);
+			const op = assertedOperand(x, (y) => this.isAny(y));
 			if (op) return this.expr(op);
 			return this.typeOf(x).endsWith('?') ? this.expr(x) : this.coerce(x, 'Any?');
 		};

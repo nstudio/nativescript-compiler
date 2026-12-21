@@ -1516,6 +1516,8 @@ private fun jsArrayFromDynamic(args: List<Any?>): JSArray<Any?> {
     return JSArray(mapped)
 }
 
+fun jsArrayFromMapped(items: Any?, mapFn: Any?, thisArg: Any? = null): JSArray<Any?> = jsArrayFromDynamic(listOf(items, mapFn, thisArg))
+
 // After the function-property table they write into: a file's top-level values initialize in order.
 /** `Array` held as a value: callable without `new` (`Array(3)`), as script's is. */
 val jsArrayBuiltin: JSFunction = jsFunction(1) { a -> jsArrayConstruct(a) }.also {

@@ -280,7 +280,7 @@ export const argumentsMethods = {
 		}
 		// A function value takes every parameter: the ones JavaScript leaves out are undefined.
 		const decl = sig?.getDeclaration();
-		const held = ts.isCallExpression(e) && this.isClosureValue(e.expression);
+		const held = (ts.isCallExpression(e) && this.isClosureValue(e.expression)) || (!!decl && ts.isMethodDeclaration(decl) && ts.isObjectLiteralExpression(decl.parent));
 		const missing = restAt >= 0 || !decl || ts.isJSDocSignature(decl) ? undefined : (count === undefined || held) && (held || ts.isFunctionTypeNode(decl) || ts.isCallSignatureDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl)) ? 'empty' : (ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl) || ts.isFunctionDeclaration(decl) || ts.isConstructorDeclaration(decl)) && !decl.getSourceFile().isDeclarationFile && !this.readsArguments(decl) ? 'undefined' : undefined;
 		for (let k = covered; missing && k < params.length; k++) {
 			const pdecl = params[k].valueDeclaration;

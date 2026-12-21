@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionTypeParts, ident, isNullable, isThisParameter, kotlinString, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { undefinedLiteral } from '../semantics/lang.ts';
+import { convertCombinatorPromise, undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
@@ -34,7 +34,7 @@ export const staticCallsMethods = {
 				return `${t}.of(*${value === 'Double' ? `${list}.toDoubleArray()` : `${list}.toTypedArray()`})`;
 			}
 			if (method === 'from' && e.arguments.length === 1) return `${t}.from(${this.coerce(arg(0), 'Any?')})`;
-			if (method === 'from') return this.ignoringThisArg(e, arg(0), () => `${t}.from(JSArray(${this.iterable(arg(0))}.toList()).map(${this.fn(arg(1))}))`);
+			if (method === 'from') return `${t}.from(${RT.jsArrayFromMapped}(${this.coerce(arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')}${arg(2) ? `, ${this.coerce(arg(2), 'Any?')}` : ''}))`;
 		}
 		switch (owner) {
 			case 'Math':
@@ -216,7 +216,10 @@ export const staticCallsMethods = {
 					if (ts.isArrayLiteralExpression(src)) return this.promiseCombinator(method, src, t);
 					const inner = this.typeOf(src).replace(/^JSArray<JSPromise<(.*)>>$/, '$1');
 					const resultElem = method === 'all' ? /^JSPromise<JSArray<(.*)>>\??$/.exec(t)?.[1] : undefined;
-					if (inner === this.typeOf(src) || (resultElem && inner !== resultElem)) return `JSPromise.${method}Any(${this.expr(src)})`;
+					if (inner === this.typeOf(src) || (resultElem && inner !== resultElem)) {
+						const code = `JSPromise.${method}Any(${this.expr(src)})`;
+						return (method === 'race' || method === 'any') && t !== 'JSPromise<Any?>' ? this.convert(code, 'JSPromise<Any?>', t) : code;
+					}
 					return `JSPromise.${method}<${inner}>(${this.expr(src)})`;
 				}
 				break;
@@ -247,7 +250,8 @@ export const staticCallsMethods = {
 			if (n === 2 || n === 3) return `${RT.jsPromiseAllSettled}(${list.elements.map((x) => this.expr(x)).join(', ')})`;
 			return `JSPromise.allSettledAny(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`;
 		}
-		if (!same) return `JSPromise.${method}Any(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`;
+		if (n === 0 && (method === 'race' || method === 'any') && result === 'JSPromise<Nothing>') return `JSPromise.${method}<Nothing>(listOf())`;
+		if (!same) return convertCombinatorPromise(`JSPromise.${method}Any(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`, result, (c, f, to) => this.convert(c, f, to));
 		return `JSPromise.${method}<${values[0]}>(listOf(${list.elements.map(promise).join(', ')}))`;
 	},
 

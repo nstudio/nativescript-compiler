@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionParts, heldType, ident, isFunctionType, isNullish, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { literalKey, statementLevel, undefinedLiteral } from '../semantics/lang.ts';
+import { convertCombinatorPromise, literalKey, statementLevel, undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, definesDuringConstruction, restrictsField, definedField, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
@@ -25,7 +25,7 @@ export const staticCallsMethods = {
 			const value = owner.startsWith('Big') ? 'JSBigInt' : 'Double';
 			if (method === 'of') return e.arguments.some(ts.isSpreadElement) ? `${t}(${this.packed(e.arguments, `JSArray<${value}>`, this.restSlot(e, value))}.storage)` : `${t}.of(${e.arguments.map((x) => this.restArgument(e, x, value)).join(', ')})`;
 			if (e.arguments.length === 1) return this.typedArrayOf(t, arg(0));
-			return this.ignoringThisArg(e, arg(0), () => `${t}(JSArray<${this.elementTypeOf(arg(0))}>.from(${this.iterable(arg(0))}).map(${this.fn(arg(1))}).storage)`);
+			return `${t}.from(try ${RT.jsArrayFromMapped}(${this.coerce(arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')}${arg(2) ? `, ${this.coerce(arg(2), 'Any?')}` : ''}))`;
 		}
 		switch (owner) {
 			case 'Math':
@@ -339,7 +339,7 @@ export const staticCallsMethods = {
 		const same = values.every((v) => v === values[0]);
 		const tuple = result.replace(/^JSPromise<(.*)>$/, '$1');
 		const toTuple = (element: string) => `.then { (__a: JSArray<${element}>) -> ${tuple} in (${values.map((_, k) => `__a[${k}]`).join(', ')}) }`;
-		if (values.length === 0) return `JSPromise<Any?>.${method}(JSArray<Any?>([]))`;
+		if (values.length === 0) return (method === 'race' || method === 'any') && tuple === 'Never' ? `JSPromise<Never>.${method}(JSArray<JSPromise<Never>>([]))` : `JSPromise<Any?>.${method}(JSArray<Any?>([]))`;
 		if (method === 'all') {
 			if (values.length >= 2 && values.length <= 4 && tuple.startsWith('(')) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
 			if (values.length >= 2 && values.length <= 4 && /^JSArray<Any\?>$/.test(tuple)) return `JSPromise<Any?>.all(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))`;
@@ -353,7 +353,7 @@ export const staticCallsMethods = {
 			throw this.error(list, 'Promise.all over more than four values of different types');
 		}
 		if (method === 'allSettled') return `JSPromise<Any?>.allSettled(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))${tuple.startsWith('(') ? toTuple('JSObject') : ''}`;
-		if (!same) return `JSPromise<Any?>.${method}(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))`;
+		if (!same) return convertCombinatorPromise(`JSPromise<Any?>.${method}(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))`, result, (c, f, to) => this.convert(c, f, to));
 		return `JSPromise<${values[0]}>.${method}(JSArray<JSPromise<${values[0]}>>([${list.elements.map(promise).join(', ')}]))`;
 	},
 };

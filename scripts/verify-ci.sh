@@ -133,10 +133,15 @@ if [[ "$FAST" -eq 0 ]]; then
   node packages/compiler/tests/checks/core-kit-parity.ts
 fi
 
-echo "==> [6/6] Smoke diff suites (Swift + Kotlin)"
+echo "==> [6/6] Smoke diff suites & Test262 canary (Swift + Kotlin)"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   node packages/compiler/tests/diff/run.ts --set smoke --swift
 fi
 node packages/compiler/tests/diff/run.ts --set smoke --kotlin
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  node packages/compiler/tests/test262/run.ts --canary
+else
+  node packages/compiler/tests/test262/run.ts --kotlin --canary
+fi
 
 echo "All local CI & publish gates passed!"

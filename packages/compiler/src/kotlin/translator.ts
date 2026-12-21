@@ -13,7 +13,7 @@ import { isKit, isNamed, isUntyped, parseNativeType, spelledType, type TypeView 
 import type { ModuleThread } from '../semantics/threading.ts';
 import { recognizePatterns, type Patterns } from '../program/patterns.ts';
 import { ShapeMap, type ShapeFacts } from '../semantics/shapes.ts';
-import { assertedOperand, implementedInterfaces, optionalBufferArgKind, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
+import { assertedOperand, hasLooseJoinSeparator, implementedInterfaces, optionalBufferArgKind, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
 import { unsetGroupTyping, type UnsetGroupTyping } from '../semantics/regexp.ts';
 import { strictFile, type TrustScope } from '../semantics/trust.ts';
 import { ValueStates } from '../semantics/states/value-states.ts';
@@ -761,20 +761,15 @@ export class Translator implements AsyncTranslator {
 	/** `join`'s separator: only undefined reads as the comma; null, as any other value, joins as its string. */
 	joinSeparator(a: ts.Expression): string {
 		if (this.library) return this.str(a);
-		const untyped = (x: ts.Expression) => assertedOperand(x, (y) => this.isAny(y));
-		const leaves = (x: ts.Expression): ts.Expression[] => {
-			const b = ts.skipParentheses(x);
-			return ts.isConditionalExpression(b) ? [...leaves(b.whenTrue), ...leaves(b.whenFalse)] : [x];
-		};
-		const loose = (x: ts.Expression) => ts.skipParentheses(x).kind === ts.SyntaxKind.NullKeyword || !!untyped(x) || isKit(spelledType(this.typeOf(x)), 'JSNullish');
-		if (!leaves(a).some(loose)) return this.typeOf(a) === 'String' ? this.expr(a) : this.str(a);
+		if (!hasLooseJoinSeparator(a, (y) => this.isAny(y), (y) => this.typeOf(y))) return this.typeOf(a) === 'String' ? this.expr(a) : this.str(a);
 		const held = (x: ts.Expression): string => {
 			const b = ts.skipParentheses(x);
 			if (ts.isConditionalExpression(b)) return `(if (${this.cond(b.condition)}) ${held(b.whenTrue)} else ${held(b.whenFalse)})`;
 			if (b.kind === ts.SyntaxKind.NullKeyword) return 'jsNull';
-			const op = untyped(x);
+			const op = assertedOperand(x, (y) => this.isAny(y));
 			if (op) return this.expr(op);
-			return isKit(spelledType(this.typeOf(x)), 'JSNullish') ? this.coerce(x, 'Any?') : this.expr(x);
+			const xt = this.typeOf(x);
+			return isKit(spelledType(xt), 'JSNullish') || xt === 'Unit' ? this.coerce(x, 'Any?') : this.expr(x);
 		};
 		return `${RT.jsJoinSeparator}(${held(a)})`;
 	}

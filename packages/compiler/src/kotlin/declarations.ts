@@ -366,11 +366,12 @@ export const declarationsMethods = {
 		if (ts.isIdentifier(name)) return declare(name, this.typeOf(name), isUntyped(spelledType(type)) && !this.isAny(name) ? this.fromAnyCode(value, this.typeOf(name), true) : value);
 		const lines: string[] = [];
 		const source = this.checker.getNonNullableType(this.checker.getTypeAtLocation(name));
-		let held = (type || this.typeOf(name)).replace(/\?$/, '');
+		const rawHeld = type || this.typeOf(name);
+		let held = rawHeld.replace(/\?$/, '');
 		const count = this.checker.isTupleType(source) ? this.checker.getTypeArguments(source as ts.TypeReference).length : held.startsWith('Pair<') ? 2 : held.startsWith('Triple<') ? 3 : 0;
 		// A short tuple Kotlin holds as an array (one with a rest element, or on a recursive alias's cycle) is read as an array;
 		// an untyped value (`Any?`) goes through `jsIteratorOf` so null/undefined/non-iterables throw TypeError.
-		const tuple = isUntyped(spelledType(held)) || (count <= 3 && isKit(spelledType(held), 'JSArray')) ? 0 : count;
+		const tuple = isUntyped(spelledType(rawHeld)) || (count <= 3 && isKit(spelledType(held), 'JSArray')) ? 0 : count;
 		// An array pattern over a non-array source (e.g. `null`/`undefined`/iterable) iterates through `jsIteratorOf`.
 		let iteratedAny = false;
 		if (ts.isArrayBindingPattern(name) && !tuple && !isKit(spelledType(held), 'JSArray') && held !== 'JSMatch') {

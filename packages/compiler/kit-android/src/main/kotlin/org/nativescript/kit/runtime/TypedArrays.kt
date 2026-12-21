@@ -385,6 +385,17 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         return copy
     }
 
+    /** `array.with(index, value)`: a copy with element `index` replaced; out-of-range throws RangeError. */
+    fun with(index: Double, value: V): A {
+        val raw = jsToIntegerOrInfinity(index)
+        val k = if (raw < 0) count + raw else raw
+        if (k.isNaN() || k < 0 || k >= count) throw JSException(JSRangeError("Invalid index : ${jsNumberToString(index)}"))
+        val copy = make(JSTypedArrayLayout.fresh(count, kind))
+        for (i in 0 until count) copy.put(value(i), i)
+        copy.put(value, k.toInt())
+        return copy
+    }
+
     /** `array.slice(start, end)`: a new array of a copy of those elements. */
     fun slice(start: Double? = null, end: Double? = null): A {
         val (from, to) = jsRelativeRange(start, end, count)
@@ -485,6 +496,26 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     fun includes(search: V, fromIndex: Double? = null): Boolean {
         for (k in jsRelativeIndex(fromIndex ?: 0.0, count) until count) if (element.same(value(k), search, true)) return true
         return false
+    }
+
+    fun indexOfAny(search: Any?, fromIndex: Double? = null): Double {
+        if (count == 0) return -1.0
+        jsRelativeIndex(fromIndex ?: 0.0, count)
+        val v = element.searched(search) ?: return -1.0
+        return indexOf(v, fromIndex)
+    }
+
+    fun lastIndexOfAny(search: Any?, fromIndex: Double? = null): Double {
+        if (count == 0) return -1.0
+        val v = element.searched(search) ?: return -1.0
+        return lastIndexOf(v, fromIndex)
+    }
+
+    fun includesAny(search: Any?, fromIndex: Double? = null): Boolean {
+        if (count == 0) return false
+        jsRelativeIndex(fromIndex ?: 0.0, count)
+        val v = element.searched(search) ?: return false
+        return includes(v, fromIndex)
     }
 
     /** The first element, from the start or the end, the test accepts; the length is the one at the start. */
@@ -990,7 +1021,7 @@ private fun jsCheckContentType(source: JSTypedArrayKind, target: JSTypedArrayKin
 }
 
 /** ToBigInt, as a BigInt array converts what is written to it: an object by its primitive; a number or a symbol is a TypeError. */
-internal fun jsToBigIntElement(value: Any?): JSBigInt = when (val p = jsToPrimitive(value, "number")) {
+fun jsToBigIntElement(value: Any?): JSBigInt = when (val p = jsToPrimitive(value, "number")) {
     is JSBigInt -> p
     else -> jsNumeric(p)?.let { throw JSException(JSTypeError("Cannot convert ${jsNumberToString(it)} to a BigInt")) } ?: JSBigInt.convert(p)
 }

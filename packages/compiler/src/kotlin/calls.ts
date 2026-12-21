@@ -5,7 +5,7 @@ import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinStrin
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { isMultiArityMethodMember } from '../semantics/shapes.ts';
-import { hookedDynamicImport, intlConstructor, isObjectToStringCall, mergedInterfaceMemberOf, isSelf } from '../semantics/lang.ts';
+import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isObjectToStringCall, isTypedArrayAnySearch, mergedInterfaceMemberOf, regExpTestOrExecCall, isSelf, undefinedLiteral } from '../semantics/lang.ts';
 import { callableSignal } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -360,6 +360,15 @@ export const callsMethods = {
 			}
 			const rawTyped = t.replace(/\?$/, '');
 			if (method === 'join' && (rawTyped === 'JSTypedArray' || rawTyped.startsWith('JSTypedArray<') || TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, ''))) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
+			if (TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, '')) && e.arguments[0] && isTypedArrayAnySearch(rawTyped, method, e.arguments, this.typeOf(e.arguments[0]))) {
+				const from = e.arguments[1] ? `, ${undefinedLiteral(e.arguments[1]) ? 'null' : this.toNumber(e.arguments[1])}` : '';
+				return `${this.expr(target)}${q}.${method}Any(${this.coerce(e.arguments[0], 'Any?')}${from})`;
+			}
+			if (TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, '')) && e.arguments.length === 2 && isBigIntTypedArrayWith(rawTyped, method, e, this.typeOf(e.arguments[1]))) {
+				return `${this.expr(target)}${q}.with(${this.toNumber(e.arguments[0])}, ${RT.jsToBigIntElement}(${this.coerce(e.arguments[1], 'Any?')}))`;
+			}
+			const regExpCall = regExpTestOrExecCall(t, method, e, () => `${this.expr(target)}${q}`, (a) => this.str(a));
+			if (regExpCall) return regExpCall;
 			const typedThisArg = TYPED_ARRAYS.includes(t.replace(/^JS/, '')) ? this.typedArrayThisArgCall(e) : null;
 			if (typedThisArg) return this.ignoringThisArg(e, target, () => this.call(typedThisArg));
 			if (isKit(spelledType(t), 'JSArray')) return this.arrayMethod(method, target, e, q);

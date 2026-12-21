@@ -2695,6 +2695,10 @@ private func jsArrayFromDynamic(_ args: [Any?]) throws -> JSArray<Any?> {
     return JSArray<Any?>(mapped)
 }
 
+public func jsArrayFromMapped(_ items: Any?, _ mapFn: Any?, _ thisArg: Any? = nil) throws -> JSArray<Any?> {
+    try jsArrayFromDynamic([items, mapFn, thisArg])
+}
+
 /// `Array` held as a value: callable without `new` (`Array(3)`), as script's is.
 public let jsArrayBuiltin = jsBuiltinFunction("Array", 1, { a in try jsArrayConstruct(a) }, [
     ("isArray", jsFunction("isArray", 1) { a in JSArray<Any?>.isArray(jsArg(a, 0)) }),

@@ -1,8 +1,9 @@
 // Assignment as Swift: prefix and postfix updates, compound assignment and the reads and writes they make.
 import ts from 'typescript';
 import { ident, isFunctionType, isNullish, negation, splitTopLevel, swiftString, throwingSetter, RT } from './syntax.ts';
+import { isTypedArrayType } from './library.ts';
 import type { Translator } from './translator.ts';
-import { asOperation, assignmentOf, methodValues, type ReadWrite } from '../semantics/lang.ts';
+import { asOperation, assignmentOf, isLibMethodWrite, methodValues, type ReadWrite } from '../semantics/lang.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isArrayLengthWrite } from '../semantics/throws.ts';
@@ -265,6 +266,9 @@ export const assignmentMethods = {
 			const special = this.untypedThis.has(left.expression) ? null : (this.core.assign(left, right) ?? this.native.assign(left, right));
 			if (special) return special;
 			if (left.expression.kind !== ts.SyntaxKind.SuperKeyword && this.isInstanceMethod(left.name)) return `${RT.jsExpandoSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+			if (!this.library && left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(left, this.checker) && !this.isPrototypeRef(left.expression)) {
+				return this.marks.ownTried(`${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+			}
 		}
 		if (ts.isPropertyAccessExpression(left) && !this.library && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSWorker' && (left.name.text === 'onmessage' || left.name.text === 'onerror')) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
@@ -274,8 +278,9 @@ export const assignmentMethods = {
 			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
 			return `${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
-		// An array written at a key that may be no index (`frames[time]`, time untyped): as script writes it.
-		if (ts.isElementAccessExpression(left) && isKit(spelledType(this.typeOf(left.expression).replace(/[?!]$/, '')), 'JSArray') && this.typeOf(left.argumentExpression).replace(/[?!]$/, '') !== 'Double') return this.symKeyed('set', this.expr(left.expression), left.argumentExpression, this.stored(right, left, 'Any?', checks));
+		// An array or typed array written at a key that may be no index (`frames[time]`, `sample[Symbol.toPrimitive]`): as script writes it.
+		const elemRecvT = ts.isElementAccessExpression(left) ? this.typeOf(left.expression).replace(/[?!]$/, '') : '';
+		if (ts.isElementAccessExpression(left) && (isKit(spelledType(elemRecvT), 'JSArray') || isTypedArrayType(elemRecvT)) && this.typeOf(left.argumentExpression).replace(/[?!]$/, '') !== 'Double') return this.marks.ownTried(this.symKeyed('set', this.expr(left.expression), left.argumentExpression, this.stored(right, left, 'Any?', checks)));
 		// A homogeneous Swift tuple indexed dynamically (`next[startIndex] = start`): switch on the integer index.
 		if (ts.isElementAccessExpression(left) && this.typeOf(left.expression).startsWith('(') && this.checker.isTupleType(this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)))) {
 			const parts = splitTopLevel(this.typeOf(left.expression).slice(1, -1));

@@ -102,6 +102,12 @@ export const exprStatementsMethods = {
 			}
 			if (ts.isArrayLiteralExpression(target) || ts.isObjectLiteralExpression(target)) {
 				const tmp = this.fresh('__d');
+				if (readType.endsWith('?') && !isUntyped(spelledType(readType))) {
+					const present = readType.slice(0, -1);
+					lines.push(`let ${tmp}: ${present} = try ${RT.jsObjectRequired}(${read})`);
+					this.assignParts(target, tmp, present, part ?? this.checker.getTypeAtLocation(target), lines);
+					return;
+				}
 				lines.push(`let ${tmp}: ${readType} = ${read}`);
 				this.assignParts(target, tmp, readType, part ?? this.checker.getTypeAtLocation(target), lines);
 				return;

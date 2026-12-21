@@ -713,7 +713,7 @@ export const builtinMethods = {
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${pass}, ${handler})`;
 			}
 			case 'finally': {
-				const fn = this.fn(f, '() -> Unit');
+				const fn = f && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length > 0 ? `{ (${this.fn(f)})(${f.parameters.map(() => 'null').join(', ')}) }` : this.fn(f, '() -> Unit');
 				if (!/^JSPromise</.test(this.typeOf(target).replace(/\?$/, ''))) return `${RT.jsCallMethod}(${t}, "finally", ${fn})`;
 				return returnsPromise(this, f) ? `${t}.finallyAdopt(${this.fn(f)})` : `${t}.finally(${fn})`;
 			}

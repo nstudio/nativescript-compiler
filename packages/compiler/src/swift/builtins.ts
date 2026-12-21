@@ -888,6 +888,14 @@ export const builtinMethods = {
 					const given = held === maybe ? `${call} ?? JSPromise<${held}>.resolve(${maybe === 'Void' ? '()' : 'nil'})` : `(${call}).map { $0.then { $0 as ${held} } } ?? JSPromise<${held}>.resolve(nil)`;
 					onFulfilled = `{ (__v: ${value}) throws -> JSPromise<${held}> in ${given} }`;
 				}
+				// When `.then(f, g)` adopts a promise from `g`, a non-promise `f` (e.g. `() => {}`) still must return `JSPromise<R>`.
+				if (adopt && f && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && !returnsPromise(this, f) && maybe === undefined) {
+					const fRet = this.closureResult(f).target;
+					const rawRes = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1');
+					const res = !rawRes || rawRes === 'Void' ? 'Any?' : rawRes;
+					const callF = this.marks.tryCode(`(${onFulfilled})(${ignores || f.parameters.length ? '__v' : ''})`);
+					onFulfilled = `{ (__v: ${value}) throws -> JSPromise<${res}> in ${fRet === 'Void' ? `${callF}; return JSPromise<${res}>.resolve(${res === 'Void' ? '()' : 'nil'})` : `return JSPromise<${res}>.resolve(${this.convert(callF, fRet, res)})`} }`;
+				}
 				// A handler's promise of a value where the chain is of any value (`promise = promise.then(() => animate())` on a `Promise<any>`): its value untyped.
 				const gives = f && adopt && maybe === undefined && !g && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) ? /^JSPromise<(.*)>$/.exec(this.closureResult(f).target)?.[1] : undefined;
 				if (gives !== undefined && !isUntyped(spelledType(gives)) && /^JSPromise<Any\?>[?!]?$/.test(this.typeOf(e))) {
@@ -922,6 +930,22 @@ export const builtinMethods = {
 					}
 				}
 				let onRejected = hasRejected ? this.rejectionHandler(g, f && !nullFulfilled && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) ? this.returnTypeOf(f) : nullFulfilled ? value : undefined) : undefined;
+				if (!adopt && f && hasRejected && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && (ts.isArrowFunction(g) || ts.isFunctionExpression(g))) {
+					const fRet = this.closureResult(f).target;
+					const gRet = this.returnTypeOf(g);
+					if (fRet !== gRet && fRet !== 'Never' && gRet !== 'Never') {
+						const rawRes = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1');
+						const unified = !rawRes || rawRes === 'Void' ? 'Any?' : rawRes;
+						if (fRet !== unified && !/^\{ \(__v: .*\) throws -> Any\? in /.test(onFulfilled)) {
+							const callF = this.marks.tryCode(`(${onFulfilled})(${ignores || f.parameters.length ? '__v' : ''})`);
+							onFulfilled = `{ (__v: ${value}) throws -> ${unified} in ${fRet === 'Void' ? `${callF}; return nil` : `return ${this.convert(callF, fRet, unified)}`} }`;
+						}
+						if (gRet !== unified && onRejected) {
+							const callG = this.marks.tryCode(`(${onRejected})(__r)`);
+							onRejected = `{ (__r: Any?) throws -> ${unified} in ${gRet === 'Void' ? `${callG}; return nil` : `return ${this.convert(callG, gRet, unified)}`} }`;
+						}
+					}
+				}
 				if (hasRejected && optCallback(g)) {
 					const res = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1') || 'Any?';
 					const retT = adopt ? `JSPromise<${res}>` : res;
@@ -968,8 +992,10 @@ export const builtinMethods = {
 							: this.rejectionHandler(f);
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}(${pass}, ${handler})`;
 			}
-			case 'finally':
-				return this.marks.tryIf(!/^JSPromise</.test(this.typeOf(target).replace(/[?!]$/, '')), `${t}.finally(${this.fn(f)})`);
+			case 'finally': {
+				const fn = f && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length > 0 ? `{ () throws -> Void in ${this.marks.tryIf(this.throwsInfo.fn(f), `(${this.fn(f)})(${f.parameters.map(() => 'nil').join(', ')})`)} }` : this.fn(f);
+				return this.marks.tryIf(!/^JSPromise</.test(this.typeOf(target).replace(/[?!]$/, '')), `${t}.finally(${fn})`);
+			}
 			case 'cancel':
 				return `${t}.cancel()`;
 		}

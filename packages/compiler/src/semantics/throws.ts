@@ -1,7 +1,7 @@
 import ts from 'typescript';
-import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
+import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isLibMethodWrite, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
-import { derivedConstructorPrimitiveReturn, isWriteTarget } from './ast.ts';
+import { derivedConstructorPrimitiveReturn, inAssignmentPattern, isWriteTarget } from './ast.ts';
 import { isIndexableTypeParameter } from './types.ts';
 import { BUFFER_TYPES } from './globals.ts';
 import { conversionThrows, convertsPlainly, convertsUntyped, conversionCall } from './apis/operators.ts';
@@ -425,8 +425,9 @@ export class Throws {
 		}
 		// `array.length = n` of an n that may be no valid length is a RangeError.
 		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && isArrayLengthWrite(n.left, n.right, c)) return true;
-		// A plain, compound or update assignment to an array's element at a key that may be no index writes it as script does, by key (`jsSet`).
-		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left) && c.isArrayLikeType(c.getNonNullableType(c.getTypeAtLocation(n.left.expression))) && !(c.getTypeAtLocation(n.left.argumentExpression).flags & ts.TypeFlags.NumberLike)) return true;
+		// A plain, compound or update assignment to an array's or typed array's element at a key that may be no index writes it as script does, by key (`jsSet`).
+		const arrayOrTyped = (t: ts.Type) => c.isArrayLikeType(t) || BUFFER_TYPES.has(t.getSymbol()?.name ?? '');
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left) && arrayOrTyped(c.getNonNullableType(c.getTypeAtLocation(n.left.expression))) && !(c.getTypeAtLocation(n.left.argumentExpression).flags & ts.TypeFlags.NumberLike)) return true;
 		if ((ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && readWrite(n, c)) {
 			const t = readWrite(n, c)!.target;
 			if (ts.isElementAccessExpression(t) && c.isArrayLikeType(c.getNonNullableType(c.getTypeAtLocation(t.expression))) && !(c.getTypeAtLocation(t.argumentExpression).flags & ts.TypeFlags.NumberLike)) return true;
@@ -442,6 +443,8 @@ export class Throws {
 				if (item && iterationThrows(item, c)) return true;
 			}
 		}
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && n.left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(n.left, c)) return true;
+		if ((ts.isObjectLiteralExpression(n) || ts.isArrayLiteralExpression(n)) && ts.isArrayLiteralExpression(n.parent) && inAssignmentPattern(n)) return true;
 		// An empty object destructuring `{}` or object rest `{ ...r }` requires its source to be object-coercible (`jsRequireObjectCoercible`).
 		if (ts.isObjectBindingPattern(n) && n.elements.length === 0) return true;
 		if (ts.isBindingElement(n) && !!n.dotDotDotToken && ts.isObjectBindingPattern(n.parent)) return true;

@@ -5,7 +5,7 @@ import { isLibGlobal, libGlobalName } from '../semantics/globals.ts';
 import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isOptional, isSymbolAsyncIterator, openSwiftChain, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
-import { hookedDynamicImport, intlConstructor, isDomGlobalDeclaration, isObjectToStringCall, mergedInterfaceMemberOf, statementLevel, isArguments, isSelf } from '../semantics/lang.ts';
+import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isDomGlobalDeclaration, isObjectToStringCall, isTypedArrayAnySearch, mergedInterfaceMemberOf, regExpTestOrExecCall, statementLevel, isArguments, isSelf, undefinedLiteral } from '../semantics/lang.ts';
 import { implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
 import { digitsLiteral, isStatic } from '../semantics/throws.ts';
 import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
@@ -381,6 +381,15 @@ export const callsMethods = {
 				return `${at}(Array(repeating: ${fillVal}, count: ${this.arrayLength(target.arguments[0])}))`;
 			}
 			if (method === 'join' && isTypedArrayType(t) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
+			if (isTypedArrayType(t) && e.arguments[0] && isTypedArrayAnySearch(t, method, e.arguments, this.typeOf(e.arguments[0]))) {
+				const from = e.arguments[1] ? `, ${undefinedLiteral(e.arguments[1]) ? 'nil' : this.toNumber(e.arguments[1])}` : '';
+				return `${this.expr(target)}${q}.${method}(any: ${this.coerce(e.arguments[0], 'Any?')}${from})`;
+			}
+			if (isTypedArrayType(t) && e.arguments.length === 2 && isBigIntTypedArrayWith(t, method, e, this.typeOf(e.arguments[1]))) {
+				return `${this.expr(target)}${q}.with(${this.toNumber(e.arguments[0])}, try ${RT.jsToBigIntElement}(${this.coerce(e.arguments[1], 'Any?')}))`;
+			}
+			const reCall = regExpTestOrExecCall(t, method, e, () => `${this.expr(target)}${q}`, (a) => this.str(a));
+			if (reCall) return reCall;
 			const typedThisArg = isTypedArrayType(t) ? this.typedArrayThisArgCall(e) : null;
 			if (typedThisArg) return this.ignoringThisArg(e, target, () => this.call(typedThisArg));
 			if (isTypedArrayType(t) && (method === 'reduce' || method === 'reduceRight') && e.arguments.length >= 1) {

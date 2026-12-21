@@ -1,8 +1,8 @@
 import ts from 'typescript';
 import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarget } from './ast.ts';
 import { SHIM_GLOBAL_OBJECT_VARS } from './globals.ts';
-import { isUntyped, spelledType } from './types.ts';
-import { implementedInterfaces } from './lang/members.ts';
+import { isKit, isUntyped, spelledType } from './types.ts';
+import { assertedOperand, implementedInterfaces } from './lang/members.ts';
 export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult, asyncIteratorKind, asyncIteratorExpr } from './lang/arrays.ts';
 export { unsafeReceiver, uncheckedMatch, leadingNeverRead, redeclaredBeside, thisArgCall, withoutThisArg, thisArgBound, takesReceiver, ignoresThisArg } from './lang/this-args.ts';
 export type { ThisArgUse } from './lang/this-args.ts';
@@ -12,6 +12,43 @@ export { readWrite, compoundOperator, asOperation, assignmentOf, globalProxyUse,
 export type { ReadWrite } from './lang/prototypes.ts';
 
 // JavaScript semantics both translators share, decided from the syntax tree and the checker.
+
+/** Whether any conditional leaf of a `join(sep)` argument may hold `null`/`undefined` or an untyped value (requiring `jsJoinSeparator`). */
+export function hasLooseJoinSeparator(a: ts.Expression, isAnyExpr: (e: ts.Expression) => boolean, typeOf: (e: ts.Expression) => string): boolean {
+	const bare = ts.skipParentheses(a);
+	if (ts.isConditionalExpression(bare)) return hasLooseJoinSeparator(bare.whenTrue, isAnyExpr, typeOf) || hasLooseJoinSeparator(bare.whenFalse, isAnyExpr, typeOf);
+	const t = typeOf(a);
+	return bare.kind === ts.SyntaxKind.NullKeyword || !!assertedOperand(a, isAnyExpr) || t.endsWith('?') || t === 'Void' || t === 'Unit' || isKit(spelledType(t), 'JSNullish');
+}
+
+/** Whether `prop` writes over a method declared on an object/interface (e.g. `typedArray.valueOf = fn`), which native types cannot mutate directly. */
+export function isLibMethodWrite(prop: ts.PropertyAccessExpression, checker: ts.TypeChecker): boolean {
+	const sym = checker.getSymbolAtLocation(prop.name);
+	if (!sym) return false;
+	return !!(sym.flags & ts.SymbolFlags.Method) || (!!sym.declarations?.length && sym.declarations.every((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d)));
+}
+
+/** Whether a TypedArray `indexOf`/`lastIndexOf`/`includes` search argument is not the TypedArray's exact element type (must bypass numeric coercion for strict equality). */
+export function isTypedArrayAnySearch(taType: string, method: string, args: ts.NodeArray<ts.Expression>, argType: string): boolean {
+	if (!['indexOf', 'lastIndexOf', 'includes'].includes(method) || args.length < 1 || ts.isSpreadElement(args[0])) return false;
+	return argType !== (taType.startsWith('JSBig') ? 'JSBigInt' : 'Double');
+}
+
+/** `re.test(s)` / `re.exec(s)` on a `JSRegExp`, coercing any argument (or omitted `undefined`) to a string. */
+export function regExpTestOrExecCall(recvType: string, method: string, e: ts.CallExpression, recv: () => string, str: (a: ts.Expression) => string): string | null {
+	if (recvType !== 'JSRegExp' || (method !== 'test' && method !== 'exec') || e.arguments.length > 1 || (e.arguments[0] && ts.isSpreadElement(e.arguments[0]))) return null;
+	return `${recv()}.${method}(${e.arguments[0] ? str(e.arguments[0]) : '"undefined"'})`;
+}
+
+/** Whether `e` is a BigInt TypedArray `.with(index, value)` call whose value is not already `JSBigInt`. */
+export function isBigIntTypedArrayWith(recvType: string, method: string, e: ts.CallExpression, valType: string): boolean {
+	return recvType.startsWith('JSBig') && method === 'with' && e.arguments.length === 2 && !ts.isSpreadElement(e.arguments[0]) && !ts.isSpreadElement(e.arguments[1]) && valType !== 'JSBigInt';
+}
+
+/** Convert an untyped `JSPromise<Any?>` combinator result to `result` when a narrower promise type is expected. */
+export function convertCombinatorPromise(code: string, result: string, convert: (code: string, from: string, to: string) => string): string {
+	return result !== 'JSPromise<Any?>' ? convert(code, 'JSPromise<Any?>', result) : code;
+}
 
 /** Whether `bare` is a `??` expression placed as a function into an untyped slot (keeps `JSMethod` `this`). */
 export function isUntypedFunctionCoalesce(composite: string | undefined, bare: ts.Expression): bare is ts.BinaryExpression {
