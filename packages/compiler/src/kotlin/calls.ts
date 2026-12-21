@@ -358,7 +358,8 @@ export const callsMethods = {
 				const el = t.replace(/^JSArray<(.*)>$/, '$1');
 				return el === 'Double' ? `JSArray.doublesFilled(${this.toNumber(target.arguments[0])}, ${this.coerce(e.arguments[0], 'Double')})` : `${RT.jsArrayFilled}<${el}>(${this.toNumber(target.arguments[0])}, ${this.coerce(e.arguments[0], el)})`;
 			}
-			if (method === 'join' && TYPED_ARRAYS.includes(t.replace(/^JS/, '')) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
+			const rawTyped = t.replace(/\?$/, '');
+			if (method === 'join' && (rawTyped === 'JSTypedArray' || rawTyped.startsWith('JSTypedArray<') || TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, ''))) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
 			const typedThisArg = TYPED_ARRAYS.includes(t.replace(/^JS/, '')) ? this.typedArrayThisArgCall(e) : null;
 			if (typedThisArg) return this.ignoringThisArg(e, target, () => this.call(typedThisArg));
 			if (isKit(spelledType(t), 'JSArray')) return this.arrayMethod(method, target, e, q);

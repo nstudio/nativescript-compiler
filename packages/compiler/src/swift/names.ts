@@ -38,7 +38,8 @@ export const namesMethods = {
 			this.refuseIntl(e);
 			return 'jsIntl';
 		}
-		if ((name === 'Math' || name === 'JSON') && isLibDeclaration(this.resolve(e)?.declarations?.[0])) return 'nil';
+		if (name === 'Math' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) return 'nil';
+		if (name === 'JSON' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) return 'JSObject()';
 		if (name === 'globalThis' && this.isGlobalThis(e)) return 'jsGlobalThis';
 		const libDecl = this.resolve(e)?.declarations?.[0];
 		// Library mode: core's `global` is the program's global object; the Android SDK's namespaces exist only there.

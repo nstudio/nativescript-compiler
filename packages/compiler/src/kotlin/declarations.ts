@@ -384,7 +384,7 @@ export const declarationsMethods = {
 		if (ts.isObjectBindingPattern(name) && !name.elements.length) return `${i}${RT.jsRequireObjectCoercible}(${value})`;
 		// A tuple of more than three elements is an untyped array: each element read as the pattern types it.
 		const elementType = (k: number) => this.typeOf((name.elements[k] as ts.BindingElement).name);
-		const tupleField = (k: number) => (isUntyped(spelledType(type)) ? this.fromAnyCode(`${RT.jsField}(${value}, "${k}")`, elementType(k), true) : tuple === 2 || tuple === 3 ? `${value}.${['first', 'second', 'third'][k]}` : isUntyped(spelledType(elementType(k))) ? `${value}[${k}]` : this.fromAnyCode(`${value}[${k}]`, elementType(k), true));
+		const tupleField = (k: number, optional = false) => (isUntyped(spelledType(type)) ? this.fromAnyCode(`${RT.jsField}(${value}, "${k}")`, optional ? optionalType(elementType(k)) : elementType(k), true) : tuple === 2 || tuple === 3 ? `${value}.${['first', 'second', 'third'][k]}` : isUntyped(spelledType(elementType(k))) ? `${value}[${k}]` : this.fromAnyCode(`${value}[${k}]`, optional ? optionalType(elementType(k)) : elementType(k), true));
 		name.elements.forEach((el, k) => {
 			if (ts.isOmittedExpression(el)) return;
 			if (el.dotDotDotToken) {
@@ -455,12 +455,12 @@ export const declarationsMethods = {
 					if (this.library && built && !isUntyped(spelledType(t)) && isUntyped(spelledType(this.type(this.checker.getTypeOfSymbolAtLocation(built, literal!), literal)))) read = this.fromAnyCode(read, t, true);
 				}
 			} else if (tuple && isUntyped(spelledType(type)) && !ts.isIdentifier(el.name) && !this.isAny(el.name)) read = `${RT.jsField}(${value}, "${k}")`;
-			else if (tuple) read = (isUntyped(spelledType(type)) && ts.isIdentifier(el.name) && !el.initializer && this.checkedBinding(el, `${RT.jsField}(${value}, "${k}")`, elementType(k))) || tupleField(k);
+			else if (tuple) read = (isUntyped(spelledType(type)) && ts.isIdentifier(el.name) && !el.initializer && this.checkedBinding(el, `${RT.jsField}(${value}, "${k}")`, elementType(k))) || tupleField(k, !!el.initializer);
 			else if (isUntyped(spelledType(type))) read = `${RT.jsGet}(${value}, "${k}")`;
 			else if (meets === 'element') read = `(if (${k}.0 < ${value}.length) ${value}[${k}] else ${this.coerce(el.initializer!, t)})`;
 			else {
 				// An array pattern past the array's end binds undefined.
-				read = (count || !!el.initializer || iteratedAny) && held === 'JSArray<Any?>' && !isUntyped(spelledType(t)) ? this.fromAny(`${value}.element(${k}.0)`, optionalType(t)) : `${value}.element(${k}.0)`;
+				read = held === 'JSArray<Any?>' && !isUntyped(spelledType(t)) ? this.fromAny(`${value}.element(${k}.0)`, optionalType(t)) : `${value}.element(${k}.0)`;
 				if (this.matchGroupBinding(el) && ts.isIdentifier(el.name)) {
 					const sym = this.resolve(el.name);
 					if (sym) this.undefinedVars.set(sym, 'String?');

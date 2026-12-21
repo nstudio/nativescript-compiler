@@ -243,8 +243,10 @@ export const parametersMethods = {
 				const read = this.isAny(p.initializer) ? this.expr(p.initializer) : ts.isElementAccessExpression(p.initializer) ? `${RT.jsGet}(${this.expr(p.initializer.expression)}, ${this.propertyKey(p.initializer.argumentExpression)})` : `${RT.jsGet}(${this.expr((p.initializer as ts.PropertyAccessExpression).expression)}, ${swiftString((p.initializer as ts.PropertyAccessExpression).name.text)})`;
 				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${optionalType(pt)} = ${this.tryPrefix(p.initializer)}${name} ?? ${this.fromAny(read, optionalType(pt))}`);
 			} else if (p.initializer && !this.templateParams && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || !this.constantDefault(p))) {
-				const initType = untypedArrayDestructuringParam(p, this.checker) ? 'Any?' : this.typeOf(p.name);
-				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${initType} = ${this.tryPrefix(p.initializer)}${name} ?? ${this.stored(p.initializer, p, initType)}`);
+				const untypedArr = untypedArrayDestructuringParam(p, this.checker);
+				const initType = untypedArr ? 'Any?' : this.typeOf(p.name);
+				const fallback = untypedArr && ts.isArrayLiteralExpression(p.initializer) ? `JSArray<Any?>([${p.initializer.elements.map((x) => this.coerce(x, 'Any?')).join(', ')}])` : this.stored(p.initializer, p, initType);
+				push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${initType} = ${this.tryPrefix(p.initializer)}${name} ?? ${fallback}`);
 			} else if (!p.initializer && ((this.optionalWidened(p) && !ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) || ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && !this.lenient && this.states.mayBeNull(p) && (this.protocols.has(pt) || pt.startsWith('any '))))) push(p, `${i}${assigned ? 'var' : 'let'} ${name}: ${implicitType(pt)} = ${name}`);
 			else if (assigned) push(p, this.states.mayBeNull(p) ? `${i}var ${name}: ${this.lenient ? optionalType(pt) : implicitType(pt)} = ${name}` : `${i}var ${name} = ${name}`);
 			if (this.states.destructuresEmpty(p)) {

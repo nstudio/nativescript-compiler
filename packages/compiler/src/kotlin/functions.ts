@@ -209,7 +209,8 @@ export const functionsMethods = {
 				const nt = nullishType(this.typeOf(p.name));
 				push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${nt} = if (${given}.jsAny == null) JSNullish.of(${this.stored(p.initializer, p, nt.slice('JSNullish<'.length, -1))}) else ${given}`);
 			} else if (p.initializer && !this.templateParams && (closure || !this.constantDefault(p))) {
-				const t = untypedArrayDestructuringParam(p, this.checker) ? 'Any?' : this.typeOf(p.name);
+				const untypedParam = untypedArrayDestructuringParam(p, this.checker);
+				const t = untypedParam ? 'Any?' : this.typeOf(p.name);
 				const init = p.initializer;
 				const untypedDefault =
 					!isUntyped(spelledType(t)) &&
@@ -225,8 +226,9 @@ export const functionsMethods = {
 					const read = this.isAny(init) ? this.fromAny(this.expr(init), opt) : this.stored(init, p, opt);
 					push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${opt} = ${given} ?: ${read}`);
 				} else {
+					const fallback = untypedParam && ts.isArrayLiteralExpression(init) ? `${RT.jsArrayOf}<Any?>(${init.elements.map((x) => this.coerce(x, 'Any?')).join(', ')})` : (this.patternDefault(init, p, t) ?? this.stored(init, p, t));
 					// Library mode: NaN is how a number slot carries undefined (`return index` of an unset `index?: number`), which the default fills in for.
-					const value = this.library && t === 'Double' ? `${given}.let { if (it == null || it.isNaN()) ${this.stored(p.initializer, p, t)} else it }` : `${given} ?: ${this.patternDefault(p.initializer, p, t) ?? this.stored(p.initializer, p, t)}`;
+					const value = this.library && t === 'Double' ? `${given}.let { if (it == null || it.isNaN()) ${fallback} else it }` : `${given} ?: ${fallback}`;
 					push(p, `${i}${assigned ? 'var' : 'val'} ${name}: ${t} = ${value}`);
 				}
 			} else if (this.voidParam(p) && (fn as ts.FunctionLikeDeclaration).body && refersTo((fn as ts.FunctionLikeDeclaration).body!, this.checker.getSymbolAtLocation(p.name), this.checker)) {

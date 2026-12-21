@@ -272,11 +272,17 @@ export function derivedConstructorPrimitiveReturn(s: ts.ReturnStatement, checker
 	return !!(t.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.Null));
 }
 
-/** An unannotated array destructuring parameter with no default whose elements are omitted or untyped (`function* f([,]) {}`, `function* f([]) {}`), which callers may pass any iterable to. */
+/** An unannotated array destructuring parameter whose elements are omitted, untyped, or defaulted/nested in a way callers may pass any iterable or empty/mismatched array to (`function* f([,]) {}`, `function* f([, , ...x] = [1, 2])`). */
 export function untypedArrayDestructuringParam(p: ts.ParameterDeclaration, checker: ts.TypeChecker): boolean {
-	if (p.type || p.initializer || !ts.isArrayBindingPattern(p.name)) return false;
+	if (p.type || !ts.isArrayBindingPattern(p.name)) return false;
 	const fn = p.parent;
-	if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && checker.getContextualType(fn)) return false;
+	const isGen = 'asteriskToken' in fn && !!fn.asteriskToken;
+	if (!isGen && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && checker.getContextualType(fn)) return false;
+	if (p.initializer) {
+		if (isGen) return true;
+		if (p.name.elements.length === 0 || p.name.elements.every(ts.isOmittedExpression)) return true;
+		if (p.name.elements.some((el) => !ts.isOmittedExpression(el) && (!!el.initializer || !!el.dotDotDotToken || !ts.isIdentifier(el.name)))) return true;
+	}
 	if (p.name.elements.length === 0 || p.name.elements.every(ts.isOmittedExpression)) return true;
 	const t = checker.getTypeAtLocation(p.name);
 	if (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
@@ -284,7 +290,11 @@ export function untypedArrayDestructuringParam(p: ts.ParameterDeclaration, check
 		const el = checker.getTypeArguments(t as ts.TypeReference)[0];
 		return !el || !!(el.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never));
 	}
-	return false;
+	if (checker.isTupleType(t)) {
+		const els = checker.getTypeArguments(t as ts.TypeReference);
+		return isGen || els.length === 0 || els.some((el) => !!(el.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)));
+	}
+	return isGen && p.name.elements.some((el) => !ts.isOmittedExpression(el) && (!!el.dotDotDotToken || !ts.isIdentifier(el.name)));
 }
 
 /** Whether `n` holds a jump of this kind that leaves it: not one inside a nested function, nor a break or continue of a nested loop. */

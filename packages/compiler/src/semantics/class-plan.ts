@@ -182,7 +182,7 @@ export function classPlanOf(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecke
 		if (!ts.isGetAccessorDeclaration(m) && !ts.isSetAccessorDeclaration(m)) continue;
 		const keyed = member(m.name);
 		if (keyed !== null && (keyed !== 'jsToStringTag' || ts.isSetAccessorDeclaration(m))) symbolAccessor ??= m.name;
-		const key = keyed ?? m.name.getText();
+		const key = keyed ?? (ts.isPrivateIdentifier(m.name) ? m.name.text : m.name.getText());
 		const a = accessors.get(key) ?? {};
 		if (ts.isGetAccessorDeclaration(m)) a.get = m;
 		else a.set = m;

@@ -767,7 +767,7 @@ export class Translator implements AsyncTranslator {
 			return ts.isConditionalExpression(b) ? [...leaves(b.whenTrue), ...leaves(b.whenFalse)] : [x];
 		};
 		const loose = (x: ts.Expression) => ts.skipParentheses(x).kind === ts.SyntaxKind.NullKeyword || !!untyped(x) || isKit(spelledType(this.typeOf(x)), 'JSNullish');
-		if (!leaves(a).some(loose)) return this.expr(a);
+		if (!leaves(a).some(loose)) return this.typeOf(a) === 'String' ? this.expr(a) : this.str(a);
 		const held = (x: ts.Expression): string => {
 			const b = ts.skipParentheses(x);
 			if (ts.isConditionalExpression(b)) return `(if (${this.cond(b.condition)}) ${held(b.whenTrue)} else ${held(b.whenFalse)})`;

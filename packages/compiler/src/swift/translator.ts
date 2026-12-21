@@ -904,7 +904,7 @@ export class Translator implements AsyncTranslator {
 			const t = this.typeOf(x);
 			return ts.skipParentheses(x).kind === ts.SyntaxKind.NullKeyword || !!untyped(x) || t.endsWith('?') || isKit(spelledType(t), 'JSNullish');
 		};
-		if (!leaves(a).some(loose)) return this.expr(a);
+		if (!leaves(a).some(loose)) return this.typeOf(a) === 'String' ? this.expr(a) : this.str(a);
 		// A nested conditional is typed `Any?` itself: Swift types its branches (JSNull, String) without the outer context.
 		const held = (x: ts.Expression, nested = false): string => {
 			const b = ts.skipParentheses(x);

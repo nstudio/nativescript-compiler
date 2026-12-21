@@ -334,13 +334,26 @@ export const declarationsMethods = {
 					lines.push(ts.isIdentifier(el.name) ? `${this.indent}${keyword(el.name, restType)}${ident(mutable === 'assign' ? this.topName(el, el.name.text) : el.name.text)}${mutable === 'assign' ? '' : `: ${restType}`} = ${rest}` : this.bindTo(el.name, rest, '', mutable));
 					return;
 				}
-				const tuple = isTuple ? this.checker.getTypeArguments(nonNullSource as ts.TypeReference).length : 0;
+				const tuple = isTuple && !isUntyped(spelledType(_type)) ? this.checker.getTypeArguments(nonNullSource as ts.TypeReference).length : 0;
 				const array = (_type || this.typeOf(name)).replace(/[?!]$/, ''),
 					restType = ts.isIdentifier(el.name) ? this.typeOf(el.name) : array;
 				const sliceExpr = arrayValue ? `${value}.slice(${k})` : this.marks.ownTried(`JSArray(${RT.jsIteratorOf}(${value}).jsCollect()).slice(${k})`);
 				const sliced = restType !== array && isKit(spelledType(restType), 'JSArray') ? this.fromAny(sliceExpr, restType) : sliceExpr;
-				const rest = tuple ? `(${Array.from({ length: Math.max(0, tuple - k) }, (_, n) => `${value}.${k + n}`).join(', ')})` : sliced;
-				lines.push(this.bindTo(el.name, rest, '', mutable));
+				const tupleCount = Math.max(0, tuple - k);
+				const rest = tuple
+					? isKit(spelledType(restType), 'JSArray') || tupleCount === 0
+						? `${isKit(spelledType(restType), 'JSArray') ? restType : 'JSArray<Any?>'}([${Array.from({ length: tupleCount }, (_, n) => `${value}.${k + n}`).join(', ')}])`
+						: tupleCount === 1
+							? `${value}.${k}`
+							: `(${Array.from({ length: tupleCount }, (_, n) => `${value}.${k + n}`).join(', ')})`
+					: sliced;
+				if (ts.isIdentifier(el.name)) {
+					lines.push(this.bindTo(el.name, rest, '', mutable));
+				} else {
+					const tmp = this.fresh('__d');
+					const restHeld = isUntyped(spelledType(_type)) ? 'JSArray<Any?>' : isKit(spelledType(restType), 'JSArray') ? restType : '';
+					lines.push(`${i}let ${tmp} = ${rest}`, this.bindTo(el.name, tmp, restHeld, mutable));
+				}
 				return;
 			}
 			let read: string;
@@ -397,7 +410,7 @@ export const declarationsMethods = {
 			}
 			if (ts.isIdentifier(el.name)) {
 				const rawT = this.typeOf(el.name);
-				const t = rawT === 'Void' && el.initializer ? 'Any?' : rawT;
+				const t = (rawT === 'Void' && el.initializer) || rawT === 'Never' ? 'Any?' : rawT;
 				if (matchValue && !el.initializer && /^(Double|String|Bool)$/.test(t)) {
 					const group = this.marks.orNil(this.marks.elementOf(value, k, '.values'));
 					lines.push(mutable === 'assign' ? `${i}${ident(this.topName(el, el.name.text))} = ${group}` : `${i}${keyword(el.name, t)}${ident(el.name.text)}: ${this.bindsOptional(el.name, t)} = ${group}`);

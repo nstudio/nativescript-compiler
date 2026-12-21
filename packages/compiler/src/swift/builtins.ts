@@ -693,6 +693,13 @@ export const builtinMethods = {
 				const fn = name === 'replace' ? RT.jsReplace : RT.jsReplaceAll;
 				// A function value: called with the match, each group (undefined where it took no part), the match's index and the string.
 				if (!(ts.isArrowFunction(second) || ts.isFunctionExpression(second)) && this.checker.getTypeAtLocation(second).getCallSignatures().length) {
+					const secondDecl = ts.isIdentifier(second) ? this.resolve(second)?.valueDeclaration : undefined;
+					if (secondDecl && ts.isFunctionLike(secondDecl) && this.readsArguments(secondDecl)) {
+						const throwing = this.throwsInfo.fn(secondDecl);
+						const call = this.marks.tryIf(throwing, `${this.expr(second)}(JSArray<Any?>(__m.replacerArguments))`);
+						const retT = this.returnTypeOf(secondDecl);
+						return `${fn}(${s}, ${r}) { (__m: JSMatch) ${throwing ? 'throws ' : ''}-> String in ${retT === 'Void' ? `${call}; return "undefined"` : `${RT.jsToString}(${call})`} }`;
+					}
 					// A conditional's branches are each held untyped: adapted to one function type, a rest would not take the arguments.
 					const bare = ts.skipOuterExpressions(second);
 					const f = ts.isConditionalExpression(bare) ? `(${this.cond(bare.condition)} ? ${this.coerce(bare.whenTrue, 'Any?')} : ${this.coerce(bare.whenFalse, 'Any?')})` : this.isAny(second) ? this.expr(second) : this.convert(this.expr(second), this.typeOf(second), 'Any?');
