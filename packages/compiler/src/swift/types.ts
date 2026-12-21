@@ -318,7 +318,7 @@ export const typesMethods = {
 			return `${this.appModule}.${identPath((typeDeclOf(sym) && this.topNames().get(typeDeclOf(sym)!)) ?? name)}`;
 		}
 		if (name && !name.startsWith('__') && sym && sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Enum)) {
-			const primWrap = PRIMITIVE_WRAPPERS[name];
+			const primWrap = PRIMITIVE_WRAPPERS.get(name);
 			if (primWrap && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && isLibDeclaration(d))) {
 				return primWrap === 'boolean' ? 'Bool' : primWrap === 'number' ? 'Double' : 'String';
 			}

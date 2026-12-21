@@ -583,6 +583,7 @@ export const builtinMethods = {
 			if (!raw) return fallback;
 			if (this.typeOf(raw) === 'Void') {
 				const body = this.expr(raw);
+				if (body === 'nil' || body === '()') return fallback;
 				const thr = /\btry\b/.test(body);
 				return thr ? `try ({ () throws -> Double in _ = ${body}; return ${fallback} }())` : `({ () -> Double in _ = ${body}; return ${fallback} }())`;
 			}
@@ -593,6 +594,7 @@ export const builtinMethods = {
 			if (!raw) return 'nil';
 			if (this.typeOf(raw) === 'Void') {
 				const body = this.expr(raw);
+				if (body === 'nil' || body === '()') return 'nil';
 				const thr = /\btry\b/.test(body);
 				return thr ? `try ({ () throws -> Double? in _ = ${body}; return nil }())` : `({ () -> Double? in _ = ${body}; return nil }())`;
 			}
