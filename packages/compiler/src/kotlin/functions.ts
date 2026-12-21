@@ -608,7 +608,8 @@ export const functionsMethods = {
 		if (isAsync(fn) || fn.asteriskToken || !fn.body || this.readsArguments(fn)) return null;
 		// A void block lambda passed to an untyped (`Any?`) slot would have Kotlin infer its return type from its last statement's expression
 		// (e.g. `new Observable(o => { p.then(...); })` leaking the Promise as a teardown); an anonymous `fun(...) { ... }` always returns `Unit`.
-		if (ret === 'Unit' && ts.isBlock(fn.body) && (!slot || isUntyped(spelledType(slot)))) return null;
+		// Keep `never`-returning bodies (`(err) => { throw err }`) as lambdas so Kotlin still infers `Nothing`.
+		if (ret === 'Unit' && ts.isBlock(fn.body) && this.returnTypeOf(fn) !== 'Nothing' && (!slot || isUntyped(spelledType(slot)))) return null;
 		// A lambda's result is inferred: a function it returns (a teardown) would take its last expression's type for `Unit`.
 		if (/^\(/.test(ret) && functionTypeParts(ret.replace(/^\((.*)\)\?$/, '$1'))?.ret === 'Unit') return null;
 		// A lambda checks its non-null parameters, which an anonymous function does not: script may pass undefined (null) to one
