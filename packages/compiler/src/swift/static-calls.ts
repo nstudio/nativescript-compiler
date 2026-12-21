@@ -1,12 +1,13 @@
 // Calls of statics as Swift: staticCall, Object.defineProperties and the promise combinators.
 import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
-import { heldType, ident, isFunctionType, isNullish, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
+import { functionParts, heldType, ident, isFunctionType, isNullish, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalKey, statementLevel, undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, definesDuringConstruction, restrictsField, definedField, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
+import { isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -153,7 +154,21 @@ export const staticCallsMethods = {
 						return `${T()}.from(length: ${this.expr(lenInit)}) { (${index}: Double) ${this.throwsInfo.fn(fn) ? 'throws ' : ''}-> ${el} in ${value}${body}}`;
 					});
 				}
-				if (method === 'from' && (e.arguments.length === 2 || e.arguments.length === 3)) return this.ignoringThisArg(e, arg(0), () => `JSArray<${this.elementTypeOf(arg(0))}>.from(${this.iterable(arg(0))}).map(${this.expr(arg(1))})`);
+				if (method === 'from' && (e.arguments.length === 2 || e.arguments.length === 3))
+					return this.ignoringThisArg(e, arg(0), () => {
+						const srcEl = this.elementTypeOf(arg(0));
+						const mapFn = arg(1);
+						if (isZeroArgCallback(mapFn, this.checker)) {
+							const outEl = T().replace(/^JSArray<(.*)>[?!]?$/, '$1');
+							const isLit = ts.isArrowFunction(mapFn) || ts.isFunctionExpression(mapFn);
+							const throwing = isLit ? this.throwsInfo.fn(mapFn) : this.valueThrows(mapFn);
+							const retT = isLit ? this.returnTypeOf(mapFn) : (functionParts(this.typeOf(mapFn).replace(/^\((.*)\)[?!]$/, '$1'))?.result ?? 'Any?');
+							const call = this.marks.tryIf(throwing, `(${this.fn(mapFn)})()`);
+							const body = retT === 'Void' ? `${call}; return ${isOptional(outEl) || isUntyped(spelledType(outEl)) ? 'nil' : (this.zero(outEl) ?? 'nil')}` : `return ${this.convert(call, retT, outEl)}`;
+							return `JSArray<${srcEl}>.from(${this.iterable(arg(0))}).map({ (_: ${srcEl}) ${throwing ? 'throws ' : ''}-> ${outEl} in ${body} })`;
+						}
+						return `JSArray<${srcEl}>.from(${this.iterable(arg(0))}).map(${this.expr(mapFn)})`;
+					});
 				if (method === 'of') return e.arguments.some(ts.isSpreadElement) ? this.packed(e.arguments, T()) : `${T()}([${e.arguments.map((x) => this.restArgument(e, x, T().replace(/^JSArray<(.*)>$/, '$1'))).join(', ')}])`;
 				// `Array.apply(thisArg, list)`: `Array(...list)`, a length when the list is one number.
 				if (method === 'apply' && e.arguments.length === 2) {
@@ -337,7 +352,7 @@ export const staticCallsMethods = {
 			if (same) return `JSPromise<${values[0]}>.all(JSArray<JSPromise<${values[0]}>>([${list.elements.map(promise).join(', ')}]))${toTuple(values[0])}`;
 			throw this.error(list, 'Promise.all over more than four values of different types');
 		}
-		if (method === 'allSettled') return `JSPromise<Any?>.allSettled(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))${toTuple('JSObject')}`;
+		if (method === 'allSettled') return `JSPromise<Any?>.allSettled(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))${tuple.startsWith('(') ? toTuple('JSObject') : ''}`;
 		if (!same) return `JSPromise<Any?>.${method}(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))`;
 		return `JSPromise<${values[0]}>.${method}(JSArray<JSPromise<${values[0]}>>([${list.elements.map(promise).join(', ')}]))`;
 	},

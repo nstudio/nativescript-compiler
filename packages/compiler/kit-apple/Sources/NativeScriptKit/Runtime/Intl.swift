@@ -839,9 +839,10 @@ public final class JSSegments: JSIterable<Any?>, JSDynamic {
 
     public func jsSymbolIterator() throws -> JSIterator<Any?> { try jsIterator() }
 
-    public func containing(_ codeUnitIndex: Double = 0) -> Any? {
-        guard codeUnitIndex.isFinite else { return nil }
-        let idx = Int(codeUnitIndex.rounded(.towardZero))
+    public func containing(_ codeUnitIndex: Double? = nil) -> Any? {
+        let index = codeUnitIndex ?? 0
+        guard index.isFinite else { return nil }
+        let idx = Int(index.rounded(.towardZero))
         if idx < 0 { return nil }
         for item in items where idx >= item.range.location && idx < item.range.location + item.range.length {
             return item.obj

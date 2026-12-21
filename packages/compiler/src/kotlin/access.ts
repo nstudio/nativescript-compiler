@@ -16,7 +16,7 @@ import { accessedDeclaration, augmentedPropertyRead, functionProperty, signature
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { constClassExpr, declaredCallableName, declaredClassName } from '../semantics/classes.ts';
+import { constClassExpr, declaredCallableName, declaredClassName, programBase } from '../semantics/classes.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
 import { planDestructuredProperty } from '../semantics/destructuring.ts';
 import { definedField } from '../semantics/shapes.ts';
@@ -303,6 +303,20 @@ export const accessMethods = {
 		}
 		if (name === 'length' && (base.startsWith('Pair<') || base.startsWith('Triple<'))) return base.startsWith('Pair<') ? '2.0' : '3.0';
 		const staticOwn = this.staticOwnRead(e);
+		if (target.kind === ts.SyntaxKind.SuperKeyword) {
+			const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
+			const baseCls = member && !ts.isClassLike(member) && isStatic(member) && ts.isClassLike(member.parent) ? programBase(member.parent, this.checker) : undefined;
+			if (baseCls) {
+				let foundStatic = false;
+				for (let b: ts.ClassLikeDeclaration | undefined = baseCls; b; b = programBase(b, this.checker) ?? undefined) {
+					if (b.members.some((m) => isStatic(m) && m.name?.getText() === name)) {
+						foundStatic = true;
+						break;
+					}
+				}
+				return foundStatic ? `${this.className(baseCls)}.${ident(name)}` : `${RT.jsGet}(${this.className(baseCls)}::class.java, ${kotlinString(name)})`;
+			}
+		}
 		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && !this.narrowing(target) && (isUntyped(spelledType(this.typeOf(target))) || ['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
 		if (targetUntyped && !staticOwn) {
 			const t = this.typeOf(e);

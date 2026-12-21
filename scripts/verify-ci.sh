@@ -130,6 +130,7 @@ if [[ "$FAST" -eq 0 ]]; then
     check_sil "NativeScriptKit (XML-free overlay)" "$over"
     rm -rf "$over"
   fi
+  node packages/compiler/tests/checks/core-kit-parity.ts
 fi
 
 echo "==> [6/6] Smoke diff suites (Swift + Kotlin)"

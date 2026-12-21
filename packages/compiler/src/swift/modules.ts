@@ -451,13 +451,21 @@ export const modulesMethods = {
 			if (this.isShakenDecl(decl)) continue;
 			// A function another module's of the same name made the program rename (`createTestCase__scroll_view_tests`): by that name.
 			const named = this.qualifiedDecl(decl, sym.name) ?? (this.topNames().has(decl) ? identPath(this.topNames().get(decl)!) : ident(sym.name));
+			if (ts.isEnumDeclaration(decl)) {
+				if (!hasModifier(decl, ts.SyntaxKind.ConstKeyword)) entries.push(`(${swiftString(exported.name)}, ${named}.jsEnumObject)`);
+				continue;
+			}
 			const ref = ts.isModuleDeclaration(decl) ? `${named}.self` : named;
-			// A declared function as Swift has it, its optional parameters as emitted.
-			const t = this.boxedGeneric(decl, ts.isFunctionDeclaration(decl) && decl.body ? escapingFunction(functionParts(this.functionValueType(decl))!) : this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl));
-			// A declared function as a value outside a function body: the initializer holding it runs isolated (`storedInit`).
-			const fn = ts.isFunctionDeclaration(decl) && decl.body && !this.takesThis(decl) ? decl : null;
-			if (fn && (!this.functionDepth || this.inStoredInit)) this.isolatedInit = true;
-			entries.push(`(${swiftString(exported.name)}, ${fn ? this.boxDeclared(ref, fn) : this.convert(ref, t, 'Any?')})`);
+			// Evaluate in the declaring file so lenient/plugin exports match their emitted Swift types (optional returns / optional function vars).
+			const boxed = this.inFile(decl.getSourceFile().fileName, () => {
+				// A declared function as Swift has it, its optional parameters as emitted.
+				const t = this.boxedGeneric(decl, ts.isFunctionDeclaration(decl) && decl.body ? escapingFunction(functionParts(this.functionValueType(decl))!) : this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl));
+				// A declared function as a value outside a function body: the initializer holding it runs isolated (`storedInit`).
+				const fn = ts.isFunctionDeclaration(decl) && decl.body && !this.takesThis(decl) ? decl : null;
+				if (fn && (!this.functionDepth || this.inStoredInit)) this.isolatedInit = true;
+				return fn ? this.boxDeclared(ref, fn) : this.convert(ref, t, 'Any?');
+			});
+			entries.push(`(${swiftString(exported.name)}, ${boxed})`);
 		}
 		return `JSObject([${entries.join(', ')}])`;
 	},

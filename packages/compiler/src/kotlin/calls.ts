@@ -291,6 +291,21 @@ export const callsMethods = {
 			if (method === 'from' && e.arguments.length === 1 && ts.isIdentifier(bare) && bare.text === 'ArrayBuffer' && bare !== target) return `JSArrayBuffer.from((${this.coerce(e.arguments[0], 'Any?')} as java.nio.ByteBuffer))`;
 			// `this.m(…)` in a static method, of a static method the class declares: the companion's.
 			const staticOwn = target.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) && !!d.body && isStatic(d));
+			// `super.m(…)` in a static method/accessor of `class C extends B`: Kotlin companions have no `super`, so call `B.m(…)`.
+			if (target.kind === ts.SyntaxKind.SuperKeyword) {
+				const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
+				const baseCls = member && !ts.isClassLike(member) && isStatic(member) && ts.isClassLike(member.parent) ? programBase(member.parent, this.checker) : undefined;
+				if (baseCls) {
+					let foundStatic = false;
+					for (let b: ts.ClassLikeDeclaration | undefined = baseCls; b; b = programBase(b, this.checker) ?? undefined) {
+						if (b.members.some((m) => isStatic(m) && m.name?.getText() === method)) {
+							foundStatic = true;
+							break;
+						}
+					}
+					if (foundStatic) return `${this.className(baseCls)}.${ident(method)}(${this.args(e, this.arity(e)).join(', ')})`;
+				}
+			}
 			// `(<any>Object).entries(x)`: the library's own function, whatever the assertion says.
 			if (!this.library && inner !== target && ts.isIdentifier(inner) && isLibGlobal(this, inner)) return this.staticCall(inner.text, method, e);
 			if (((this.isAny(target) || targetUntyped) && !staticOwn) || (!this.library && this.isGlobalObject(target))) {
@@ -434,7 +449,8 @@ export const callsMethods = {
 			// A field holding a function (an overloaded method type, its first signature's): the arguments script leaves out are undefined.
 			// So does an object type's method its class holds as a field (`waitUntilTestElementLayoutIsValid(timeoutSec?)`).
 			const signatureField = !!held && ts.isMethodSignature(held) && this.isFunctionField(this.checker.getSymbolAtLocation(callee.name)!);
-			const field = !!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || ts.isVariableDeclaration(held) || signatureField || ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held)) ? functionTypeParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)\?$/, '$1')) : null;
+			const objectLiteralMethod = !!held && ts.isMethodDeclaration(held) && ts.isObjectLiteralExpression(held.parent);
+			const field = !!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || ts.isVariableDeclaration(held) || signatureField || ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held) || objectLiteralMethod) ? functionTypeParts((this.declaredTypeOf(callee) ?? this.typeOf(callee)).replace(/^\((.*)\)\?$/, '$1')) : null;
 			for (let k = args.length; field && k < field.params.length; k++) args.push(field.params[k] === 'Unit' ? 'Unit' : 'null');
 			// Kotlin's super calls take every argument: those script leaves out are the defaults the parameters declare.
 			if (target.kind === ts.SyntaxKind.SuperKeyword) {

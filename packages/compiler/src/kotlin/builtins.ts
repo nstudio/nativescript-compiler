@@ -225,6 +225,14 @@ export const builtinMethods = {
 				}
 				const adapted = (out && this.optionalElementChoice(f, target, element, [element, 'Double', `JSArray<${element}>`], [0], out)) || this.optionalElementCallback(f, target, element, [element, 'Double', `JSArray<${element}>`], [0]);
 				if (adapted) return this.ignoringThisArg(e, target, () => `${t}.${name}(${adapted})`);
+				// A non-literal 0-parameter function value (`[11].map(callbackfn)` where `function callbackfn() { ... }`): Kotlin's overloads start at 1 param.
+				if (!literal && fnParts0 && fnParts0.params.length === 0) {
+					const retT = name === 'forEach' ? 'Unit' : name === 'map' ? (out ?? fnParts0.ret) : name === 'flatMap' ? fnParts0.ret : 'Boolean';
+					const fnDecl = ts.isIdentifier(f) ? this.resolve(f)?.valueDeclaration : undefined;
+					const call0 = fnDecl && ts.isFunctionDeclaration(fnDecl) ? `${this.refName(f as ts.Identifier)}()` : `(${this.expr(f)})()`;
+					const body0 = retT === 'Unit' ? `kotlin.run { ${call0}; Unit }` : retT === 'Boolean' && fnParts0.ret !== 'Boolean' ? `${RT.jsTruthy}(${call0})` : this.convert(call0, fnParts0.ret, retT);
+					return this.ignoringThisArg(e, target, () => `${t}.${name}({ _: ${element} -> ${body0} })`);
+				}
 				const params = [element, 'Double', `JSArray<${element}>`].slice(0, Math.min(3, arity));
 				// A predicate held untyped may give any value: its truthiness decides.
 				if (ret === 'Boolean' && callbackArity(f, this.checker) === Infinity) {

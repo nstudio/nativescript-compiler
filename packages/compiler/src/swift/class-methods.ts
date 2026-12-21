@@ -226,7 +226,7 @@ export const classMethodsMethods = {
 		// Over a kit method, directly or through a program base that overrides it: the kit's signature.
 		const kit = kitRoot && !isStatic(m) ? this.core.kitMember(kitRoot, n) : null;
 		if (kit && kit.kind === 'func') {
-			lines.push(this.kitOverride(m, kit, inherited.has(n)));
+			lines.push(this.kitOverride(m, kit, !!this.inheritedMethod(cls, n)));
 			return;
 		}
 		// Over a runtime collection (`JSMap`/`JSSet`) open method: emit `override`, bridging through `kitOverride` if throwing or signature differs.

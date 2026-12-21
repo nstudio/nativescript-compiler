@@ -4,7 +4,7 @@ import { isLibGlobal } from '../semantics/globals.ts';
 import { functionParts, ident, isFunctionType, isOptional, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { nonVirtualName, thisNodes } from '../semantics/ast.ts';
-import { isDirectObjectPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
+import { isDirectObjectPrototypeMember, isEmptyArrayPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { declaringMethod } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -12,7 +12,7 @@ import { otherReceiverRefusal } from '../semantics/refuse-receivers.ts';
 
 export const prototypeCallsMethods = {
 	/** `X.prototype.m`, directly or through a constant holding it (`const has = Object.prototype.hasOwnProperty`): X and m. `{}.m` is Object's. */
-	prototypeMethod(this: Translator, target: ts.Expression): { owner: ts.Expression; name: string; plainObject?: boolean } | null {
+	prototypeMethod(this: Translator, target: ts.Expression): { owner: ts.Expression; name: string; plainObject?: boolean; plainArray?: boolean } | null {
 		let held = target;
 		while (ts.isParenthesizedExpression(held) || ts.isNonNullExpression(held) || ts.isAsExpression(held)) held = held.expression;
 		if (ts.isIdentifier(held)) {
@@ -20,6 +20,7 @@ export const prototypeCallsMethods = {
 			if (d && ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer) held = d.initializer;
 		}
 		if (ts.isPropertyAccessExpression(held) && ts.isObjectLiteralExpression(held.expression) && !held.expression.properties.length) return { owner: held.expression, name: held.name.text, plainObject: true };
+		if (isEmptyArrayPrototypeMember(held)) return { owner: held.expression, name: held.name.text, plainArray: true };
 		if (isDirectObjectPrototypeMember(held)) return { owner: held.expression, name: held.name.text };
 		if (!ts.isPropertyAccessExpression(held) || !ts.isPropertyAccessExpression(held.expression) || held.expression.name.text !== 'prototype') return null;
 		return { owner: held.expression.expression, name: held.name.text };
@@ -92,7 +93,7 @@ export const prototypeCallsMethods = {
 	 */
 	builtinPrototypeCall(this: Translator, method: 'call' | 'apply', target: ts.Expression, e: ts.CallExpression): string | null {
 		const found = this.prototypeMethod(target);
-		const owner = found?.plainObject ? 'Object' : found && ts.isIdentifier(found.owner) && isLibGlobal(this, found.owner) ? found.owner.text : null;
+		const owner = found?.plainObject ? 'Object' : found?.plainArray ? 'Array' : found && ts.isIdentifier(found.owner) && isLibGlobal(this, found.owner) ? found.owner.text : null;
 		if (!found || !owner || !['Object', 'Array', 'String', 'Number', 'Boolean'].includes(owner)) return null;
 		const [thisArg, ...rest] = e.arguments;
 		const receiver = thisArg ? this.coerce(thisArg, 'Any?') : 'nil';
@@ -106,7 +107,7 @@ export const prototypeCallsMethods = {
 			return found.name === 'hasOwnProperty' ? result(`${RT.jsHasOwn}(${receiver}, ${key})`, 'Bool') : found.name === 'propertyIsEnumerable' ? result(`${RT.jsPropertyIsEnumerable}(${receiver}, ${key})`, 'Bool') : found.name === 'toString' ? result(`${RT.jsObjectToString}(${receiver})`, 'String') : null;
 		}
 		const list = args ? args.map((a) => `, ${a}`).join('') : `, spread: ${method === 'call' ? this.packed(rest, 'JSArray<Any?>') : this.coerce(rest[0], 'JSArray<Any?>')}.storage`;
-		const code = `${owner === 'Array' && this.arrayPrototypeGeneric(found.name) ? RT.jsArrayPrototypeCall : RT.jsCallMethod}(${receiver}, ${swiftString(found.name)}${list})`;
+		const code = this.marks.tryCode(`${owner === 'Array' && this.arrayPrototypeGeneric(found.name) ? RT.jsArrayPrototypeCall : RT.jsCallMethod}(${receiver}, ${swiftString(found.name)}${list})`);
 		return isUntyped(spelledType(t)) || t === 'Void' ? code : this.fromAnyCode(code, t, true);
 	},
 

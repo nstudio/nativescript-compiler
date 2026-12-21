@@ -133,13 +133,14 @@ export const classFieldsMethods = {
 			this.staticInits.push(`    ${name}.${ident(n)} = ${this.withThis(m, name, false, () => this.stored(m.initializer!, m, t))}`);
 			return;
 		}
-		const st = isUntyped(spelledType(t)) || t.endsWith('?') ? t : this.zero(t) || m.initializer ? t : optionalType(t);
+		const nullInit = !!m.initializer && (m.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(m.initializer) && m.initializer.text === 'undefined'));
+		const st = isUntyped(spelledType(t)) || t.endsWith('?') ? t : nullInit ? optionalType(t) : this.zero(t) || m.initializer ? t : optionalType(t);
 		const ssym = c.getSymbolAtLocation(m.name);
 		if (ssym && st !== t) this.nullableDecls.add(ssym);
 		if (this.states.unsetNullStatic(m)) {
 			const flag = writtenFlag(n);
 			statics.push(`        var ${ident(n)}: ${st} = null\n            set(value) {\n                field = value\n                ${flag} = true\n            }`, `        var ${flag} = false`);
-		} else statics.push(`        var ${ident(n)}: ${st} = ${m.initializer ? this.stored(m.initializer, m, t) : (this.zero(t) ?? 'null')}`);
+		} else statics.push(`        var ${ident(n)}: ${st} = ${m.initializer ? this.stored(m.initializer, m, st) : (this.zero(t) ?? 'null')}`);
 		this.indent = '    ';
 	},
 

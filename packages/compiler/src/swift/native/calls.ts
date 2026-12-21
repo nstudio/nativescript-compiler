@@ -207,7 +207,18 @@ export const nativeCallsMethods = {
 		if (m.errorParam !== undefined) args.splice(m.errorParam, 1);
 		const defaults = (m as NativeMethod & { defaults?: string[] }).defaults ?? [];
 		const out = this.errorOut(m, args.length);
-		const list = [this.argList(e, args, m.labels, m.params), ...defaults, ...(out ? [out] : [])].filter(Boolean).join(', ');
+		const callParams = cls?.swift === 'CNLabeledValue' && m.swift === 'init' ? m.params.map((p) => (p === 'AnyObject' ? 'NSString' : p)) : m.params;
+		const callArgList =
+			cls?.swift === 'CNLabeledValue' && m.swift === 'init'
+				? args
+						.map((a, k) => {
+							const label = m.labels[k] ? `${m.labels[k]}: ` : '';
+							if (m.params[k] === 'AnyObject') return `${label}unsafeBitCast((${this.toSwift(a, 'AnyObject')}) as AnyObject, to: NSString.self)`;
+							return `${label}${this.toSwift(a, callParams[k])}`;
+						})
+						.join(', ')
+				: this.argList(e, args, m.labels, callParams);
+		const list = [callArgList, ...defaults, ...(out ? [out] : [])].filter(Boolean).join(', ');
 		const target = r.isStatic ? this.className(cls!) : recv;
 		// An Objective-C-only `@available(swift 1000.0)` shim on a Swift module: invoke its `@objc` selector via the Objective-C runtime.
 		if (m.kind === 'method' && (m as NativeMethod).objcOnly && m.selector) {

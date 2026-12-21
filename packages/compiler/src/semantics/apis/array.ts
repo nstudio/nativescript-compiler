@@ -121,6 +121,15 @@ export function arrayCallbackShape(
 	return { kind: 'normal' };
 }
 
+/** Whether `fn` takes zero non-`this` parameters (`() => x` or `function f() { ... }`). */
+export function isZeroArgCallback(fn: ts.Expression, checker: ts.TypeChecker): boolean {
+	if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+		return fn.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this')).length === 0;
+	}
+	const sig = checker.getTypeAtLocation(fn).getCallSignatures()[0];
+	return !!sig && sig.getParameters().filter((p) => p.name !== 'this').length === 0;
+}
+
 /** Whether a built-in callback argument is absent, statically non-callable, or (when `includeAny`) dynamically typed. */
 export function isDynamicCallback(
 	callback: ts.Expression | undefined,

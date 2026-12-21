@@ -88,6 +88,13 @@ export function isLibGlobal(b: Pick<StateBackend, 'resolve'>, id: ts.Identifier)
 	return !decl || decl.getSourceFile().isDeclarationFile;
 }
 
+/** Capitalized JS primitive wrapper interface name (`Boolean`, `Number`, `String`), or null. */
+export const PRIMITIVE_WRAPPERS: Readonly<Record<string, 'boolean' | 'number' | 'string'>> = {
+	Boolean: 'boolean',
+	Number: 'number',
+	String: 'string',
+};
+
 /** The standard library global name of `e` (`Number` or `globalThis.Number`), or null. */
 export function libGlobalName(b: Pick<StateBackend, 'resolve'>, e: ts.Expression): string | null {
 	if (ts.isIdentifier(e) && isLibGlobal(b, e)) return e.text;

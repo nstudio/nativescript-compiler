@@ -1,7 +1,7 @@
 // TypeScript types as Kotlin types: representations, held and optional forms, shapes.
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
-import { BUFFER_TYPES, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
+import { BUFFER_TYPES, PRIMITIVE_WRAPPERS, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
 import { SPELLING, spell, functionTypeParts, heldFunctionType, isThisParameter, kotlinString, nullishType, optionalElementsType, optionalType, presentConst, returnsNull, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedRuntimeParam, untypedSetNativeParam } from '../semantics/lang.ts';
@@ -157,9 +157,11 @@ export const typesMethods = {
 		};
 		// Not a Java class of a web class's name (`java.net.URL`).
 		if (name && sym?.declarations?.length && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile && !this.native?.isNativeDeclaration(d))) {
+			const primWrap = PRIMITIVE_WRAPPERS[name];
+			if (primWrap && sym.declarations.every(isLibDeclaration)) return primWrap === 'boolean' ? 'Boolean' : primWrap === 'number' ? 'Double' : 'String';
 			const web = webClassName(this.ledger, name);
 			if (web) return web;
-			if (WEB_DICTIONARIES.includes(name) && (sym.declarations[0].getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(sym.declarations[0]))) return 'Any?';
+			if ((WEB_DICTIONARIES.includes(name) || name === 'Math' || name === 'JSON') && (sym.declarations[0].getSourceFile().fileName === '/__shims__/globals.d.ts' || isLibDeclaration(sym.declarations[0]))) return 'Any?';
 		}
 		// A Java class named as a library type (`java.util.Map`, `java.util.Date`) is the Java class.
 		const javaClass = !!sym?.declarations?.length && sym.declarations.every((d) => this.native?.isNativeDeclaration(d)) ? this.native?.type(t) : null;

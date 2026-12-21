@@ -112,6 +112,11 @@ export function isDirectObjectPrototypeMember(e: ts.Expression): e is ts.Propert
 	return ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Object' && DIRECT_OBJECT_PROTOTYPE_METHODS.includes(e.name.text);
 }
 
+/** `[].find`, `[].slice`, etc. — an empty array literal's method used as `Array.prototype.<name>`. */
+export function isEmptyArrayPrototypeMember(e: ts.Expression): e is ts.PropertyAccessExpression {
+	return ts.isPropertyAccessExpression(e) && ts.isArrayLiteralExpression(e.expression) && !e.expression.elements.length;
+}
+
 export function builtinPrototypeAlias(d: ts.VariableDeclaration, checker: ts.TypeChecker): PrototypeAlias | null {
 	if (prototypeAliases.has(d)) return prototypeAliases.get(d)!;
 	let found: PrototypeAlias | null = null;

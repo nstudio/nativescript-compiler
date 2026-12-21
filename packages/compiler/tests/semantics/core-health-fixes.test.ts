@@ -326,12 +326,15 @@ export function wire(v: AndroidView, done: () => void) {
 		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]) });
 		const ktOut = kt.module(sf).code;
 		assert.ok(ktOut.includes('__u0: Boolean') || ktOut.includes('_: Boolean'), `expected 1-arg Boolean callback adaptation for AndroidView.completionBlock:\n${ktOut}`);
+		const sw = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]) });
+		const swOut = sw.module(sf).code;
+		assert.ok(swOut.includes('FunctionCell_Bool_to_Void.adapting(') || swOut.includes('{ (_: Bool)'), `expected 1-arg Bool callback adaptation for Swift AndroidView.completionBlock:\n${swOut}`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test('Kotlin Animation.play() drops padded .d.ts optional arg when kit method takes 0 params', { skip }, () => {
+test('Kotlin Animation.play() drops padded .d.ts optional arg and View.showModal(v) pads missing nullable kit arg', { skip }, () => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-kt-anim-play-')));
 	try {
 		const app = join(root, 'app');
@@ -340,8 +343,9 @@ test('Kotlin Animation.play() drops padded .d.ts optional arg when kit method ta
 		const f = join(app, 'src', 'index.ts');
 		write(
 			f,
-			`import { Animation } from '@nativescript/core';
-export function go(a: Animation) {
+			`import { Animation, View } from '@nativescript/core';
+export function go(a: Animation, v: View, modal: View) {
+	v.showModal(modal as any);
 	return a.play();
 }
 `,
@@ -351,14 +355,124 @@ export function go(a: Animation) {
 		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], {
 			core: (t) => {
 				const c = new CoreKotlin(t);
-				const members = new Map([['play', [{ kind: 'func' as const, params: '', type: 'JSPromise<Unit>?', static: false }]]]);
-				(c as unknown as { index: Map<string, unknown> }).index.set('Animation', { name: 'Animation', members });
+				const animMembers = new Map([['play', [{ kind: 'func' as const, params: '', type: 'JSPromise<Unit>?', static: false }]]]);
+				(c as unknown as { index: Map<string, unknown> }).index.set('Animation', { name: 'Animation', members: animMembers });
+				const viewMembers = new Map([['showModal', [{ kind: 'func' as const, params: 'moduleOrView: Any?, modalOptions: Any?', type: 'View?', static: false }]]]);
+				(c as unknown as { index: Map<string, unknown> }).index.set('View', { name: 'View', members: viewMembers });
 				return c;
 			},
 		});
 		const ktOut = kt.module(sf).code;
 		assert.ok(ktOut.includes('.play()'), `expected Animation.play() with 0 args:\n${ktOut}`);
 		assert.ok(!ktOut.includes('.play(null)'), `must not pad Animation.play() with null:\n${ktOut}`);
+		assert.ok(ktOut.includes('.showModal(modal, null)'), `expected View.showModal(modal) to pad missing trailing nullable param:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('capitalized Boolean/Number/String wrapper interfaces map to primitive Swift and Kotlin types', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-prim-wrappers-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(f, `export function cfg(flag: Boolean = false, n: Number = 1, s: String = 'ok'): Boolean { return flag || n === 1 || s === 'ok'; }\n`);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.ok(!/\bBoolean\b|\bNumber\b/.test(swOut), `Swift must map Boolean/Number wrappers to Bool/Double:\n${swOut}`);
+		assert.ok(swOut.includes(': Bool') && swOut.includes(': Double'), `expected Bool and Double in Swift output:\n${swOut}`);
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.ok(!/\bNumber\b/.test(ktOut), `Kotlin must map Number wrapper to Double:\n${ktOut}`);
+		assert.ok(ktOut.includes(': Boolean') && ktOut.includes(': Double'), `expected Boolean and Double in Kotlin output:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Swift namespace object boxes exported enums via .jsEnumObject and respects lenient plugin exports', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-sw-ns-enum-')));
+	try {
+		const plugin = join(root, 'plugin.ts');
+		const app = join(root, 'app.ts');
+		write(plugin, `export enum Codes { OK = 0, FAIL = 1 }\nexport function makeDate(): Date { return new Date(); }\n`);
+		write(app, `import * as p from './plugin';\nexport const ns: any = p;\n`);
+		const program = ts.createProgram([app, plugin], { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const appSf = program.getSourceFile(app)!;
+		const pluginSf = program.getSourceFile(plugin)!;
+		const tr = new SwiftTranslator(program.getTypeChecker(), new Map(), [pluginSf, appSf], { pluginFiles: new Set([pluginSf.fileName]), lenientFiles: new Set([pluginSf.fileName]) });
+		tr.module(pluginSf);
+		const appOut = tr.module(appSf).code;
+		assert.ok(appOut.includes('Codes.jsEnumObject'), `expected Codes.jsEnumObject in namespace JSObject:\n${appOut}`);
+		assert.ok(appOut.includes('JSDateOpt'), `expected lenient plugin export makeDate to box with JSDateOpt:\n${appOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Swift Promise<string> 0-arg resolve(), (String?)->Void .then adapter, and Object.entries(fnRecord).map', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-sw-plugin-fixes-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export type Loaders = { [k: string]: () => Promise<any> };
+export function init(loaders: Loaders, sink: Map<string, any>) {
+	Object.entries(loaders).map(([name, fn]) => { sink.set(name, fn); });
+}
+export function verify(fallback: () => Promise<void>): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		if (Math.random() > 0.5) {
+			fallback().then(resolve, reject);
+			return;
+		}
+		(resolve as any)();
+	});
+}
+export function bareResolve(): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		resolve();
+	});
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const tr = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]), lenientFiles: new Set([sf.fileName]) });
+		const out = tr.module(sf).code;
+		const shapes = tr.shapesCode();
+		assert.ok(out.includes('__resolvers2.resolve("")') || out.includes('__resolvers2.resolve(nil)'), `expected 0-arg resolve() on non-Void Promise to pass a value:\n${out}`);
+		assert.ok(!shapes.includes('__h(__q0)'), `must not pass Void __q0 to (String) -> Void adapter:\n${shapes}`);
+		assert.ok(out.includes('(__e: (String, Any?))'), `expected Object.entries(loaders).map to adapt (String, Any?) tuple elements:\n${out}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Kotlin static field initialized to null stays nullable and object-literal method pads trailing optional args', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-kt-plugin-fixes-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export class DialogBox {
+	private static current: DialogBox = null;
+	static clear() { DialogBox.current = null; }
+}
+export const Helper = {
+	build(a: string, b: string, c?: string): string {
+		return a + b + (c || '');
+	},
+};
+export function run() {
+	return Helper.build('x', 'y');
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]) }).module(sf).code;
+		assert.ok(/var current: DialogBox\? = null/.test(ktOut), `expected nullable static field DialogBox? = null:\n${ktOut}`);
+		assert.ok(ktOut.includes('"x", "y", null'), `expected Helper.build('x', 'y') to pad trailing optional arg with null:\n${ktOut}`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

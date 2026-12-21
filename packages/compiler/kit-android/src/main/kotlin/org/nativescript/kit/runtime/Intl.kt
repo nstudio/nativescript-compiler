@@ -728,9 +728,10 @@ class JSSegments(input: String, granularity: String, jLocale: Locale) : JSIterab
 
     fun jsSymbolIterator(): JSIterator<Any?> = jsIterator()
 
-    fun containing(codeUnitIndex: Double = 0.0): Any? {
-        if (!codeUnitIndex.isFinite()) return null
-        val idx = codeUnitIndex.toInt()
+    fun containing(codeUnitIndex: Double? = null): Any? {
+        val index = codeUnitIndex ?: 0.0
+        if (!index.isFinite()) return null
+        val idx = index.toInt()
         if (idx < 0) return null
         return items.firstOrNull { idx >= it.first && idx < it.second }?.third
     }

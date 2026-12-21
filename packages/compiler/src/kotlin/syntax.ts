@@ -340,7 +340,7 @@ export const KOTLIN_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	awaitCall: (operand, isPromise, continuation, onError) => `${isPromise ? RT.jsAwait : RT.jsAwaitValue}(${operand}, ${continuation}, ${onError})`,
 	asyncStart: (cap, result) => `val ${cap} = JSAsync<${result}>()`,
 	asyncBody: (cap) => [`${cap}.body(fun() {`, '})'],
-	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Unit' ? 'Unit' : isNullable(result) || ['String', 'Double', 'Boolean'].includes(result) ? 'null' : `${RT.jsUncheckedNull}<${result}>()`})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
+	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Unit' ? 'Unit' : isNullable(result) ? 'null' : result === 'String' ? '""' : result === 'Double' ? 'Double.NaN' : result === 'Boolean' ? 'false' : `${RT.jsUncheckedNull}<${result}>()`})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
 	asyncError: (cap) => `${cap}.onError`,
 	loopRun: (iteration) => `JSAsyncLoop().run(${iteration})`,
 	undefinedValue: 'null',

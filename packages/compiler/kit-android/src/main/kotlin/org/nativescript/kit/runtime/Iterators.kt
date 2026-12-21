@@ -39,7 +39,7 @@ interface JSIterableValue {
 }
 
 /** `Iterable<T>`: something that makes a fresh iterator each time it is iterated. */
-open class JSIterable<T>(private val make: (() -> JSIterator<T>)? = null) : JSIterableValue {
+open class JSIterable<out T>(private val make: (() -> JSIterator<T>)? = null) : JSIterableValue {
     /** `iterable[Symbol.iterator]()`. */
     open fun jsIterator(): JSIterator<T> = make?.invoke() ?: throw JSException(JSTypeError("Object is not iterable"))
     override fun jsAnyIterator(): JSIteratorProtocol = jsIterator()
@@ -50,7 +50,7 @@ open class JSIterable<T>(private val make: (() -> JSIterator<T>)? = null) : JSIt
  * closure that returns `END` when done; generators and script iterators subclass it.
  * Single-pass: iterating it again continues where it stopped.
  */
-open class JSIterator<T> internal constructor(private val step: (() -> Any?)?, private val tag: String) :
+open class JSIterator<out T> internal constructor(private val step: (() -> Any?)?, private val tag: String) :
     JSIterable<T>(null), JSIteratorProtocol, Iterator<T>, Iterable<T>, JSDynamic, JSToStringTag {
 
     constructor(step: () -> Any?) : this(step, "Iterator")
@@ -162,7 +162,7 @@ open class JSIterator<T> internal constructor(private val step: (() -> Any?)?, p
 }
 
 /** An iterator script wrote: an object literal's `next` (and `return`, `throw`). */
-class JSScriptIterator<T>(
+class JSScriptIterator<out T>(
     private val nextResult: (Any?) -> Any?,
     private val returnResult: ((Any?) -> Any?)? = null,
     private val throwResult: ((Any?) -> Any?)? = null,
@@ -175,7 +175,7 @@ class JSScriptIterator<T>(
 }
 
 /** An iterator held as another value's type: `[Symbol.iterator]()` returned a class with `next`. */
-class JSIteratorAdapter<T>(private val inner: JSIteratorProtocol) : JSIterator<T>(null, "Object") {
+class JSIteratorAdapter<out T>(private val inner: JSIteratorProtocol) : JSIterator<T>(null, "Object") {
     override fun jsNext(value: Any?): JSStep = inner.jsNext(value)
     override fun jsReturn(value: Any?): JSStep = inner.jsReturn(value)
     override fun jsReturnWithArg(value: Any?): JSStep = inner.jsReturnWithArg(value)
@@ -368,7 +368,7 @@ val JSGeneratorContext.onError: (Any?) -> Unit get() = { throwValue(it) }
  * A generator object (`function*`): the body runs on the first `next()` up to a `yield`,
  * and each later call resumes it there.
  */
-class JSGenerator<T>(body: (JSGeneratorContext) -> Unit) : JSIterator<T>(null, "Generator") {
+class JSGenerator<out T>(body: (JSGeneratorContext) -> Unit) : JSIterator<T>(null, "Generator") {
     private enum class State { START, SUSPENDED, RUNNING, COMPLETED }
     private var state = State.START
     private var body: ((JSGeneratorContext) -> Unit)? = body
@@ -448,13 +448,13 @@ interface JSAsyncIterableValue {
 }
 
 /** `AsyncIterable<T>`. */
-open class JSAsyncIterable<T>(private val make: (() -> JSAsyncIterator<T>)? = null) : JSAsyncIterableValue {
+open class JSAsyncIterable<out T>(private val make: (() -> JSAsyncIterator<T>)? = null) : JSAsyncIterableValue {
     open fun jsAsyncIterator(): JSAsyncIterator<T> = make?.invoke() ?: throw JSException(JSTypeError("Object is not async iterable"))
     override fun jsAnyAsyncIterator(): JSAsyncIteratorProtocol = jsAsyncIterator()
 }
 
 /** An async iterator: an async generator, a script's, or a sync iterator `for await` adapts. */
-open class JSAsyncIterator<T> internal constructor(private val tag: String) : JSAsyncIterable<T>(null), JSAsyncIteratorProtocol, JSDynamic, JSToStringTag {
+open class JSAsyncIterator<out T> internal constructor(private val tag: String) : JSAsyncIterable<T>(null), JSAsyncIteratorProtocol, JSDynamic, JSToStringTag {
     override fun jsNextPromise(value: Any?): JSPromise<Any?> = JSPromise.resolve(jsIterResultObject(JSStep(null, true)))
     override fun jsReturnPromise(value: Any?): JSPromise<Any?>? = null
     override fun jsThrowPromise(error: Any?): JSPromise<Any?>? = null
@@ -487,7 +487,7 @@ open class JSAsyncIterator<T> internal constructor(private val tag: String) : JS
 private fun call(f: (Any?) -> JSPromise<Any?>, v: Any?): JSPromise<Any?> = try { f(v) } catch (e: Throwable) { JSPromise.reject(jsCaught(e)) }
 
 /** An async iterator script wrote: `next` (and `return`, `throw`) returning promises of result objects. */
-class JSScriptAsyncIterator<T>(
+class JSScriptAsyncIterator<out T>(
     private val nextResult: (Any?) -> JSPromise<Any?>,
     private val returnResult: ((Any?) -> JSPromise<Any?>)? = null,
     private val throwResult: ((Any?) -> JSPromise<Any?>)? = null,
@@ -498,14 +498,14 @@ class JSScriptAsyncIterator<T>(
 }
 
 /** An async iterator held as another value's type (a class with an async `next`). */
-class JSAsyncIteratorAdapter<T>(private val inner: JSAsyncIteratorProtocol) : JSAsyncIterator<T>("Object") {
+class JSAsyncIteratorAdapter<out T>(private val inner: JSAsyncIteratorProtocol) : JSAsyncIterator<T>("Object") {
     override fun jsNextPromise(value: Any?): JSPromise<Any?> = inner.jsNextPromise(value)
     override fun jsReturnPromise(value: Any?): JSPromise<Any?>? = inner.jsReturnPromise(value)
     override fun jsThrowPromise(error: Any?): JSPromise<Any?>? = inner.jsThrowPromise(error)
 }
 
 /** CreateAsyncFromSyncIterator (§27.1.6): `for await` over a sync iterable awaits each value. */
-class JSAsyncFromSyncIterator<T>(private val sync: JSIteratorProtocol) : JSAsyncIterator<T>("Object") {
+class JSAsyncFromSyncIterator<out T>(private val sync: JSIteratorProtocol) : JSAsyncIterator<T>("Object") {
     /** AsyncFromSyncIteratorContinuation. */
     private fun continuation(result: () -> JSStep, closeOnRejection: Boolean): JSPromise<Any?> {
         val (promise, resolvers) = JSPromise.pending<Any?>()
@@ -788,7 +788,7 @@ internal class JSAsyncGeneratorCore(body: (JSAsyncGeneratorContext) -> Unit) {
 }
 
 /** An async generator object (`async function*`). */
-class JSAsyncGenerator<T>(body: (JSAsyncGeneratorContext) -> Unit) : JSAsyncIterator<T>("AsyncGenerator") {
+class JSAsyncGenerator<out T>(body: (JSAsyncGeneratorContext) -> Unit) : JSAsyncIterator<T>("AsyncGenerator") {
     private val core = JSAsyncGeneratorCore(body)
 
     override fun jsNextPromise(value: Any?): JSPromise<Any?> = core.request(JSCompletion.Normal(value))

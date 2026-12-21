@@ -8,6 +8,7 @@ import { undefinedLiteral } from '../semantics/lang.ts';
 import { arrayFromLengthInit } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
+import { isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
@@ -149,9 +150,19 @@ export const staticCallsMethods = {
 				if (method === 'from' && (e.arguments.length === 2 || e.arguments.length === 3)) {
 					return this.ignoringThisArg(e, arg(0), () => {
 						const seq = this.iterable(arg(0));
-						const p0 = functionTypeParts(this.typeOf(arg(1)).replace(/^\((.*)\)\?$/, '$1'))?.params[0];
+						const cb = arg(1);
+						const p0 = functionTypeParts(this.typeOf(cb).replace(/^\((.*)\)\?$/, '$1'))?.params[0];
 						const arr = p0 && !isUntyped(spelledType(p0)) && (this.isAny(arg(0)) || !!this.jsIteration(arg(0))) ? `JSArray<${p0}>(${seq}.map { ${this.fromAny('it', p0)} })` : `JSArray(${seq}.toList())`;
-						return `${arr}.map(${this.fn(arg(1))})`;
+						if (isZeroArgCallback(cb, this.checker)) {
+							const outEl = T().replace(/^JSArray<(.*)>\??$/, '$1');
+							const lit = ts.isArrowFunction(cb) || ts.isFunctionExpression(cb);
+							const retT = lit ? this.returnTypeOf(cb) : (functionTypeParts(this.typeOf(cb).replace(/^\((.*)\)\?$/, '$1'))?.ret ?? 'Any?');
+							const decl = !lit && ts.isIdentifier(cb) ? this.resolve(cb)?.valueDeclaration : undefined;
+							const invoked = decl && ts.isFunctionDeclaration(decl) ? `${this.refName(cb as ts.Identifier)}()` : `(${this.fn(cb)})()`;
+							const body = retT === 'Unit' ? `kotlin.run { ${invoked}; ${outEl === 'Unit' ? 'Unit' : 'null'} }` : this.convert(invoked, retT, outEl);
+							return `${arr}.map({ _: Any? -> ${body} })`;
+						}
+						return `${arr}.map(${this.fn(cb)})`;
 					});
 				}
 				if (method === 'of') return `${RT.jsArrayOf}<${T().replace(/^JSArray<(.*)>$/, '$1')}>(${a().join(', ')})`;

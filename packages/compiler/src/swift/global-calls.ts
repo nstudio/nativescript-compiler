@@ -140,7 +140,12 @@ export const globalCallsMethods = {
 		}
 		const resolvers = this.resolvers.get(this.resolve(callee)!);
 		if (resolvers) {
-			if (!arg(0)) return `${resolvers.name}.resolve()`;
+			if (!arg(0)) {
+				if (resolvers.type === 'Void') return `${resolvers.name}.resolve()`;
+				if (isOptional(resolvers.type) || isUntyped(spelledType(resolvers.type)) || resolvers.type.endsWith('!')) return `${resolvers.name}.resolve(nil)`;
+				const z = this.zero(resolvers.type);
+				return z !== null ? `${resolvers.name}.resolve(${z})` : `${resolvers.name}.resolve(try ${RT.jsObjectRequired}(nil as ${resolvers.type}?))`;
+			}
 			if (isKit(spelledType(this.typeOf(arg(0))), 'JSPromise')) return `${resolvers.name}.resolve(promise: ${this.expr(arg(0))})`;
 			if (this.lenient && isNullish(arg(0)) && !isOptional(resolvers.type) && !isUntyped(spelledType(resolvers.type)) && resolvers.type !== 'Void' && this.zero(resolvers.type) === null) {
 				return `${resolvers.name}.resolve(try ${RT.jsObjectRequired}(nil as ${resolvers.type}?))`;

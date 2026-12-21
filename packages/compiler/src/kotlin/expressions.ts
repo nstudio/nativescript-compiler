@@ -14,7 +14,7 @@ import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { optionalContext, symbolPresenceDefault } from '../semantics/spelled.ts';
 import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
-import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete } from '../semantics/classes.ts';
+import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete, programBase } from '../semantics/classes.ts';
 import { isStatic } from '../semantics/throws.ts';
 
 /** A string, number or boolean's null as JavaScript converts it: 0, "null", false. */
@@ -181,7 +181,11 @@ export const expressionsMethods = {
 		}
 		// `import.meta` of the bundled app's module, in the app's files.
 		if (ts.isMetaProperty(e) && e.keywordToken === ts.SyntaxKind.ImportKeyword) return 'jsImportMeta';
-		if (e.kind === ts.SyntaxKind.SuperKeyword) return 'super';
+		if (e.kind === ts.SyntaxKind.SuperKeyword) {
+			const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
+			const baseCls = member && !ts.isClassLike(member) && isStatic(member) && ts.isClassLike(member.parent) ? programBase(member.parent, this.checker) : undefined;
+			return baseCls ? this.className(baseCls) : 'super';
+		}
 		if (ts.isIdentifier(e)) {
 			if (this.states.nullishRead(e)) {
 				if (isWriteTarget(e)) throw this.error(e, 'a compound assignment to a slot that may be null or undefined both');

@@ -33,8 +33,19 @@ export const classAccessorsMethods = {
 		const t = (kitVar?.kind === 'var' ? kitVar.type : null) ?? (a.get && this.narrowedFrom(a.get)) ?? ownType;
 		const errorProp = this.errorBased(cls) && !isStatic((a.get ?? a.set)!) && ['message', 'name', 'stack'].includes(n);
 		const overBaseOpt = !isStatic((a.get ?? a.set)!) && !!this.baseOptionalMember(cls, n);
-		// Library mode: a class's static accessors are `class` ones, which a subclass's can override.
-		const mods = `${a.get && isStatic(a.get) ? (this.library ? 'class ' : 'static ') : ''}${inherited.has(n) || overKit || errorProp || overBaseOpt ? 'override ' : ''}`;
+		const isStaticAcc = isStatic((a.get ?? a.set)!);
+		let overStaticAcc = false;
+		if (isStaticAcc) {
+			for (let b = this.sourceBase(cls); b; b = this.sourceBase(b)) {
+				if (b.members.some((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && isStatic(m) && m.name.getText() === n)) {
+					overStaticAcc = true;
+					break;
+				}
+			}
+		}
+		const isOpenClass = this.extended.has(k.name) || this.extendedDecls.has(cls) || this.library;
+		// Static computed accessors on open/extended classes use `class` so subclasses can override and reach them via `super`.
+		const mods = `${isStaticAcc ? (isOpenClass ? 'class ' : 'static ') : ''}${(!isStaticAcc && (inherited.has(n) || overKit || errorProp || overBaseOpt)) || overStaticAcc ? 'override ' : ''}`;
 		const unsetGetter =
 			!!a.get &&
 			!inherited.has(n) &&

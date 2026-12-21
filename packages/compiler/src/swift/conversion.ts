@@ -372,8 +372,8 @@ export const conversionMethods = {
 				ti = splitTopLevel(toShape.slice(1, -1));
 			if (fi.length > 1 && fi.length === ti.length && fi.some((x, k) => x !== ti[k])) {
 				const converted = fi.map((x, k) => this.convert(`__t.${k}`, x, ti[k]));
-				const throws = converted.some((c) => /\btry\s|\bfromScript(?:OrNil)?\(/.test(c));
-				const map = `{ (__t: ${fromShape}) ${throws ? 'throws ' : ''}-> ${toShape} in (${converted.map((c) => (/\bfromScript(?:OrNil)?\(/.test(c) && !/\btry\s/.test(c) ? `try ${c}` : c)).join(', ')}) }`;
+				const throws = converted.some((c) => /\btry\s/.test(c));
+				const map = `{ (__t: ${fromShape}) ${throws ? 'throws ' : ''}-> ${toShape} in (${converted.join(', ')}) }`;
 				const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`${throws ? 'try ' : ''}(${code}).map(${map})`, !(isOptional(to) || to.endsWith('!'))) : `${throws ? 'try ' : ''}${map}(${code})`;
 				return out;
 			}
@@ -474,6 +474,17 @@ export const conversionMethods = {
 							: (() => {
 									const qt = g.params[k].replace(/^@escaping /, '');
 									const pt = p.replace(/^@escaping /, '');
+									if (qt === 'Void' && pt !== 'Void') {
+										return isOptional(pt) || pt.endsWith('!') || isUntyped(spelledType(pt))
+											? 'nil'
+											: pt === 'Double'
+												? 'Double.nan'
+												: pt === 'String'
+													? '"undefined"'
+													: pt === 'Bool'
+														? 'false'
+														: this.marks.afterTry(this.presentFromAny('nil', pt)) ?? this.presentFromAny('nil', pt);
+									}
 									if (isUntyped(spelledType(qt)) && !isOptional(pt) && !isUntyped(spelledType(pt))) {
 										const v = this.presentFromAny(`__q${k}`, pt);
 										return this.marks.afterTry(v) ?? v;

@@ -38,15 +38,15 @@ public func jsTruthy(_ value: Any?) -> Bool { jsIsTruthy(value) }
 @inlinable public func jsTruthy(_ value: Bool) -> Bool { value }
 
 /// `a.slice(start, end)`: negative indexes count from the end; out-of-range clamps.
-public func jsSlice<T>(_ a: [T], _ start: Double = 0, _ end: Double? = nil) -> [T] {
-    let (lo, hi) = jsRange(a.count, start, end)
+public func jsSlice<T>(_ a: [T], _ start: Double? = nil, _ end: Double? = nil) -> [T] {
+    let (lo, hi) = jsRange(a.count, start ?? 0, end)
     return lo < hi ? Array(a[lo..<hi]) : []
 }
 
 /// `s.slice(start, end)` in UTF-16 units, as JavaScript indexes strings.
-public func jsSlice(_ s: String, _ start: Double = 0, _ end: Double? = nil) -> String {
+public func jsSlice(_ s: String, _ start: Double? = nil, _ end: Double? = nil) -> String {
     let u = JSStringUnits(s)
-    let (lo, hi) = jsRange(u.count, start, end)
+    let (lo, hi) = jsRange(u.count, start ?? 0, end)
     return lo < hi ? u.slice(lo..<hi) : ""
 }
 

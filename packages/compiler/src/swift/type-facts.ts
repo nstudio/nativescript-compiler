@@ -260,6 +260,12 @@ export const typeFactsMethods = {
 		}
 		const kitOver = ts.isPropertyDeclaration(decl) ? this.kitRedeclared(decl) : null;
 		if (kitOver?.same) return kitOver.type;
+		// An accessor overriding a base class member whose Swift type differs (e.g. `get completionBlock(): any` over
+		// a base `(finished: boolean) => void` field): writes (and untyped subclass reads) must see the emitted Swift property type.
+		if (ts.isGetAccessorDeclaration(decl) && ts.isClassLike(decl.parent) && !isStatic(decl)) {
+			const baseType = this.narrowedFrom(decl);
+			if (baseType && (isWriteTarget(e) || isUntyped(spelledType(this.returnTypeOf(decl))))) return this.lenientRef(baseType);
+		}
 		// An accessor over a kit property (`get width()` over core's `width`): Swift's property has the kit's type.
 		if ((ts.isGetAccessorDeclaration(decl) || ts.isSetAccessorDeclaration(decl)) && ts.isClassLike(decl.parent) && !isStatic(decl) && !this.narrowedFrom(decl)) {
 			const kitRoot = this.kitRootOf(decl.parent);

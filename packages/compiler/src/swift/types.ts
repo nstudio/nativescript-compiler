@@ -1,7 +1,7 @@
 // TypeScript types as Swift types: representations, held and optional forms, shapes.
 import ts from 'typescript';
 import { DESCRIPTORS } from './library.ts';
-import { WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
+import { PRIMITIVE_WRAPPERS, WEB_DICTIONARIES, webClassName } from '../semantics/globals.ts';
 import { SPELLING, spell, functionParts, heldType, identPath, isFunctionLiteral, isFunctionType, isMethodValue, isOptional, nullishType, optionalElementsType, optionalType, returningAny, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
@@ -318,6 +318,10 @@ export const typesMethods = {
 			return `${this.appModule}.${identPath((typeDeclOf(sym) && this.topNames().get(typeDeclOf(sym)!)) ?? name)}`;
 		}
 		if (name && !name.startsWith('__') && sym && sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Enum)) {
+			const primWrap = PRIMITIVE_WRAPPERS[name];
+			if (primWrap && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && isLibDeclaration(d))) {
+				return primWrap === 'boolean' ? 'Bool' : primWrap === 'number' ? 'Double' : 'String';
+			}
 			// An interface only a declaration file has (the DOM's `MediaQueryListEvent`, `AddEventListenerOptions`, `Document`, lib's `Math`/`JSON`, core's `AddChildFromBuilder` in library mode) has no Swift type.
 			if (sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) && sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile && ((isLibDeclaration(d) && (/lib\.dom/.test(d.getSourceFile().fileName) || name === 'Math' || name === 'JSON' || (this.library && DESCRIPTORS.has(name)))) || (this.library && isCoreDeclaration(d))))) return 'Any?';
 			if (sym?.declarations?.some((d) => !d.getSourceFile().isDeclarationFile)) this.noteUsed(name, sym);

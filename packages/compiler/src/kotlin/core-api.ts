@@ -556,10 +556,17 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// A function held in a field (`Application.off`, core's bound `globalEvents.off`) takes every parameter: those not given are undefined.
 		const held = m.kind === 'var' ? functionTypeParts(m.type.replace(/^\((.*)\)\?$/, '$1')) : null;
 		if (held) for (let k = args.length; k < held.params.length; k++) args.push('null');
-		// A super call names every argument: Kotlin does not fill in defaults there.
-		if (recv === 'super') {
-			const params = (m.params ?? '').trim() ? splitTopLevel(m.params!) : [];
-			for (let k = args.length; k < params.length; k++) args.push(/=\s*(.+)$/.exec(params[k])?.[1].trim() ?? 'null');
+		// Match kit-android's actual parameter count: super calls fill every default; regular calls pad trailing
+		// required nullable parameters (e.g. `view.showModal(modal)`, `Application.android.openWindow()`,
+		// `view.removeEventListener('tap')`) with `null` and cap excess `.d.ts` args when there is no `vararg`.
+		if (!held && !listener && m.kind === 'func' && (m.params ?? '').trim() && !/\bvararg\b/.test(m.params!)) {
+			const params = splitTopLevel(m.params!).map((p) => p.trim());
+			if (recv === 'super') {
+				for (let k = args.length; k < params.length; k++) args.push(/=\s*(.+)$/.exec(params[k])?.[1].trim() ?? 'null');
+			} else {
+				while (args.length < params.length && !params[args.length].includes('=') && params[args.length].endsWith('?')) args.push('null');
+				if (args.length > params.length) args.length = params.length;
+			}
 		}
 		// A function held in a field the kit declares nullable (`CssAnimationProperty.register`): present where it is called.
 		const callee = held && /\)\?$/.test(m.type.trim()) ? `(${recv}.${name} ?: ${RT.jsNotAFunction}(${kotlinString(e.expression.getText().replace(/\s+/g, ''))}))` : `${recv}.${name}`;

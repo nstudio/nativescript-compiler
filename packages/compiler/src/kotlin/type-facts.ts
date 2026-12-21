@@ -74,7 +74,15 @@ export const typeFactsMethods = {
 		// except when held as `JSNullish<T>` (where `.optional` is nullable until narrowed/unwrapped).
 		if (ts.isParameter(decl) && (decl.questionToken || this.states.nullishHeld(decl) || (ts.isParameterPropertyDeclaration(decl, decl.parent) && this.states.mayBeNull(decl)))) t = optionalType(t);
 		// Not in library mode: the kit generator registers every core file as a plugin file, and core's fields are declared non-null.
-		const pluginUninitField = !this.library && ts.isPropertyDeclaration(decl) && !isStatic(decl) && this.pluginFiles.has(decl.getSourceFile().fileName) && (!decl.initializer || decl.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(decl.initializer) && decl.initializer.text === 'undefined')) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit';
+		const pluginUninitField =
+			!this.library &&
+			ts.isPropertyDeclaration(decl) &&
+			(this.pluginFiles.has(decl.getSourceFile().fileName) || (isStatic(decl) && !!decl.initializer)) &&
+			(!isStatic(decl) || !!decl.initializer) &&
+			(!decl.initializer || decl.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(decl.initializer) && decl.initializer.text === 'undefined')) &&
+			!isNullable(t) &&
+			!isUntyped(spelledType(t)) &&
+			t !== 'Unit';
 		let overriddenPluginUninitField = false;
 		if (!this.library && ts.isGetAccessorDeclaration(decl) && !isStatic(decl) && ts.isClassLike(decl.parent) && this.pluginFiles.has(decl.getSourceFile().fileName) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit') {
 			const accName = decl.name.getText();

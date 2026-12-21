@@ -192,6 +192,8 @@ export const nativeConversionsMethods = {
 		}
 		if (isUntyped(spelledType(source)) && /^[A-Z]\w*$/.test(cls) && !this.isEnumType(cls) && !NUMBERS.has(cls) && cls !== 'String' && cls !== 'Bool') {
 			if (CF_CLASSES.has(cls)) return optional(target) ? `${RT.jsForeign}(${t.expr(e)}, ${cls}.self)` : `${RT.jsForeignPresent}(${t.expr(e)}, ${cls}.self)`;
+			// Other CoreFoundation opaque reference types (`CFAllocator`, `CFDictionary`, `SecAccessControl`, …) forbid Swift's `as?` conditional downcast ("will always succeed").
+			if (optional(target) && /^(CF|Sec|CV|CM)[A-Z]\w*$/.test(unwrappedB) && !this.isStructType(unwrappedB)) return `${RT.jsFlat}(${t.expr(e)}).map { $0 as! ${unwrappedB} }`;
 			return optional(target) ? (unwrappedB === 'Any' ? `${RT.jsFlat}(${t.expr(e)})` : `(${RT.jsFlat}(${t.expr(e)}) as? ${unwrappedB})`) : `${RT.jsNativeObject}(${t.expr(e)}, ${unwrappedB.startsWith('any ') ? `(${unwrappedB})` : unwrappedB}.self)`;
 		}
 		// An object where Swift takes one conforming to a protocol its class may not declare (a delegate the runtime would accept): checked when it runs.

@@ -221,6 +221,8 @@ export class NativeAPI {
 	className(cls: { swift: string; module?: string; introduced?: string; generics?: string[] }): string {
 		this.typeAvailable(cls);
 		const name = this.qualifyNative(cls.module, cls.swift);
+		// `CNLabeledValue<ValueType: NSCopying & NSSecureCoding>` forbids `AnyObject` as its erased generic arg; `NSString` satisfies the ObjC constraint.
+		if (cls.swift === 'CNLabeledValue') return `${name}<NSString>`;
 		return cls.generics?.length ? `${name}<${cls.generics.map(() => 'AnyObject').join(', ')}>` : name;
 	}
 

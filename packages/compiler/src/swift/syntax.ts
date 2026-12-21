@@ -409,7 +409,7 @@ export const SWIFT_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	asyncStart: (cap, result) => `let ${cap} = JSAsync<${result}>()`,
 	asyncBody: (cap) => [`${cap}.body {`, '}'],
 	// Undefined where the result has no undefined (a tuple, after branches that each return): reached only where the types are wrong.
-	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Void' ? '()' : /^\(.*\)$/.test(result) && !/->/.test(result) ? `{ fatalError("undefined for ${result}") }()` : 'nil'})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
+	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Void' ? '()' : result.endsWith('?') || result.endsWith('!') ? 'nil' : result === 'String' ? '""' : result === 'Double' ? 'Double.nan' : result === 'Bool' ? 'false' : `{ fatalError("undefined for ${result}") }()`})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
 	// A closure, not the method reference `cap.throwValue`, which keeps the capture's MainActor isolation that a
 	// `(Any?) -> Void` parameter drops (a Swift 6 error). Parenthesized: called on a line of its own after a statement
 	// (`it.jsClose(); onError(e)`, split by swift-format), a bare `{ … }(e)` reads as the previous call's trailing closure.
