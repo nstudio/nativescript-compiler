@@ -7,7 +7,7 @@ import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
-import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf } from '../semantics/ast.ts';
+import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
@@ -245,7 +245,7 @@ export const typesMethods = {
 				.getParameters()
 				.filter((p) => p.name !== 'this')
 				.flatMap((p) => {
-					if (p.valueDeclaration && this.states.nullish().held.has(p.valueDeclaration)) return ['Any?'];
+					if (p.valueDeclaration && (this.states.nullish().held.has(p.valueDeclaration) || (!this.library && ts.isParameter(p.valueDeclaration) && untypedArrayDestructuringParam(p.valueDeclaration, c)))) return ['Any?'];
 					const rawType = own(c.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!));
 					if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && c.isTupleType(rawType)) {
 						const elems = c.getTypeArguments(rawType as ts.TypeReference).map((u) => {

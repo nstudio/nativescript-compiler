@@ -6,7 +6,7 @@ import { SPELLING, spell, functionTypeParts, heldFunctionType, isThisParameter, 
 import type { Translator } from './translator.ts';
 import { ambientBase, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, memberOwner, namesOwnTypeParameter, tokenClassBase, isArguments, untypedRuntimeParam, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
-import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis } from '../semantics/ast.ts';
+import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf } from '../semantics/top-names.ts';
 import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
@@ -230,7 +230,7 @@ export const typesMethods = {
 			const self = this.library ? (s as ts.Signature & { thisParameter?: ts.Symbol }).thisParameter : undefined;
 			const selfType = self && this.type(c.getTypeOfSymbolAtLocation(self, where ?? self.valueDeclaration!), where);
 			const params = [...(selfType && selfType !== 'Unit' ? [self!] : []), ...s.getParameters()].map((p) => {
-				if (p.valueDeclaration && this.states.nullish().held.has(p.valueDeclaration)) return 'Any?';
+				if (p.valueDeclaration && (this.states.nullish().held.has(p.valueDeclaration) || (!this.library && ts.isParameter(p.valueDeclaration) && untypedArrayDestructuringParam(p.valueDeclaration, c)))) return 'Any?';
 				const plain = this.type(c.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!), where);
 				if (p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken && isUntyped(spelledType(plain))) return 'JSArray<Any?>';
 				if (plain === 'Nothing' || (!this.library && (plain === 'Unit' || plain === 'Unit?'))) return 'Any?';

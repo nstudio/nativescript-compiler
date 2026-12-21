@@ -8,7 +8,7 @@ import type { Translator } from './translator.ts';
 import { zeroCallbackArgs } from '../semantics/ast.ts';
 import { equalOption, isReadonlySignalProperty } from '../semantics/signals.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
-import { extendsHeritage, hasModifier, nonAccessorProps, nonSuperStatements } from '../semantics/ast.ts';
+import { extendsHeritage, hasModifier, nonAccessorProps, nonSuperStatements, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { nullableTypeNode, resultsAreUndefinedElements } from '../semantics/lang.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
@@ -95,7 +95,7 @@ export const componentMethods = {
 	/** A closure literal's Swift function type, as `closure` writes it. */
 	closureType(this: Translator, fn: ts.ArrowFunction | ts.FunctionExpression): string {
 		const params = fn.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'));
-		const own = params.map((p) => escapingParam(this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : p.questionToken || p.initializer || this.states.mayBeNull(p) || nullableTypeNode(p.type) ? optionalType(this.typeOf(p.name)) : this.typeOf(p.name)));
+		const own = params.map((p) => escapingParam(untypedArrayDestructuringParam(p, this.checker) ? 'Any?' : this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : p.questionToken || p.initializer || this.states.mayBeNull(p) || nullableTypeNode(p.type) ? optionalType(this.typeOf(p.name)) : this.typeOf(p.name)));
 		if (this.takesRestArray(fn)) return `(JSArray<Any?>) throws -> ${this.closureResult(fn).target}`;
 		return `(${[...own, ...(this.library && ts.isFunctionExpression(fn) && (isMethodValue(fn) || this.readsArguments(fn)) ? [] : this.unusedParameters(fn))].join(', ')}) throws -> ${this.closureResult(fn).target}`;
 	},
