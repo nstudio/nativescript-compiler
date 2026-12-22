@@ -385,25 +385,53 @@ These are measured opportunities, not commitments.
 
 ## Related work, and why Swift and Kotlin source
 
-Other projects compile JavaScript or TypeScript ahead of time:
+Other projects compile JavaScript or TypeScript ahead of time, or accelerate JS execution on mobile:
 
-- **Static Hermes** compiles typed JavaScript to native code inside the Hermes runtime.
-- **[Bun's AOT compiler](https://bun.com/blog/bun-v1.5)** generates machine code from whole-program analysis and keeps Bun's runtime services.
+- **[Hermes](https://github.com/facebook/hermes) (Hermes V1, `-Od`, and Static Hermes)** spans three tiers inside Meta's
+  JavaScript VM: precompiled bytecode (`.hbc`) for fast cold start; a single-pass JS-to-bytecode baseline compiler
+  (`-Od`) for fast source-to-bytecode dev execution, lazy compilation, full `hdb` debugging, and parity with Hermes's
+  AOT bytecode test262 suite; and **Static Hermes**, which compiles soundly typed JS/Flow/TypeScript ahead of time
+  through C/LLVM to native code inside the Hermes runtime alongside Hades GC, an interpreter fallback for untyped code,
+  and a C FFI (`_c_extern`).
+- **[Bun's AOT compiler](https://bun.com/blog/bun-v1.5)** generates machine code from whole-program analysis and keeps
+  Bun's runtime services.
 - **ScriptC** (Vercel Labs) compiles TypeScript through LLVM to executables, or to static libraries for iOS and
   Android called through a C ABI.
 
-They answer how to run JavaScript or TypeScript logic without a JIT. `ns compile` turns a whole NativeScript app into
-a native app with no JavaScript engine: its UI framework, its views and layout through `@nativescript/core`, its plugins
-and its direct calls into UIKit and the Android SDK. Most of such an app's code is UI, framework glue and platform calls,
-so the compiler emits Swift and Kotlin source rather than machine code:
+They answer how to run JavaScript or TypeScript logic faster or without a JIT. `ns compile` turns a whole NativeScript
+app into a native app with no JavaScript engine: its UI framework, its views and layout through `@nativescript/core`,
+its plugins and its direct calls into UIKit and the Android SDK. Most of such an app's code is UI, framework glue and
+platform calls, so the compiler emits Swift and Kotlin source rather than machine code:
 
-- it calls platform APIs directly, with no C ABI or JNI hop; Kotlin runs on ART next to the Android SDK;
-- it goes through each platform's own toolchain: Xcode and Gradle optimization, signing, store builds, crash
-  symbolication;
+- it calls platform APIs directly, with no C ABI, Objective-C metadata bridge, or JNI hop; Kotlin runs on ART next to
+  the Android SDK and Swift runs directly under ARC next to UIKit and Foundation;
+- it eliminates dual-heap memory management (no JS GC heap paired with ObjC ARC or Android ART via cross-heap proxies
+  and weak-reference tables) and drops the JS engine binary from the app package;
+- it compiles 100% of the app to native ARM64 Swift on iOS — where App Store `W^X` rules disallow runtime JIT, so
+  bytecode engines fall back to interpretation outside Static Hermes's typed islands;
+- it goes through each platform's own toolchain: Xcode and Gradle optimization, R8/LTO shrinking, signing, store builds,
+  and native crash symbolication (`.dSYM` `#sourceLocation` / R8 mappings);
 - it is readable and debuggable, and every line maps back to the TypeScript it came from.
 
-The semantics bar differs too: `ns compile` holds compiled code to what the same code does in JavaScript, checked
-against Node, where the compilers above document subsets or behaviours that differ from JavaScript.
+### Where Hermes fits alongside `ns compile`
+
+Hermes and `ns compile` solve different halves of the NativeScript lifecycle rather than competing for the same role:
+
+- **Why Hermes is not a replacement for `ns compile` in release builds:** Even with Hermes V1's bytecode improvements,
+  `-Od`'s fast compilation, and Static Hermes's native AOT for typed JS logic, a Hermes-hosted NativeScript app still
+  ships the Hermes VM and Hades GC, and every `@nativescript/core` view or direct native SDK call (`UIView`,
+  `CALayer`, `android.view.View`, `RecyclerView`) must still cross a runtime bridge (Objective-C dynamic dispatch and
+  marshalling on iOS; C++ ↔ JNI ↔ ART on Android). Static Hermes's C FFI cannot directly subclass Swift/Objective-C or
+  Kotlin/Java classes or participate natively in ARC or ART without a bridge layer.
+- **Where Hermes *is* complementary:** In **development mode** (`ns run` / HMR), dynamic or `eval`-heavy workloads, or
+  JS-mode apps that cannot satisfy AOT constraints ([LIMITS.md](LIMITS.md)), Hermes V1 — especially with `-Od`'s fast
+  single-pass source-to-bytecode compilation, lazy compilation, full debugger support, and smaller footprint than V8 —
+  is a strong candidate as a JS-mode runtime. `ns compile` complements that by compiling the same TypeScript codebase to
+  zero-JS-engine Swift and Kotlin for production releases.
+
+The semantics bar differs from other AOT compilers too: `ns compile` holds compiled code to what the same code does in
+JavaScript, checked against Node, where the AOT compilers above either keep a JS VM for dynamic fallbacks or document
+subsets and behaviours that differ from JavaScript.
 
 ## Reading the code
 
