@@ -235,7 +235,8 @@ export const namesMethods = {
 			const owner = member && (ts.isMethodDeclaration(member) || ts.isPropertyDeclaration(member) || ts.isAccessor(member)) && isStatic(member) && ts.isClassDeclaration(member.parent) && !member.getSourceFile().isDeclarationFile ? member.parent : undefined;
 			if (owner && owner !== sym.valueDeclaration) return this.className(owner);
 		}
-		if (sym && sym.flags & ts.SymbolFlags.Class && !(ts.isPropertyAccessExpression(p) && p.expression === e) && !(ts.isNewExpression(p) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isHeritageClause(p.parent ?? p)) {
+		const classStaticElement = ts.isElementAccessExpression(p) && p.expression === e && ts.isStringLiteral(p.argumentExpression) && !!this.checker.getNonNullableType(this.checker.getTypeAtLocation(e)).getProperty(p.argumentExpression.text);
+		if (sym && sym.flags & ts.SymbolFlags.Class && !(ts.isPropertyAccessExpression(p) && p.expression === e) && !classStaticElement && !(ts.isNewExpression(p) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isHeritageClause(p.parent ?? p)) {
 			// A class used as a value (`prop.register(Drawer)`, `registerElement('drawer', Drawer)`): its Java class.
 			const decl = sym.valueDeclaration;
 			if (decl && ts.isClassDeclaration(decl) && dynamicEmptySubclass(decl, this.checker)) return ident(e.text);

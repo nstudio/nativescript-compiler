@@ -543,6 +543,13 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         return self
     }
 
+    /// `array.fill(value, start, end)` with a dynamically typed value: converts per element kind (throwing for invalid BigInt coercion).
+    @discardableResult
+    public func fill(_ value: Any?, _ start: Double? = nil, _ end: Double? = nil) throws -> JSTypedArray {
+        let v = try Kind.convert(value)
+        return fill(v, start, end)
+    }
+
     /// `array.copyWithin(target, start, end)`: in place, returns the array.
     @discardableResult
     public func copyWithin(_ target: Double, _ start: Double? = nil, _ end: Double? = nil) -> JSTypedArray {
@@ -590,6 +597,22 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     public func sort(_ compare: ((Kind.Value, Kind.Value) throws -> Double)?) rethrows -> JSTypedArray {
         guard compare != nil else { return sort() }
         return try sort { try compare!($0, $1) }
+    }
+
+    /// `array.sort(compare)` with a comparator returning any JS value (e.g. BigInt or untyped).
+    @discardableResult
+    public func sort(_ compare: (Kind.Value, Kind.Value) throws -> Any?) throws -> JSTypedArray {
+        var values = (0..<count).map { value($0) }
+        try jsMergeSort(&values) { try jsConvertedNumber(try compare($0, $1)) < 0 }
+        for (k, v) in values.enumerated() { put(v, k) }
+        return self
+    }
+
+    /// `array.sort(compare)` with an optional comparator returning any JS value.
+    @discardableResult
+    public func sort(_ compare: ((Kind.Value, Kind.Value) throws -> Any?)?) throws -> JSTypedArray {
+        guard let compare else { return sort() }
+        return try sort(compare)
     }
 
     /// `array.toReversed()`: returns a reversed copy without mutating `self`.
@@ -802,6 +825,9 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             return value(i)
         }
     }
+
+    /// `array[Symbol.iterator]()`: same as `values()`.
+    public func jsSymbolIterator() -> JSIterator<Kind.Value> { values() }
 
     /// `array.entries()`, each entry an `(index, value)` tuple.
     public func entries() -> JSIterator<(Double, Kind.Value)> {

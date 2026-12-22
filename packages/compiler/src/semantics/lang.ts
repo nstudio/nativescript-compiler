@@ -3,7 +3,7 @@ import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarge
 import { SHIM_GLOBAL_OBJECT_VARS } from './globals.ts';
 import { isKit, isUntyped, spelledType } from './types.ts';
 import { assertedOperand, implementedInterfaces } from './lang/members.ts';
-export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult, asyncIteratorKind, asyncIteratorExpr } from './lang/arrays.ts';
+export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, evolvingElementType, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult, asyncIteratorKind, asyncIteratorExpr } from './lang/arrays.ts';
 export { unsafeReceiver, uncheckedMatch, leadingNeverRead, redeclaredBeside, thisArgCall, withoutThisArg, thisArgBound, takesReceiver, ignoresThisArg } from './lang/this-args.ts';
 export type { ThisArgUse } from './lang/this-args.ts';
 export { isAmbientClass, ambientBase, ambientAddedMemberOf, implementedInterfaces, runtimeTypeName, mergedInterfaceMemberOf, augmentedPropertyRead, optionalBodilessMethod, undeclaredMemberOf, undeclaredReadOf, classesHeldUntyped, hasStatic, admitsUndefined, assertedOperand, undefinedLiteral, onlyUndefined, resultsAreUndefinedElements, implementedInterfaceDeclarations, accessedDeclaration, memberOwner, namesOwnTypeParameter } from './lang/members.ts';

@@ -751,6 +751,31 @@ fun <K, V> jsObjectFromEntries(entries: Iterable<Pair<K, V>>): JSRecord<V> {
     return record
 }
 
+@JvmName("jsObjectFromUntypedEntries")
+fun jsObjectFromEntries(entries: Iterable<Any?>): JSRecord<Any?> {
+    val record = JSRecord<Any?>()
+    val iter = entries as? JSIterator<*>
+    val it = entries.iterator()
+    try {
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry == null || entry === JSNull || entry is Boolean || entry is Double || entry is String || entry is JSSymbol || entry is JSBigInt)
+                throw JSException(JSTypeError("Iterator value ${jsToString(entry)} is not an entry object"))
+            val k = jsPropertyKey(jsGet(entry, "0"))
+            val v = jsGet(entry, "1")
+            record[k] = v
+        }
+    } catch (e: Throwable) {
+        try { iter?.jsReturn(null) } catch (_: Throwable) {}
+        throw e
+    }
+    return record
+}
+
+/** `Object.fromEntries(entries)` for an untyped iterable value. */
+@JvmName("jsObjectFromDynamicEntries")
+fun jsObjectFromEntries(entries: Any?): JSRecord<Any?> = jsObjectFromEntries(jsIteratorOf(entries))
+
 /** Null where code checked without strictNullChecks puts it in a slot Kotlin types non-null; reads of it fail as JavaScript's would. */
 @Suppress("UNCHECKED_CAST")
 fun <T> jsUncheckedNull(): T = null as T

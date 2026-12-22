@@ -81,8 +81,20 @@ export const expressionsMethods = {
 			const op = e.operatorToken.kind;
 			const test = op === ts.SyntaxKind.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === ts.SyntaxKind.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
 			const target = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
-			const assigned = `val ${value} = ${this.stored(e.right, e.left, target)}`;
-			const kept = isNullable(target) ? this.undefinedAs(read, this.typeOf(e)) : read;
+			const exprT = this.typeOf(e);
+			const narrowRet = isUntyped(spelledType(target)) && !isUntyped(spelledType(exprT)) && exprT !== 'Unit';
+			const kept = narrowRet ? this.fromAny(read, exprT) : isNullable(target) ? this.undefinedAs(read, exprT) : read;
+			if (this.typeOf(e.right) === 'Unit') {
+				const fallback = this.zero(target) ?? 'null';
+				const retFallback = narrowRet ? (this.zero(exprT) ?? 'null') : fallback;
+				this.subst.set(e.right, fallback);
+				try {
+					return `kotlin.run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${this.expr(e.right)}; ${this.assignment(e.left, e.right)}; ${retFallback} } else ${kept} }`;
+				} finally {
+					this.subst.delete(e.right);
+				}
+			}
+			const assigned = `val ${value} = ${this.stored(e.right, e.left, narrowRet ? exprT : target)}`;
 			this.subst.set(e.right, value);
 			try {
 				return `kotlin.run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${assigned}; ${this.assignment(e.left, e.right)}; ${value} } else ${kept} }`;

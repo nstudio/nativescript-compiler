@@ -405,10 +405,11 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         return copy
     }
 
-    /** `array.fill(value, start, end)`: in place, returns the array. */
-    fun fill(value: V, start: Double? = null, end: Double? = null): A {
+    /** `array.fill(value, start, end)`: in place, converts per element kind, returns the array. */
+    fun fill(value: Any?, start: Double? = null, end: Double? = null): A {
+        val v = element.convert(value)
         val (from, to) = jsRelativeRange(start, end, count)
-        for (k in from until to) put(value, k)
+        for (k in from until to) put(v, k)
         return self
     }
 
@@ -530,24 +531,30 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
 
     private fun found(k: Int): V? = if (k < 0) null else value(k)
 
-    fun find(p: (V) -> Boolean): V? = found(first { v, _ -> p(v) })
-    fun find(p: (V, Double) -> Boolean): V? = found(first { v, k -> p(v, k.toDouble()) })
-    fun find(p: (V, Double, A) -> Boolean): V? = found(first { v, k -> p(v, k.toDouble(), self) })
-    fun findIndex(p: (V) -> Boolean): Double = first { v, _ -> p(v) }.toDouble()
-    fun findIndex(p: (V, Double) -> Boolean): Double = first { v, k -> p(v, k.toDouble()) }.toDouble()
-    fun findIndex(p: (V, Double, A) -> Boolean): Double = first { v, k -> p(v, k.toDouble(), self) }.toDouble()
-    fun findLast(p: (V) -> Boolean): V? = found(first(true) { v, _ -> p(v) })
-    fun findLast(p: (V, Double) -> Boolean): V? = found(first(true) { v, k -> p(v, k.toDouble()) })
-    fun findLast(p: (V, Double, A) -> Boolean): V? = found(first(true) { v, k -> p(v, k.toDouble(), self) })
-    fun findLastIndex(p: (V) -> Boolean): Double = first(true) { v, _ -> p(v) }.toDouble()
-    fun findLastIndex(p: (V, Double) -> Boolean): Double = first(true) { v, k -> p(v, k.toDouble()) }.toDouble()
-    fun findLastIndex(p: (V, Double, A) -> Boolean): Double = first(true) { v, k -> p(v, k.toDouble(), self) }.toDouble()
-    fun some(p: (V) -> Boolean): Boolean = first { v, _ -> p(v) } >= 0
-    fun some(p: (V, Double) -> Boolean): Boolean = first { v, k -> p(v, k.toDouble()) } >= 0
-    fun some(p: (V, Double, A) -> Boolean): Boolean = first { v, k -> p(v, k.toDouble(), self) } >= 0
-    fun every(p: (V) -> Boolean): Boolean = first { v, _ -> !p(v) } < 0
-    fun every(p: (V, Double) -> Boolean): Boolean = first { v, k -> !p(v, k.toDouble()) } < 0
-    fun every(p: (V, Double, A) -> Boolean): Boolean = first { v, k -> !p(v, k.toDouble(), self) } < 0
+    fun find(p: () -> Any?): V? = found(first { _, _ -> jsTruthy(p()) })
+    fun find(p: (V) -> Any?): V? = found(first { v, _ -> jsTruthy(p(v)) })
+    fun find(p: (V, Double) -> Any?): V? = found(first { v, k -> jsTruthy(p(v, k.toDouble())) })
+    fun find(p: (V, Double, A) -> Any?): V? = found(first { v, k -> jsTruthy(p(v, k.toDouble(), self)) })
+    fun findIndex(p: () -> Any?): Double = first { _, _ -> jsTruthy(p()) }.toDouble()
+    fun findIndex(p: (V) -> Any?): Double = first { v, _ -> jsTruthy(p(v)) }.toDouble()
+    fun findIndex(p: (V, Double) -> Any?): Double = first { v, k -> jsTruthy(p(v, k.toDouble())) }.toDouble()
+    fun findIndex(p: (V, Double, A) -> Any?): Double = first { v, k -> jsTruthy(p(v, k.toDouble(), self)) }.toDouble()
+    fun findLast(p: () -> Any?): V? = found(first(true) { _, _ -> jsTruthy(p()) })
+    fun findLast(p: (V) -> Any?): V? = found(first(true) { v, _ -> jsTruthy(p(v)) })
+    fun findLast(p: (V, Double) -> Any?): V? = found(first(true) { v, k -> jsTruthy(p(v, k.toDouble())) })
+    fun findLast(p: (V, Double, A) -> Any?): V? = found(first(true) { v, k -> jsTruthy(p(v, k.toDouble(), self)) })
+    fun findLastIndex(p: () -> Any?): Double = first(true) { _, _ -> jsTruthy(p()) }.toDouble()
+    fun findLastIndex(p: (V) -> Any?): Double = first(true) { v, _ -> jsTruthy(p(v)) }.toDouble()
+    fun findLastIndex(p: (V, Double) -> Any?): Double = first(true) { v, k -> jsTruthy(p(v, k.toDouble())) }.toDouble()
+    fun findLastIndex(p: (V, Double, A) -> Any?): Double = first(true) { v, k -> jsTruthy(p(v, k.toDouble(), self)) }.toDouble()
+    fun some(p: () -> Any?): Boolean = first { _, _ -> jsTruthy(p()) } >= 0
+    fun some(p: (V) -> Any?): Boolean = first { v, _ -> jsTruthy(p(v)) } >= 0
+    fun some(p: (V, Double) -> Any?): Boolean = first { v, k -> jsTruthy(p(v, k.toDouble())) } >= 0
+    fun some(p: (V, Double, A) -> Any?): Boolean = first { v, k -> jsTruthy(p(v, k.toDouble(), self)) } >= 0
+    fun every(p: () -> Any?): Boolean = first { _, _ -> !jsTruthy(p()) } < 0
+    fun every(p: (V) -> Any?): Boolean = first { v, _ -> !jsTruthy(p(v)) } < 0
+    fun every(p: (V, Double) -> Any?): Boolean = first { v, k -> !jsTruthy(p(v, k.toDouble())) } < 0
+    fun every(p: (V, Double, A) -> Any?): Boolean = first { v, k -> !jsTruthy(p(v, k.toDouble(), self)) } < 0
 
     // Transforms
 
@@ -566,9 +573,10 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         return out
     }
 
-    fun filter(p: (V) -> Boolean): A = filtered { v, _ -> p(v) }
-    fun filter(p: (V, Double) -> Boolean): A = filtered { v, k -> p(v, k.toDouble()) }
-    fun filter(p: (V, Double, A) -> Boolean): A = filtered { v, k -> p(v, k.toDouble(), self) }
+    fun filter(p: () -> Any?): A = filtered { _, _ -> jsTruthy(p()) }
+    fun filter(p: (V) -> Any?): A = filtered { v, _ -> jsTruthy(p(v)) }
+    fun filter(p: (V, Double) -> Any?): A = filtered { v, k -> jsTruthy(p(v, k.toDouble())) }
+    fun filter(p: (V, Double, A) -> Any?): A = filtered { v, k -> jsTruthy(p(v, k.toDouble(), self)) }
 
     private inline fun filtered(test: (V, Int) -> Boolean): A {
         val kept = ArrayList<Any?>()

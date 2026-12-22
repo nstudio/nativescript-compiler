@@ -283,6 +283,7 @@ export function untypedArrayDestructuringParam(p: ts.ParameterDeclaration, check
 		if (p.name.elements.length === 0 || p.name.elements.every(ts.isOmittedExpression)) return true;
 		if (p.name.elements.some((el) => !ts.isOmittedExpression(el) && (!!el.initializer || !!el.dotDotDotToken || !ts.isIdentifier(el.name)))) return true;
 	}
+	if (isGen && p.name.elements.some((el) => !ts.isOmittedExpression(el) && (!!el.initializer || !ts.isIdentifier(el.name)))) return true;
 	if (p.name.elements.length === 0 || p.name.elements.every(ts.isOmittedExpression)) return true;
 	const t = checker.getTypeAtLocation(p.name);
 	if (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;

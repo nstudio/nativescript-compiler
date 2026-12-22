@@ -124,6 +124,10 @@ export const operatorsMethods = {
 				if (this.isAny(e.left) || this.untypedMember(e.left)) return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${l()}) { ${this.tryPrefix(e)}${this.assignment(e)} }`);
 				// A variable held optional while undefined: assigned only while it is.
 				if (ts.isIdentifier(e.left) && this.undefinedVars.has(this.resolve(e.left)!)) return this.marks.blockCode(`if ${target()} == nil { ${this.tryPrefix(e.right)}${target()} = ${this.stored(e.right, e.left, this.typeOf(e.left).replace(/\?$/, ''))} }`);
+				if (this.typeOf(e.right) === 'Void') {
+					const fallback = this.undefinedValue(this.typeOf(e.left)) ?? this.zero(this.typeOf(e.left)) ?? 'nil';
+					return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${l()}) { ${this.tryPrefix(e.right)}${r()}; ${target()} = ${fallback} }`);
+				}
 				// A slot held optional takes a fallback that may be undefined as it is (`this._appearance ??= lookup()` of null).
 				if (readWrite(e, this.checker)?.stored ?? true) return assigned(() => `${l()} ?? ${(isOptional(this.declaredTypeOf(e.left) ?? this.typeOf(e.left)) ? this.maybeUndefined(e.right) : null) ?? this.stored(e.right, e.left, this.typeOf(e.left).replace(/\?$/, ''))}`);
 				return this.marks.blockCode(`if ${this.tryPrefix(e.left)}${RT.jsIsNullish}(${l()}) { ${this.tryPrefix(e.right)}${target()} = ${(isOptional(this.declaredTypeOf(e.left) ?? this.typeOf(e.left)) ? this.maybeUndefined(e.right) : null) ?? this.stored(e.right, e.left, this.typeOf(e.left).replace(/\?$/, ''))} }`);
@@ -132,6 +136,10 @@ export const operatorsMethods = {
 			case K.AmpersandAmpersandEqualsToken: {
 				const plan = planLogicalAssign(op)!;
 				const read = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSArray') ? `${this.expr(e.left.expression)}.element(${this.toNumber(e.left.argumentExpression)})` : l();
+				if (this.typeOf(e.right) === 'Void') {
+					const fallback = this.undefinedValue(this.typeOf(e.left)) ?? this.zero(this.typeOf(e.left)) ?? 'nil';
+					return this.marks.blockCode(`if ${plan.op === '||=' ? '!' : ''}${RT.jsTruthy}(${this.tryPrefix(e.left)}${read}) { ${this.tryPrefix(e.right)}${r()}; ${target()} = ${fallback} }`);
+				}
 				return this.marks.blockCode(`if ${plan.op === '||=' ? '!' : ''}${RT.jsTruthy}(${this.tryPrefix(e.left)}${read}) { ${this.tryPrefix(e)}${target()} = ${this.stored(e.right, e.left, this.typeOf(e.left))} }`);
 			}
 			case K.PlusToken:

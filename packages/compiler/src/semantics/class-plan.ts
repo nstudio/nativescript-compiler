@@ -6,6 +6,7 @@
 import ts from 'typescript';
 import { inheritsToString, programBase, toStringGivesNonString } from './classes.ts';
 import { hasModifier, isWriteTarget } from './ast.ts';
+import { literalKey } from './lang.ts';
 import { isStatic } from './throws.ts';
 
 export interface ClassPlan {
@@ -182,7 +183,7 @@ export function classPlanOf(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecke
 		if (!ts.isGetAccessorDeclaration(m) && !ts.isSetAccessorDeclaration(m)) continue;
 		const keyed = member(m.name);
 		if (keyed !== null && (keyed !== 'jsToStringTag' || ts.isSetAccessorDeclaration(m))) symbolAccessor ??= m.name;
-		const key = keyed ?? (ts.isPrivateIdentifier(m.name) ? m.name.text : m.name.getText());
+		const key = keyed ?? literalKey(m.name, checker) ?? m.name.getText();
 		const a = accessors.get(key) ?? {};
 		if (ts.isGetAccessorDeclaration(m)) a.get = m;
 		else a.set = m;
@@ -194,7 +195,7 @@ export function classPlanOf(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecke
 	for (let b = programBase(cls, checker); b; b = programBase(b, checker))
 		for (const m of b.members) {
 			if (!m.name) continue;
-			const name = m.name.getText();
+			const name = literalKey(m.name, checker) ?? m.name.getText();
 			if (isStatic(m)) {
 				if (ts.isMethodDeclaration(m) && m.body && !inheritedStatics.has(name)) inheritedStatics.set(name, m);
 				continue;

@@ -349,11 +349,13 @@ export const declarationsMethods = {
 	 * Declarations binding `name` (an identifier or a destructuring pattern) to the Kotlin value `value`.
 	 * `type` is `Any?` where the value is untyped whatever the pattern's type says.
 	 */
-	bindTo(this: Translator, name: ts.BindingName, value: string, type: string, mutable: boolean | 'assign'): string {
+	bindTo(this: Translator, name: ts.BindingName, value: string, type: string, mutable: boolean | 'assign', seen: Set<string> = new Set()): string {
 		const i = this.indent;
 		const kw = mutable === 'assign' ? '' : mutable ? 'var ' : 'val ';
 		const declare = (n: ts.Identifier, t: string, v: string) => {
 			if (mutable === 'assign') return `${i}${ident(this.topName(n.parent, n.text))} = ${v}`;
+			if (seen.has(n.text)) return `${i}${ident(n.text)} = ${v}`;
+			seen.add(n.text);
 			if (this.states.optionalBinding(n)) t = this.bindsOptional(n, t);
 			// Lenient code: an object a destructuring binds may be undefined (a field left unset): nullable, unwrapped where it is read.
 			if (this.library && ((ts.isObjectBindingPattern(name) && this.isObjectType(t)) || (ts.isArrayBindingPattern(name) && ['String', 'Double', 'Boolean'].includes(t))) && !isNullable(t) && !isFunctionType(t)) {

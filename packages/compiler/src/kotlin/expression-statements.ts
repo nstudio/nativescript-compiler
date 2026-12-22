@@ -181,15 +181,18 @@ export const exprStatementsMethods = {
 					return;
 				}
 				const restTarget = ts.skipOuterExpressions(x.expression, ts.OuterExpressionKinds.Parentheses);
+				const nonArrayRest = !untyped && !pairLike && !isKit(spelledType(held), 'JSArray');
 				if (ts.isArrayLiteralExpression(restTarget) || ts.isObjectLiteralExpression(restTarget)) {
 					const restCode = untyped
 						? `${RT.jsCallMethod}(${value}, "slice", ${k}.0)`
 						: pairLike
 							? `${RT.jsArrayOf}<Any?>(${tupleArgs!.slice(k).map((_, j) => `${value}.${fields[k + j]}`).join(', ')})`
-							: `${value}.slice(${k}.0)`;
+							: nonArrayRest
+								? `JSArray(ArrayList(${RT.jsIteratorOf}(${value}).jsCollect())).slice(${k}.0)`
+								: `${value}.slice(${k}.0)`;
 					const tmp = this.fresh('__d');
 					out.push(`val ${tmp} = ${restCode}`);
-					this.assignPattern(restTarget, tmp, untyped || pairLike ? null : source, out);
+					this.assignPattern(restTarget, tmp, untyped || pairLike || nonArrayRest ? null : source, out);
 					return;
 				}
 				const want = this.typeOf(x.expression);
@@ -202,6 +205,8 @@ export const exprStatementsMethods = {
 						.slice(k)
 						.map((a, j) => this.convert(`${value}.${fields[k + j]}`, this.type(a, x), el))
 						.join(', ')})`;
+				} else if (nonArrayRest) {
+					rest = this.convert(`JSArray(ArrayList(${RT.jsIteratorOf}(${value}).jsCollect())).slice(${k}.0)`, 'JSArray<Any?>', want);
 				} else rest = this.convert(`${value}.slice(${k}.0)`, held, want);
 				out.push(`${this.lvalue(x.expression)} = ${rest}`);
 			});

@@ -301,9 +301,9 @@ export const classesMethods = {
 		for (const m of cls.members) {
 			if (!(ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) || isStatic(m)) continue;
 			// `get ['class']()` is the property `class`.
-			const key = !ts.isComputedPropertyName(m.name) ? m.name.getText() : ts.isStringLiteral(m.name.expression) ? m.name.expression.text : null;
+			const key = literalKey(m.name, this.checker);
 			if (key === null || (only && !only.has(key))) continue;
-			const a = accessors.get(key) ?? { member: m.name.getText() };
+			const a = accessors.get(key) ?? { member: key };
 			if (ts.isGetAccessorDeclaration(m)) a.get = m;
 			else a.set = m;
 			accessors.set(key, a);

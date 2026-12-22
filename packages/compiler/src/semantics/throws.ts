@@ -636,6 +636,13 @@ export class Throws {
 			if (owner === 'Number.toPrecision') return !!args[0] && digitsLiteral(args[0], 1, 100, null) === null;
 			if (owner === 'Number.toString' || owner === 'BigInt.toString') return !!args[0] && digitsLiteral(args[0], 2, 36, null) === null;
 			if (owner && /^Date\.set(?:UTC)?(?:Milliseconds|Seconds|Minutes|Hours|Date|Month|FullYear)$/.test(owner) && args.some((a) => !numberLike(c.getTypeAtLocation(a)))) return true;
+			if (owner && /^(?:BigInt64|BigUint64)Array\.fill$/.test(owner) && !!args[0] && !(c.getTypeAtLocation(args[0]).flags & ts.TypeFlags.BigIntLike)) return true;
+			if (owner && /\.(?:sort|toSorted)$/.test(owner) && !!args[0]) {
+				const cb = skipParens(args[0]);
+				if ((ts.isFunctionExpression(cb) || ts.isArrowFunction(cb)) && cb.parameters.length < 2) return true;
+				const sig = c.getTypeAtLocation(args[0]).getCallSignatures()[0];
+				if (sig && !numberLike(c.getReturnTypeOfSignature(sig))) return true;
+			}
 			if (owner && THROWING_BUILTINS.has(owner)) return /\.reduce(Right)?$/.test(owner) ? args.length < 2 || callbackThrows() : true;
 			// A timer runs its callback later, reporting what it throws.
 			if (owner && TIMERS.has(owner)) return false;

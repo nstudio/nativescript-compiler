@@ -103,17 +103,36 @@ export const assignmentMethods = {
 			const op = e.operatorToken.kind;
 			const declared = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
 			const t = isUntyped(spelledType(declared)) || op !== K.QuestionQuestionEqualsToken ? declared : declared.replace(/\?$/, '');
+			const exprT = this.typeOf(e);
+			const retT = isUntyped(spelledType(t)) && !isUntyped(spelledType(exprT)) && exprT !== 'Void' ? exprT : t;
 			const test = op === K.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === K.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
-			const kept = t !== declared || this.recordEntry(e.left) ? this.marks.unwrappedCode(read) : read;
+			const rawKept = t !== declared || this.recordEntry(e.left) ? this.marks.unwrappedCode(read) : read;
+			const kept = retT !== t && isUntyped(spelledType(t)) ? this.fromAny(rawKept, retT) : rawKept;
+			const current = `${this.marks.tryBefore(this.tryPrefix(e.left), this.expr(e.left))}`;
+			if (this.typeOf(e.right) === 'Void') {
+				const rawFallback = this.undefinedValue(t) ?? this.zero(t) ?? 'nil';
+				const fallback = rawFallback === '.nan' ? 'Double.nan' : rawFallback;
+				const rawRetFallback = retT !== t && isUntyped(spelledType(t)) ? (this.undefinedValue(retT) ?? this.zero(retT) ?? 'nil') : fallback;
+				const retFallback = rawRetFallback === '.nan' ? 'Double.nan' : rawRetFallback;
+				this.subst.set(e.right, fallback);
+				this.heldValues.set(e.right, t);
+				try {
+					const assign = this.assignment(assignmentOf(e, e.left, e.right));
+					return { type: retT, code: `let ${read} = ${current}; if ${test} { ${this.tryPrefix(e.right)}${this.expr(e.right)}; ${this.tryPrefix(e)}${assign}; return ${retFallback} }; return ${kept}` };
+				} finally {
+					this.subst.delete(e.right);
+					this.heldValues.delete(e.right);
+				}
+			}
 			// Held as the right side's own type where the target is untyped: the write converts it as `=` does.
 			const vt = isUntyped(spelledType(t)) && !['Void', 'Any?'].includes(this.typeOf(e.right)) ? this.typeOf(e.right) : t;
-			const given = `${this.marks.tryBefore(this.tryPrefix(e.right), this.stored(e.right, e.left, vt))}`,
-				current = `${this.marks.tryBefore(this.tryPrefix(e.left), this.expr(e.left))}`;
+			const given = `${this.marks.tryBefore(this.tryPrefix(e.right), this.stored(e.right, e.left, vt))}`;
 			this.subst.set(e.right, value);
 			this.heldValues.set(e.right, vt);
 			try {
 				const assign = this.assignment(assignmentOf(e, e.left, e.right));
-				return { type: t, code: `let ${read} = ${current}; if ${test} { let ${value}: ${vt} = ${given}; ${this.tryPrefix(e)}${assign}; return ${value} }; return ${kept}` };
+				const retVal = retT !== vt && isUntyped(spelledType(vt)) ? this.fromAny(value, retT) : value;
+				return { type: retT, code: `let ${read} = ${current}; if ${test} { let ${value}: ${vt} = ${given}; ${this.tryPrefix(e)}${assign}; return ${retVal} }; return ${kept}` };
 			} finally {
 				this.subst.delete(e.right);
 				this.heldValues.delete(e.right);
@@ -293,6 +312,12 @@ export const assignmentMethods = {
 			}
 		}
 		if (ts.isElementAccessExpression(left) && (this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || isIndexableTypeParameter(left.expression, this.checker))) return this.symKeyed('set', this.coerce(left.expression, 'Any?'), left.argumentExpression, this.stored(right, left, 'Any?', checks));
+		// A string-literal write on a class/object whose type has no such member (e.g. computed static accessor `C['string'] = v`): route through `jsSet`.
+		if (ts.isElementAccessExpression(left) && ts.isStringLiteral(left.argumentExpression) && !isKit(spelledType(elemRecvT), 'JSRecord') && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getProperty(left.argumentExpression.text)) {
+			const recvRaw = this.expr(left.expression);
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			return this.marks.ownTried(`${RT.jsSet}(${recv}, ${swiftString(left.argumentExpression.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+		}
 		if (methodValues(this, left) && this.holdsMethods(left) && this.carriesMethod(right)) {
 			const place = this.place(left);
 			return this.marks.assignedCode(place.code, this.expr(right), place.throws);

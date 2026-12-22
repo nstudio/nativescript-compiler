@@ -5,7 +5,7 @@ import { PRIMITIVE_WRAPPERS, WEB_DICTIONARIES, webClassName } from '../semantics
 import { SPELLING, spell, functionParts, heldType, identPath, isFunctionLiteral, isFunctionType, isMethodValue, isOptional, nullishType, optionalElementsType, optionalType, returningAny, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
-import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingArrayType, evolvingElementType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
@@ -512,9 +512,8 @@ export const typesMethods = {
 		const evolvingDecl = ts.isVariableDeclaration(n) ? n : (ts.isIdentifier(n) || ts.isArrayLiteralExpression(n)) && n.parent && ts.isVariableDeclaration(n.parent) && (n.parent.name === n || n.parent.initializer === n) ? n.parent : undefined;
 		const stated = evolvingDecl && evolvingArrayType(evolvingDecl, this.checker, this.holeless);
 		if (stated) return this.type(stated, n);
-		const evolvingRead = ts.isElementAccessExpression(n) && evolvingArrayRead(ts.skipOuterExpressions(n.expression, ts.OuterExpressionKinds.Parentheses), this.checker);
-		const statedElement = evolvingRead && evolvingArrayType(evolvingRead, this.checker, this.holeless);
-		if (statedElement) return this.type(this.checker.getTypeArguments(statedElement as ts.TypeReference)[0]!, n);
+		const evolvingEl = evolvingElementType(n, this.checker, this.holeless);
+		if (evolvingEl) return evolvingEl === 'any' ? 'Any?' : this.type(evolvingEl, n);
 		if (ts.isCallExpression(n) && this.lenientApp && this.states.lenientAsyncCall(n)) return this.returnTypeOf(this.checker.getResolvedSignature(n)!.getDeclaration() as ts.SignatureDeclaration);
 		const widened = ts.isExpression(n) && this.lenientApp ? this.states.widenedPromise(n) : null;
 		if (widened) return this.returnTypeOf(widened);

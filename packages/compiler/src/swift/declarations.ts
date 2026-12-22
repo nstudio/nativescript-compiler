@@ -282,12 +282,24 @@ export const declarationsMethods = {
 	},
 
 	/** Declarations binding `name` (an identifier or a destructuring pattern) to the Swift value `value`. */
-	bindTo(this: Translator, name: ts.BindingName, value: string, _type: string, mutable: boolean | 'assign'): string {
+	bindTo(this: Translator, name: ts.BindingName, value: string, _type: string, mutable: boolean | 'assign', seen: Set<string> = new Set()): string {
 		const i = this.indent;
-		const keyword = (n: ts.Identifier, t: string) => (mutable === 'assign' ? '' : mutable && this.needsVar(n, t) ? 'var ' : 'let ');
+		const dupes = new Set<string>();
+		if (mutable === true && !ts.isIdentifier(name)) {
+			const counts = new Map<string, number>();
+			const walk = (b: ts.BindingName) => {
+				if (ts.isIdentifier(b)) counts.set(b.text, (counts.get(b.text) ?? 0) + 1);
+				else for (const el of b.elements) if (!ts.isOmittedExpression(el)) walk(el.name);
+			};
+			walk(name);
+			for (const [k, c] of counts) if (c > 1) dupes.add(k);
+		}
+		const keyword = (n: ts.Identifier, t: string) => (mutable === 'assign' ? '' : mutable && (this.needsVar(n, t) || dupes.has(n.text)) ? 'var ' : 'let ');
 		// Lenient code holds a destructured object as it holds any other: implicitly unwrapped, undefined where the source lacks it.
 		// A name nothing reads is no variable: its value is still read, as script reads it.
 		const declare = (n: ts.Identifier, t: string, v: string) => {
+			if (mutable !== 'assign' && seen.has(n.text)) return `${i}${ident(n.text)} = ${v}`;
+			if (mutable !== 'assign') seen.add(n.text);
 			if (mutable !== 'assign' && this.states.optionalBinding(n)) t = this.bindsOptional(n, t);
 			return mutable === 'assign' ? `${i}${ident(this.topName(n.parent, n.text))} = ${v}` : !this.isRead(n) ? `${i}_ = ${v}` : `${i}${keyword(n, t)}${ident(n.text)}: ${this.lenientRef(t)} = ${v}`;
 		};
@@ -419,7 +431,7 @@ export const declarationsMethods = {
 				// An array's element past its end is undefined, which a number, string or boolean cannot hold: `if (second)` tests it.
 				const anyElements = /^JSArray<Any\?>[?!]?$/.test(_type || this.typeOf(name));
 				if (arrayValue && !anyElements && !el.initializer && mutable !== 'assign' && /^(Double|String|Bool)$/.test(t) && !ts.isObjectBindingPattern(name) && !isTuple) {
-					lines.push(`${i}${keyword(el.name, t)}${ident(el.name.text)}: ${this.bindsOptional(el.name, t)} = ${value}.element(${k})`);
+					lines.push(declare(el.name, this.bindsOptional(el.name, t), `${value}.element(${k})`));
 					return;
 				}
 				const sym = mutable === 'assign' ? this.resolve(el.name) : undefined;
@@ -454,7 +466,8 @@ export const declarationsMethods = {
 			} else {
 				const tmp = this.fresh('__d');
 				// A typed pattern's part of an untyped value is untyped too.
-				const partT = this.partType(name, el, k, source, _type);
+				const rawPartT = this.partType(name, el, k, source, _type);
+				const partT = rawPartT === 'Never' ? 'Any?' : rawPartT;
 				const partIsUntyped = !!partT && isUntyped(spelledType(partT));
 				const untypedPart = coalescedAny || partIsUntyped || ((this.isAny(name) || isUntyped(spelledType(_type)) || meets === 'keyed') && !this.isAny(el.name));
 				// Typed: an implicitly unwrapped field read into an untyped constant is an optional.

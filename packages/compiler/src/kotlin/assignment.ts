@@ -96,9 +96,21 @@ export const assignmentMethods = {
 			const op = e.operatorToken.kind;
 			const test = op === K.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === K.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
 			const target = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
-			const t = this.isAny(e.left) ? 'Any?' : this.typeOf(e);
-			const assigned = `val ${value} = ${this.stored(e.right, e.left, isUntyped(spelledType(t)) ? 'Any?' : target)}`;
-			const kept = isNullable(target) && !isUntyped(spelledType(t)) ? this.undefinedAs(read, t) : this.recordEntry(e.left) ? this.asserted(read) : read;
+			const exprT = this.typeOf(e);
+			const narrowRet = isUntyped(spelledType(target)) && !isUntyped(spelledType(exprT)) && exprT !== 'Unit';
+			const t = narrowRet ? exprT : this.isAny(e.left) ? 'Any?' : exprT;
+			const kept = narrowRet ? this.fromAny(read, exprT) : isNullable(target) && !isUntyped(spelledType(t)) ? this.undefinedAs(read, t) : this.recordEntry(e.left) ? this.asserted(read) : read;
+			if (this.typeOf(e.right) === 'Unit') {
+				const fallback = this.zero(target) ?? 'null';
+				const retFallback = narrowRet ? (this.zero(exprT) ?? 'null') : fallback;
+				this.subst.set(e.right, fallback);
+				try {
+					return `kotlin.run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${this.expr(e.right)}; ${this.assignment(e.left, e.right)}; ${retFallback} } else ${kept} }`;
+				} finally {
+					this.subst.delete(e.right);
+				}
+			}
+			const assigned = `val ${value} = ${this.stored(e.right, e.left, narrowRet ? exprT : isUntyped(spelledType(t)) ? 'Any?' : target)}`;
 			this.subst.set(e.right, value);
 			try {
 				return `kotlin.run { val ${read} = ${this.expr(e.left)}; if (${test}) { ${assigned}; ${this.assignment(e.left, e.right)}; ${value} } else ${kept} }`;

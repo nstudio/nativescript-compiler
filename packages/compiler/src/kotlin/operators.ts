@@ -116,6 +116,9 @@ export const operatorsMethods = {
 				const plan = planLogicalAssign(op)!;
 				const read = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSArray') ? `${this.expr(e.left.expression)}.element(${this.toNumber(e.left.argumentExpression)})` : l();
 				const guard = plan.op === '??=' ? `${RT.jsIsNullish}(${read})` : plan.op === '||=' ? `!${RT.jsTruthy}(${read})` : `${RT.jsTruthy}(${read})`;
+				if (this.typeOf(e.right) === 'Unit' && this.typeOf(e.left) !== 'Unit') {
+					return `if (${guard}) { ${r()}; ${target()} = ${this.zero(this.typeOf(e.left)) ?? 'null'} }`;
+				}
 				return `if (${guard}) ${this.assignment(e.left, e.right)}`;
 			}
 			case K.PlusToken:

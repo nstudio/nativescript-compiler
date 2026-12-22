@@ -13,7 +13,17 @@ export function evolvingArrayRead(n: ts.Node, checker: ts.TypeChecker): ts.Varia
 	const d = checker.getSymbolAtLocation(n)?.valueDeclaration;
 	if (!d || !ts.isVariableDeclaration(d) || d.type || !ts.isIdentifier(d.name) || !d.initializer) return undefined;
 	const init = ts.skipOuterExpressions(d.initializer, ts.OuterExpressionKinds.Parentheses);
-	return ts.isArrayLiteralExpression(init) && !init.elements.length ? d : undefined;
+	return ts.isArrayLiteralExpression(init) && (!init.elements.length || init.elements.every((el) => ts.isIdentifier(el) && el.text === 'undefined')) ? d : undefined;
+}
+
+/** The stated element type of an evolving-array element read (`xs[i]`), `'any'` when unfixed and collapsed to undefined/void/never, or null. */
+export function evolvingElementType(n: ts.Node, checker: ts.TypeChecker, holeless?: (element: ts.Type) => boolean): ts.Type | 'any' | null {
+	if (!ts.isElementAccessExpression(n)) return null;
+	const evolvingRead = evolvingArrayRead(ts.skipOuterExpressions(n.expression, ts.OuterExpressionKinds.Parentheses), checker);
+	if (!evolvingRead) return null;
+	const stated = evolvingArrayType(evolvingRead, checker, holeless);
+	if (stated) return checker.getTypeArguments(stated as ts.TypeReference)[0]!;
+	return checker.getTypeAtLocation(n).flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Never) ? 'any' : null;
 }
 
 const evolvingArrayTypes = new WeakMap<ts.VariableDeclaration, ts.Type | null>();

@@ -37,6 +37,8 @@ export function ident(name: string): string {
 	// Names of `$` alone (`$`, `$$`) would otherwise collapse to `_` (Swift's discard pattern) or collide with `_$`.
 	const dollar = dollarIdent(name);
 	if (dollar) return dollar;
+	// A name of punctuation or empty (`''`, `'+'`, `'!'`) spells its characters, or every such name would collapse to `''` or `_`.
+	if (!/[\w$#]/.test(name)) return '__k' + [...name].map((c) => c.codePointAt(0)!.toString(16)).join('_');
 	// A key no identifier spells (`1`, `aria-label`) keeps its string form in jsKeys and subscripts.
 	const n = name
 		.replace(/^#/, '_p_')
