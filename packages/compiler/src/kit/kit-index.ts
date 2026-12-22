@@ -99,11 +99,15 @@ export function platformClass(index: Map<string, KitType>, name: string, platfor
 	return coreClass(index, name);
 }
 
-/** A member of `type` or of a type it extends. */
-export function kitMember(index: Map<string, KitType>, type: string, name: string): KitMember | null {
+/** A member of `type` or of a type it extends. When `isStatic` is given, prefers a member matching that staticness. */
+export function kitMember(index: Map<string, KitType>, type: string, name: string, isStatic?: boolean): KitMember | null {
 	for (let t = index.get(type); t; t = t.base ? index.get(t.base) : undefined) {
 		const found = t.members.get(name);
-		if (found) return found[0];
+		if (found) {
+			if (isStatic === undefined) return found[0];
+			const match = found.find((m) => m.static === isStatic);
+			if (match) return match;
+		}
 	}
 	return null;
 }

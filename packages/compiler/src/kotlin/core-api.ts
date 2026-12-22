@@ -327,8 +327,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		return kitMember(this.index, owner, `${name}_`) ? `${name}_` : name;
 	}
 
-	private member(owner: string, name: string, e: ts.Node): KitMember {
-		const m = kitMember(this.index, owner, name);
+	private member(owner: string, name: string, e: ts.Node, isStatic?: boolean): KitMember {
+		const m = (isStatic !== undefined ? kitMember(this.index, owner, name, isStatic) : null) ?? kitMember(this.index, owner, name);
 		if (!m) throw this.t.error(e, `${owner}.${name} (kit-android has no such member)`);
 		return m;
 	}
@@ -541,9 +541,9 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 			const key = kotlinString(e.expression.name.text);
 			return `kotlin.run { val __o: Any? = ${t.coerce(e.expression.expression, 'Any?')}; if (${RT.jsIsNullish}(__o) || ${RT.jsIsNullish}(${RT.jsGet}(__o, ${key}))) null else ${RT.jsCallMethod}(__o, ${key}${e.arguments.map((a) => `, ${t.coerce(a, 'Any?')}`).join('')}) }`;
 		}
-		const m = this.member(owner.name, name, e.expression);
 		// A static method called through a class held as a value (`Utils.Source.get`, a namespace's class): the class's.
 		const staticCall = !!declared && ts.isClassElement(declared) && !!(ts.getCombinedModifierFlags(declared as ts.Declaration) & ts.ModifierFlags.Static);
+		const m = this.member(owner.name, name, e.expression, owner.isStatic || staticCall);
 		const recv = owner.isStatic || staticCall ? this.declaring(owner.name, name) : this.receiver(e.expression.expression, e.expression);
 		if (name === 'navigate' && kitExtends(this.index, owner.name, 'Frame')) return this.navigate(recv, e);
 		// A method core assigns as a bound function (`read = this.readSync.bind(this)`), which the kit holds untyped: called as script calls it.

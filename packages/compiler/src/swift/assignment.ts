@@ -104,7 +104,7 @@ export const assignmentMethods = {
 			const declared = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
 			const t = isUntyped(spelledType(declared)) || op !== K.QuestionQuestionEqualsToken ? declared : declared.replace(/\?$/, '');
 			const exprT = this.typeOf(e);
-			const retT = isUntyped(spelledType(t)) && !isUntyped(spelledType(exprT)) && exprT !== 'Void' ? exprT : t;
+			const retT = !this.isAny(e.left) && isUntyped(spelledType(t)) && !isUntyped(spelledType(exprT)) && exprT !== 'Void' ? exprT : t;
 			const test = op === K.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === K.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
 			const rawKept = t !== declared || this.recordEntry(e.left) ? this.marks.unwrappedCode(read) : read;
 			const kept = retT !== t && isUntyped(spelledType(t)) ? this.fromAny(rawKept, retT) : rawKept;
@@ -312,11 +312,15 @@ export const assignmentMethods = {
 			}
 		}
 		if (ts.isElementAccessExpression(left) && (this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || isIndexableTypeParameter(left.expression, this.checker))) return this.symKeyed('set', this.coerce(left.expression, 'Any?'), left.argumentExpression, this.stored(right, left, 'Any?', checks));
-		// A string-literal write on a class/object whose type has no such member (e.g. computed static accessor `C['string'] = v`): route through `jsSet`.
-		if (ts.isElementAccessExpression(left) && ts.isStringLiteral(left.argumentExpression) && !isKit(spelledType(elemRecvT), 'JSRecord') && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getProperty(left.argumentExpression.text)) {
-			const recvRaw = this.expr(left.expression);
-			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
-			return this.marks.ownTried(`${RT.jsSet}(${recv}, ${swiftString(left.argumentExpression.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+		// A string-literal write on a class constructor whose type has no such member (e.g. computed static accessor `C['string'] = v`): route through `jsSet`.
+		if (ts.isElementAccessExpression(left) && ts.isStringLiteral(left.argumentExpression) && !isKit(spelledType(elemRecvT), 'JSRecord')) {
+			const recvType = this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression));
+			const isClassRecv = recvType.getConstructSignatures().length > 0 || (ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class));
+			if (isClassRecv && !recvType.getProperty(left.argumentExpression.text)) {
+				const recvRaw = this.expr(left.expression);
+				const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+				return this.marks.ownTried(`${RT.jsSet}(${recv}, ${swiftString(left.argumentExpression.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+			}
 		}
 		if (methodValues(this, left) && this.holdsMethods(left) && this.carriesMethod(right)) {
 			const place = this.place(left);

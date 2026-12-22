@@ -18,6 +18,7 @@ import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
 import { ClassPath } from '../../src/kotlin/native/classfiles.ts';
 import { AndroidNativeAPI } from '../../src/kotlin/native/api.ts';
 import { CoreKotlin } from '../../src/kotlin/core-api.ts';
+import { kitMember, type KitType } from '../../src/kit/kit-index.ts';
 
 const modulesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
 const skip = !existsSync(join(modulesDir, '@nativescript/types-ios')) ? 'needs the suite modules (npm ci --prefix tests)' : false;
@@ -564,6 +565,78 @@ PODS_ROOT = \${SRCROOT}/Pods
 		assert.doesNotMatch(merged, /EXCLUDED_ARCHS\[sdk=iphonesimulator\*\] = arm64/);
 		assert.match(merged, /OTHER_LDFLAGS = \$\(inherited\) -framework MediaPlayer -ObjC -framework FirebaseCore/);
 		assert.match(merged, /PODS_ROOT = \$\{SRCROOT\}\/Pods/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('kitMember distinguishes static companion members from instance overrides of the same name', () => {
+	const index = new Map<string, KitType>([
+		[
+			'Observable',
+			{
+				name: 'Observable',
+				base: null,
+				members: new Map([
+					[
+						'addEventListener',
+						[
+							{ kind: 'func', static: false, type: 'Unit', params: 'eventName: String?, callback: (EventData) -> Unit' },
+							{ kind: 'func', static: true, type: 'Unit', params: 'eventName: String?, callback: (EventData) -> Unit, __receiverName: String = "Observable"' },
+						],
+					],
+				]),
+				props: new Set(),
+			},
+		],
+		[
+			'View',
+			{
+				name: 'View',
+				base: 'Observable',
+				members: new Map([
+					['addEventListener', [{ kind: 'func', static: false, type: 'Unit', params: 'eventName: String?, callback: (EventData) -> Unit' }]],
+				]),
+				props: new Set(),
+			},
+		],
+		['Page', { name: 'Page', base: 'View', members: new Map(), props: new Set() }],
+	]);
+	const stat = kitMember(index, 'Page', 'addEventListener', true);
+	assert.ok(stat?.static, 'static lookup on Page should skip View instance override and find Observable companion');
+	assert.ok(stat?.params?.includes('__receiverName: String'), `expected __receiverName param on static addEventListener, got: ${stat?.params}`);
+	const inst = kitMember(index, 'Page', 'addEventListener', false);
+	assert.equal(inst?.static, false);
+	assert.ok(!inst?.params?.includes('__receiverName'), 'instance lookup should return View instance method');
+});
+
+test('Swift Float32Array.fill(0) stays non-throwing while BigInt64Array.fill(0) marks throws', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-typedarray-fill-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export class AudioBuf {
+	ring = new Float32Array(16);
+	big = new BigInt64Array(4);
+	clear(): void {
+		this.ring.fill(0);
+	}
+	clearBig(): void {
+		this.big.fill(0n);
+	}
+	badBig(v: any): void {
+		this.big.fill(v);
+	}
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.match(swOut, /func clear\(\) \{[\s\S]*?self\.ring\.fill\(0\)/, `Float32Array.fill(0) must stay non-throwing:\n${swOut}`);
+		assert.match(swOut, /func clearBig\(\) \{[\s\S]*?self\.big\.fill\(/, `BigInt64Array.fill(0n) must stay non-throwing:\n${swOut}`);
+		assert.match(swOut, /func badBig\([^)]*\) throws \{[\s\S]*?try self\.big\.fill\(/, `BigInt64Array.fill(any) must throw:\n${swOut}`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

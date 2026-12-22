@@ -97,7 +97,7 @@ export const assignmentMethods = {
 			const test = op === K.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === K.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
 			const target = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
 			const exprT = this.typeOf(e);
-			const narrowRet = isUntyped(spelledType(target)) && !isUntyped(spelledType(exprT)) && exprT !== 'Unit';
+			const narrowRet = !this.isAny(e.left) && isUntyped(spelledType(target)) && !isUntyped(spelledType(exprT)) && exprT !== 'Unit';
 			const t = narrowRet ? exprT : this.isAny(e.left) ? 'Any?' : exprT;
 			const kept = narrowRet ? this.fromAny(read, exprT) : isNullable(target) && !isUntyped(spelledType(t)) ? this.undefinedAs(read, t) : this.recordEntry(e.left) ? this.asserted(read) : read;
 			if (this.typeOf(e.right) === 'Unit') {

@@ -543,13 +543,6 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         return self
     }
 
-    /// `array.fill(value, start, end)` with a dynamically typed value: converts per element kind (throwing for invalid BigInt coercion).
-    @discardableResult
-    public func fill(_ value: Any?, _ start: Double? = nil, _ end: Double? = nil) throws -> JSTypedArray {
-        let v = try Kind.convert(value)
-        return fill(v, start, end)
-    }
-
     /// `array.copyWithin(target, start, end)`: in place, returns the array.
     @discardableResult
     public func copyWithin(_ target: Double, _ start: Double? = nil, _ end: Double? = nil) -> JSTypedArray {
@@ -1139,6 +1132,15 @@ public func jsToBigIntElement(_ value: Any?) throws -> JSBigInt {
     case let big as JSBigInt: return big
     case let d as Double: throw JSException(JSTypeError("Cannot convert \(jsNumberToString(d)) to a BigInt"))
     case let primitive: return try JSBigInt(convert: primitive)
+    }
+}
+
+extension JSTypedArray where Kind.Value == JSBigInt {
+    /// `array.fill(value, start, end)` with a dynamically typed value on BigInt arrays: converts via ToBigInt (throwing on numbers/symbols/nullish).
+    @discardableResult
+    public func fill(_ value: Any?, _ start: Double? = nil, _ end: Double? = nil) throws -> JSTypedArray {
+        let v = try Kind.convert(value)
+        return fill(v, start, end)
     }
 }
 
