@@ -82,6 +82,8 @@ export const namesMethods = {
 		if (name === 'encodeURIComponent' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsEncodeURIComponent';
 		if (name === 'decodeURI' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsDecodeURI';
 		if (name === 'encodeURI' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsEncodeURI';
+		if (name === 'isNaN' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) -> Bool in ${RT.jsToNumber}(__v).isNaN }`;
+		if (name === 'isFinite' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) -> Bool in ${RT.jsToNumber}(__v).isFinite }`;
 		const builtinValue = this.builtinConstructorValue(e, libDecl);
 		if (builtinValue) return builtinValue;
 		// `if (!console)`: a compiled program always has its console.

@@ -106,8 +106,8 @@ export const accessMethods = {
 			if (clsVal) return clsVal;
 		}
 		if (name === 'prototype') this.refuseClassPrototype(e);
-		// `Function.prototype`: a function doing nothing.
-		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && this.resolve(target)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return 'JSFunction { null }';
+		// `Function.prototype`: the shared callable prototype of all functions.
+		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && this.resolve(target)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return 'jsFunctionPrototype';
 		if (name === 'prototype' && ts.isIdentifier(target) && ERRORS[target.text] && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${ERRORS[target.text]}::class.java)`;
 		if (name === 'prototype' && ts.isIdentifier(target) && !isWriteTarget(e)) {
 			const fnDecl = this.resolve(target)?.valueDeclaration;
@@ -262,6 +262,12 @@ export const accessMethods = {
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 		}
 		const base = this.typeOf(target);
+		// Kotlin function values have no JS members (`.prototype`, `.caller`, `.arguments`): read via runtime `jsGet`.
+		if (!isWriteTarget(e) && !e.questionDotToken && (isFunctionType(base.replace(/^\((.*)\)\?$/, '$1')) || isFunctionType(base))) {
+			const t = this.typeOf(e);
+			const code = `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			return isUntyped(spelledType(t)) ? code : this.fromAnyCode(code, t, true);
+		}
 		// An event's data beyond its name, object and value (a drawer's `side`): read by key.
 		if (isNamed(spelledType(base), 'EventData', false) && !(this.core ? !!this.core.kitMember('EventData', name) : (this.library ? ['eventName', 'object'] : ['value', 'item', 'eventName', 'object', 'index', 'view', 'type', 'state', 'deltaX', 'deltaY', 'scale', 'rotation', 'direction', 'action', 'newValue']).includes(name))) {
 			if (this.library) {

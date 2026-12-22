@@ -130,7 +130,11 @@ export const accessMethods = {
 			const targetT = this.typeOf(target);
 			if (functionParts(targetT.replace(/^\((.*)\)[?!]$/, '$1')) ?? functionParts(targetT)) return '""';
 		}
-		if (!this.library && !e.questionDotToken && heldClassName(e, this.checker)) return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${this.expr(target)}, "name")`);
+		if (!this.library && !e.questionDotToken && heldClassName(e, this.checker)) {
+			const recvRaw = this.expr(target);
+			const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${recv}, "name")`);
+		}
 		// `this.name` in a static member and `this.constructor.name` (library mode): the class's name, of the class the code runs for.
 		if (name === 'name' && this.library) {
 			const cls = this.classValueOf(target);
@@ -142,8 +146,8 @@ export const accessMethods = {
 		}
 		// `ArrayBuffer.prototype`: an object of the class's tag, all a program reads of it.
 		if (name === 'prototype' && ts.isIdentifier(target) && MODELLED_BUFFER_PROTOTYPES.has(target.text) && isLibGlobal(this, target)) return `JS${target.text}.jsPrototype`;
-		// `Function.prototype`: a function that does nothing.
-		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return '({ (_: [Any?]) throws -> Any? in nil } as JSFunction)';
+		// `Function.prototype`: the shared callable prototype of all functions.
+		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return 'jsFunctionPrototype';
 		if (name === 'prototype' && ts.isIdentifier(target) && errorClassName(target.text) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${errorClassName(target.text)!}.self)`;
 		// `Cls.prototype`: what script defines there, which the class's instances read.
 		const protoSym = prototypeClassSymbol(target, name, this);
@@ -278,6 +282,12 @@ export const accessMethods = {
 			return isUntyped(spelledType(t)) || t === 'Never' || t === 'Never?' || isWriteTarget(e) ? code : chained && t === 'String' ? `(${this.readConverts(e, (c) => this.fromAny(c, 'String?'), code)} ?? "")` : chained ? `(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), code)})` : this.readConverts(e, (c) => this.fromAny(c, t), code);
 		}
 		const base = this.typeOf(target);
+		// Swift closures have no members (`.prototype`, `.caller`, `.arguments`): read via runtime `jsField`.
+		if (!isWriteTarget(e) && !e.questionDotToken && (isFunctionType(base.replace(/^\((.*)\)[?!]$/, '$1')) || isFunctionType(base))) {
+			const t = this.typeOf(e);
+			const code = `${RT.jsField}(${this.expr(target)}, ${swiftString(name)})`;
+			return isUntyped(spelledType(t)) ? code : this.readConverts(e, (c) => this.fromAnyCode(c, t, true), code);
+		}
 		if (byKey(this, e)) {
 			// A key of a dictionary-typed object: undefined when missing.
 			// `limits?.constructor`: the record as optional, whichever Swift holds it as.

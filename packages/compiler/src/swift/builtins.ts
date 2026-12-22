@@ -501,8 +501,8 @@ export const builtinMethods = {
 					return !!ts.forEachChild(node, hasReturnExpr);
 				};
 				const voidLiteral = isLiteral && !isUntyped(spelledType(acc)) && (this.returnTypeOf(callback) === 'Void' || (ts.isBlock(callback.body) && !hasReturnExpr(callback.body)));
+				const shortLiteral = isLiteral && callback.parameters.length < 2;
 				if (adapted) f = adapted;
-				else if (literal) f = literal;
 				else if (voidLiteral) {
 					const throwing = this.throwsInfo.fn(callback);
 					const params = callback.parameters.length;
@@ -512,13 +512,25 @@ export const builtinMethods = {
 					const callArgs = callback.parameters.map((p, idx) => this.convert(args[idx], slotTypes[idx], this.paramType(p).replace(/!$/, ''))).join(', ');
 					const call = this.marks.tryIf(throwing, `(${this.closure(callback)})(${callArgs})`);
 					f = `{ (${declParams}) ${throwing ? 'throws ' : ''}-> ${acc} in ${call}; return ${this.undefinedAs('nil', acc)} }`;
-				} else if (held && held.params.length <= 4 && (held.params.some((hp, k) => hp !== slot[k]) || held.result !== acc)) {
+				} else if (shortLiteral) {
+					const throwing = this.throwsInfo.fn(callback);
+					const params = callback.parameters.length;
+					const args = ['__a', '__e', '__i', '__r'].slice(0, params);
+					const slotTypes = [acc, el, 'Double', this.typeOf(target).replace(/[?!]$/, '')];
+					const declParams = slotTypes.slice(0, 2).map((st, idx) => `${['__a', '__e', '__i', '__r'][idx]}: ${st}`).join(', ');
+					const callArgs = callback.parameters.map((p, idx) => this.convert(args[idx], slotTypes[idx], this.paramType(p).replace(/!$/, ''))).join(', ');
+					const retT = this.returnTypeOf(callback);
+					const call = this.marks.tryIf(throwing, `(${this.closure(callback)})(${callArgs})`);
+					f = `{ (${declParams}) ${throwing ? 'throws ' : ''}-> ${acc} in ${retT === 'Void' ? `${call}; return ${this.undefinedAs('nil', acc)}` : `return ${this.convert(call, retT, acc)}`} }`;
+				} else if (literal) f = literal;
+				else if (held && held.params.length <= 4 && (held.params.some((hp, k) => hp !== slot[k]) || held.result !== acc)) {
 					const throwing = this.valueThrows(callback);
 					const argNames = ['__a', '__e', '__i', '__r'];
 					const declCount = Math.max(2, held.params.length);
 					const declParams = slot.slice(0, declCount).map((st, k) => `${argNames[k]}: ${st}`).join(', ');
 					const callArgs = held.params.map((hp, k) => this.convert(argNames[k], slot[k], hp)).join(', ');
-					f = `{ (${declParams}) ${throwing ? 'throws ' : ''}-> ${acc} in ${this.convert(this.marks.tryIf(throwing, `(${this.expr(callback)})(${callArgs})`), held.result, acc)} }`;
+					const call = this.marks.tryIf(throwing, `(${this.expr(callback)})(${callArgs})`);
+					f = `{ (${declParams}) ${throwing ? 'throws ' : ''}-> ${acc} in ${held.result === 'Void' ? `${call}; return ${this.undefinedAs('nil', acc)}` : this.convert(call, held.result, acc)} }`;
 				}
 				return init ? `${t}.${name}(${f}, ${this.coerce(init, acc)})` : `${t}.${name}(${f})`;
 			}

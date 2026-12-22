@@ -592,7 +592,8 @@ export function declaredClassName(e: ts.PropertyAccessExpression, checker: ts.Ty
 			continue;
 		}
 		const d = sym && sym.flags & ts.SymbolFlags.Class ? v : undefined;
-		if (!d || !ts.isClassDeclaration(d) || d.getSourceFile().isDeclarationFile || staticName(d, checker)) return null;
+		if (!d || !ts.isClassLike(d) || d.getSourceFile().isDeclarationFile || staticName(d, checker)) return null;
+		if (ts.isClassExpression(d)) return d.name ? d.name.text : null;
 		return d.name?.text ?? 'default';
 	}
 	return null;
@@ -607,7 +608,7 @@ export function heldClassName(e: ts.PropertyAccessExpression, checker: ts.TypeCh
 	const t = checker.getNonNullableType(checker.getTypeAtLocation(e.expression));
 	if (t.isUnion() || !t.getConstructSignatures().length) return false;
 	const d = t.getSymbol()?.valueDeclaration;
-	if (!d || !ts.isClassDeclaration(d) || d.getSourceFile().isDeclarationFile) return false;
+	if (!d || !ts.isClassLike(d) || d.getSourceFile().isDeclarationFile) return false;
 	// A library base's statics are the platform's: its classes' names are not the program's to give.
 	for (let b: ts.ClassLikeDeclaration | undefined = d; b; b = programBase(b, checker)) {
 		if (staticName(b, checker) || (b.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword) && !programBase(b, checker))) return false;

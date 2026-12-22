@@ -647,6 +647,7 @@ fun jsSet(target: Any?, key: String, value: Any?) {
             throw JSException(JSTypeError("Cannot assign to read only property '$key' of function '${jsToString(target)}'"))
         else jsEnsureFunctionProperties(target).put(key, value)
         is Class<*> -> if ((key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(target) != null) throw JSException(JSTypeError("Cannot assign to read only property '$key'")) else JSPrototypes.declareStatics(target, listOf(key to { value }))
+        is JSPromiseConstructor -> jsEnsureFunctionProperties(target).put(key, value)
         is String, is Double, is Boolean, is JSSymbol, is JSBigInt, Unit -> {}
         else -> jsJavaSet(target, key, value)
     }
@@ -1430,7 +1431,7 @@ fun jsConstructorOf(target: Any?): Any? = when (target) {
     JSNull -> throw JSException(JSTypeError("Cannot read properties of null (reading 'constructor')"))
     is JSRecord<*> -> jsConstructorOf(target.backing ?: target.obj)
     is JSObject -> target.jsGet("constructor") ?: if (target.jsNullPrototype) null else jsObjectBuiltin
-    is JSArray<*> -> jsArrayBuiltin
+    is JSArray<*> -> target.jsProperties?.takeIf { it.has("constructor") }?.get("constructor", target) ?: jsArrayBuiltin
     is JSTypedArray<*, *> -> target.jsGet("constructor")
     is JSDynamic -> target.jsGet("constructor") ?: if (target.jsClassName == null) jsObjectBuiltin else target.javaClass
     is String -> jsStringConstructor

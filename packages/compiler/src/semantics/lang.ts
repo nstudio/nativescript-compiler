@@ -3,7 +3,7 @@ import { isLibDeclaration, isSymbolAsyncIterator, isSymbolIterator, isWriteTarge
 import { SHIM_GLOBAL_OBJECT_VARS } from './globals.ts';
 import { isKit, isUntyped, spelledType } from './types.ts';
 import { assertedOperand, implementedInterfaces } from './lang/members.ts';
-export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, evolvingElementType, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult, asyncIteratorKind, asyncIteratorExpr } from './lang/arrays.ts';
+export { evolvingArrayRead, evolvingArrayType, evolvingElementContext, evolvingElementType, heterogeneousArray, specialArrayType, spreadOperand, openSpreadType, intersectionAliasMembers, iterationThrows, iteratedType, iteratesCheckedResult, asyncIteratorKind, asyncIteratorExpr } from './lang/arrays.ts';
 export { unsafeReceiver, uncheckedMatch, leadingNeverRead, redeclaredBeside, thisArgCall, withoutThisArg, thisArgBound, takesReceiver, ignoresThisArg } from './lang/this-args.ts';
 export type { ThisArgUse } from './lang/this-args.ts';
 export { isAmbientClass, ambientBase, ambientAddedMemberOf, implementedInterfaces, runtimeTypeName, mergedInterfaceMemberOf, augmentedPropertyRead, optionalBodilessMethod, undeclaredMemberOf, undeclaredReadOf, classesHeldUntyped, hasStatic, admitsUndefined, assertedOperand, undefinedLiteral, onlyUndefined, resultsAreUndefinedElements, implementedInterfaceDeclarations, accessedDeclaration, memberOwner, namesOwnTypeParameter } from './lang/members.ts';
@@ -21,11 +21,31 @@ export function hasLooseJoinSeparator(a: ts.Expression, isAnyExpr: (e: ts.Expres
 	return bare.kind === ts.SyntaxKind.NullKeyword || !!assertedOperand(a, isAnyExpr) || t.endsWith('?') || t === 'Void' || t === 'Unit' || isKit(spelledType(t), 'JSNullish');
 }
 
-/** Whether `prop` writes over a method declared on an object/interface (e.g. `typedArray.valueOf = fn`), which native types cannot mutate directly. */
+/** Whether `prop` writes over a method or built-in `constructor` declared on an object/interface (e.g. `typedArray.valueOf = fn`, `arr.constructor = null`), which native types cannot mutate directly. */
 export function isLibMethodWrite(prop: ts.PropertyAccessExpression, checker: ts.TypeChecker): boolean {
 	const sym = checker.getSymbolAtLocation(prop.name);
 	if (!sym) return false;
+	if (prop.name.text === 'constructor' && !!sym.declarations?.length && sym.declarations.every((d) => isLibDeclaration(d))) return true;
 	return !!(sym.flags & ts.SymbolFlags.Method) || (!!sym.declarations?.length && sym.declarations.every((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d)));
+}
+
+/** `o.hasOwnProperty(k)`, `o.propertyIsEnumerable(k)`, or `o.isPrototypeOf(v)` resolved to `Object.prototype` in `lib.*.d.ts`. */
+export function libObjectPrototypeCall(
+	callee: ts.Expression,
+	e: ts.CallExpression,
+	checker: ts.TypeChecker,
+	coerceAny: (x: ts.Expression) => string,
+	propertyKey: (x: ts.Expression) => string,
+	ops: { hasOwn: string; propEnum: string; isProto: string },
+): string | null {
+	if (!ts.isPropertyAccessExpression(callee) || e.arguments.length !== 1) return null;
+	const m = callee.name.text;
+	if (m !== 'hasOwnProperty' && m !== 'propertyIsEnumerable' && m !== 'isPrototypeOf') return null;
+	const decls = checker.getSymbolAtLocation(callee.name)?.declarations;
+	if (!decls?.length || !decls.every((d) => isLibDeclaration(d))) return null;
+	const recv = coerceAny(callee.expression);
+	if (m === 'isPrototypeOf') return `${ops.isProto}(${recv}, ${coerceAny(e.arguments[0])})`;
+	return `${m === 'hasOwnProperty' ? ops.hasOwn : ops.propEnum}(${recv}, ${propertyKey(e.arguments[0])})`;
 }
 
 /** Whether a TypedArray `indexOf`/`lastIndexOf`/`includes` search argument is not the TypedArray's exact element type (must bypass numeric coercion for strict equality). */

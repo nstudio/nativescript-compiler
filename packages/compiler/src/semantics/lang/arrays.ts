@@ -26,6 +26,106 @@ export function evolvingElementType(n: ts.Node, checker: ts.TypeChecker, holeles
 	return checker.getTypeAtLocation(n).flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Never) ? 'any' : null;
 }
 
+const heterogeneousCache = new WeakMap<ts.Node, boolean>();
+function isArrayCtorCall(n: ts.Node, checker: ts.TypeChecker): n is ts.CallExpression | ts.NewExpression {
+	if (!ts.isCallExpression(n) && !ts.isNewExpression(n)) return false;
+	if (ts.isIdentifier(n.expression) && n.expression.text === 'Array') {
+		return (checker.getSymbolAtLocation(n.expression)?.declarations ?? []).some((d) => d.getSourceFile().isDeclarationFile);
+	}
+	if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'of' && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'Array') {
+		return (checker.getSymbolAtLocation(n.expression.expression)?.declarations ?? []).some((d) => d.getSourceFile().isDeclarationFile);
+	}
+	return false;
+}
+
+function arrayCallHeterogeneous(call: ts.CallExpression | ts.NewExpression, checker: ts.TypeChecker): boolean {
+	if (!call.arguments || call.arguments.length < 2) return false;
+	const t = checker.getTypeAtLocation(call);
+	if (!checker.isArrayType(t)) return false;
+	const el = checker.getTypeArguments(t as ts.TypeReference)[0];
+	if (!el || el.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+	const baseEl = checker.getNonNullableType(el);
+	if (baseEl.flags & (ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null)) return true;
+	const primFlags = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike;
+	const elIsObj = !!(baseEl.flags & ts.TypeFlags.Object);
+	for (const arg of call.arguments) {
+		const at = ts.isSpreadElement(arg) ? checker.getTypeAtLocation(arg.expression).getNumberIndexType() : checker.getTypeAtLocation(arg);
+		if (!at) continue;
+		const nonNull = checker.getNonNullableType(at);
+		if (nonNull.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never)) continue;
+		if ((elIsObj && (nonNull.flags & primFlags)) || (!elIsObj && (baseEl.flags & primFlags) && (nonNull.flags & ts.TypeFlags.Object))) return true;
+		if (!checker.isTypeAssignableTo(nonNull, baseEl)) return true;
+	}
+	return false;
+}
+
+function heterogeneousDecl(d: ts.VariableDeclaration, checker: ts.TypeChecker): boolean {
+	if (heterogeneousCache.has(d)) return heterogeneousCache.get(d)!;
+	heterogeneousCache.set(d, false);
+	if (d.type || !ts.isIdentifier(d.name) || !d.initializer) return false;
+	const init = ts.skipOuterExpressions(d.initializer, ts.OuterExpressionKinds.Parentheses);
+	const isArrCtor = isArrayCtorCall(init, checker);
+	if (isArrCtor && arrayCallHeterogeneous(init, checker)) {
+		heterogeneousCache.set(d, true);
+		return true;
+	}
+	if (!isArrCtor && !ts.isArrayLiteralExpression(init)) return false;
+	const t = checker.getTypeAtLocation(d.name);
+	if (!checker.isArrayType(t)) return false;
+	const el = checker.getTypeArguments(t as ts.TypeReference)[0];
+	if (!el || el.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+	const baseEl = checker.getNonNullableType(el);
+	const sym = checker.getSymbolAtLocation(d.name);
+	const scope = ts.findAncestor(d.parent, (x) => ts.isBlock(x) || ts.isSourceFile(x) || ts.isModuleBlock(x) || ts.isCaseBlock(x));
+	if (!sym || !scope) return false;
+	let hetero = false;
+	const checkRhs = (rhs: ts.Expression) => {
+		const rt = checker.getNonNullableType(checker.getTypeAtLocation(rhs));
+		if (rt.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never)) return;
+		if (!checker.isTypeAssignableTo(rt, baseEl)) hetero = true;
+	};
+	const visit = (x: ts.Node): void => {
+		if (hetero) return;
+		if (ts.isIdentifier(x) && x !== d.name && checker.getSymbolAtLocation(x) === sym) {
+			const p = x.parent;
+			if (ts.isElementAccessExpression(p) && p.expression === x && ts.isBinaryExpression(p.parent) && p.parent.left === p && p.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+				checkRhs(p.parent.right);
+			} else if (ts.isPropertyAccessExpression(p) && p.expression === x && ts.isCallExpression(p.parent) && p.parent.expression === p && (p.name.text === 'push' || p.name.text === 'unshift')) {
+				for (const a of p.parent.arguments) if (!ts.isSpreadElement(a)) checkRhs(a);
+			} else if (ts.isBinaryExpression(p) && p.left === x && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+				const rhs = ts.skipOuterExpressions(p.right, ts.OuterExpressionKinds.Parentheses);
+				if (isArrayCtorCall(rhs, checker) && arrayCallHeterogeneous(rhs, checker)) hetero = true;
+			}
+			return;
+		}
+		ts.forEachChild(x, visit);
+	};
+	visit(scope);
+	heterogeneousCache.set(d, hetero);
+	return hetero;
+}
+
+/** Whether `n` is an array construction (`new Array(true, 0, ...)`, `Array.of(...)`) or untyped array variable holding heterogeneous elements that TypeScript's single-argument inference narrowed too tightly. */
+export function heterogeneousArray(n: ts.Node, checker: ts.TypeChecker): boolean {
+	if (isArrayCtorCall(n, checker) && arrayCallHeterogeneous(n, checker)) return true;
+	const d = ts.isVariableDeclaration(n)
+		? n
+		: (ts.isIdentifier(n) || ts.isArrayLiteralExpression(n) || ts.isNewExpression(n) || ts.isCallExpression(n)) && n.parent && ts.isVariableDeclaration(n.parent) && (n.parent.name === n || n.parent.initializer === n)
+			? n.parent
+			: ts.isIdentifier(n)
+				? checker.getSymbolAtLocation(n)?.valueDeclaration
+				: undefined;
+	return !!d && ts.isVariableDeclaration(d) && heterogeneousDecl(d, checker);
+}
+
+/** The stated `T[]` for an evolving array declaration/initializer/identifier, or `'any'` for a heterogeneous array construction/variable, or null. */
+export function specialArrayType(n: ts.Node, checker: ts.TypeChecker, holeless?: (element: ts.Type) => boolean): ts.Type | 'any' | null {
+	const evolvingDecl = ts.isVariableDeclaration(n) ? n : (ts.isIdentifier(n) || ts.isArrayLiteralExpression(n)) && n.parent && ts.isVariableDeclaration(n.parent) && (n.parent.name === n || n.parent.initializer === n) ? n.parent : undefined;
+	const stated = evolvingDecl && evolvingArrayType(evolvingDecl, checker, holeless);
+	if (stated) return stated;
+	return heterogeneousArray(n, checker) ? 'any' : null;
+}
+
 const evolvingArrayTypes = new WeakMap<ts.VariableDeclaration, ts.Type | null>();
 const holelessEvolvingArrayTypes = new WeakMap<ts.VariableDeclaration, ts.Type | null>();
 /**

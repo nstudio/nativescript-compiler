@@ -318,6 +318,14 @@ export const builtinMethods = {
 				const elType = shapeEl === 'Any?' ? 'Any?' : element;
 				const arity = literal ? f.parameters.length : (functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1'))?.params.length ?? 2);
 				const types = (acc: string) => [acc, elType, 'Double', `JSArray<${elType}>`].slice(0, Math.max(2, Math.min(literal ? 3 : 4, arity)));
+				const fnRet = literal ? this.returnTypeOf(f) : functionTypeParts(this.typeOf(f).replace(/^\((.*)\)\?$/, '$1'))?.ret;
+				const voidReduce = (acc: string) => {
+					if (fnRet !== 'Unit' || acc === 'Unit' || isUntyped(spelledType(acc))) return null;
+					const ps = types(acc);
+					const ns = ps.map((_, k) => `__r${k}`);
+					const call = literal ? `(${this.fn(f, `(${ps.join(', ')}) -> Unit`)})(${ns.join(', ')})` : `${ts.isIdentifier(f) ? this.expr(f) : `(${this.expr(f)})`}(${ns.slice(0, arity).join(', ')})`;
+					return `{ ${ps.map((pt, k) => `${ns[k]}: ${pt}`).join(', ')} -> ${call}; ${this.zero(acc) ?? 'null'} }`;
+				};
 				if (init) {
 					let acc = this.typeOf(e);
 					if (e.flags & ts.NodeFlags.OptionalChain && acc.endsWith('?') && this.typeOf(init) === acc.slice(0, -1)) acc = acc.slice(0, -1);
@@ -326,7 +334,7 @@ export const builtinMethods = {
 						if (p0 === acc.replace(/>$/, '?>')) acc = p0;
 					}
 					const slot = [acc, elType, 'Double', `JSArray<${elType}>`];
-					const adapted = this.optionalElementChoice(f, target, elType, slot, [1], acc) || this.optionalElementCallback(f, target, elType, slot, [1]);
+					const adapted = this.optionalElementChoice(f, target, elType, slot, [1], acc) || this.optionalElementCallback(f, target, elType, slot, [1]) || voidReduce(acc);
 					// An adapted literal (`closure`) is no lambda the generic overloads infer their accumulator from: named.
 					const named =
 						!adapted &&
@@ -345,7 +353,7 @@ export const builtinMethods = {
 					}
 					return `${t}.${name}${named}(${adapted ?? this.fn(f, `(${types(acc).join(', ')}) -> ${acc}`)}, ${this.coerce(init, acc)})`;
 				}
-				return `${t}.${name}(${this.fn(f, `(${types(elType).join(', ')}) -> ${elType}`)})`;
+				return `${t}.${name}(${voidReduce(elType) ?? this.fn(f, `(${types(elType).join(', ')}) -> ${elType}`)})`;
 			}
 		}
 		throw this.libErr(e, 'Array', name);

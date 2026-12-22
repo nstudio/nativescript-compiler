@@ -658,7 +658,11 @@ public func jsConstructor(_ value: Any?) -> Any? {
     case is String: return jsStringConstructor
     case is Double: return jsNumberConstructor
     case is Bool: return jsBooleanConstructor
-    case is JSArrayProtocol: return jsArrayBuiltin
-    default: return type(of: object) as Any
+    case let a as JSArrayProtocol:
+        if let side = jsSideProperties(a, create: false), side.has("constructor") { return side["constructor"] }
+        return jsArrayBuiltin
+    default:
+        if let obj = object as AnyObject?, let side = jsSideProperties(obj, create: false), side.has("constructor") { return side["constructor"] }
+        return type(of: object) as Any
     }
 }

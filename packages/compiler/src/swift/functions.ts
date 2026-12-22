@@ -2,11 +2,11 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { ARRAY_CALLBACK_METHODS, kitFunctionThrows } from './library.ts';
-import { BUFFER_TYPES, ERRORS, TYPED_ARRAYS } from '../semantics/globals.ts';
+import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES, ERRORS, isBuiltinValueRef, TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionParts, ident, isFunctionType, isMethodValue, isOptional, metatype, optionalType, refersTo, splitTopLevel, RT, type FunctionParts } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { returnCell } from '../semantics/placement.ts';
-import { hasModifier, isLibDeclaration, withoutDefault, implementationOf, declaresThis } from '../semantics/ast.ts';
+import { hasModifier, isLibDeclaration, isWriteTarget, withoutDefault, implementationOf, declaresThis } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { builtinConstructorSlot, methodValues } from '../semantics/lang.ts';
@@ -230,16 +230,20 @@ export const functionsMethods = {
 	 * the conversion calling them does. `Boolean` is the array methods' own (`filter(Boolean)`).
 	 */
 	builtinConstructorValue(this: Translator, e: ts.Identifier, decl: ts.Declaration | undefined): string | null {
-		const p = e.parent;
-		const isPropertyReceiver = ts.isPropertyAccessExpression(p) && p.expression === e;
-		const asValue = !((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isTypeOfExpression(p);
-		if (!asValue || !isLibDeclaration(decl)) return null;
+		const { asValue, isPropertyReceiver } = isBuiltinValueRef(e, decl, isWriteTarget);
+		if (!asValue) return null;
 		if (ERRORS[e.text]) return `${ERRORS[e.text]}.self`;
 		if (isPropertyReceiver) return null;
 		if (BUFFER_TYPES.has(e.text)) return `JS${e.text}.self`;
+		const ctorBase = BUILTIN_CONSTRUCTOR_CLASSES[e.text];
+		if (ctorBase) {
+			const suffix = ctorBase === 'JSMap' ? '<Any?, Any?>' : ctorBase === 'JSSet' ? '<Any?>' : ctorBase === 'JSWeakMap' ? '<AnyObject, Any?>' : ctorBase === 'JSWeakSet' ? '<AnyObject>' : '';
+			return `${ctorBase}${suffix}.self`;
+		}
 		if (e.text === 'Promise') return 'JSPromiseConstructor.promise';
 		if (e.text === 'Date') return 'jsDateBuiltin';
 		if (e.text === 'Array') return 'jsArrayBuiltin';
+		const p = e.parent;
 		const conversion = ({ Number: [RT.jsToNumber, 'Double'], String: [RT.jsToString, 'String'], Boolean: [RT.jsTruthy, 'Bool'] } as Record<string, [string, string]>)[e.text];
 		if (!conversion) return null;
 		const { singleton, slot } = builtinConstructorSlot(e, this.checker, (c) => isUntyped(spelledType(this.type(c, e))));

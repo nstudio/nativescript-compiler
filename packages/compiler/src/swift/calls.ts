@@ -6,7 +6,7 @@ import { libGlobalName } from '../semantics/globals.ts';
 import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isOptional, isSymbolAsyncIterator, openSwiftChain, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
-import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isDomGlobalDeclaration, isObjectToStringCall, isTypedArrayAnySearch, mergedInterfaceMemberOf, regExpTestOrExecCall, statementLevel, isArguments, isSelf, undefinedLiteral } from '../semantics/lang.ts';
+import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isDomGlobalDeclaration, isObjectToStringCall, isTypedArrayAnySearch, libObjectPrototypeCall, mergedInterfaceMemberOf, regExpTestOrExecCall, statementLevel, isArguments, isSelf, undefinedLiteral } from '../semantics/lang.ts';
 import { implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
 import { digitsLiteral, isStatic } from '../semantics/throws.ts';
 import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
@@ -101,10 +101,9 @@ export const callsMethods = {
 			const cls = this.native.type(this.checker.getDeclaredTypeOfSymbol(this.resolve(callee.expression)!)) ?? this.expr(callee.expression);
 			return cls.endsWith('.self') ? cls : `${cls}.self`;
 		}
-		// `o.hasOwnProperty(key)`, Object.prototype's: whether o has the key itself, whatever Swift type o is.
-		if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'hasOwnProperty' && e.arguments.length === 1 && !this.isAny(callee.expression) && this.resolve(callee.name)?.declarations?.some((d) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName))) {
-			return `${RT.jsHasOwn}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(e.arguments[0])})`;
-		}
+		// `o.hasOwnProperty(key)`, `o.propertyIsEnumerable(key)`, `o.isPrototypeOf(v)`: Object.prototype's, whatever Swift type o is.
+		const objProto = ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) ? libObjectPrototypeCall(callee, e, this.checker, (x) => this.coerce(x, 'Any?'), (x) => this.propertyKey(x), { hasOwn: RT.jsHasOwn, propEnum: RT.jsPropertyIsEnumerable, isProto: RT.jsIsPrototypeOf }) : null;
+		if (objProto) return objProto;
 		// Reading a callable signal (`count()`, an input, a computed field), including optional-chained `sig?.()`.
 		const sigName = this.symbolName(callee) || (e.questionDotToken ? (this.checker.getNonNullableType(this.checker.getTypeAtLocation(callee)).getSymbol()?.name ?? '') : '');
 		if (!e.arguments.length && callableSignal(this.framework.signalKind(sigName))) {

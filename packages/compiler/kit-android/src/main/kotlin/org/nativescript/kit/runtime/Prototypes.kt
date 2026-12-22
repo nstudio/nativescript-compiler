@@ -126,7 +126,7 @@ object JSPrototypes {
         if (customPrototypes.containsKey(cls)) return customPrototypes[cls]
         val superclass = cls.superclass
         if (superclass != null && superclass != Any::class.java) return superclass
-        return builtin("Function")
+        return jsFunctionPrototype
     }
 
     /** The class whose prototype `p` is, or null for another object. */
@@ -305,14 +305,18 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
     is JSSymbol -> JSPrototypes.builtin("Symbol")
     is JSBigInt -> JSPrototypes.builtin("BigInt")
     else -> when {
+        v === jsFunctionPrototype -> JSPrototypes.objectPrototype
         jsNumeric(v) != null -> JSPrototypes.builtin("Number")
         JSPrototypes.customPrototypeOf(v) != null -> JSPrototypes.customPrototypeOf(v)
-        jsIsFunction(v) -> JSPrototypes.builtin("Function")
+        jsIsFunction(v) -> jsFunctionPrototype
         // An object literal's shape: a plain object.
         v is JSDynamic && v.jsClassName == null -> JSPrototypes.objectPrototype
         else -> JSPrototypes.of(v.javaClass)
     }
 }
+
+/** `Function.prototype`: the shared callable prototype of all functions and class constructors. */
+val jsFunctionPrototype: JSMethod = JSMethod(length = 0, name = "") { _, _ -> null }
 
 /** `Object.prototype.hasOwnProperty.call(object, key)`. */
 fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) {
@@ -328,6 +332,32 @@ fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) 
     is String -> key == "length" || (jsArrayIndex(key)?.let { it < v.length } ?: false)
     is Function<*>, is JSFunction -> jsFunctionProperties(v, false)?.has(key) == true || (!jsFunctionIsDeleted(v, key) && (key == "length" || key == "name" || (key == "prototype" && v is JSMethod && v.constructible)))
     else -> false
+}
+
+/** `Object.prototype.propertyIsEnumerable.call(object, key)`: an own property that `Object.keys` lists. */
+fun jsPropertyIsEnumerable(target: Any?, key: String): Boolean {
+    if (!jsHasOwn(target, key)) return false
+    return when (val v = jsBox(target)) {
+        is JSArray<*> -> key != "length" && (jsArrayIndex(key)?.let { it < v.storage.size && v.jsHoles?.get(it.toInt()) != true } ?: (v.jsProperties?.keys?.contains(key) == true))
+        is String -> key != "length"
+        else -> ((jsOwnPropertyDescriptor(target, key) as? JSObject)?.get("enumerable") as? Boolean) ?: true
+    }
+}
+
+/** `Object.prototype.isPrototypeOf.call(proto, value)`: whether `proto` appears in `value`'s prototype chain. */
+fun jsIsPrototypeOf(proto: Any?, value: Any?): Boolean {
+    val p = jsBox(proto)
+    if (p == null || p === JSNull) return false
+    val v = jsBox(value)
+    if (v == null || v === JSNull || v is String || v is Double || v is Boolean || v is JSSymbol || v is JSBigInt) return false
+    var cur: Any? = runCatching { jsGetPrototypeOf(v) }.getOrNull()
+    var depth = 0
+    while (cur != null && cur !== JSNull && depth < 64) {
+        depth++
+        if (jsStrictEquals(cur, p)) return true
+        cur = runCatching { jsGetPrototypeOf(cur) }.getOrNull()
+    }
+    return false
 }
 
 /** `@decorator field` in a class: each decorator, the last first, is called with the class's prototype, the key and undefined. */

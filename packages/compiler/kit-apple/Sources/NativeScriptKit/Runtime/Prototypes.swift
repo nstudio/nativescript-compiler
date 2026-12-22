@@ -170,7 +170,7 @@ public enum JSPrototypes {
         }
         tableLock.unlock()
         if let superclass = class_getSuperclass(cls), !isRoot(superclass) { return superclass }
-        return builtin("Function")
+        return jsFunctionPrototype
     }
 
     /// The class Swift's own root classes extend, which no script class corresponds to.
@@ -464,8 +464,9 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
     case is JSSetProtocol: return JSPrototypes.builtin("Set")
     case is JSSymbol: return JSPrototypes.builtin("Symbol")
     default:
+        if let obj = v as AnyObject?, obj === jsFunctionPrototype { return JSPrototypes.objectPrototype }
         if let obj = v as AnyObject?, let custom = JSPrototypes.customPrototype(of: obj) { return custom }
-        if jsIsFunction(v) { return JSPrototypes.builtin("Function") }
+        if jsIsFunction(v) { return jsFunctionPrototype }
         // An object literal's (or interface value's / JSRecord's) class: a plain object.
         if v is JSObjectConvertible { return JSPrototypes.objectPrototype }
         if !(v is Any.Type), let d = v as? JSDynamic, d.jsClassName == nil { return JSPrototypes.objectPrototype }
@@ -496,6 +497,9 @@ public func jsHasOwn(_ object: Any?, _ key: String) -> Bool {
     }
 }
 
+/// `Function.prototype`: the shared callable prototype of all functions and class constructors.
+public let jsFunctionPrototype: JSFunctionObject = JSFunctionObject("", 0) { _, _ in nil }
+
 /// `Object.prototype.propertyIsEnumerable.call(object, key)`: an own property that `Object.keys` lists.
 public func jsPropertyIsEnumerable(_ object: Any?, _ key: String) -> Bool {
     guard jsHasOwn(object, key) else { return false }
@@ -504,6 +508,20 @@ public func jsPropertyIsEnumerable(_ object: Any?, _ key: String) -> Bool {
     case is String: return key != "length"
     default: return (jsOwnPropertyDescriptor(object, key) as? JSObject)?["enumerable"] as? Bool ?? true
     }
+}
+
+/// `Object.prototype.isPrototypeOf.call(proto, value)`: whether `proto` appears in `value`'s prototype chain.
+public func jsIsPrototypeOf(_ proto: Any?, _ value: Any?) -> Bool {
+    guard let p = jsFlat(proto), !(p is JSNull) else { return false }
+    guard let v = jsFlat(value), !(v is JSNull), jsIsObject(v) || jsIsFunction(v) || v is AnyClass else { return false }
+    var cur: Any? = try? jsGetPrototypeOf(v)
+    var depth = 0
+    while let c = jsFlat(cur), !(c is JSNull), depth < 64 {
+        depth += 1
+        if jsStrictEquals(c, p) { return true }
+        cur = try? jsGetPrototypeOf(c)
+    }
+    return false
 }
 
 /// `@decorator field` in a class: each decorator, the last first, is called with the class's prototype, the key and undefined.

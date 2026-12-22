@@ -6,7 +6,7 @@ import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinStrin
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { isMultiArityMethodMember } from '../semantics/shapes.ts';
-import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isObjectToStringCall, isTypedArrayAnySearch, mergedInterfaceMemberOf, regExpTestOrExecCall, isSelf, undefinedLiteral } from '../semantics/lang.ts';
+import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isObjectToStringCall, isTypedArrayAnySearch, libObjectPrototypeCall, mergedInterfaceMemberOf, regExpTestOrExecCall, isSelf, undefinedLiteral } from '../semantics/lang.ts';
 import { callableSignal } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -244,8 +244,9 @@ export const callsMethods = {
 			if (listKey) return `${({ 'String.fromCharCode': RT.jsFromCharCodeList, 'Math.max': RT.jsMathMaxList, 'Math.min': RT.jsMathMinList })[listKey]}(${this.coerce(e.arguments[1], 'Any?')})`;
 			const libGlobal = libGlobalName(this, target);
 			if (libGlobal) return this.staticCall(libGlobal, method, e);
-			// `object.hasOwnProperty(key)`, Object.prototype's.
-			if (method === 'hasOwnProperty' && e.arguments.length === 1 && this.resolve(callee.name)?.declarations?.every((d) => isLibDeclaration(d))) return `${RT.jsHasOwn}(${this.coerce(target, 'Any?')}, ${this.propertyKey(e.arguments[0])})`;
+			// `object.hasOwnProperty(key)`, `object.propertyIsEnumerable(key)`, `object.isPrototypeOf(v)`, Object.prototype's.
+			const objProto = libObjectPrototypeCall(callee, e, this.checker, (x) => this.coerce(x, 'Any?'), (x) => this.propertyKey(x), { hasOwn: RT.jsHasOwn, propEnum: RT.jsPropertyIsEnumerable, isProto: RT.jsIsPrototypeOf });
+			if (objProto) return objProto;
 			// Core's `timer` or `utils` module imported whole (`timer.setTimeout(…)`, `Utils.setInterval(…)`): the runtime's timers.
 			const timers = ts.isIdentifier(target) ? this.resolve(target)?.declarations?.[0] : undefined;
 			if (timers && ts.isSourceFile(timers) && /[\\/](?:timer|utils)[\\/]index(\.d)?(\.android)?\.ts$/.test(timers.fileName) && ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'].includes(method)) {

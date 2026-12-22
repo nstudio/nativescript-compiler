@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionTypeParts, ident, isNullable, kotlinString, lambda, negated, setterMethod, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { asOperation, unsafeReceiver, type ReadWrite } from '../semantics/lang.ts';
+import { asOperation, isLibMethodWrite, unsafeReceiver, type ReadWrite } from '../semantics/lang.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isIndexableTypeParameter, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
@@ -194,10 +194,8 @@ export const assignmentMethods = {
 			throw this.error(left.parent, `giving ${(ownMethod.parent as ts.ClassLikeDeclaration).name?.text ?? 'a class'}.${ownMethod.name.getText()} a value in place of the class's static method`);
 		}
 		if (ts.isPropertyAccessExpression(left) && !this.library && !staticOwn && (['Any?', 'Nothing'].includes(this.typeOf(left.expression)) || this.declaredTypeOf(left.expression) === 'Any?') && !this.isExpando(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
-		// A method of a class replaced on an instance (`image.requestLayout = () => …`): set by name, which the class's own calls do not see.
-		const leftSym = ts.isPropertyAccessExpression(left) ? this.checker.getSymbolAtLocation(left.name) : undefined;
-		const isInstanceMethodWrite = !!leftSym && (!!(leftSym.flags & ts.SymbolFlags.Method) || (!!leftSym.declarations?.length && leftSym.declarations.every((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d))));
-		if (ts.isPropertyAccessExpression(left) && !this.library && isInstanceMethodWrite && !this.isPrototypeRef(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
+		// A method or built-in `constructor` replaced on an instance (`image.requestLayout = () => …`, `arr.constructor = null`): set by name.
+		if (ts.isPropertyAccessExpression(left) && !this.library && left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(left, this.checker) && !this.isPrototypeRef(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
 		if (ts.isPropertyAccessExpression(left)) {
 			const special = this.core?.assign(left, right) ?? this.native?.assign(left, right);
 			if (special) return special;

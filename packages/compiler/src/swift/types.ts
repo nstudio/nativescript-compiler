@@ -5,7 +5,7 @@ import { PRIMITIVE_WRAPPERS, WEB_DICTIONARIES, webClassName } from '../semantics
 import { SPELLING, spell, functionParts, heldType, identPath, isFunctionLiteral, isFunctionType, isMethodValue, isOptional, nullishType, optionalElementsType, optionalType, returningAny, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
-import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingArrayType, evolvingElementType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingElementType, specialArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
 import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
@@ -509,9 +509,8 @@ export const typesMethods = {
 		if (isArguments(n, this.checker)) return 'JSArray<Any?>';
 		const evolving = evolvingArrayRead(n, this.checker);
 		if (evolving) return this.typeOf(evolving.name);
-		const evolvingDecl = ts.isVariableDeclaration(n) ? n : (ts.isIdentifier(n) || ts.isArrayLiteralExpression(n)) && n.parent && ts.isVariableDeclaration(n.parent) && (n.parent.name === n || n.parent.initializer === n) ? n.parent : undefined;
-		const stated = evolvingDecl && evolvingArrayType(evolvingDecl, this.checker, this.holeless);
-		if (stated) return this.type(stated, n);
+		const specialArr = specialArrayType(n, this.checker, this.holeless);
+		if (specialArr) return specialArr === 'any' ? 'JSArray<Any?>' : this.type(specialArr, n);
 		const evolvingEl = evolvingElementType(n, this.checker, this.holeless);
 		if (evolvingEl) return evolvingEl === 'any' ? 'Any?' : this.type(evolvingEl, n);
 		if (ts.isCallExpression(n) && this.lenientApp && this.states.lenientAsyncCall(n)) return this.returnTypeOf(this.checker.getResolvedSignature(n)!.getDeclaration() as ts.SignatureDeclaration);

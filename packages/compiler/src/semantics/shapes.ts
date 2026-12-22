@@ -159,7 +159,8 @@ export function isConcreteObjectReturn(e: ts.ObjectLiteralExpression, returnType
 
 /** Effective TS type for an object literal: contextual when concrete, otherwise its own inferred type. */
 export function objectLiteralType(e: ts.ObjectLiteralExpression, contextual: ts.Type | undefined, checker: ts.TypeChecker): ts.Type {
-	return contextual && !(contextual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) ? contextual : checker.getTypeAtLocation(e);
+	const nonObj = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
+	return contextual && !(checker.getNonNullableType(contextual).flags & nonObj) ? contextual : checker.getTypeAtLocation(e);
 }
 
 const contextualLiterals = new WeakMap<ts.TypeChecker, Map<ts.ObjectLiteralExpression, ts.Type | null>>();

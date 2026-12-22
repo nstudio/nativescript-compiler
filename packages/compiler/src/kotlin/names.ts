@@ -1,7 +1,7 @@
 // Names as Kotlin: identifiers, the members in scope and global aliases.
 import ts from 'typescript';
 import { KIT_NAMES_ANDROID } from './library.ts';
-import { BUFFER_TYPES, ERRORS, webClassName } from '../semantics/globals.ts';
+import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES, ERRORS, isBuiltinValueRef, webClassName } from '../semantics/globals.ts';
 import { IOS_TYPINGS, ident, isThisParameter, kotlinString, lambda, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { accessedDeclaration, builtinConstructorSlot, canReadArguments, isArguments, objectMethod } from '../semantics/lang.ts';
@@ -17,22 +17,23 @@ export const namesMethods = {
 		// A built-in constructor as a value: `TypeError` (`e.constructor === TypeError`) its class, as an instance's
 		// constructor reads; `Number`, `String`, `Boolean` (`map(Number)`, `filter(Boolean)`) the conversion they call.
 		const p0 = e.parent;
-		const isPropertyReceiver = ts.isPropertyAccessExpression(p0) && p0.expression === e;
-		const asValue = !((ts.isCallExpression(p0) || ts.isNewExpression(p0)) && p0.expression === e) && !(ts.isBinaryExpression(p0) && p0.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p0.right === e) && !ts.isTypeOfExpression(p0);
 		const builtinDecl = (ts.isShorthandPropertyAssignment(p0) && p0.name === e ? this.checker.getShorthandAssignmentValueSymbol(p0) : this.resolve(e))?.declarations?.[0];
-		if (asValue && ERRORS[e.text] && isLibDeclaration(builtinDecl)) return `${ERRORS[e.text]}::class.java`;
-		const webCls = asValue && builtinDecl?.getSourceFile().isDeclarationFile ? webClassName(this.ledger, e.text) : null;
+		const { asValue, isPropertyReceiver } = isBuiltinValueRef(e, builtinDecl, isWriteTarget);
+		if (asValue && ERRORS[e.text]) return `${ERRORS[e.text]}::class.java`;
+		const asWebVal = !((ts.isCallExpression(p0) || ts.isNewExpression(p0)) && p0.expression === e) && !(ts.isBinaryExpression(p0) && p0.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p0.right === e) && !ts.isTypeOfExpression(p0);
+		const webCls = asWebVal && builtinDecl?.getSourceFile().isDeclarationFile ? webClassName(this.ledger, e.text) : null;
 		if (webCls) return `${webCls}::class.java`;
-		if (asValue && !isPropertyReceiver && (BUFFER_TYPES.has(e.text) || ['Number', 'String', 'Boolean'].includes(e.text)) && isLibDeclaration(builtinDecl)) {
+		if (asValue && !isPropertyReceiver && (BUFFER_TYPES.has(e.text) || ['Number', 'String', 'Boolean'].includes(e.text))) {
 			if (BUFFER_TYPES.has(e.text)) return `JS${e.text}::class.java`;
 			// Placed untyped or compared (`const f: any = Number`, `s.constructor === String`): singleton builtin constructor.
 			const { singleton } = builtinConstructorSlot(e, this.checker, (c) => isUntyped(spelledType(this.type(c, e))));
 			if (singleton) return singleton;
 			return `{ value: Any? -> ${e.text === 'Number' ? RT.jsToNumber : e.text === 'String' ? RT.jsToString : RT.jsTruthy}(value) }`;
 		}
+		if (asValue && !isPropertyReceiver && BUILTIN_CONSTRUCTOR_CLASSES[e.text]) return `${BUILTIN_CONSTRUCTOR_CLASSES[e.text]}::class.java`;
 		// `Promise`, `Date`, `Array`, `Object`, `Function` as values (`const { isArray } = Array`, `const F = Function`): the runtime's.
 		const builtin = ({ Promise: 'JSPromiseConstructor', Date: 'jsDateBuiltin', Array: 'jsArrayBuiltin', Object: 'jsObjectBuiltin', Function: 'jsFunctionConstructor' } as Record<string, string>)[e.text];
-		if (asValue && !isPropertyReceiver && builtin && isLibDeclaration(builtinDecl)) return builtin;
+		if (asValue && !isPropertyReceiver && builtin) return builtin;
 		// A function of the program compared (`cb === fn`), asserted untyped (`fn as any`) or given properties (`fn.tag = …`):
 		// a reference to it. Where a value of another type is wanted, coerce adapts it instead.
 		const outer = ts.walkUpParenthesizedExpressions(p0);

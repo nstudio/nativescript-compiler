@@ -1792,6 +1792,10 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
         } else if let side = jsSideProperties(array, create: true) {
             if let setter = side.setter(key) { try setter(array, value) } else { try side.put(key, value) }
         }
+    case let other? where jsIsObject(other):
+        if let side = jsSideProperties(other as AnyObject, create: true) {
+            if let setter = side.setter(key) { try setter(other, value) } else { try side.put(key, value) }
+        }
     default:
         break
     }

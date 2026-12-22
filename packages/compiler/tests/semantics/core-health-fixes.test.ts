@@ -641,3 +641,40 @@ test('Swift Float32Array.fill(0) stays non-throwing while BigInt64Array.fill(0) 
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('Wave 8: builtin constructor values, Function.prototype, .constructor writes, Object.prototype methods, heterogeneous new Array, and void Array.reduce', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-wave8-fixes-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export function checkBuiltins(): boolean {
+	const p1 = Object.getPrototypeOf(Map) === Function.prototype;
+	const p2 = decodeURI.propertyIsEnumerable('length');
+	const p3 = Error.prototype.isPrototypeOf(new Error('x'));
+	const arr: any[] = [];
+	arr.constructor = null;
+	const mixed = new Array(true, 0, 'x', { toString() { return 'y'; } });
+	const fnProto = decodeURI.prototype;
+	function cb(a: number, b: number) { if (a > b) {} }
+	[1, 2, 3].reduce(cb);
+	const cls = class {};
+	return p1 && !p2 && p3 && mixed.indexOf(0) === 1 && fnProto === undefined && typeof cls.name === 'string';
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.ok(swOut.includes('JSMap<Any?, Any?>.self') && swOut.includes('jsFunctionPrototype'), `expected Swift Map.self & jsFunctionPrototype:\n${swOut}`);
+		assert.ok(ktOut.includes('JSMap::class.java') && ktOut.includes('jsFunctionPrototype'), `expected Kotlin JSMap::class.java & jsFunctionPrototype:\n${ktOut}`);
+		assert.ok(swOut.includes('jsPropertyIsEnumerable(') && swOut.includes('jsIsPrototypeOf('), `expected Swift Object.prototype helpers:\n${swOut}`);
+		assert.ok(ktOut.includes('jsPropertyIsEnumerable(') && ktOut.includes('jsIsPrototypeOf('), `expected Kotlin Object.prototype helpers:\n${ktOut}`);
+		assert.ok(swOut.includes('JSArray<Any?>(') && ktOut.includes('jsArrayOf<Any?>('), `expected heterogeneous new Array -> JSArray<Any?>:\n${swOut}\n---\n${ktOut}`);
+		assert.ok(swOut.includes('jsField(') && ktOut.includes('jsGet('), `expected function .prototype read via runtime helper:\n${swOut}\n---\n${ktOut}`);
+		assert.ok(!ktOut.includes('(cb)('), `Kotlin void reduce must invoke named function directly:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

@@ -11,6 +11,17 @@ export const TYPED_ARRAYS: readonly string[] = ['Int8Array', 'Uint8Array', 'Uint
 /** The library's buffer types, each the runtime's class of its name with a `JS` prefix; their constructors throw a RangeError for a length or an offset out of bounds. */
 export const BUFFER_TYPES: ReadonlySet<string> = new Set(['ArrayBuffer', ...TYPED_ARRAYS, 'DataView']);
 
+/** Built-in global constructors whose runtime class represents them when used as a value (`Object.getPrototypeOf(Map)`). */
+export const BUILTIN_CONSTRUCTOR_CLASSES: Readonly<Record<string, string>> = Object.assign(Object.create(null), { Map: 'JSMap', Set: 'JSSet', RegExp: 'JSRegExp', WeakMap: 'JSWeakMap', WeakSet: 'JSWeakSet', BigInt: 'JSBigInt', Symbol: 'JSSymbol' });
+
+/** Whether `e` is a built-in global identifier evaluated as a value (not called/new'd/instanceof'd/typeof'd, and not a read-only property receiver). */
+export function isBuiltinValueRef(e: ts.Identifier, decl: ts.Declaration | undefined, isWrite: (n: ts.Node) => boolean): { asValue: boolean; isPropertyReceiver: boolean } {
+	const p = e.parent;
+	const isPropertyReceiver = ts.isPropertyAccessExpression(p) && p.expression === e && !isWrite(p);
+	const asValue = !!decl && isLibDeclaration(decl) && !((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isTypeOfExpression(p);
+	return { asValue, isPropertyReceiver };
+}
+
 // No prototype: a name like `toString` is no error class.
 export const ERRORS: Readonly<Record<string, string>> = Object.assign(Object.create(null), { Error: 'JSError', TypeError: 'JSTypeError', RangeError: 'JSRangeError', SyntaxError: 'JSSyntaxError', ReferenceError: 'JSReferenceError', EvalError: 'JSEvalError', URIError: 'JSURIError', AggregateError: 'JSAggregateError' });
 
