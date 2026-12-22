@@ -658,8 +658,9 @@ test('Wave 8: builtin constructor values, Function.prototype, .constructor write
 	const fnProto = decodeURI.prototype;
 	function cb(a: number, b: number) { if (a > b) {} }
 	[1, 2, 3].reduce(cb);
+	const fnKeys = Object.keys(cb);
 	const cls = class {};
-	return p1 && !p2 && p3 && mixed.indexOf(0) === 1 && fnProto === undefined && typeof cls.name === 'string';
+	return p1 && !p2 && p3 && mixed.indexOf(0) === 1 && fnProto === undefined && fnKeys.length === 0 && typeof cls.name === 'string';
 }
 `,
 		);
@@ -674,6 +675,7 @@ test('Wave 8: builtin constructor values, Function.prototype, .constructor write
 		assert.ok(swOut.includes('JSArray<Any?>(') && ktOut.includes('jsArrayOf<Any?>('), `expected heterogeneous new Array -> JSArray<Any?>:\n${swOut}\n---\n${ktOut}`);
 		assert.ok(swOut.includes('jsField(') && ktOut.includes('jsGet('), `expected function .prototype read via runtime helper:\n${swOut}\n---\n${ktOut}`);
 		assert.ok(!ktOut.includes('(cb)('), `Kotlin void reduce must invoke named function directly:\n${ktOut}`);
+		assert.ok(!ktOut.includes('jsObjectKeys(cb)'), `Kotlin user function passed to Object.keys must be wrapped as function value:\n${ktOut}`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
