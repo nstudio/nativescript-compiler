@@ -1,5 +1,6 @@
 // Arguments and calls as Kotlin: functions, methods, JavaScript globals and statics.
 import ts from 'typescript';
+import { libListAppliedKey } from '../semantics/apis/statics.ts';
 import { TYPED_ARRAYS, isLibGlobal, libGlobalName } from '../semantics/globals.ts';
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
@@ -9,7 +10,7 @@ import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isObjectT
 import { callableSignal } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { constClassExpr, programBase, superReadByKey } from '../semantics/classes.ts';
+import { constClassExpr, enclosingStaticReceiverName, programBase, staticReadsThisName, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isCoreDeclaration, isKitInstanceMethod } from '../program/core-facts.ts';
 import { appModuleRegistrations, dynamicImportModule } from '../program/module-order.ts';
@@ -239,10 +240,8 @@ export const callsMethods = {
 			}
 			if ((kind === 'writable' || kind === 'computed') && method === 'asReadonly') return this.expr(target);
 			// `String.fromCharCode.apply(_, codes)`, `Math.max.apply(_, xs)`: the library function of the list's elements.
-			if (method === 'apply' && e.arguments.length === 2 && this.pure(e.arguments[0]) && ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && isLibGlobal(this, target.expression)) {
-				const listed = ({ 'String.fromCharCode': RT.jsFromCharCodeList, 'Math.max': RT.jsMathMaxList, 'Math.min': RT.jsMathMinList } as Record<string, string>)[`${target.expression.text}.${target.name.text}`];
-				if (listed) return `${listed}(${this.coerce(e.arguments[1], 'Any?')})`;
-			}
+			const listKey = libListAppliedKey(this, target, method, e, (x) => this.pure(x));
+			if (listKey) return `${({ 'String.fromCharCode': RT.jsFromCharCodeList, 'Math.max': RT.jsMathMaxList, 'Math.min': RT.jsMathMinList })[listKey]}(${this.coerce(e.arguments[1], 'Any?')})`;
 			const libGlobal = libGlobalName(this, target);
 			if (libGlobal) return this.staticCall(libGlobal, method, e);
 			// `object.hasOwnProperty(key)`, Object.prototype's.
@@ -512,13 +511,22 @@ export const callsMethods = {
 			const member = this.checker.getSymbolAtLocation(callee.name);
 			const receiverCode = checked ?? (q === '!!' ? this.present(this.expr(target), method, target) : `${this.expr(target)}${q ? '?' : ''}`);
 			const memberCode = `${receiverCode}.${member && this.isCompiledMethod(member) ? this.compiledMethodIdent(member, named) : ident(named)}`;
+			const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
+			const staticReceiverTarget = decl && ts.isMethodDeclaration(decl) && staticReadsThisName(decl) && !this.readsArguments(decl) ? decl : undefined;
+			if (staticReceiverTarget && !optionalFn) {
+				if (target.kind === ts.SyntaxKind.ThisKeyword) {
+					if (enclosingStaticReceiverName(e, (fn) => this.readsArguments(fn))) args.push('__receiverName = __receiverName');
+				} else if (ts.isIdentifier(target)) {
+					const sym = this.resolve(target);
+					if (sym && sym.flags & ts.SymbolFlags.Class && sym.valueDeclaration && sym.valueDeclaration !== staticReceiverTarget.parent) args.push(`__receiverName = ${kotlinString(sym.name)}`);
+				}
+			}
 			const typeArgs = !optionalFn && member && this.isCompiledMethod(member) ? this.unconstrainedGenericTypeArgs(e) : '';
 			let call = `${optionalFn ? `(${memberCode} ?: ${RT.jsNotAFunction}(${kotlinString(callee.getText().replace(/\s+/g, ''))}))` : `${memberCode}${typeArgs}`}(${args.join(', ')})`;
 			if (named === 'get' && args.length === 1 && !optionalFn) this.marks.marked(call, { op: 'entry', of: this.marks.valueOf(receiverCode), key: this.marks.valueOf(args[0]) });
 			// Library mode: `ref.get()` read on, as if the object were there (script throws reading a member of undefined).
 			if (/^JSWeakRef</.test(this.typeOf(target)) && ['get', 'deref'].includes(method) && !q && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e && !e.parent.questionDotToken) call = this.present(call, e.parent.name.text);
 			// An override taking its base's signature gives what the base's result type holds.
-			const decl = this.checker.getResolvedSignature(e)?.getDeclaration();
 			if (decl && (ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl)) && ts.isClassLike(decl.parent) && !q) {
 				const own = this.typeOf(e);
 				const kitRoot = this.kitRootOf(decl.parent);

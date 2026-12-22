@@ -16,7 +16,7 @@ import { accessedDeclaration, augmentedPropertyRead, functionProperty, signature
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { constClassExpr, declaredCallableName, declaredClassName, programBase } from '../semantics/classes.ts';
+import { constClassExpr, declaredCallableName, declaredClassName, enclosingStaticReceiverName, programBase } from '../semantics/classes.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
 import { planDestructuredProperty } from '../semantics/destructuring.ts';
 import { definedField } from '../semantics/shapes.ts';
@@ -36,9 +36,11 @@ export const accessMethods = {
 	 */
 	keyed(this: Translator, op: 'get' | 'set' | 'has' | 'delete', target: string, key: ts.Expression, value?: string): string { return keyedCall(RT, this.checker, op, target, key, this.propertyKey(key), value); },
 
-	/** `this.x` in a static method, of a static field the class declares: the companion's. */
+	/** `this.x` in a static method, of a static field the class declares (or `this.name` via `__receiverName`). */
 	staticOwnRead(this: Translator, e: ts.PropertyAccessExpression): boolean {
-		return e.expression.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(e.name)?.declarations?.some((d) => ts.isPropertyDeclaration(d) && isStatic(d));
+		if (e.expression.kind !== ts.SyntaxKind.ThisKeyword) return false;
+		if (e.name.text === 'name' && enclosingStaticReceiverName(e, (fn) => this.readsArguments(fn))) return true;
+		return !!this.resolve(e.name)?.declarations?.some((d) => ts.isPropertyDeclaration(d) && isStatic(d));
 	},
 
 	/** `property`'s `erased` arm's read of a field its type parameter types, before it converts (`PlacementBackend.erasedFieldRead`); null for any other. */
@@ -87,10 +89,10 @@ export const accessMethods = {
 			return isUntyped(spelledType(t)) ? read : this.fromAnyCode(read, t, true);
 		}
 		if (isSelf(target, this.subst) && this.props.has(name)) return propSignal(e, this.checker, this.framework) ? `this.${ident(name)}` : `this.${ident(name)}.value`;
-		// Skipped template alias field (`readonly Math = Math`) on a component: refer directly to `Math`.
+		// Skipped template alias field (`readonly Math = Math`) on a component: refer to `jsMath` (value-safe in Kotlin).
 		if (isSelf(target, this.subst) && name === 'Math') {
 			const fd = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
-			if (fd && ts.isPropertyDeclaration(fd) && fd.initializer && ts.isIdentifier(fd.initializer) && fd.initializer.text === 'Math' && isLibGlobal(this, fd.initializer)) return 'Math';
+			if (fd && ts.isPropertyDeclaration(fd) && fd.initializer && ts.isIdentifier(fd.initializer) && fd.initializer.text === 'Math' && isLibGlobal(this, fd.initializer)) return 'jsMath';
 		}
 		// A value this platform's code never has (the iOS half of `__APPLE__ ? x : null`, narrowed to never): read by name.
 		if (!this.library && this.typeOf(target) === 'Nothing' && !isWriteTarget(e)) return `${RT.jsGet}(${ts.isIdentifier(target) ? ident(target.text) : this.coerce(target, 'Any?')}, ${kotlinString(name)})`;
@@ -183,6 +185,7 @@ export const accessMethods = {
 		}
 		// A constructor's name: the library's error classes by their JavaScript names, a class held as a value by its own.
 		if (name === 'name' && !isWriteTarget(e)) {
+			if (target.kind === ts.SyntaxKind.ThisKeyword && enclosingStaticReceiverName(e, (fn) => this.readsArguments(fn))) return '__receiverName';
 			const declared = declaredClassName(e, this.checker);
 			if (declared !== null) return kotlinString(declared);
 			const callable = declaredCallableName(e, this.checker);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { BUILTIN_PLUGIN_NAMES, BUILTIN_PLUGIN_PREFIX } from '../../src/program/v
 import { createProgram } from '../../src/program/program.ts';
 import { PluginSources } from '../../src/plugins/source.ts';
 import { androidManifest } from '../../src/targets/android/resources.ts';
+import { mergePodsXcconfig } from '../../src/targets/ios/resources.ts';
 import { undeclaredReadOf } from '../../src/semantics/lang.ts';
 import { preflight } from '../../src/driver/preflight.ts';
 import { nullishSlots } from '../../src/semantics/nullish.ts';
@@ -473,6 +474,96 @@ export function run() {
 		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], { pluginFiles: new Set([sf.fileName]) }).module(sf).code;
 		assert.ok(/var current: DialogBox\? = null/.test(ktOut), `expected nullable static field DialogBox? = null:\n${ktOut}`);
 		assert.ok(ktOut.includes('"x", "y", null'), `expected Helper.build('x', 'y') to pad trailing optional arg with null:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Math alias property (`Math = Math`) lowers `this.Math.floor(...)` natively in Swift & Kotlin and reads `jsMath` as a value in Kotlin', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-math-alias-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export class GridPager {
+	readonly Math = Math;
+	rowOf(i: number): number {
+		return this.Math.floor(i / 5);
+	}
+	mathRef(): any {
+		return this.Math;
+	}
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.ok(ktOut.includes('java.lang.Math.floor('), `expected Kotlin this.Math.floor to lower natively:\n${ktOut}`);
+		assert.ok(!ktOut.includes('jsCallMethod(Math,'), `must not emit bare Java Math class in Kotlin:\n${ktOut}`);
+		assert.ok(ktOut.includes('jsMath'), `expected Kotlin this.Math value read to emit jsMath:\n${ktOut}`);
+		assert.ok(swOut.includes('floor('), `expected Swift this.Math.floor to lower natively:\n${swOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('Kotlin inherited static methods reading this.name pass __receiverName polymorphically', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-kt-static-receiver-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export class Base {
+	static on(ev: string): string {
+		return this.addEventListener(ev);
+	}
+	static addEventListener(ev: string): string {
+		return (this.name === 'Base' ? '*' : this.name) + ':' + ev;
+	}
+}
+export class Sub extends Base {}
+export function run(): string {
+	return Base.addEventListener('a') + '|' + Sub.addEventListener('b') + '|' + Sub.on('c');
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.ok(ktOut.includes('__receiverName: String = "Base"'), `expected __receiverName default param on Base statics:\n${ktOut}`);
+		assert.ok(ktOut.includes('__receiverName = __receiverName'), `expected this.addEventListener to forward __receiverName:\n${ktOut}`);
+		assert.ok(ktOut.includes('Base.addEventListener("b", __receiverName = "Sub")'), `expected Sub.addEventListener to pass __receiverName = "Sub":\n${ktOut}`);
+		assert.ok(ktOut.includes('Base.on("c", __receiverName = "Sub")'), `expected Sub.on to pass __receiverName = "Sub":\n${ktOut}`);
+		assert.ok(!ktOut.includes('jsGet(this, "name")'), `must not emit jsGet(this, "name") on Companion:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('mergePodsXcconfig lets App_Resources build.xcconfig override CocoaPods settings while still merging $(inherited) flags', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-merge-pods-xcconfig-')));
+	try {
+		write(
+			join(root, 'build.xcconfig'),
+			`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64
+OTHER_LDFLAGS = $(inherited) -framework MediaPlayer
+`,
+		);
+		write(
+			join(root, 'Pods', 'Target Support Files', 'Pods-MyApp', 'Pods-MyApp.release.xcconfig'),
+			`EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64
+OTHER_LDFLAGS = $(inherited) -ObjC -framework FirebaseCore
+PODS_ROOT = \${SRCROOT}/Pods
+`,
+		);
+		mergePodsXcconfig(root, 'MyApp');
+		const merged = readFileSync(join(root, 'build.release.xcconfig'), 'utf8');
+		assert.match(merged, /EXCLUDED_ARCHS\[sdk=iphonesimulator\*\] = x86_64/);
+		assert.doesNotMatch(merged, /EXCLUDED_ARCHS\[sdk=iphonesimulator\*\] = arm64/);
+		assert.match(merged, /OTHER_LDFLAGS = \$\(inherited\) -framework MediaPlayer -ObjC -framework FirebaseCore/);
+		assert.match(merged, /PODS_ROOT = \$\{SRCROOT\}\/Pods/);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

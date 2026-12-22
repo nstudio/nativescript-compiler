@@ -23,9 +23,6 @@
 		"54-css-transform|tests/diff/cases/54-css-transform.ts:22 Identifier|states.missingAtRead": "checkedParameters",
 		"54-css-transform|tests/diff/cases/54-css-transform.ts:33 Identifier|types.heldType": "checkedParameters",
 		"54-css-transform|tests/diff/cases/54-css-transform.ts:33 Identifier|states.heldOptional": "checkedParameters",
-		"54-css-transform|tests/diff/cases/54-css-transform.ts:33 Identifier|states.missingAtRead": "checkedParameters",
-		"77-match-arrays|tests/diff/cases/77-match-arrays.ts:8 Identifier|types.typeOf": "checkedParameters",
-		"77-match-arrays|tests/diff/cases/77-match-arrays.ts:9 Identifier|types.heldType": "checkedParameters",
-		"77-match-arrays|tests/diff/cases/77-match-arrays.ts:9 Identifier|states.heldType": "checkedParameters"
+		"54-css-transform|tests/diff/cases/54-css-transform.ts:33 Identifier|states.missingAtRead": "checkedParameters"
 	}
 }

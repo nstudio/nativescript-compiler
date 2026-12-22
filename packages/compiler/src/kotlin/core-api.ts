@@ -560,13 +560,18 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		// required nullable parameters (e.g. `view.showModal(modal)`, `Application.android.openWindow()`,
 		// `view.removeEventListener('tap')`) with `null` and cap excess `.d.ts` args when there is no `vararg`.
 		if (!held && !listener && m.kind === 'func' && (m.params ?? '').trim() && !/\bvararg\b/.test(m.params!)) {
-			const params = splitTopLevel(m.params!).map((p) => p.trim());
+			const params = splitTopLevel(m.params!)
+				.map((p) => p.trim())
+				.filter((p) => !p.startsWith('__receiverName:'));
 			if (recv === 'super') {
 				for (let k = args.length; k < params.length; k++) args.push(/=\s*(.+)$/.exec(params[k])?.[1].trim() ?? 'null');
 			} else {
 				while (args.length < params.length && !params[args.length].includes('=') && params[args.length].endsWith('?')) args.push('null');
 				if (args.length > params.length) args.length = params.length;
 			}
+		}
+		if ((owner.isStatic || staticCall) && m.kind === 'func' && m.params?.includes('__receiverName: String') && owner.name !== recv) {
+			args.push(`__receiverName = ${kotlinString(owner.name)}`);
 		}
 		// A function held in a field the kit declares nullable (`CssAnimationProperty.register`): present where it is called.
 		const callee = held && /\)\?$/.test(m.type.trim()) ? `(${recv}.${name} ?: ${RT.jsNotAFunction}(${kotlinString(e.expression.getText().replace(/\s+/g, ''))}))` : `${recv}.${name}`;

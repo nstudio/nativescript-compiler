@@ -9,7 +9,7 @@ import { isAsync, isStatic } from '../semantics/throws.ts';
 import { methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { literalCallback } from '../semantics/conversion.ts';
-import { hasUntypedOverrideParam, programBase } from '../semantics/classes.ts';
+import { hasUntypedOverrideParam, programBase, staticReadsThisName } from '../semantics/classes.ts';
 import { getterReturnsUnsetField } from '../semantics/nullish.ts';
 
 export const functionsMethods = {
@@ -141,6 +141,7 @@ export const functionsMethods = {
 				}
 				return `${name}: ${t}${given}`;
 			}),
+			...(!closure && !override && ts.isMethodDeclaration(fn) && staticReadsThisName(fn) && !this.readsArguments(fn) ? [`__receiverName: String = ${kotlinString(ts.isClassLike(fn.parent) && fn.parent.name ? fn.parent.name.text : '')}`] : []),
 		]
 			.filter(Boolean)
 			.join(', ');

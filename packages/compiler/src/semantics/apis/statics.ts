@@ -69,3 +69,10 @@ export function libFunctionValueKind(owner: string, name: string): 'console' | '
 	if (owner === 'Object' && name === 'freeze') return 'objectFreeze';
 	return null;
 }
+
+/** `'String.fromCharCode' | 'Math.max' | 'Math.min'` for `<Lib>.<fn>.apply(_, list)` with a pure receiver, else null. */
+export function libListAppliedKey(b: Pick<StateBackend, 'resolve'>, target: ts.Expression, method: string, e: ts.CallExpression, pure: (x: ts.Expression) => boolean): 'String.fromCharCode' | 'Math.max' | 'Math.min' | null {
+	if (method !== 'apply' || e.arguments.length !== 2 || !pure(e.arguments[0]) || !ts.isPropertyAccessExpression(target) || !ts.isIdentifier(target.expression) || !isLibGlobal(b, target.expression)) return null;
+	const key = `${target.expression.text}.${target.name.text}`;
+	return key === 'String.fromCharCode' || key === 'Math.max' || key === 'Math.min' ? key : null;
+}

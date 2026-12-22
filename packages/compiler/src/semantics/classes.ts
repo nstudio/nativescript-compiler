@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { ERRORS, errorClassName, isLibGlobal } from './globals.ts';
 import { isAsync, isStatic } from './throws.ts';
-import { hasModifier, implementationOf, isLibDeclaration, isWriteTarget, shorthandOrLocalSymbol } from './ast.ts';
+import { hasModifier, implementationOf, isLibDeclaration, isWriteTarget, shorthandOrLocalSymbol, thisNodes } from './ast.ts';
 import { literalKey, optionalBodilessMethod } from './lang.ts';
 import type { StateBackend } from './states/value-states.ts';
 
@@ -21,6 +21,30 @@ export function resolvedCallImplementation(sig: ts.Signature | undefined): ts.Fu
 	let impl: ts.FunctionLikeDeclaration | undefined = (sigDecl && implementationOf(sigDecl)) || undefined;
 	if (!impl && sigDecl && (ts.isMethodDeclaration(sigDecl) || ts.isFunctionDeclaration(sigDecl)) && sig?.getParameters().some((p) => !p.valueDeclaration)) impl = sigDecl;
 	return impl;
+}
+
+/** Whether a static method reads `this.name` (directly or via `this.otherStatic(...)` on the same class). */
+export function staticReadsThisName(m: ts.MethodDeclaration, seen?: Set<ts.MethodDeclaration>): boolean {
+	if (!m.body || !isStatic(m) || !ts.isClassLike(m.parent) || m.parameters.some((p) => p.dotDotDotToken)) return false;
+	const visited = seen ?? new Set<ts.MethodDeclaration>();
+	if (visited.has(m)) return false;
+	visited.add(m);
+	for (const t of thisNodes(m)) {
+		const p = t.parent;
+		if (!ts.isPropertyAccessExpression(p) || p.expression !== t) continue;
+		if (p.name.text === 'name') return true;
+		if (ts.isCallExpression(p.parent) && p.parent.expression === p) {
+			const sibling = m.parent.members.find((x): x is ts.MethodDeclaration => ts.isMethodDeclaration(x) && !!x.body && isStatic(x) && ts.isIdentifier(x.name) && x.name.text === p.name.text);
+			if (sibling && staticReadsThisName(sibling, visited)) return true;
+		}
+	}
+	return false;
+}
+
+/** The enclosing static method of `at` if it carries a polymorphic `__receiverName` parameter, or undefined. */
+export function enclosingStaticReceiverName(at: ts.Node, readsArguments: (fn: ts.FunctionLikeDeclaration) => boolean): ts.MethodDeclaration | undefined {
+	const enclosing = ts.findAncestor(at, (n) => ts.isFunctionLike(n));
+	return enclosing && ts.isMethodDeclaration(enclosing) && staticReadsThisName(enclosing) && !readsArguments(enclosing) ? enclosing : undefined;
 }
 
 /** The program class declaring `static [Symbol.hasInstance]`, if `e` names one. */

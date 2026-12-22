@@ -168,7 +168,8 @@ export function mergePodsXcconfig(out: string, name: string) {
 	const own = existsSync(join(out, 'build.xcconfig')) ? parseXcconfig(join(out, 'build.xcconfig')) : [];
 	for (const c of ['debug', 'release']) {
 		const pods = join(out, 'Pods', 'Target Support Files', `Pods-${name}`, `Pods-${name}.${c}.xcconfig`);
-		writeIfChanged(join(out, `build.${c}.xcconfig`), writeXcconfig(mergeXcconfig(existsSync(pods) ? parseXcconfig(pods) : [], own)));
+		// App's build.xcconfig wins over CocoaPods defaults (while `$(inherited)` entries still merge both).
+		writeIfChanged(join(out, `build.${c}.xcconfig`), writeXcconfig(mergeXcconfig(own, existsSync(pods) ? parseXcconfig(pods) : [])));
 	}
 }
 

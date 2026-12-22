@@ -1,7 +1,8 @@
 // Calls as Swift: functions, methods, prototype calls, JavaScript globals and statics, native dispatch.
 import ts from 'typescript';
 import { LIB_FUNCTION_VALUES, LIST_APPLIED, isTypedArrayType } from './library.ts';
-import { isLibGlobal, libGlobalName } from '../semantics/globals.ts';
+import { libListAppliedKey } from '../semantics/apis/statics.ts';
+import { libGlobalName } from '../semantics/globals.ts';
 import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isOptional, isSymbolAsyncIterator, openSwiftChain, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
@@ -286,7 +287,7 @@ export const callsMethods = {
 			const hooked = this.framework.hooks.methodCall?.(this, owner, method, e);
 			if (hooked !== undefined) return hooked;
 			if ((kind === 'writable' || kind === 'computed') && method === 'asReadonly') return this.expr(target);
-			const libGlobal = libGlobalName(this, target) ?? (['Math', 'JSON'].includes(this.symbolName(target)) && this.checker.getTypeAtLocation(target).getSymbol()?.declarations?.every(isLibDeclaration) ? this.symbolName(target) : null);
+			const libGlobal = libGlobalName(this, target);
 			// `await import('./x')`, which the build reads as `Promise.resolve({ a: __import0_a })`: the module runs first, if it has not.
 			const imported = this.moduleKey && libGlobal === 'Promise' && method === 'resolve' ? dynamicImportModule(e.arguments[0], this.checker) : null;
 			if (imported) {
@@ -302,10 +303,8 @@ export const callsMethods = {
 			// A native enum's value is a number to script: its raw value's digits.
 			if (method === 'toString' && !e.arguments.length && this.native.isEnumType(this.typeOf(target).replace(/[?!]$/, ''))) return `String(${this.expr(target)}${/[?!]$/.test(this.typeOf(target)) ? '!' : ''}.rawValue)`;
 			// `String.fromCharCode.apply(_, codes)`, `Math.max.apply(_, xs)`: the library function of the list's elements.
-			if (method === 'apply' && e.arguments.length === 2 && this.pure(e.arguments[0]) && ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && isLibGlobal(this, target.expression)) {
-				const listed = LIST_APPLIED[`${target.expression.text}.${target.name.text}`];
-				if (listed) return `${listed}(${this.coerce(e.arguments[1], 'Any?')})`;
-			}
+			const listKey = libListAppliedKey(this, target, method, e, (x) => this.pure(x));
+			if (listKey) return `${LIST_APPLIED[listKey]}(${this.coerce(e.arguments[1], 'Any?')})`;
 			const prototypeCall = method === 'call' ? this.native.prototypeCall(e) : null;
 			if (prototypeCall) return prototypeCall;
 			this.refuseCallReceiver(e);

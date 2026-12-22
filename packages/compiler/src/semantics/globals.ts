@@ -2,6 +2,7 @@
 // (`JS` and the global's name for the buffer and web classes, the error classes' as listed), so a backend reads these
 // tables and spells the name.
 import ts from 'typescript';
+import { isLibDeclaration } from './ast.ts';
 import type { Ledger } from './ledger.ts';
 import type { StateBackend } from './states/value-states.ts';
 
@@ -95,12 +96,14 @@ export const PRIMITIVE_WRAPPERS: ReadonlyMap<string, 'boolean' | 'number' | 'str
 	['String', 'string'],
 ]);
 
-/** The standard library global name of `e` (`Number` or `globalThis.Number`), or null. */
-export function libGlobalName(b: Pick<StateBackend, 'resolve'>, e: ts.Expression): string | null {
+/** The standard library global name of `e` (`Number`, `globalThis.Number`, or a `Math`/`JSON` alias like `this.Math`), or null. */
+export function libGlobalName(b: Pick<StateBackend, 'resolve' | 'checker'>, e: ts.Expression): string | null {
 	if (ts.isIdentifier(e) && isLibGlobal(b, e)) return e.text;
 	if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'globalThis' && (LIB_GLOBALS.has(e.name.text) || BUFFER_TYPES.has(e.name.text))) {
 		const decls = b.resolve(e.expression)?.declarations ?? [];
 		if (decls.every((d) => d.getSourceFile().isDeclarationFile)) return e.name.text;
 	}
+	const sym = b.checker.getTypeAtLocation(e).getSymbol();
+	if (sym && (sym.name === 'Math' || sym.name === 'JSON') && sym.declarations?.every(isLibDeclaration)) return sym.name;
 	return null;
 }
