@@ -72,11 +72,17 @@ export const constructionMethods = {
 			const r = this.fresh('__resolvers');
 			const [res, rej] = ex.parameters.map((p) => p.name as ts.Identifier);
 			const binds: string[] = [];
-			if (res) {
-				this.resolvers.set(this.resolve(res)!, { name: r, type: v });
-				binds.push(v === 'Unit' ? `val ${ident(res.text)}: (${v}?) -> Unit = { _: Unit? -> ${r}.resolve(Unit) }` : `val ${ident(res.text)}: (${v}) -> Unit = { ${r}.resolve(it) }`);
+			if (this.readsArguments(ex)) {
+				const resFn = v === 'Unit' ? `${RT.jsFunction}(1) { ${r}.resolve(Unit); null }` : `${RT.jsFunction}(1) { __a -> ${r}.resolve(${this.fromAny('__a.getOrNull(0)', v)}); null }`;
+				const rejFn = `${RT.jsFunction}(1) { __a -> ${r}.reject(__a.getOrNull(0)); null }`;
+				binds.push(`val __arguments = ${RT.jsArrayOf}<Any?>(${resFn}, ${rejFn})`);
+			} else {
+				if (res) {
+					this.resolvers.set(this.resolve(res)!, { name: r, type: v });
+					binds.push(v === 'Unit' ? `val ${ident(res.text)}: (${v}?) -> Unit = { _: Unit? -> ${r}.resolve(Unit) }` : `val ${ident(res.text)}: (${v}) -> Unit = { ${r}.resolve(it) }`);
+				}
+				if (rej) binds.push(`val ${ident(rej.text)}: (Any?) -> Unit = { ${r}.reject(it) }`);
 			}
-			if (rej) binds.push(`val ${ident(rej.text)}: (Any?) -> Unit = { ${r}.reject(it) }`);
 			const label = this.fresh('executor');
 			const body = this.functionBody(ex, 'Unit', this.indent, label);
 			const inner = this.indent + '    ';

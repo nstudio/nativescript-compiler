@@ -89,7 +89,7 @@ export const classFieldsMethods = {
 			this.indent = saved;
 			for (const t of thisNodes(m.body)) this.subst.delete(t);
 		}
-		if (deferred) this.staticInits!.push(...body);
+		if (deferred) this.staticInits!.push(`    run {\n${body.map((l) => `    ${l}`).join('\n')}\n    }`);
 		else k.statics.push(`        init {\n${body.join('\n')}\n        }`);
 	},
 

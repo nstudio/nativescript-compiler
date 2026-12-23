@@ -233,8 +233,9 @@ export const argumentsMethods = {
 				let code: string;
 				if (canBind) {
 					const tmp = this.fresh('__sp');
-					const raw = untypedSpread ? `${RT.jsIteratorOf}(${this.coerce(a.expression, 'Any?')}).jsCollect()` : held.startsWith('(') && !functionParts(held) ? this.expr(a.expression) : this.coerce(a.expression, 'JSArray<Any?>');
-					this.spreadBindings!.push({ name: tmp, code: raw, throws: untypedSpread || this.throwsInfo.expr(a.expression) });
+					const isTupleVal = !untypedSpread && held.startsWith('(') && !functionParts(held);
+					const raw = untypedSpread ? `${RT.jsIteratorOf}(${this.coerce(a.expression, 'Any?')}).jsCollect()` : isTupleVal ? this.expr(a.expression) : this.coerce(a.expression, 'JSArray<Any?>');
+					this.spreadBindings!.push({ name: tmp, code: raw, type: isTupleVal ? held : undefined, throws: untypedSpread || this.throwsInfo.expr(a.expression) });
 					code = tmp;
 				} else {
 					code = this.expr(a.expression);

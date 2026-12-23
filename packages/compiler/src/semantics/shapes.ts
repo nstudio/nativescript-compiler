@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES } from './globals.ts';
 import { heldOf, isPrimitive, isUntyped, presentOf, spelledType } from './types.ts';
 import type { Form } from './forms/forms.ts';
 import { admitsUndefined, alwaysThrows, containsThis, hasStatic, intersectionAliasMembers, jsKeyOrder, literalKey, onlyUndefined, protocolMethodName } from './lang.ts';
@@ -160,7 +161,12 @@ export function isConcreteObjectReturn(e: ts.ObjectLiteralExpression, returnType
 /** Effective TS type for an object literal: contextual when concrete, otherwise its own inferred type. */
 export function objectLiteralType(e: ts.ObjectLiteralExpression, contextual: ts.Type | undefined, checker: ts.TypeChecker): ts.Type {
 	const nonObj = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
-	return contextual && !(checker.getNonNullableType(contextual).flags & nonObj) ? contextual : checker.getTypeAtLocation(e);
+	if (!contextual) return checker.getTypeAtLocation(e);
+	const nn = checker.getNonNullableType(contextual);
+	if (nn.flags & nonObj) return checker.getTypeAtLocation(e);
+	const symName = nn.getSymbol()?.name;
+	if (symName && (BUFFER_TYPES.has(symName) || !!BUILTIN_CONSTRUCTOR_CLASSES[symName] || symName === 'Array' || symName === 'Date' || symName === 'Promise')) return checker.getTypeAtLocation(e);
+	return contextual;
 }
 
 const contextualLiterals = new WeakMap<ts.TypeChecker, Map<ts.ObjectLiteralExpression, ts.Type | null>>();

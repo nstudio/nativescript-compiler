@@ -6,7 +6,7 @@ import { assignsTo, branch, functionTypeParts, ident, isFunctionType, isNullable
 import type { Translator } from './translator.ts';
 import { boundNames, hasEnclosingTypeParameter, hasValueReturn, thisNodes, takesOwnThis, untypedArrayDestructuringParam, zeroCallbackArgs } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
-import { methodValues, thisArgBound } from '../semantics/lang.ts';
+import { isLibMethodWriteRhs, methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { literalCallback } from '../semantics/conversion.ts';
 import { hasUntypedOverrideParam, programBase, staticReadsThisName } from '../semantics/classes.ts';
@@ -592,6 +592,7 @@ export const functionsMethods = {
 		const contextual = this.checker.getContextualType(fn as ts.Expression)?.getCallSignatures()[0];
 		const voidSlot = slotRet ? slotRet === 'Unit' : !!contextual && !!(contextual.getReturnType().flags & ts.TypeFlags.Void) && !isAsync(fn);
 		let ret = voidSlot ? 'Unit' : (slotRet ?? this.returnTypeOf(fn));
+		if (isLibMethodWriteRhs(fn, this.checker) && ret !== 'Unit') return resultSlot('Any?', fn);
 		if (ret === 'Nothing' && fn.type?.kind !== ts.SyntaxKind.NeverKeyword && (!slotRet || slotRet === 'Any?')) ret = 'Unit';
 		// A function giving nothing where a value or nothing is taken (`init: () => (() => void) | void`): of the slot's type,
 		// so the lambda's last statement is not taken for its value; ending without a `return`, it gives null.

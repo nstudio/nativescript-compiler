@@ -680,3 +680,49 @@ test('Wave 8: builtin constructor values, Function.prototype, .constructor write
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('Wave 9: DataView/TypedArray coercions, String args, Never closures, lib-method-write objects, Promise non-callable/arguments, optional global calls, Kotlin static blocks', () => {
+	const root = mkdtempSync(join(tmpdir(), 'ns-wave9-'));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export class DualStatic {
+	static a = 0;
+	static {
+		const x = 1;
+		DualStatic.a += x;
+	}
+	static {
+		const x = 2;
+		DualStatic.a += x;
+	}
+}
+export function checkWave9(): any {
+	const dv = new DataView(new ArrayBuffer(8));
+	const f32 = dv.getFloat32(0, 0 as any);
+	const ta = new Int8Array(2);
+	ta.set([1], '' as any);
+	ta.valueOf = function () { return {} as any; };
+	const s = String?.(42);
+	const p = Promise.resolve(1).then(3 as any, 5 as any);
+	const iter = ([] as never[]).values();
+	const jsonObj = { toString: function () { throw new Error('boom'); } };
+	return { f32, s, p, iter, jsonObj, a: DualStatic.a };
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		assert.ok(swOut.includes('dv.getFloat32(0, jsTruthy(') || swOut.includes('dv.getFloat32(0, false)'), `expected Swift DataView ToBoolean coercion:\n${swOut}`);
+		assert.ok(ktOut.includes('dv.getFloat32(0.0, jsTruthy(') || ktOut.includes('dv.getFloat32(0.0, false)'), `expected Kotlin DataView ToBoolean coercion:\n${ktOut}`);
+		assert.ok(!swOut.includes('JSInt8Array(jsObject:') && !ktOut.includes('JSInt8Array.fromJS('), `object literal in valueOf override must not construct JSInt8Array:\n${swOut}\n---\n${ktOut}`);
+		assert.ok(!ktOut.includes('String?.invoke('), `Kotlin optional global call String?.(42) must not emit String?.invoke:\n${ktOut}`);
+		assert.ok(!swOut.includes('-> Never'), `Swift inferred throwing closure must not emit -> Never:\n${swOut}`);
+		assert.ok(!ktOut.includes('JSIterator<Nothing>'), `Kotlin empty-array iterator must normalize Nothing -> Any?:\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

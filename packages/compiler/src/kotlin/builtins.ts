@@ -6,7 +6,7 @@ import type { Translator } from './translator.ts';
 import { arrayCallbackShape, arrayMember, isDynamicCallback, typedFlatPlan } from '../semantics/apis/array.ts';
 import { collectionMember } from '../semantics/apis/mapset.ts';
 import { argumentRunsConversion, numberMember } from '../semantics/apis/number.ts';
-import { promiseMember } from '../semantics/apis/promise.ts';
+import { promiseArgs, promiseMember } from '../semantics/apis/promise.ts';
 import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, kotlinString, optionalType, splitTopLevel, undefinedAbsent, RT, adaptOf } from './syntax.ts';
@@ -641,7 +641,7 @@ export const builtinMethods = {
 	promiseMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression): string {
 		// A promise of an optional chain (`this.hud?.animate(…).catch(…)`): the chain's undefined passes through.
 		const t = `${this.expr(target)}${this.typeOf(target).endsWith('?') || (ts.isOptionalChain(e) && ts.isOptionalChain(target)) ? '?' : ''}`;
-		const [f, g] = e.arguments;
+		const [f, g] = promiseArgs(this, e);
 		const directAllAny = ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'all' && t.startsWith('JSPromise.allAny(');
 		const value = directAllAny ? 'JSArray<Any?>' : this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		const result = this.typeOf(e).replace(/^JSPromise<(.*)>\??$/, '$1');
@@ -721,7 +721,8 @@ export const builtinMethods = {
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}<${result}>(${pass}, ${handler})`;
 			}
 			case 'finally': {
-				const fn = f && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length > 0 ? `{ (${this.fn(f)})(${f.parameters.map(() => 'null').join(', ')}) }` : this.fn(f, '() -> Unit');
+				if (!f) return t;
+				const fn = (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length > 0 ? `{ (${this.fn(f)})(${f.parameters.map(() => 'null').join(', ')}) }` : this.fn(f, '() -> Unit');
 				if (!/^JSPromise</.test(this.typeOf(target).replace(/\?$/, ''))) return `${RT.jsCallMethod}(${t}, "finally", ${fn})`;
 				return returnsPromise(this, f) ? `${t}.finallyAdopt(${this.fn(f)})` : `${t}.finally(${fn})`;
 			}

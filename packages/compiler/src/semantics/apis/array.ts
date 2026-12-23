@@ -142,5 +142,6 @@ export function isDynamicCallback(
 	if (!callback) return true;
 	const isLiteral = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback);
 	if (includeAny && !isLiteral && isAny) return true;
-	return arrayCallbackShape(callback, method, checker, isAny, readsArguments, false).kind === 'nonCallable';
+	const shape = arrayCallbackShape(callback, method, checker, isAny, readsArguments, false);
+	return shape.kind === 'nonCallable' || shape.kind === 'readsArguments';
 }

@@ -7,11 +7,11 @@ import type { Translator } from './translator.ts';
 import { arrayCallbackShape, arrayMember, isDynamicCallback, typedFlatPlan } from '../semantics/apis/array.ts';
 import { collectionMember } from '../semantics/apis/mapset.ts';
 import { argumentRunsConversion, numberMember } from '../semantics/apis/number.ts';
-import { promiseMember } from '../semantics/apis/promise.ts';
+import { promiseArgs, promiseMember } from '../semantics/apis/promise.ts';
 import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
 import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, numericLiteralOnly, optionalElementsType, optionalType, splitTopLevel, swiftString, undefinedAbsent, RT } from './syntax.ts';
-import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays } from '../semantics/lang.ts';
+import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, undefinedLiteral } from '../semantics/lang.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { ELEMENT_CALLBACKS } from '../semantics/forms/flow.ts';
 import { digitsLiteral } from '../semantics/throws.ts';
@@ -589,7 +589,11 @@ export const builtinMethods = {
 		if (first && this.typeOf(first) === 'JSRegExp' && !asserted) return this.regexpStringMethod(name, t, e);
 		const untyped = !first ? undefined : asserted ? this.assertedPatternValue(first) : this.isAny(first) ? this.expr(first) : undefined;
 		const a = this.args(e);
-		const opt = (k: number) => (a[k] !== undefined ? a[k] : 'nil');
+		const strArg = (k: number) => {
+			const raw = e.arguments[k];
+			if (!raw) return '"undefined"';
+			return this.isString(raw) ? (a[k] ?? this.expr(raw)) : this.str(raw);
+		};
 		const numArg = (k: number, fallback: string) => {
 			const raw = e.arguments[k];
 			if (!raw) return fallback;
@@ -599,18 +603,20 @@ export const builtinMethods = {
 				const thr = /\btry\b/.test(body);
 				return thr ? `try ({ () throws -> Double in _ = ${body}; return ${fallback} }())` : `({ () -> Double in _ = ${body}; return ${fallback} }())`;
 			}
-			return a[k] ?? fallback;
+			const rawT = this.typeOf(raw).replace(/[?!]$/, '');
+			return rawT === 'Double' ? (a[k] ?? fallback) : this.toNumber(raw);
 		};
 		const optNumArg = (k: number) => {
 			const raw = e.arguments[k];
-			if (!raw) return 'nil';
+			if (!raw || undefinedLiteral(raw)) return 'nil';
 			if (this.typeOf(raw) === 'Void') {
 				const body = this.expr(raw);
 				if (body === 'nil' || body === '()') return 'nil';
 				const thr = /\btry\b/.test(body);
 				return thr ? `try ({ () throws -> Double? in _ = ${body}; return nil }())` : `({ () -> Double? in _ = ${body}; return nil }())`;
 			}
-			return a[k] ?? 'nil';
+			const rawT = this.typeOf(raw).replace(/[?!]$/, '');
+			return rawT === 'Double' ? (a[k] ?? 'nil') : this.toNumber(raw);
 		};
 		switch (stringMember(name)?.op) {
 			case 'toLowerCase':
@@ -620,11 +626,11 @@ export const builtinMethods = {
 			case 'toLocaleUpperCase':
 				return `${t}.uppercased()`;
 			case 'includes':
-				return `${RT.jsIncludes}(${t}, ${a[0]}${a[1] !== undefined ? `, ${a[1]}` : ''})`;
+				return `${RT.jsIncludes}(${t}, ${strArg(0)}${e.arguments[1] !== undefined ? `, ${optNumArg(1)}` : ''})`;
 			case 'startsWith':
-				return `${RT.jsStartsWith}(${t}, ${a[0]}, ${opt(1)})`;
+				return `${RT.jsStartsWith}(${t}, ${strArg(0)}, ${optNumArg(1)})`;
 			case 'endsWith':
-				return `${RT.jsEndsWith}(${t}, ${a[0]}, ${opt(1)})`;
+				return `${RT.jsEndsWith}(${t}, ${strArg(0)}, ${optNumArg(1)})`;
 			case 'trim':
 				return `${RT.jsTrim}(${t})`;
 			case 'trimStart':
@@ -633,14 +639,14 @@ export const builtinMethods = {
 				return `${RT.jsTrimEnd}(${t})`;
 			case 'split': {
 				const splitUntyped = untyped ?? (a[0] && /\bas Any\?\)$/.test(a[0]) ? a[0] : undefined);
-				if (splitUntyped) return `${RT.jsSplit}(${t}, ${this.unsetGroups(e) ? 'untypedKeepingUnset' : 'untyped'}: ${splitUntyped}, ${opt(1)})`;
-				const call = `${RT.jsSplit}(${t}, ${a[0] ?? 'nil'}, ${opt(1)})`;
+				if (splitUntyped) return `${RT.jsSplit}(${t}, ${this.unsetGroups(e) ? 'untypedKeepingUnset' : 'untyped'}: ${splitUntyped}, ${optNumArg(1)})`;
+				const call = `${RT.jsSplit}(${t}, ${first ? strArg(0) : 'nil'}, ${optNumArg(1)})`;
 				return this.unsetGroups(e) ? this.convert(call, 'JSArray<String>', 'JSArray<String?>') : call;
 			}
 			case 'indexOf':
-				return `${RT.jsIndexOf}(${t}, ${a[0]}, ${opt(1)})`;
+				return `${RT.jsIndexOf}(${t}, ${strArg(0)}, ${optNumArg(1)})`;
 			case 'lastIndexOf':
-				return `${RT.jsLastIndexOf}(${t}, ${a[0]}${a[1] !== undefined ? `, ${a[1]}` : ''})`;
+				return `${RT.jsLastIndexOf}(${t}, ${strArg(0)}${e.arguments[1] !== undefined ? `, ${optNumArg(1)}` : ''})`;
 			case 'slice':
 				return `${RT.jsSlice}(${t}${e.arguments.length ? `, ${e.arguments.map((_, k) => optNumArg(k)).join(', ')}` : ''})`;
 			case 'substring':
@@ -662,13 +668,13 @@ export const builtinMethods = {
 			case 'codePointAt':
 				return `${RT.jsCodePointAt}(${t}, ${numArg(0, '0')})`;
 			case 'at':
-				return `${RT.jsStringAt}(${t}, ${a[0]})`;
+				return `${RT.jsStringAt}(${t}, ${numArg(0, '0')})`;
 			case 'repeat':
-				return `${RT.jsRepeat}(${t}, ${a[0]})`;
+				return `${RT.jsRepeat}(${t}, ${numArg(0, '0')})`;
 			case 'padStart':
-				return `${RT.jsPadStart}(${t}, ${a[0] ?? '0'}, ${e.arguments[1] ? (this.isString(e.arguments[1]) ? this.str(e.arguments[1]) : this.coerce(e.arguments[1], 'Any?')) : '" "'})`;
+				return `${RT.jsPadStart}(${t}, ${numArg(0, '0')}, ${e.arguments[1] ? (this.isString(e.arguments[1]) ? this.str(e.arguments[1]) : this.coerce(e.arguments[1], 'Any?')) : '" "'})`;
 			case 'padEnd':
-				return `${RT.jsPadEnd}(${t}, ${a[0] ?? '0'}, ${e.arguments[1] ? (this.isString(e.arguments[1]) ? this.str(e.arguments[1]) : this.coerce(e.arguments[1], 'Any?')) : '" "'})`;
+				return `${RT.jsPadEnd}(${t}, ${numArg(0, '0')}, ${e.arguments[1] ? (this.isString(e.arguments[1]) ? this.str(e.arguments[1]) : this.coerce(e.arguments[1], 'Any?')) : '" "'})`;
 			case 'concat':
 				return `(${[t, ...e.arguments.map((x) => this.str(x))].join(' + ')})`;
 			case 'localeCompare':
@@ -845,7 +851,7 @@ export const builtinMethods = {
 		const targetT = this.typeOf(target);
 		const targetOpt = targetT.endsWith('?') || (ts.isCallExpression(target) && (this.calledType(target) ?? '').endsWith('?'));
 		const t = `${this.expr(target)}${targetOpt ? (ts.isOptionalChain(target) ? '?' : '!') : ''}`;
-		const [f, g] = e.arguments;
+		const [f, g] = promiseArgs(this, e);
 		const value = this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		switch (promiseMember(name)?.op) {
 			case 'then': {
@@ -859,15 +865,15 @@ export const builtinMethods = {
 				// undefined (`then($DONE)`, which Swift would pass `()`): called with the one value, as it holds it.
 				const own = f && !nullFulfilled && !ts.isArrowFunction(f) && !ts.isFunctionExpression(f) ? functionParts(this.typeOf(f).replace(/^\((.*)\)!$/, '$1')) : null;
 				if (own && !own.params.length && value !== 'Void') {
-					const call = this.marks.tryCode(`(${this.fn(f)})()`);
+					const call = this.marks.tryCode(`(${this.fn(f!)})()`);
 					onFulfilled = `{ (_: ${value}) throws -> ${own.result} in ${own.result === 'Void' ? call : `return ${call}`} }`;
-				} else if (own && !adopt && own.params.length > 1 && ts.isIdentifier(f) && this.resolve(f)?.valueDeclaration && ts.isFunctionDeclaration(this.resolve(f)!.valueDeclaration!)) {
+				} else if (own && !adopt && own.params.length > 1 && ts.isIdentifier(f!) && this.resolve(f!)?.valueDeclaration && ts.isFunctionDeclaration(this.resolve(f!)!.valueDeclaration!)) {
 					const res = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1');
 					const targetRes = res && !res.startsWith('JSPromise<') && res !== 'Any?' ? res : own.result;
 					const arg = value === 'Void' ? '' : this.convert('__v', value, own.params[0].replace(/^@escaping /, ''));
-					const call = this.marks.tryCode(`${this.fn(f)}(${arg})`);
+					const call = this.marks.tryCode(`${this.fn(f!)}(${arg})`);
 					onFulfilled = `{ (__v: ${value}) throws -> ${targetRes} in ${targetRes === 'Void' ? `_ = ${call}` : `return ${this.convert(call, own.result, targetRes)}`} }`;
-				} else if (own && !adopt && (own.rest >= 0 || (value === 'Void' && own.params.length && own.params[0] !== 'Void'))) onFulfilled = this.coerce(f, `(${value}) throws -> ${own.result}`);
+				} else if (own && !adopt && (own.rest >= 0 || (value === 'Void' && own.params.length && own.params[0] !== 'Void'))) onFulfilled = this.coerce(f!, `(${value}) throws -> ${own.result}`);
 				// An untyped function value (`.then(resolve)` where `resolve: Any?`): call dynamically.
 				if (f && !nullFulfilled && !ts.isArrowFunction(f) && !ts.isFunctionExpression(f) && this.isAny(f)) {
 					const res = this.typeOf(e).replace(/[?!]$/, '').replace(/^JSPromise<(.*)>$/, '$1');
@@ -1005,7 +1011,8 @@ export const builtinMethods = {
 				return `${t}.${adopt ? 'thenAdopt' : 'then'}(${pass}, ${handler})`;
 			}
 			case 'finally': {
-				const fn = f && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length > 0 ? `{ () throws -> Void in ${this.marks.tryIf(this.throwsInfo.fn(f), `(${this.fn(f)})(${f.parameters.map(() => 'nil').join(', ')})`)} }` : this.fn(f);
+				if (!f || isNullish(f)) return t;
+				const fn = (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters.length > 0 ? `{ () throws -> Void in ${this.marks.tryIf(this.throwsInfo.fn(f), `(${this.fn(f)})(${f.parameters.map(() => 'nil').join(', ')})`)} }` : this.fn(f);
 				return this.marks.tryIf(!/^JSPromise</.test(this.typeOf(target).replace(/[?!]$/, '')), `${t}.finally(${fn})`);
 			}
 			case 'cancel':

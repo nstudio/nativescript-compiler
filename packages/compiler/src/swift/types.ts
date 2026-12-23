@@ -11,7 +11,7 @@ import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbol
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
-import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isKit, isLibObjectType, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, normalizeEmptyIteratorType, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { dynamicEmptySubclass, extendedClass, isEventData } from '../semantics/classes.ts';
 import { otherPlatformTypings } from '../semantics/platform-globals.ts';
@@ -267,7 +267,9 @@ export const typesMethods = {
 					return [isFunctionType(pt) ? `@escaping ${pt}` : pt];
 				});
 			// One parameter of no value is spelled `(())`: Swift reads `(Void) -> T` as taking no arguments.
-			return eraseSignatureTypeParams(s, `(${params.length === 1 && params[0] === 'Void' ? '()' : params.join(', ')}) throws -> ${sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(own(s.getReturnType()), where)) : this.widenedResultType(sd, this.type(own(s.getReturnType()), where))}`);
+			const rawSigRet = sd && this.states.nullish().held.has(sd) ? 'Any?' : sd && this.states.nullishHeld(sd) ? nullishType(this.type(own(s.getReturnType()), where)) : this.widenedResultType(sd, this.type(own(s.getReturnType()), where));
+			const sigRet = rawSigRet === 'Never' && !(sd && 'type' in sd && sd.type?.kind === ts.SyntaxKind.NeverKeyword) ? 'Any?' : rawSigRet;
+			return eraseSignatureTypeParams(s, `(${params.length === 1 && params[0] === 'Void' ? '()' : params.join(', ')}) throws -> ${sigRet}`);
 		}
 		// An interface extending one class is that class; one merged into a class of its name is the class.
 		const extended = sym && sym.flags & ts.SymbolFlags.Interface && !(sym.flags & ts.SymbolFlags.Class) ? extendedClass(t, this.checker) : null;
@@ -625,8 +627,8 @@ export const typesMethods = {
 		if (this.looseObjectDeclaration(n, t) || (isFunctionType(t) && (this.lenientAppOptional(n) || this.widenedFunctionField(n) || (ts.isPropertyAccessExpression(n) && !isWriteTarget(n) && this.states.widenedFieldRead(n))))) return optionalType(t);
 		// An element of an array literal typed `never[]` (`callbacks = []` under strict checks), or a lenient narrowed-to-never expression (not an explicit `x as never`), which Swift holds as any value.
 		if (t === 'Never' && isNullishAsNever(n)) return 'Never?';
-		if (t === 'JSIterator<Never>') return 'JSIterator<Any?>';
-		if (t === 'JSIterator<(Double, Never)>') return 'JSIterator<(Double, Any?)>';
+		const emptyIter = normalizeEmptyIteratorType(t);
+		if (emptyIter) return emptyIter;
 		if (t === 'Never' && ((!isExplicitAs(n) && (this.lenient || this.lenientApp)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)))) return 'Any?';
 		return this.holdingNull(t, n);
 	},

@@ -158,6 +158,14 @@ export function eraseSignatureTypeParams(s: ts.Signature, text: string): string 
 	return generic.length ? generic.reduce((acc, n) => acc.replace(new RegExp(`\\b${n}\\b`, 'g'), 'Any?'), text).replace(/\?\?/g, '?') : text;
 }
 
+/** Normalizes empty-array iterator types (`JSIterator<Never>`, `JSIterator<Nothing>`, entries pairs) to untyped `Any?` elements. */
+export function normalizeEmptyIteratorType(t: string): string | null {
+	if (t === 'JSIterator<Never>' || t === 'JSIterator<Nothing>') return 'JSIterator<Any?>';
+	if (t === 'JSIterator<(Double, Never)>') return 'JSIterator<(Double, Any?)>';
+	if (t === 'JSIterator<Pair<Double, Nothing>>') return 'JSIterator<Pair<Double, Any?>>';
+	return null;
+}
+
 /** A value the type says nothing of: any value, undefined included. */
 export function untyped(s: Spelling): NativeType {
 	return nativeType(s, 'any', undefined, [], true);

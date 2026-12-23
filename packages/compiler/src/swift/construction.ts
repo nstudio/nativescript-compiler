@@ -168,8 +168,12 @@ export const constructionMethods = {
 			const lowered = this.functionBody(ex, 'Void', this.indent);
 			// Bindings only for the names the body still reads (calls of resolve are the resolvers'; a catch that cannot run reads nothing).
 			const reads = (name: ts.Identifier) => new RegExp(`(?<![\\w.])${ident(name.text).replace(/`/g, '')}\\b`).test(lowered);
-			if (res && reads(res)) binds.push(v === 'Void' ? `let ${ident(res.text)}: () -> Void = { ${r}.resolve() }` : `let ${ident(res.text)}: (${v}) -> Void = { ${r}.resolve($0) }`);
-			if (rej && reads(rej)) binds.push(`let ${ident(rej.text)}: (Any?) -> Void = { ${r}.reject($0) }`);
+			const wantsArgs = this.readsArguments(ex);
+			const resFn = v === 'Void' ? `JSFunctionObject("", 1) { _, _ in ${r}.resolve(); return nil }` : `JSFunctionObject("", 1) { _, __a in ${r}.resolve(${this.fromAnyCode(`${RT.jsArg}(__a, 0)`, v, true)}); return nil }`;
+			const rejFn = `JSFunctionObject("", 1) { _, __a in ${r}.reject(${RT.jsArg}(__a, 0)); return nil }`;
+			if (wantsArgs) binds.push(`let __arguments = JSArray<Any?>([${resFn}, ${rejFn}])`);
+			if (res && reads(res) && !wantsArgs) binds.push(v === 'Void' ? `let ${ident(res.text)}: () -> Void = { ${r}.resolve() }` : `let ${ident(res.text)}: (${v}) -> Void = { ${r}.resolve($0) }`);
+			if (rej && reads(rej) && !wantsArgs) binds.push(`let ${ident(rej.text)}: (Any?) -> Void = { ${r}.reject($0) }`);
 			const body = isAsync(ex) ? lowered.replace(/^(\s*)return (__async\d+\.promise)\s*$(?![\s\S]*^\s*return __async\d+\.promise\s*$)/m, '$1_ = $2') : lowered;
 			const inner = this.indent + '    ';
 			return `${t} { (${r}: JSResolvers<${v}>) throws -> Void in\n${binds.map((b) => inner + b).join('\n')}${body.slice(1)}`;

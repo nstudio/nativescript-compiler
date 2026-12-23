@@ -9,7 +9,7 @@ import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.
 import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isWriteTarget, implementationOf, parameterDeclOf, takesOwnThis, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf } from '../semantics/top-names.ts';
-import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
+import { allDynamicShapes, coreTypeKind, eraseSignatureTypeParams, eventDataTypeLiteral, hasMappedIntersection, isCallableWithProperties, isJsDocConstructorFunction, isLibDomInterface, isLibObjectType, isNamed, isUntyped, libraryNativeType, libraryType, mappedOrErasedType, nonNullableInner, nonOptionalSpelling, normalizeEmptyIteratorType, parseNativeType, spelledType, valueModuleKind } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { literalOverArray, membersOverTypeParameter, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { classOfType, dynamicEmptySubclass, extendedClass, isEventData, jsAssignedOwnFields } from '../semantics/classes.ts';
@@ -463,6 +463,7 @@ export const typesMethods = {
 		// `undefined as never` (`slots[i] = undefined as never`, clearing an array typed by its elements): still undefined.
 		if (t === 'Nothing' && isNullishAsNever(n)) return 'Nothing?';
 		if (t === 'Nothing' && ((!isExplicitAs(n) && (this.lenient || this.lenientApp)) || (ts.isIdentifier(n) && !!parameterDeclOf(n, this.checker)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n)) && this.resolve(n)?.valueDeclaration && ts.isVariableDeclaration(this.resolve(n)!.valueDeclaration!)))) return 'Any?';
+		if (normalizeEmptyIteratorType(t)) return normalizeEmptyIteratorType(t)!;
 		if (this.holdingNull(t, n)) return t.replace(/>$/, '?>');
 		if (
 			['String', 'Double', 'Boolean'].includes(t) &&

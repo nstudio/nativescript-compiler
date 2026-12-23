@@ -9,7 +9,7 @@ import { zeroCallbackArgs } from '../semantics/ast.ts';
 import { equalOption, isReadonlySignalProperty } from '../semantics/signals.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
 import { extendsHeritage, hasModifier, nonAccessorProps, nonSuperStatements, untypedArrayDestructuringParam } from '../semantics/ast.ts';
-import { nullableTypeNode, resultsAreUndefinedElements } from '../semantics/lang.ts';
+import { isLibMethodWriteRhs, nullableTypeNode, resultsAreUndefinedElements } from '../semantics/lang.ts';
 import { implementedOptionalMembers } from '../semantics/shapes.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -30,13 +30,19 @@ export const componentMethods = {
 		const slot = this.slotOf(fn);
 		const voidSlot = !!slot && !!(slot.getReturnType().flags & ts.TypeFlags.Void) && !isAsync(fn);
 		const own = this.returnTypeOf(fn);
+		// `sample.valueOf = function() { return {}; }`: the lib method's `this` return type must not force the closure to construct `sample`'s class.
+		if (isLibMethodWriteRhs(fn, this.checker) && own !== 'Void') return 'Any?';
 		const slotType = slot && !voidSlot && !(slot.getReturnType().flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) ? this.type(slot.getReturnType(), fn) : null;
 		// A promise handler's slot (`TResult | PromiseLike<TResult>`) names no shape: the closure gives its own.
 		const thenable = !!slot && withoutThenables(slot.getReturnType()) !== slot.getReturnType();
 		if (own === 'Never' && !fn.type && !thenable) {
+			// Object-literal methods like `{ toString: function() { throw ... } }` have a synthesized shape field typed `-> Any?`, not `Never`.
+			if (ts.isPropertyAssignment(fn.parent) && ts.isObjectLiteralExpression(fn.parent.parent) && /^Object_/.test(this.typeOf(fn.parent.parent))) return 'Any?';
 			if (voidSlot) return 'Void';
 			if (slotType && slotType !== 'Never' && !isKit(spelledType(slotType), 'JSPromise')) return slotType;
 			if (slot && slot.getReturnType().flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return 'Any?';
+			if (!slot && ts.isCallExpression(fn.parent) && fn.parent.expression === fn) return 'Any?';
+			return 'Void';
 		}
 		// An async callback's promise of a literal is the promise its slot declares (`Promise<IteratorResult<T>>`).
 		if (isAsync(fn)) return slotType && slotType !== own && /^JSPromise<Object_/.test(own) && isKit(spelledType(slotType), 'JSPromise') ? slotType : own;

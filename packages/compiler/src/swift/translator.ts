@@ -75,7 +75,7 @@ export class Translator implements AsyncTranslator {
 		return true;
 	}
 	/** Non-identifier fixed-length tuple spread expressions hoisted to local bindings around the enclosing call. */
-	spreadBindings: { name: string; code: string; throws: boolean }[] | null = null;
+	spreadBindings: { name: string; code: string; type?: string; throws: boolean }[] | null = null;
 	/** The names of the type parameters the translated code declares. */
 	genericNames = new Set<string>();
 	/** Generic app classes instantiated with `any`/`unknown`/`never` (cached once per translator). */

@@ -9,6 +9,7 @@ import { assignsArrayIntoObject, definesDuringConstruction, restrictsField, defi
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
+import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -197,9 +198,8 @@ export const staticCallsMethods = {
 				break;
 			case 'String':
 				if (method === 'fromCharCode' && e.arguments.some(ts.isSpreadElement)) return `${RT.jsFromCharCode}(codes: ${this.packed(e.arguments, 'JSArray<Double>')}.storage)`;
-				if (method === 'fromCharCode') return `${RT.jsFromCharCode}(${e.arguments.map((x) => this.restArgument(e, x, 'Double')).join(', ')})`;
 				if (method === 'fromCodePoint' && e.arguments.some(ts.isSpreadElement)) return `${RT.jsFromCodePoint}(codes: ${this.packed(e.arguments, 'JSArray<Double>')}.storage)`;
-				if (method === 'fromCodePoint') return `${RT.jsFromCodePoint}(${e.arguments.map((x) => (undefinedLiteral(x) ? 'Double.nan' : this.restArgument(e, x, 'Double'))).join(', ')})`;
+				if (method === 'fromCharCode' || method === 'fromCodePoint') return `${method === 'fromCharCode' ? RT.jsFromCharCode : RT.jsFromCodePoint}(${stringCodeArgs(method, e.arguments, (x) => this.toNumber(x), 'Double.nan')})`;
 				break;
 			case 'BigInt':
 				if (method === 'asIntN' || method === 'asUintN') return `JSBigInt.${method}(${this.coerce(arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')})`;

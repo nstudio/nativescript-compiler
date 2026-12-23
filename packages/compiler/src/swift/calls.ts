@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { LIB_FUNCTION_VALUES, LIST_APPLIED, isTypedArrayType } from './library.ts';
 import { libListAppliedKey } from '../semantics/apis/statics.ts';
-import { libGlobalName } from '../semantics/globals.ts';
+import { libGlobalName, isLibGlobal } from '../semantics/globals.ts';
 import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isOptional, isSymbolAsyncIterator, openSwiftChain, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
@@ -16,6 +16,9 @@ import { isKitInstanceMethod } from '../program/core-facts.ts';
 import { appModuleRegistrations, dynamicImportModule } from '../program/module-order.ts';
 import { DATE_SETTER_KINDS } from '../semantics/apis/date.ts';
 import { bigIntToStringCall } from '../semantics/apis/bigint.ts';
+import { bufferMethodCall, type BufferSyntax } from '../semantics/apis/dataview.ts';
+
+const SWIFT_BUFFER_SYNTAX: BufferSyntax = { nullLit: 'nil', zero: '0', boolType: 'Bool', voidType: 'Void', neverType: 'Never', jsCallMethod: RT.jsCallMethod, isTypedArray: isTypedArrayType, stringLit: swiftString, wrapCall: (c) => c };
 
 export const callsMethods = {
 	/** How many parameters the called function declares (JavaScript ignores extra arguments). */
@@ -63,7 +66,7 @@ export const callsMethods = {
 
 	call(this: Translator, e: ts.CallExpression): string {
 		if (e.arguments.some(ts.isSpreadElement) && this.spreadBindings === null) {
-			const bindings: { name: string; code: string; throws: boolean }[] = [];
+			const bindings: { name: string; code: string; type?: string; throws: boolean }[] = [];
 			this.spreadBindings = bindings;
 			let result: string;
 			try {
@@ -75,7 +78,7 @@ export const callsMethods = {
 			const ret = statementLevel(e) ? 'Void' : this.typeOf(e);
 			const callThrows = this.throwsInfo.expr(e);
 			const anyThrows = callThrows || bindings.some((b) => b.throws);
-			const lets = bindings.map((b) => `let ${b.name} = ${b.throws ? 'try ' : ''}${b.code}`).join('; ');
+			const lets = bindings.map((b) => `let ${b.name}${b.type ? `: ${b.type}` : ''} = ${b.throws ? 'try ' : ''}${b.code}`).join('; ');
 			const body = ret === 'Void' ? `${callThrows ? 'try ' : ''}${result}` : `return ${callThrows ? 'try ' : ''}${result}`;
 			const iife = anyThrows ? `({ () throws -> ${ret} in ${lets}; ${body} }())` : `({ ${lets}; ${body} }())`;
 			return anyThrows ? this.marks.ownTried(iife) : iife;
@@ -216,7 +219,7 @@ export const callsMethods = {
 			return !rt.endsWith('?') && !isUntyped(spelledType(rt)) && !ts.isExpressionStatement(e.parent) && !this.rawOptional.has(e) ? this.undefinedAs(code, rt) : code;
 		}
 		// `callback?.(x)` of a parameter or property declared present: Swift has it as non-optional, and the call is a plain one.
-		if (e.questionDotToken && !this.isPresentCallable(callee) && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee)) {
+		if (e.questionDotToken && !this.isPresentCallable(callee) && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee) && !(ts.isIdentifier(callee) && isLibGlobal(this, callee))) {
 			// A field narrowed to a function already reads unwrapped. When the callee is an open optional chain (`a?.fn`),
 			// parenthesize it before `?(...)` so Swift lifts a non-optional member closure to Optional rather than applying
 			// optional chaining directly to the non-optional member.
@@ -390,6 +393,8 @@ export const callsMethods = {
 			if (reCall) return reCall;
 			const typedThisArg = isTypedArrayType(t) ? this.typedArrayThisArgCall(e) : null;
 			if (typedThisArg) return this.ignoringThisArg(e, target, () => this.call(typedThisArg));
+			const bufCall = bufferMethodCall(this, `${this.expr(target)}${q}`, t, method, e, { ...SWIFT_BUFFER_SYNTAX, wrapCall: (c) => this.marks.tryCode(c) });
+			if (bufCall) return bufCall;
 			if (isTypedArrayType(t) && (method === 'reduce' || method === 'reduceRight') && e.arguments.length >= 1) {
 				const callback = e.arguments[0];
 				const init = e.arguments[1];

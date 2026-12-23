@@ -17,6 +17,9 @@ import { appModuleRegistrations, dynamicImportModule } from '../program/module-o
 import { globalOp, type NamedGlobal } from '../semantics/apis/globals.ts';
 import { DATE_SETTER_KINDS } from '../semantics/apis/date.ts';
 import { bigIntToStringCall } from '../semantics/apis/bigint.ts';
+import { bufferMethodCall, type BufferSyntax } from '../semantics/apis/dataview.ts';
+
+const KOTLIN_BUFFER_SYNTAX: BufferSyntax = { nullLit: 'null', zero: '0.0', boolType: 'Boolean', voidType: 'Unit', neverType: 'Nothing', jsCallMethod: RT.jsCallMethod, isTypedArray: (n) => n === 'JSTypedArray' || n.startsWith('JSTypedArray<') || TYPED_ARRAYS.includes(n.replace(/^JS/, '')), stringLit: kotlinString, wrapCall: (c) => c };
 
 /** `e` with `callee` as its callee, placed where `e` is: what reads its file or context reads `e`'s. */
 const recalled = (e: ts.CallExpression, callee: ts.Expression, typeArguments = e.typeArguments): ts.CallExpression => Object.assign(ts.factory.updateCallExpression(e, callee, typeArguments, e.arguments), { parent: e.parent });
@@ -148,7 +151,7 @@ export const callsMethods = {
 				const owner = this.core.owner(callee.expression);
 				return !!owner?.isStatic && this.core.kitMember(owner.name, callee.name.text)?.kind === 'func';
 			})();
-		if (e.questionDotToken && !declaredMethod && !libMethod && !nativeMethod && !isKitInstanceMethod(this.core, callee) && !isKitStaticMethod && !declaredFunction(callee) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
+		if (e.questionDotToken && !declaredMethod && !libMethod && !nativeMethod && !isKitInstanceMethod(this.core, callee) && !isKitStaticMethod && !declaredFunction(callee) && !(ts.isIdentifier(callee) && isLibGlobal(this, callee)) && !(ts.isPropertyAccessExpression(callee) && mergedInterfaceMemberOf(callee, this.checker))) {
 			const fn = this.expr(callee);
 			// A Java method read untyped (`window.getInsetsController?.()`): called as script calls it.
 			if (/^js(Java)?Get(Optional)?\(/.test(fn)) return this.fromAnyCode(`${RT.jsCallOptional}(${fn}${this.untypedArgs(e)})`, this.typeOf(e), true);
@@ -359,7 +362,9 @@ export const callsMethods = {
 				return el === 'Double' ? `JSArray.doublesFilled(${this.toNumber(target.arguments[0])}, ${this.coerce(e.arguments[0], 'Double')})` : `${RT.jsArrayFilled}<${el}>(${this.toNumber(target.arguments[0])}, ${this.coerce(e.arguments[0], el)})`;
 			}
 			const rawTyped = t.replace(/\?$/, '');
-			if (method === 'join' && (rawTyped === 'JSTypedArray' || rawTyped.startsWith('JSTypedArray<') || TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, ''))) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
+			const bufCall = bufferMethodCall(this, `${this.expr(target)}${q}`, rawTyped, method, e, KOTLIN_BUFFER_SYNTAX);
+			if (bufCall) return bufCall;
+			if (method === 'join' && KOTLIN_BUFFER_SYNTAX.isTypedArray(rawTyped) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
 			if (TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, '')) && e.arguments[0] && isTypedArrayAnySearch(rawTyped, method, e.arguments, this.typeOf(e.arguments[0]))) {
 				const from = e.arguments[1] ? `, ${undefinedLiteral(e.arguments[1]) ? 'null' : this.toNumber(e.arguments[1])}` : '';
 				return `${this.expr(target)}${q}.${method}Any(${this.coerce(e.arguments[0], 'Any?')}${from})`;

@@ -29,6 +29,12 @@ export function isLibMethodWrite(prop: ts.PropertyAccessExpression, checker: ts.
 	return !!(sym.flags & ts.SymbolFlags.Method) || (!!sym.declarations?.length && sym.declarations.every((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d)));
 }
 
+/** Whether `fn` is the right-hand side of a `isLibMethodWrite` assignment (e.g. `sample.valueOf = function() { return {}; }`), whose contextual `lib.d.ts` return type should not force the closure's return type. */
+export function isLibMethodWriteRhs(fn: ts.Node, checker: ts.TypeChecker): boolean {
+	const p = ts.walkUpParenthesizedExpressions(fn.parent);
+	return ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.skipParentheses(p.right) === fn && ts.isPropertyAccessExpression(p.left) && p.left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(p.left, checker);
+}
+
 /** `o.hasOwnProperty(k)`, `o.propertyIsEnumerable(k)`, or `o.isPrototypeOf(v)` resolved to `Object.prototype` in `lib.*.d.ts`. */
 export function libObjectPrototypeCall(
 	callee: ts.Expression,

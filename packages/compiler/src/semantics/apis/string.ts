@@ -1,5 +1,7 @@
 // `String`'s functions.
+import ts from 'typescript';
 import { apiEntry, apiTable, type ApiEntry } from './api.ts';
+import { undefinedLiteral } from '../lang.ts';
 
 export type StringStatic = 'fromCharCode' | 'fromCodePoint';
 
@@ -50,4 +52,9 @@ export const STRING_METHODS = apiTable<StringMethod>('method', {
 /** `string.<name>(…)`; null for a method strings do not have. */
 export function stringMember(name: string): ApiEntry<StringMethod> | null {
 	return apiEntry(STRING_METHODS, name);
+}
+
+/** Lower `String.fromCharCode` / `String.fromCodePoint` non-spread numeric arguments. */
+export function stringCodeArgs(method: string, args: readonly ts.Expression[], toNumber: (e: ts.Expression) => string, nanLit: string): string {
+	return args.map((x) => (method === 'fromCodePoint' && undefinedLiteral(x) ? nanLit : toNumber(x))).join(', ');
 }
