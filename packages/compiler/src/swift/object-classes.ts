@@ -287,7 +287,12 @@ export const objectClassesMethods = {
 		if (takes && takes.length <= 1 && (!takes.length || takes[0] === 'String')) {
 			out.push({ conformance: 'JSToPrimitive', lines: [`    func jsToPrimitive(_ hint: String) throws -> Any? { try self[keyPath: \\Self.jsToPrimitive](${takes.length ? 'hint' : ''}) }`], members: [] });
 		} else if (own('valueOf') || own('toString')) {
-			const call = (n: string) => (!own(n) ? 'nil' : `{ ${this.lenient ? this.marks.tryCode(`${RT.jsCallable}(self.${n}, ${swiftString(n)})()`) : this.marks.tryCode(`self.${n}()`)} }`);
+			const call = (n: string) => {
+				const f = fields.find((x) => x.name === n && !x.accessor && !holdsNil(heldOf(spelledType(x.type))) && functionParts(x.type)?.params.length === 0);
+				if (!f) return 'nil';
+				const invoke = this.lenient ? this.marks.tryCode(`${RT.jsCallable}(self.${n}, ${swiftString(n)})()`) : this.marks.tryCode(`self.${n}()`);
+				return functionParts(f.type)?.result === 'Void' ? `{ ${invoke}; return nil }` : `{ ${invoke} }`;
+			};
 			const body = this.marks.tryCode(`${RT.jsOrdinaryToPrimitive}(hint, valueOf: ${call('valueOf')}, toString: ${call('toString')})`);
 			out.push({ conformance: 'JSToPrimitive', lines: [`    func jsToPrimitive(_ hint: String) throws -> Any? { ${body} }`], members: [['jsToPrimitive', { kind: 'func', params: '_ hint: String', throws: true, type: 'Any?' }]] });
 		}

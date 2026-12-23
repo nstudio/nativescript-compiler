@@ -41,8 +41,7 @@ export const componentMethods = {
 			if (voidSlot) return 'Void';
 			if (slotType && slotType !== 'Never' && !isKit(spelledType(slotType), 'JSPromise')) return slotType;
 			if (slot && slot.getReturnType().flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return 'Any?';
-			if (!slot && ts.isCallExpression(fn.parent) && fn.parent.expression === fn) return 'Any?';
-			return 'Void';
+			if (!slot) return ts.isCallExpression(fn.parent) && fn.parent.expression === fn ? 'Any?' : 'Void';
 		}
 		// An async callback's promise of a literal is the promise its slot declares (`Promise<IteratorResult<T>>`).
 		if (isAsync(fn)) return slotType && slotType !== own && /^JSPromise<Object_/.test(own) && isKit(spelledType(slotType), 'JSPromise') ? slotType : own;

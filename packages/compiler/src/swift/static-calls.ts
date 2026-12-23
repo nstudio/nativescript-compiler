@@ -199,7 +199,7 @@ export const staticCallsMethods = {
 			case 'String':
 				if (method === 'fromCharCode' && e.arguments.some(ts.isSpreadElement)) return `${RT.jsFromCharCode}(codes: ${this.packed(e.arguments, 'JSArray<Double>')}.storage)`;
 				if (method === 'fromCodePoint' && e.arguments.some(ts.isSpreadElement)) return `${RT.jsFromCodePoint}(codes: ${this.packed(e.arguments, 'JSArray<Double>')}.storage)`;
-				if (method === 'fromCharCode' || method === 'fromCodePoint') return `${method === 'fromCharCode' ? RT.jsFromCharCode : RT.jsFromCodePoint}(${stringCodeArgs(method, e.arguments, (x) => this.toNumber(x), 'Double.nan')})`;
+				if (method === 'fromCharCode' || method === 'fromCodePoint') return `${method === 'fromCharCode' ? RT.jsFromCharCode : RT.jsFromCodePoint}(${stringCodeArgs(method, e.arguments, (x) => (this.typeOf(x) === 'Double' ? this.expr(x) : this.marks.tryCode(`${RT.jsToNumberThrowing}(${this.coerce(x, 'Any?')})`)), 'Double.nan')})`;
 				break;
 			case 'BigInt':
 				if (method === 'asIntN' || method === 'asUintN') return `JSBigInt.${method}(${this.coerce(arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')})`;

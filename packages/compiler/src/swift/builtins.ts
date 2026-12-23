@@ -591,8 +591,15 @@ export const builtinMethods = {
 		const a = this.args(e);
 		const strArg = (k: number) => {
 			const raw = e.arguments[k];
-			if (!raw) return '"undefined"';
-			return this.isString(raw) ? (a[k] ?? this.expr(raw)) : this.str(raw);
+			if (!raw || undefinedLiteral(raw)) return '"undefined"';
+			if (this.isString(raw) || this.isAny(raw) || this.typeOf(raw) === 'Void') return a[k] ?? this.expr(raw);
+			return this.marks.tryCode(`${RT.jsStringThrowing}(${this.coerce(raw, 'Any?')})`);
+		};
+		const toNumArg = (raw: ts.Expression, existing: string | undefined, fallback: string) => {
+			if (ts.skipOuterExpressions(raw).kind === ts.SyntaxKind.NullKeyword) return '0';
+			const rawT = this.typeOf(raw).replace(/[?!]$/, '');
+			if (rawT === 'Double' || this.isAny(raw)) return existing ?? fallback;
+			return this.marks.tryCode(`${RT.jsToNumberThrowing}(${this.coerce(raw, 'Any?')})`);
 		};
 		const numArg = (k: number, fallback: string) => {
 			const raw = e.arguments[k];
@@ -603,8 +610,7 @@ export const builtinMethods = {
 				const thr = /\btry\b/.test(body);
 				return thr ? `try ({ () throws -> Double in _ = ${body}; return ${fallback} }())` : `({ () -> Double in _ = ${body}; return ${fallback} }())`;
 			}
-			const rawT = this.typeOf(raw).replace(/[?!]$/, '');
-			return rawT === 'Double' ? (a[k] ?? fallback) : this.toNumber(raw);
+			return toNumArg(raw, a[k], fallback);
 		};
 		const optNumArg = (k: number) => {
 			const raw = e.arguments[k];
@@ -615,8 +621,7 @@ export const builtinMethods = {
 				const thr = /\btry\b/.test(body);
 				return thr ? `try ({ () throws -> Double? in _ = ${body}; return nil }())` : `({ () -> Double? in _ = ${body}; return nil }())`;
 			}
-			const rawT = this.typeOf(raw).replace(/[?!]$/, '');
-			return rawT === 'Double' ? (a[k] ?? 'nil') : this.toNumber(raw);
+			return toNumArg(raw, a[k], 'nil');
 		};
 		switch (stringMember(name)?.op) {
 			case 'toLowerCase':
@@ -640,7 +645,7 @@ export const builtinMethods = {
 			case 'split': {
 				const splitUntyped = untyped ?? (a[0] && /\bas Any\?\)$/.test(a[0]) ? a[0] : undefined);
 				if (splitUntyped) return `${RT.jsSplit}(${t}, ${this.unsetGroups(e) ? 'untypedKeepingUnset' : 'untyped'}: ${splitUntyped}, ${optNumArg(1)})`;
-				const call = `${RT.jsSplit}(${t}, ${first ? strArg(0) : 'nil'}, ${optNumArg(1)})`;
+				const call = `${RT.jsSplit}(${t}, ${first && !undefinedLiteral(first) ? strArg(0) : 'nil'}, ${optNumArg(1)})`;
 				return this.unsetGroups(e) ? this.convert(call, 'JSArray<String>', 'JSArray<String?>') : call;
 			}
 			case 'indexOf':
