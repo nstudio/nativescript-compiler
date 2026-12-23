@@ -26,7 +26,12 @@ export function dataViewMethodCall(receiver: string, method: string, args: reado
 	const isSet3 = DATAVIEW_SET_THREE.has(method);
 	if (!isGet1 && !isGet2 && !isSet2 && !isSet3) return null;
 	if (args.some(ts.isSpreadElement)) return null;
-	const offset = args[0] && !undefinedLiteral(args[0]) ? ops.toNumber(args[0]) : ops.zero;
+	const num = (a: ts.Expression | undefined): string => {
+		if (!a || undefinedLiteral(a)) return ops.zero;
+		if (ts.skipOuterExpressions(a).kind === ts.SyntaxKind.NullKeyword) return ops.zero;
+		return ops.typeOf(a) === 'Double' ? ops.expr(a) : ops.toNumber(a);
+	};
+	const offset = num(args[0]);
 	const toLittleEndian = (a: ts.Expression | undefined): string | null => {
 		if (!a) return null;
 		if (undefinedLiteral(a)) return ops.nullLit;
@@ -40,7 +45,7 @@ export function dataViewMethodCall(receiver: string, method: string, args: reado
 	}
 	const isBig = method === 'setBigInt64' || method === 'setBigUint64';
 	const valArg = args[1];
-	const val = !valArg || undefinedLiteral(valArg) ? (isBig ? ops.nullLit : ops.zero) : isBig ? (ops.typeOf(valArg).replace(/[?!]$/, '') === 'JSBigInt' ? ops.expr(valArg) : ops.coerceAny(valArg)) : ops.toNumber(valArg);
+	const val = !valArg || undefinedLiteral(valArg) ? (isBig ? ops.nullLit : ops.zero) : isBig ? (ops.typeOf(valArg).replace(/[?!]$/, '') === 'JSBigInt' ? ops.expr(valArg) : ops.coerceAny(valArg)) : num(valArg);
 	if (isSet2) return `${receiver}.${method}(${offset}, ${val})`;
 	const le = toLittleEndian(args[2]);
 	return `${receiver}.${method}(${le ? `${offset}, ${val}, ${le}` : `${offset}, ${val}`})`;
@@ -57,6 +62,7 @@ export function typedArraySetCall(
 		typeOf(e: ts.Expression): string;
 		expr(e: ts.Expression): string;
 		nullLit: string;
+		zero: string;
 		isTypedArray(t: string): boolean;
 	},
 ): string | null {
@@ -71,7 +77,7 @@ export function typedArraySetCall(
 	if (srcDirect && offDirect) return null;
 	const srcCode = srcDirect ? ops.expr(src) : ops.coerceAny(src);
 	if (!off) return `${receiver}.set(${srcCode})`;
-	const offCode = undefinedLiteral(off) ? ops.nullLit : offT === 'Double' ? ops.expr(off) : ops.toNumber(off);
+	const offCode = undefinedLiteral(off) ? ops.nullLit : ts.skipOuterExpressions(off).kind === ts.SyntaxKind.NullKeyword ? ops.zero : offT === 'Double' ? ops.expr(off) : ops.toNumber(off);
 	return `${receiver}.set(${srcCode}, ${offCode})`;
 }
 
@@ -84,6 +90,7 @@ export interface BufferSyntax {
 	voidType: string;
 	neverType: string;
 	jsCallMethod: string;
+	jsToNumberThrowing: string;
 	isTypedArray(t: string): boolean;
 	stringLit(s: string): string;
 	wrapCall(call: string): string;
@@ -108,7 +115,7 @@ export function bufferMethodCall(
 ): string | null {
 	const args = callExpr.arguments;
 	const ops: DataViewOps & { isTypedArray: (t: string) => boolean } = {
-		toNumber: (x) => b.toNumber(x),
+		toNumber: (x) => syntax.wrapCall(`${syntax.jsToNumberThrowing}(${b.coerce(x, 'Any?')})`),
 		toBool: (x) => b.cond(x),
 		coerceAny: (x) => b.coerce(x, 'Any?'),
 		typeOf: (x) => b.typeOf(x),

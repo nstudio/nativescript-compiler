@@ -19,7 +19,7 @@ import { DATE_SETTER_KINDS } from '../semantics/apis/date.ts';
 import { bigIntToStringCall } from '../semantics/apis/bigint.ts';
 import { bufferMethodCall, type BufferSyntax } from '../semantics/apis/dataview.ts';
 
-const KOTLIN_BUFFER_SYNTAX: BufferSyntax = { nullLit: 'null', zero: '0.0', boolType: 'Boolean', voidType: 'Unit', neverType: 'Nothing', jsCallMethod: RT.jsCallMethod, isTypedArray: (n) => n === 'JSTypedArray' || n.startsWith('JSTypedArray<') || TYPED_ARRAYS.includes(n.replace(/^JS/, '')), stringLit: kotlinString, wrapCall: (c) => c };
+const KOTLIN_BUFFER_SYNTAX: BufferSyntax = { nullLit: 'null', zero: '0.0', boolType: 'Boolean', voidType: 'Unit', neverType: 'Nothing', jsCallMethod: RT.jsCallMethod, jsToNumberThrowing: RT.jsToNumberThrowing, isTypedArray: (n) => n === 'JSTypedArray' || n.startsWith('JSTypedArray<') || TYPED_ARRAYS.includes(n.replace(/^JS/, '')), stringLit: kotlinString, wrapCall: (c) => c };
 
 /** `e` with `callee` as its callee, placed where `e` is: what reads its file or context reads `e`'s. */
 const recalled = (e: ts.CallExpression, callee: ts.Expression, typeArguments = e.typeArguments): ts.CallExpression => Object.assign(ts.factory.updateCallExpression(e, callee, typeArguments, e.arguments), { parent: e.parent });

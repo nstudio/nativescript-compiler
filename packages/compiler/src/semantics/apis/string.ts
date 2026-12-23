@@ -56,5 +56,14 @@ export function stringMember(name: string): ApiEntry<StringMethod> | null {
 
 /** Lower `String.fromCharCode` / `String.fromCodePoint` non-spread numeric arguments. */
 export function stringCodeArgs(method: string, args: readonly ts.Expression[], toNumber: (e: ts.Expression) => string, nanLit: string): string {
-	return args.map((x) => (method === 'fromCodePoint' && undefinedLiteral(x) ? nanLit : toNumber(x))).join(', ');
+	const zeroLit = nanLit.includes('NaN') ? '0.0' : '0';
+	return args
+		.map((x) =>
+			ts.skipOuterExpressions(x).kind === ts.SyntaxKind.NullKeyword
+				? zeroLit
+				: method === 'fromCodePoint' && undefinedLiteral(x)
+					? nanLit
+					: toNumber(x),
+		)
+		.join(', ');
 }

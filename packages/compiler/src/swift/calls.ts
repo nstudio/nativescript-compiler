@@ -18,7 +18,7 @@ import { DATE_SETTER_KINDS } from '../semantics/apis/date.ts';
 import { bigIntToStringCall } from '../semantics/apis/bigint.ts';
 import { bufferMethodCall, type BufferSyntax } from '../semantics/apis/dataview.ts';
 
-const SWIFT_BUFFER_SYNTAX: BufferSyntax = { nullLit: 'nil', zero: '0', boolType: 'Bool', voidType: 'Void', neverType: 'Never', jsCallMethod: RT.jsCallMethod, isTypedArray: isTypedArrayType, stringLit: swiftString, wrapCall: (c) => c };
+const SWIFT_BUFFER_SYNTAX: BufferSyntax = { nullLit: 'nil', zero: '0', boolType: 'Bool', voidType: 'Void', neverType: 'Never', jsCallMethod: RT.jsCallMethod, jsToNumberThrowing: RT.jsToNumberThrowing, isTypedArray: isTypedArrayType, stringLit: swiftString, wrapCall: (c) => c };
 
 export const callsMethods = {
 	/** How many parameters the called function declares (JavaScript ignores extra arguments). */
