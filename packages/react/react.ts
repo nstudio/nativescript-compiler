@@ -1,4 +1,4 @@
-import { dirname, relative } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import type { Attr, ComponentIR, Event, Scope, TNode } from '@nstudio/nativescript-compiler/adapter-api';
 import { core, ts } from './core-api.ts';
 
@@ -18,7 +18,7 @@ export interface Screen {
  * making `useState` a signal and every other body `const` a derived value
  * read where it is used, so each binding updates on its own.
  */
-export function reactComponent(path: string, text: string, fn: ts.FunctionDeclaration, screens: Screen[], files: Map<string, string>, components: Map<string, string>): ComponentIR {
+export function reactComponent(path: string, text: string, fn: ts.FunctionDeclaration, screens: Screen[], files: Map<string, string>, components: Map<string, string>, skipImports: Set<string> = new Set()): ComponentIR {
   const name = fn.name!.text;
   const sf = fn.getSourceFile();
   const screen = screens.find((s) => s.component === name);
@@ -31,9 +31,11 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
   // react-nativescript's `<ListView>`, under the name the file imports it as.
   let listTag = '';
   for (const i of sf.statements.filter(ts.isImportDeclaration)) {
-    if (/^['"](react|react-nativescript-navigation|@react-navigation\/core)['"]$/.test(i.moduleSpecifier.getText())) continue;
+    if (/^['"](react|@nativescript-community\/react|dominative|undom-ng|react-nativescript-navigation|@react-navigation\/core)['"]$/.test(i.moduleSpecifier.getText())) continue;
+    const specText = (i.moduleSpecifier as ts.StringLiteral).text;
+    if (specText.startsWith('.') && skipImports.has(resolve(dirname(path), specText).replace(/\.tsx?$/, ''))) continue;
     const named = i.importClause?.namedBindings;
-    if ((i.moduleSpecifier as ts.StringLiteral).text === 'react-nativescript' && named && ts.isNamedImports(named)) {
+    if (specText === 'react-nativescript' && named && ts.isNamedImports(named)) {
       const list = named.elements.find((e) => (e.propertyName ?? e.name).text === 'ListView');
       if (list) listTag = list.name.text;
       const kept = named.elements.filter((e) => !['ListView', 'StyleSheet'].includes((e.propertyName ?? e.name).text));
@@ -99,6 +101,10 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
         continue;
       }
       if (ts.isObjectBindingPattern(d.name) && routeName && init.getText() === `${routeName}.params`) continue; // the params are props already
+      if (ts.isIdentifier(d.name) && ts.isCallExpression(init) && /(^|\.)useNavigation$/.test(init.expression.getText())) {
+        navigationName = d.name.text;
+        continue;
+      }
       if (ts.isIdentifier(d.name)) {
         const id = d.name.text;
         if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) arity.set(id, init.parameters.length);
@@ -137,6 +143,7 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
         continue;
       }
       if (!ts.isIdentifier(d.name)) continue;
+      if (ts.isCallExpression(init) && /(^|\.)useNavigation$/.test(init.expression.getText())) continue;
       const id = d.name.text;
       const read = selector(init);
       if (read) { fields.push(`  get ${id}() { return ${read}; }`); continue; }
@@ -334,12 +341,52 @@ export function reactComponent(path: string, text: string, fn: ts.FunctionDeclar
   return { name, file: `${dirname(path)}/${name}.react.ts`, source, props, template, page: !!screen };
 }
 
-/** `navigation.navigate('Detail', { recipe })` → push the Detail screen's page with those props; `navigation.goBack()` → Frame.topmost()?.goBack(). */
+/** `navigation.navigate('Detail', { recipe })` or `navigation.navigate(<Detail recipe={r} />)` → push the screen's page with those props; `navigation.goBack()` → Frame.topmost()?.goBack(). */
 function navigate(code: string, navigation: string, screens: Screen[]): string {
   if (!navigation) return code;
   const nav = navigation.replace(/\$/g, '\\$');
-  return code
-    .replace(new RegExp(`\\b${nav}\\.goBack\\(\\s*\\)`, 'g'), '$Frame.topmost()?.goBack()')
+  let out = code.replace(new RegExp(`\\b${nav}\\.goBack\\(\\s*\\)`, 'g'), '$Frame.topmost()?.goBack()');
+  // `@nativescript-community/react` portal navigation: `navigation.navigate(<ScreenTwo message="Hi" />)`
+  const callRe = new RegExp(`\\b${nav}\\.navigate\\(\\s*<`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = callRe.exec(out))) {
+    const start = m.index;
+    const jsxStart = m.index + m[0].length - 1;
+    let depth = 1;
+    let i = jsxStart;
+    let inStr: string | null = null;
+    for (; i < out.length && depth > 0; i++) {
+      const ch = out[i];
+      if (inStr) {
+        if (ch === '\\') i++;
+        else if (ch === inStr) inStr = null;
+      } else if (ch === '"' || ch === "'" || ch === '`') inStr = ch;
+      else if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+    }
+    if (depth !== 0) break;
+    const jsxText = out.slice(jsxStart, i - 1).trim();
+    const jsxSf = ts.createSourceFile('nav.tsx', jsxText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const stmt = jsxSf.statements[0];
+    let exprNode = stmt && ts.isExpressionStatement(stmt) ? stmt.expression : undefined;
+    while (exprNode && ts.isParenthesizedExpression(exprNode)) exprNode = exprNode.expression;
+    const open = exprNode && ts.isJsxSelfClosingElement(exprNode) ? exprNode : exprNode && ts.isJsxElement(exprNode) ? exprNode.openingElement : undefined;
+    if (!open) continue;
+    const comp = open.tagName.getText();
+    const pairs: string[] = [];
+    for (const a of open.attributes.properties) {
+      if (!ts.isJsxAttribute(a)) continue;
+      const k = a.name.getText();
+      if (k === 'key') continue;
+      if (!a.initializer) pairs.push(`${k}: true`);
+      else if (ts.isStringLiteral(a.initializer)) pairs.push(`${k}: ${a.initializer.getText()}`);
+      else if (ts.isJsxExpression(a.initializer) && a.initializer.expression) pairs.push(`${k}: ${a.initializer.expression.getText()}`);
+    }
+    const replacement = pairs.length ? `$navigateTo(${comp}, { props: { ${pairs.join(', ')} } })` : `$navigateTo(${comp})`;
+    out = out.slice(0, start) + replacement + out.slice(i);
+    callRe.lastIndex = start + replacement.length;
+  }
+  return out
     .replace(new RegExp(`\\b${nav}\\.navigate\\(\\s*['"](\\w+)['"]\\s*(?:,\\s*)?`, 'g'), (match, route) => {
       const screen = screens.find((s) => s.name === route);
       if (!screen) throw new Error(`navigate('${route}'): no such screen`);
@@ -475,6 +522,35 @@ function routeParams(files: Map<string, string>, route: string): { alias: string
 function relativeModule(from: string, to: string): string {
   const r = relative(dirname(from), to).replace(/\.tsx?$/, '');
   return r.startsWith('.') ? r : './' + r;
+}
+
+/** `@nativescript-community/react` portal stack navigator (`<StackNavigator initialScreen={<ScreenOne />} />`): extracts the initial screen, container name, and all screens pushed via `navigate(<Comp .../>)`. */
+export function reactStackNavigator(text: string, files: Map<string, string>): { screens: Screen[]; initial: string; container: string | null } {
+  const sf = ts.createSourceFile('nav.tsx', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let initial = '';
+  let container: string | null = null;
+  const screenNames = new Set<string>();
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && n.initializer && ts.isArrowFunction(n.initializer) && /StackNavigator/.test(n.initializer.getText())) container = (n.name as ts.Identifier).text;
+    if (ts.isFunctionDeclaration(n) && n.name && /StackNavigator/.test(n.getText())) container = n.name.text;
+    if ((ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) && n.tagName.getText() === 'StackNavigator') {
+      const initAttr = n.attributes.properties.find((a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText() === 'initialScreen')?.initializer;
+      let expr = initAttr && ts.isJsxExpression(initAttr) ? initAttr.expression : undefined;
+      while (expr && ts.isParenthesizedExpression(expr)) expr = expr.expression;
+      const open = expr && ts.isJsxSelfClosingElement(expr) ? expr : expr && ts.isJsxElement(expr) ? expr.openingElement : undefined;
+      if (open) {
+        initial = open.tagName.getText();
+        screenNames.add(initial);
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  for (const [, src] of files) {
+    for (const m of src.matchAll(/\.navigate\(\s*<([A-Z]\w*)\b/g)) screenNames.add(m[1]);
+  }
+  const screens = [...screenNames].map((c): Screen => ({ name: c, component: c, title: null }));
+  return { screens, initial, container };
 }
 
 /** The stack navigator's screens and the initial route, from the `<Stack.Navigator>` JSX. */

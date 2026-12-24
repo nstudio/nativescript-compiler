@@ -14,7 +14,7 @@ export const FIRST_PARTY_ADAPTERS: Readonly<Record<string, FirstPartyAdapter>> =
 	vue: { package: '@nstudio/nativescript-compiler-vue', markers: ['nativescript-vue', 'vue'] },
 	angular: { package: '@nstudio/nativescript-compiler-angular', markers: ['@nativescript/angular', '@angular/core'] },
 	svelte: { package: '@nstudio/nativescript-compiler-svelte', markers: ['@nativescript-community/svelte-native', 'svelte'] },
-	react: { package: '@nstudio/nativescript-compiler-react', markers: ['react-nativescript', 'react'] },
+	react: { package: '@nstudio/nativescript-compiler-react', markers: ['@nativescript-community/react', 'react-nativescript', 'react'] },
 	solid: { package: '@nstudio/nativescript-compiler-solid', markers: ['@nativescript-community/solid-js', 'solid-js'] },
 	octane: { package: '@nstudio/nativescript-compiler-octane', markers: ['@nativescript-community/octane', '@nativescript/octane'] },
 	'effect-ui': { package: '@nstudio/nativescript-compiler-effect-ui', markers: ['@effect/ui', '@nstudio/nativescript-effect-ui'] },

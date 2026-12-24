@@ -136,6 +136,7 @@ export function collectProvenance(opts: CollectProvenanceOptions): VerificationP
 		['angular', '@nativescript/angular'],
 		['angular', '@angular/core'],
 		['vue', 'nativescript-vue'],
+		['react', '@nativescript-community/react'],
 		['react', 'react-nativescript'],
 		['solid', '@nativescript-community/solid-js'],
 		['solid', 'solid-js'],

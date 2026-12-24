@@ -32,10 +32,12 @@
       "detect": {
         "priority": 30,
         "dependencies": [
+          "@nativescript-community/react",
           "react-nativescript",
           "react"
         ],
         "entryMentions": [
+          "@nativescript-community/react",
           "react-nativescript"
         ],
         "entryImports": [
@@ -43,6 +45,7 @@
         ]
       },
       "testedVersions": {
+        "@nativescript-community/react": ">=19.0.0 <20.0.0",
         "react-nativescript": ">=5.0.0 <6.0.0",
         "react": ">=18.2.0 <20.0.0"
       }
