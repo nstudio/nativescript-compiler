@@ -210,7 +210,7 @@ export function generateKotlinKit(o: KotlinKitOptions): KotlinKitResult {
 	// Which of core's modules run on the main thread only; an `any` module importing a `ui` one stops the generation.
 	const threads = moduleThreads({ program, modules: rels.map((r) => pjoin(core, r)), coreModuleOf: (f) => (f.startsWith(core + '/') ? prel(core, f) : null) });
 	const sourceLines = new SourceLines(new Map());
-	const classPath = androidClassPath(widgets);
+	const classPath = androidClassPath(widgets, undefined, null, { resolveWithGradle: true });
 	const translator = new Translator(checker, new Map(), files, {
 		pluginFiles: files.map((f) => f.fileName),
 		properties: collectProperties(checker, files),

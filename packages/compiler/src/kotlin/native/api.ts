@@ -35,13 +35,33 @@ export class AndroidNativeAPI implements KotlinNative {
 
 	/** Typings files plugins keep beside their source (`typings/android.d.ts`), declaring their Java classes. */
 	readonly pluginTypings = new Set<string>();
+	private normalizedPluginTypings?: Set<string>;
+	private normalizedPluginTypingsSize = -1;
+	private nativeDeclFiles = new WeakMap<ts.SourceFile, boolean>();
+	private inlineNativeFiles = new WeakMap<ts.SourceFile, boolean>();
 
 	isNativeDeclaration(d: ts.Node): boolean {
-		const file = d.getSourceFile().fileName.replace(/\\/g, '/');
-		if (ANDROID_TYPINGS.test(file) || this.pluginTypings.has(file)) return true;
-		for (const t of this.pluginTypings) if (t.replace(/\\/g, '/') === file) return true;
+		const sf = d.getSourceFile();
+		if (this.normalizedPluginTypingsSize !== this.pluginTypings.size) {
+			this.normalizedPluginTypings = new Set(Array.from(this.pluginTypings, (t) => t.replace(/\\/g, '/')));
+			this.normalizedPluginTypingsSize = this.pluginTypings.size;
+			this.nativeDeclFiles = new WeakMap();
+		}
+		let inNativeFile = this.nativeDeclFiles.get(sf);
+		if (inNativeFile === undefined) {
+			const file = sf.fileName.replace(/\\/g, '/');
+			inNativeFile = ANDROID_TYPINGS.test(file) || this.normalizedPluginTypings!.has(file);
+			this.nativeDeclFiles.set(sf, inNativeFile);
+		}
+		if (inNativeFile) return true;
 		// Inline ambient Java namespace declarations in plugin `.ts` files (`declare namespace com { ... }`).
-		if (!this.t.library && !d.getSourceFile().isDeclarationFile) {
+		if (!this.t.library && !sf.isDeclarationFile) {
+			let hasInline = this.inlineNativeFiles.get(sf);
+			if (hasInline === undefined) {
+				hasInline = sf.statements.some((s) => ts.isModuleDeclaration(s) && !!s.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword) && /^(android|androidx|java|javax|com|org|net|io|app|kotlin|kotlinx)$/.test(s.name.text));
+				this.inlineNativeFiles.set(sf, hasInline);
+			}
+			if (!hasInline) return false;
 			let top: ts.ModuleDeclaration | undefined;
 			for (let cur: ts.Node | undefined = d; cur; cur = cur.parent) {
 				if (ts.isModuleDeclaration(cur)) top = cur;

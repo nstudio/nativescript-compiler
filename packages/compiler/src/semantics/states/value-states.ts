@@ -166,6 +166,8 @@ export class ValueStates {
 		return !b.library && !this.packaged(n) && (b.trust.strictFile(n.getSourceFile()) || b.lenientApp);
 	}
 
+	private readonly packagedFiles = new Map<string, boolean>();
+
 	/**
 	 * Code of another package than the app: a plugin's, an installed package's, a plugin's binding, or a library port the
 	 * compiler or the framework's adapter ships (runtimes, a runtime module placed in the app's folder), decided by where
@@ -173,7 +175,12 @@ export class ValueStates {
 	 */
 	packaged(n: ts.Node): boolean {
 		const f = n.getSourceFile().fileName;
-		return this.plugin(n) || /[\\/]node_modules[\\/]/.test(f) || this.build.adapter.isRuntimeModule(f) || this.build.adapter.isRuntimeSource(f) || this.build.isBindingSource(f) || this.backend.pluginRoots.some((r) => f.startsWith(r.endsWith('/') ? r : r + '/'));
+		let cached = this.packagedFiles.get(f);
+		if (cached === undefined) {
+			cached = this.plugin(n) || /[\\/]node_modules[\\/]/.test(f) || this.build.adapter.isRuntimeModule(f) || this.build.adapter.isRuntimeSource(f) || this.build.isBindingSource(f) || this.backend.pluginRoots.some((r) => f.startsWith(r.endsWith('/') ? r : r + '/'));
+			this.packagedFiles.set(f, cached);
+		}
+		return cached;
 	}
 
 	primitive(t: NativeType): boolean {
