@@ -11,6 +11,7 @@ import { isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
+import { typedArrayOfArg } from '../semantics/apis/dataview.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const staticCallsMethods = {
@@ -24,7 +25,10 @@ export const staticCallsMethods = {
 		if (TYPED_ARRAYS.includes(owner) && (method === 'of' || method === 'from')) {
 			const t = `JS${owner}`;
 			const value = owner.startsWith('Big') ? 'JSBigInt' : 'Double';
-			if (method === 'of') return e.arguments.some(ts.isSpreadElement) ? `${t}(${this.packed(e.arguments, `JSArray<${value}>`, this.restSlot(e, value))}.storage)` : `${t}.of(${e.arguments.map((x) => this.restArgument(e, x, value)).join(', ')})`;
+			if (method === 'of') {
+				if (e.arguments.some(ts.isSpreadElement)) return `${t}(${this.packed(e.arguments, `JSArray<${value}>`, this.restSlot(e, value))}.storage)`;
+				return `${t}.of(${e.arguments.map((x) => typedArrayOfArg(this, owner, x, (n) => this.restArgument(e, n, value), (c) => this.marks.tryCode(`${RT.jsToBigIntElement}(${c})`), (c) => this.marks.tryCode(`${RT.jsToNumberThrowing}(${c})`))).join(', ')})`;
+			}
 			if (e.arguments.length === 1) return this.typedArrayOf(t, arg(0));
 			return `${t}.from(try ${RT.jsArrayFromMapped}(${this.coerce(arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')}${arg(2) ? `, ${this.coerce(arg(2), 'Any?')}` : ''}))`;
 		}
@@ -339,7 +343,7 @@ export const staticCallsMethods = {
 		const same = values.every((v) => v === values[0]);
 		const tuple = result.replace(/^JSPromise<(.*)>$/, '$1');
 		const toTuple = (element: string) => `.then { (__a: JSArray<${element}>) -> ${tuple} in (${values.map((_, k) => `__a[${k}]`).join(', ')}) }`;
-		if (values.length === 0) return (method === 'race' || method === 'any') && tuple === 'Never' ? `JSPromise<Never>.${method}(JSArray<JSPromise<Never>>([]))` : `JSPromise<Any?>.${method}(JSArray<Any?>([]))`;
+		if (values.length === 0) return method === 'allSettled' && result === 'JSPromise<JSArray<Any?>>' ? 'JSPromise<JSArray<Any?>>.resolve(JSArray<Any?>())' : (method === 'race' || method === 'any') && tuple === 'Never' ? `JSPromise<Never>.${method}(JSArray<JSPromise<Never>>([]))` : `JSPromise<Any?>.${method}(JSArray<Any?>([]))`;
 		if (method === 'all') {
 			if (values.length >= 2 && values.length <= 4 && tuple.startsWith('(')) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
 			if (values.length >= 2 && values.length <= 4 && /^JSArray<Any\?>$/.test(tuple)) return `JSPromise<Any?>.all(JSArray<Any?>([${list.elements.map((x) => this.expr(x)).join(', ')}]))`;

@@ -833,3 +833,56 @@ test('NOT_PLUGINS .d.ts imports (e.g. @nativescript/core 9.2.2 css-what) do not 
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('Wave 10: recursive object literal shape, Array subclass, static method default value, Promise.allSettled([]), and chained tagged templates translate cleanly on Swift and Kotlin', () => {
+	const root = mkdtempSync(join(tmpdir(), 'ns-wave10-'));
+	try {
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`export const iterable = {
+	[Symbol.iterator]() { return this; },
+	next() { return { value: 1, done: false }; },
+	get return() { return null; },
+};
+export class SubArr extends Array {
+	constructor(a: any) { super(a); }
+}
+export class C {
+	static m(a = 1, b = 2) { return a + b; }
+}
+export const ref = C.m;
+export const emptySettled = Promise.allSettled([]);
+export const tag: any = function (t: TemplateStringsArray) { return tag; };
+export const chained = tag\`a\`\`b\`;
+export function nullishAssign() {
+	class Box {
+		get #v() { return null as any; }
+		set #v(_: any) {}
+		run(): number { return (this.#v ??= 1); }
+	}
+	return new Box().run();
+}
+`,
+		);
+		const program = ts.createProgram([f], { strict: false, target: ts.ScriptTarget.ES2024, lib: ['lib.esnext.d.ts'] });
+		const sf = program.getSourceFile(f)!;
+		const sw = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]);
+		const swMod = sw.module(sf);
+		const swOut = swMod.code + '\n' + swMod.init;
+		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]);
+		const ktMod = kt.module(sf);
+		const ktOut = ktMod.code + '\n' + ktMod.init;
+		assert.ok(swOut.includes('required init(arrayLiteral'), `Swift Array subclass needs required init(arrayLiteral):\n${swOut}`);
+		assert.ok(swOut.includes('super.init(jsSingle:'), `Swift Array subclass super(a) should use jsSingle:\n${swOut}`);
+		assert.ok(swOut.includes('JSPromise<JSArray<Any?>>.resolve(JSArray<Any?>())'), `Swift Promise.allSettled([]) should resolve empty JSArray<Any?>:\n${swOut}`);
+		assert.ok(ktOut.includes('JSPromise.resolve(JSArray<Any?>())'), `Kotlin Promise.allSettled([]) should resolve empty JSArray<Any?>:\n${ktOut}`);
+		assert.ok(swOut.includes('jsCall('), `Swift chained tagged template should use jsCall:\n${swOut}`);
+		assert.ok(ktOut.includes('jsCall('), `Kotlin chained tagged template should use jsCall:\n${ktOut}`);
+		const swObjects = sw.shapesCode();
+		assert.equal((swObjects.match(/final class Object_\w*jsSymbolIterator\w*/g) ?? []).length, 1, `recursive object literal should produce one shape:\n${swObjects}`);
+		assert.ok(swObjects.includes('JSIterableValue'), `accessor shape with [Symbol.iterator] should conform to JSIterableValue:\n${swObjects}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

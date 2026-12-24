@@ -1,5 +1,6 @@
 // Expressions as Swift: dispatch, identifiers, top-level names, narrowing.
 import ts from 'typescript';
+import { isUntypedTemplateTag, taggedTemplateArgs } from '../semantics/apis/globals.ts';
 import { propertyKeyCode, templateSubstitution } from '../semantics/apis/operators.ts';
 import { awaitedCell, conditionCell, nullishField, type ConditionCell } from '../semantics/placement.ts';
 import { assignmentValue, functionParts, hasTopLevelArrow, ident, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
@@ -493,25 +494,12 @@ export const expressionsMethods = {
 		const site = `__template${this.templateObjects.length}`;
 		this.templateSites.push(site);
 		this.templateObjects.push(`let ${site} = ${RT.jsTemplateObject}([${cooked.map(swiftString).join(', ')}], raw: [${raw.map(swiftString).join(', ')}])`);
-		if (this.isAny(e.tag)) {
+		if (isUntypedTemplateTag(this, e)) {
 			const call = this.marks.tryCode(`${RT.jsCall}(${[this.expr(e.tag), site, ...values.map((v) => this.coerce(v, 'Any?'))].join(', ')})`);
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Void' ? call : this.fromAnyCode(call, rt, true);
 		}
-		const params = this.checker.getResolvedSignature(e)?.getParameters() ?? [];
-		const restAt = params.findIndex((p) => p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken);
-		const restType = () => this.typeOf((params[restAt].valueDeclaration as ts.ParameterDeclaration).name);
-		const args = [site];
-		for (let k = 0; k < values.length; k++) {
-			if (restAt >= 0 && k + 1 >= restAt) {
-				args.push(this.packed(values.slice(k), restType()));
-				break;
-			}
-			const p = params[k + 1];
-			args.push(p ? this.coerce(values[k], this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)) : this.expr(values[k]));
-		}
-		if (restAt > values.length) args.push(`${restType()}()`);
-		return `${this.expr(e.tag)}(${args.join(', ')})`;
+		return `${this.expr(e.tag)}(${taggedTemplateArgs(this, e, site, values).join(', ')})`;
 	},
 
 	escapeInterpolated(this: Translator, text: string): string {

@@ -1,6 +1,6 @@
 // Type tests as Swift: typeof, presence and the conditional operator.
 import ts from 'typescript';
-import { isLibGlobal, UNSUPPORTED_LIB_GLOBALS } from '../semantics/globals.ts';
+import { isAmbientLibDecls, isLibGlobal, UNSUPPORTED_LIB_GLOBALS } from '../semantics/globals.ts';
 import { LIB_CONSTANTS } from './library.ts';
 import { isUnsupportedLibStatic } from '../semantics/apis/statics.ts';
 import { inOptionalChain, isNullish, swiftString, RT } from './syntax.ts';
@@ -120,7 +120,7 @@ export const typeTestsMethods = {
 		// except the globals the compiled runtime omits (`FinalizationRegistry`, `Proxy`, …), which are always `"undefined"`.
 		const lib = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.declarations : undefined;
 		const callable = this.checker.getTypeAtLocation(e.expression);
-		if (lib?.length && lib.every((d) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName))) {
+		if (isAmbientLibDecls(lib)) {
 			if (ts.isIdentifier(e.expression) && UNSUPPORTED_LIB_GLOBALS.has(e.expression.text)) return known('undefined');
 			if (callable.getConstructSignatures().length || callable.getCallSignatures().length) return known('function');
 		}

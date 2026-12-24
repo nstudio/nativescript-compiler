@@ -11,6 +11,7 @@ import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, kotlinString, optionalType, splitTopLevel, undefinedAbsent, RT, adaptOf } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, undefinedLiteral } from '../semantics/lang.ts';
+import { arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
 import { callbackArity } from '../semantics/ast.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
@@ -143,10 +144,10 @@ export const builtinMethods = {
 				return `${t}.splice(${parts.join(', ')})`;
 			}
 			case 'fill':
-				return `${t}.fill(${[this.elementArgument(e, e.arguments[0], element), ...e.arguments.slice(1).map((x) => this.toNumber(x))].join(', ')})`;
 			case 'slice':
+				return arrayFillOrSliceCall(this, name as 'fill' | 'slice', t, e, (x) => argumentRunsConversion(this, x), () => this.elementArgument(e, e.arguments[0], element), (x) => this.toNumber(x), { untyped: (c) => `(${c}?.let { ${RT.jsToNumberThrowing}(it) })`, throwingNumber: (c) => `${RT.jsToNumberThrowing}(${c})`, zero: '0.0', nullLit: 'null' });
 			case 'at':
-				return `${t}.${name}(${e.arguments.map((x) => this.toNumber(x)).join(', ')})`;
+				return `${t}.at(${e.arguments.map((x) => this.toNumber(x)).join(', ')})`;
 			case 'indexOf':
 			case 'lastIndexOf':
 			case 'includes': {

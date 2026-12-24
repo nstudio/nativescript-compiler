@@ -10,6 +10,7 @@ import { isArrayLengthWrite } from '../semantics/throws.ts';
 import { byKey } from '../semantics/spelled.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedUnary } from '../semantics/apis/operators.ts';
+import { typedArrayElementRhs } from '../semantics/apis/dataview.ts';
 import { planUnary } from '../semantics/lower.ts';
 
 export const assignmentMethods = {
@@ -104,7 +105,7 @@ export const assignmentMethods = {
 			const declared = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
 			const t = isUntyped(spelledType(declared)) || op !== K.QuestionQuestionEqualsToken ? declared : declared.replace(/\?$/, '');
 			const exprT = this.typeOf(e);
-			const retT = !this.isAny(e.left) && isUntyped(spelledType(t)) && !isUntyped(spelledType(exprT)) && exprT !== 'Void' ? exprT : t;
+			const retT = (op === K.QuestionQuestionEqualsToken || !this.isAny(e.left)) && isUntyped(spelledType(t)) && !isUntyped(spelledType(exprT)) && exprT !== 'Void' ? exprT : t;
 			const test = op === K.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === K.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
 			const rawKept = t !== declared || this.recordEntry(e.left) ? this.marks.unwrappedCode(read) : read;
 			const kept = retT !== t && isUntyped(spelledType(t)) ? this.fromAny(rawKept, retT) : rawKept;
@@ -349,6 +350,7 @@ export const assignmentMethods = {
 			if (compiledProp && !compiledProp.getSourceFile().isDeclarationFile) fnField = compiledProp;
 		}
 		if (fnField && ts.isPropertyDeclaration(fnField) && !fnField.getSourceFile().isDeclarationFile) targetType = this.inFile(fnField.getSourceFile().fileName, () => this.lenientRef(this.typeOf(fnField.name)));
-		return this.marks.assignedCode(place.code, this.stored(right, left, targetType, checks), place.throws);
+		const taRhs = ts.isElementAccessExpression(left) && isTypedArrayType(elemRecvT) ? typedArrayElementRhs(elemRecvT, this.typeOf(right), () => this.stored(right, left, 'Any?', checks), (c) => this.marks.tryCode(`${RT.jsToBigIntElement}(${c})`), (c) => this.marks.tryCode(`${RT.jsToNumberThrowing}(${c})`)) : null;
+		return this.marks.assignedCode(place.code, taRhs ?? this.stored(right, left, targetType, checks), place.throws);
 	},
 };

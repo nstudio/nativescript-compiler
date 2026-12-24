@@ -122,6 +122,7 @@ abstract class JSTypedArrayElement<V : Any>(val kind: JSTypedArrayKind) {
     /** `===`, or SameValueZero (NaN equal to itself). */
     abstract fun same(a: V, b: V, zero: Boolean): Boolean
     abstract fun string(value: V): String
+    abstract fun localeString(value: V, locales: Any?, options: Any?): String
     /** The value `===` could find, or null where `search` is not of the element type. */
     abstract fun searched(search: Any?): V?
 }
@@ -143,6 +144,7 @@ abstract class JSNumberElement(kind: JSTypedArrayKind) : JSTypedArrayElement<Dou
     }
     override fun same(a: Double, b: Double, zero: Boolean): Boolean = a == b || (zero && a.isNaN() && b.isNaN())
     override fun string(value: Double): String = jsNumberToString(value)
+    override fun localeString(value: Double, locales: Any?, options: Any?): String = jsNumberToLocaleString(value, locales, options)
     override fun searched(search: Any?): Double? = jsNumeric(jsBox(search))
 }
 
@@ -153,6 +155,7 @@ abstract class JSBigIntElement(kind: JSTypedArrayKind) : JSTypedArrayElement<JSB
     override fun less(a: JSBigInt, b: JSBigInt): Boolean = a < b
     override fun same(a: JSBigInt, b: JSBigInt, zero: Boolean): Boolean = a == b
     override fun string(value: JSBigInt): String = value.toString()
+    override fun localeString(value: JSBigInt, locales: Any?, options: Any?): String = jsBigIntToLocaleString(value, locales, options)
     override fun searched(search: Any?): JSBigInt? = jsBox(search) as? JSBigInt
 }
 
@@ -658,7 +661,8 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     fun join(separator: String? = ","): String = (0 until count).joinToString(separator ?: ",") { element.string(value(it)) }
 
     override fun toString(): String = join()
-    fun toLocaleString(): String = join()
+    fun toLocaleString(locales: Any? = null, options: Any? = null): String =
+        (0 until count).joinToString(",") { element.localeString(value(it), locales, options) }
 
     // JSDynamic
 
@@ -764,7 +768,7 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
             "includes" -> JSMethod { _, a -> element.searched(arg(a, 0))?.let { includes(it, number(a, 1)) } ?: false }
             "join" -> JSMethod { _, a -> join(if (jsIsNullish(arg(a, 0))) "," else jsToString(arg(a, 0))) }
             "toString" -> JSMethod { _, _ -> toString() }
-            "toLocaleString" -> JSMethod { _, _ -> toLocaleString() }
+            "toLocaleString" -> JSMethod { _, a -> toLocaleString(a.getOrNull(0), a.getOrNull(1)) }
             "forEach" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); val t = test(cb); first { v, k -> t(v, k); false }; null }
             "map" -> JSMethod { _, a -> val callback = arg(a, 0); jsCheckCallable(callback); mapped { v, k -> element.convert(jsCall(callback, v, k.toDouble(), this)) } }
             "filter" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); filtered(test(cb)) }

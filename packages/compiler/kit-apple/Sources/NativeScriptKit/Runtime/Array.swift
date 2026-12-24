@@ -57,6 +57,14 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     public init() { held = [] }
     public init(_ elements: [Element]) { held = elements }
+    public init(jsSingle arg: Any?) throws {
+        held = []
+        if let n = jsFlat(arg) as? Double {
+            try jsSetLength(checked: n)
+        } else {
+            held = [Self.viewed(arg)]
+        }
+    }
     @usableFromInline init(_ elements: [Element], mayHaveHoles: Bool) {
         held = elements
         self.mayHaveHoles = mayHaveHoles
@@ -779,9 +787,9 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     /// `array.fill(value, start, end)`: in place, returns the array.
     @discardableResult
-    public final func fill(_ value: Element, _ start: Double = 0, _ end: Double? = nil) -> JSArray<Element> {
+    public final func fill(_ value: Element, _ start: Double? = nil, _ end: Double? = nil) -> JSArray<Element> {
         let length = heldCount
-        let s = jsRelativeIndex(start, length)
+        let s = jsRelativeIndex(start ?? 0, length)
         let e = end.map { jsRelativeIndex($0, length) } ?? length
         if s < e {
             storage.replaceSubrange(s..<e, with: repeatElement(value, count: e - s))
@@ -793,10 +801,10 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     // MARK: Copies
 
     /// `array.slice(start, end)`.
-    @inlinable public final func slice(_ start: Double = 0, _ end: Double? = nil) -> JSArray<Element> {
+    @inlinable public final func slice(_ start: Double? = nil, _ end: Double? = nil) -> JSArray<Element> {
         track()
         let length = storage.count
-        let s = jsRelativeIndex(start, length)
+        let s = jsRelativeIndex(start ?? 0, length)
         let e = end.map { jsRelativeIndex($0, length) } ?? length
         guard s < e else { return JSArray() }
         return JSArray(jsTracker == nil ? Array(storage[s..<e]) : (s..<e).map(read), mayHaveHoles: mayHaveHoles)

@@ -12,7 +12,12 @@ export const TYPED_ARRAYS: readonly string[] = ['Int8Array', 'Uint8Array', 'Uint
 export const BUFFER_TYPES: ReadonlySet<string> = new Set(['ArrayBuffer', ...TYPED_ARRAYS, 'DataView']);
 
 /** Built-in global constructors whose runtime class represents them when used as a value (`Object.getPrototypeOf(Map)`). */
-export const BUILTIN_CONSTRUCTOR_CLASSES: Readonly<Record<string, string>> = Object.assign(Object.create(null), { Map: 'JSMap', Set: 'JSSet', RegExp: 'JSRegExp', WeakMap: 'JSWeakMap', WeakSet: 'JSWeakSet', BigInt: 'JSBigInt', Symbol: 'JSSymbol' });
+export const BUILTIN_CONSTRUCTOR_CLASSES: Readonly<Record<string, string>> = Object.assign(Object.create(null), { Map: 'JSMap', Set: 'JSSet', RegExp: 'JSRegExp', WeakMap: 'JSWeakMap', WeakSet: 'JSWeakSet', WeakRef: 'JSWeakRef', BigInt: 'JSBigInt', Symbol: 'JSSymbol' });
+
+/** Whether `decls` belong only to ambient `.d.ts` files including at least one TypeScript `lib.*.d.ts`. */
+export function isAmbientLibDecls(decls: readonly ts.Declaration[] | undefined): boolean {
+	return !!decls?.length && decls.every((d) => d.getSourceFile().isDeclarationFile) && decls.some((d) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName));
+}
 
 /** Whether `e` is a built-in global identifier evaluated as a value (not called/new'd/instanceof'd/typeof'd, and not a read-only property receiver). */
 export function isBuiltinValueRef(e: ts.Identifier, decl: ts.Declaration | undefined, isWrite: (n: ts.Node) => boolean): { asValue: boolean; isPropertyReceiver: boolean } {

@@ -1,6 +1,6 @@
 // Type tests as Kotlin: instanceof, typeof and truth decided statically.
 import ts from 'typescript';
-import { ERRORS, UNSUPPORTED_LIB_GLOBALS, webClassName } from '../semantics/globals.ts';
+import { ERRORS, isAmbientLibDecls, UNSUPPORTED_LIB_GLOBALS, webClassName } from '../semantics/globals.ts';
 import { LIB_CONSTANTS } from './library.ts';
 import { isUnsupportedLibStatic } from '../semantics/apis/statics.ts';
 import { IOS_TYPINGS, ident, isNullable, kotlinString, optionalType, typeofName, RT } from './syntax.ts';
@@ -55,7 +55,7 @@ export const typeTestsMethods = {
 	libCallable(this: Translator, e: ts.Expression): boolean {
 		const decls = ts.isIdentifier(e) ? this.resolve(e)?.declarations : undefined;
 		if (ts.isIdentifier(e) && decls?.length && decls.every((d) => d.getSourceFile().isDeclarationFile) && webClassName(this.ledger, e.text)) return true;
-		if (!decls?.length || !decls.every((d) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName))) return false;
+		if (!isAmbientLibDecls(decls)) return false;
 		if (ts.isIdentifier(e) && UNSUPPORTED_LIB_GLOBALS.has(e.text)) return false;
 		const t = this.checker.getTypeAtLocation(e);
 		return t.getConstructSignatures().length > 0 || t.getCallSignatures().length > 0;

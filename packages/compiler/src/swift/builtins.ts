@@ -12,6 +12,7 @@ import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
 import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, numericLiteralOnly, optionalElementsType, optionalType, splitTopLevel, swiftString, undefinedAbsent, RT } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, undefinedLiteral } from '../semantics/lang.ts';
+import { arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { ELEMENT_CALLBACKS } from '../semantics/forms/flow.ts';
 import { digitsLiteral } from '../semantics/throws.ts';
@@ -253,7 +254,7 @@ export const builtinMethods = {
 				return `${t}.${name}()`;
 			case 'flat': {
 				const plan = typedFlatPlan(e, el, isUntyped(spelledType(el)));
-				if (plan.kind === 'default') return `${t}.flat()`;
+				if (plan.kind === 'default') return isUntyped(spelledType(el)) || /^JSArray</.test(el) ? `${t}.flat()` : this.convert(`JSArray<Any?>(${t}.jsAnyElements).flat()`, 'JSArray<Any?>', this.typeOf(e));
 				if (plan.kind === 'chain') return t + plan.suffix;
 				if (plan.untyped) return `${t}.flat(${this.coerce(plan.arg, 'Double')})`;
 				if (q) throw this.error(e, 'flat with a depth on an optional array');
@@ -270,7 +271,8 @@ export const builtinMethods = {
 						.join(', ')}, contentsOf: ${this.packed(e.arguments.slice(2), `JSArray<${el}>`, this.elementSlot(e, el))}.storage)`;
 				return `${t}.splice(${[...a().slice(0, 2), ...e.arguments.slice(2).map((x) => this.elementArgument(e, x, el))].join(', ')})`;
 			case 'fill':
-				return `${t}.fill(${[this.elementArgument(e, e.arguments[0], el), ...a().slice(1)].join(', ')})`;
+			case 'slice':
+				return arrayFillOrSliceCall(this, name as 'fill' | 'slice', t, e, (x) => argumentRunsConversion(this, x), () => this.elementArgument(e, e.arguments[0], el), (x) => this.restArgument(e, x, 'Double?'), { untyped: (c) => this.marks.tryCode(`${RT.jsToNumberOrUndefinedThrowing}(${c})`), throwingNumber: (c) => this.marks.tryCode(`${RT.jsToNumberThrowing}(${c})`), zero: '0', nullLit: 'nil' });
 			// An array holding functions as function objects (`heldType`) is searched for the one the function is.
 			case 'indexOf':
 			case 'lastIndexOf':
@@ -293,11 +295,6 @@ export const builtinMethods = {
 			// falls through
 			case 'at':
 				return name === 'at' && !isUntyped(spelledType(el)) && this.states.elementNilIsUndefined(target) ? `(${t}.at(${a().join(', ')}) ?? nil)` : `${t}.${name}(${a().join(', ')})`;
-			case 'slice': {
-				const sliceArgs = a();
-				if (sliceArgs[0] && /^(try )?jsLenientNumberOrNil\(/.test(sliceArgs[0])) sliceArgs[0] = `(${sliceArgs[0]} ?? 0)`;
-				return `${t}.slice(${sliceArgs.join(', ')})`;
-			}
 			case 'join':
 				return `${t}.join(${e.arguments[0] ? this.joinSeparator(e.arguments[0]) : ''})`;
 			case 'concat':

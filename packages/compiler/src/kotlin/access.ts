@@ -361,9 +361,11 @@ export const accessMethods = {
 			// A static method of a class the program declares: its companion's, not the instance method of that name (`ColorBase.equals`).
 			const decl = symbol.valueDeclaration;
 			const method = this.isCompiledMethod(symbol) ? this.compiledMethodIdent(symbol, name) : ident(name);
-			if (this.library && decl && ts.isMethodDeclaration(decl) && isStatic(decl) && ts.isClassDeclaration(decl.parent) && !decl.getSourceFile().isDeclarationFile && !decl.parameters.some((q) => q.dotDotDotToken || isThisParameter(q))) {
-				const params = decl.parameters.map((q, k) => `__s${k}: ${this.paramType(q)}`);
-				return `{ ${params.join(', ')} -> ${this.className(decl.parent)}.${method}(${decl.parameters.map((_, k) => `__s${k}`).join(', ')}) }`;
+			if (decl && ts.isMethodDeclaration(decl) && isStatic(decl) && ts.isClassDeclaration(decl.parent) && !decl.getSourceFile().isDeclarationFile && !decl.parameters.some((q) => q.dotDotDotToken || isThisParameter(q)) && (this.library || decl.parameters.some((q) => this.constantDefault(q)))) {
+				const fnParts = functionTypeParts(this.typeOf(e).replace(/^\((.*)\)\?$/, '$1'));
+				const params = decl.parameters.map((q, k) => `__s${k}: ${this.library ? this.paramType(q) : (fnParts?.params[k] ?? this.paramType(q))}`);
+				const args = decl.parameters.map((q, k) => (!this.library && this.constantDefault(q) ? `(__s${k} ?: ${this.stored(q.initializer!, q, this.typeOf(q.name))})` : `__s${k}`));
+				return `{ ${params.join(', ')}${params.length ? ' ' : ''}-> ${this.className(decl.parent)}.${method}(${args.join(', ')}) }`;
 			}
 			// The base's method as a value: Kotlin has no `super::m`, but a lambda in the class may call `super.m`.
 			if (target.kind === ts.SyntaxKind.SuperKeyword && decl && ts.isMethodDeclaration(decl) && !decl.parameters.some((q) => q.dotDotDotToken || isThisParameter(q))) {

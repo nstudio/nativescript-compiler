@@ -10,6 +10,7 @@ import { isLibDeclaration, mapSourceEntryTypes } from '../semantics/ast.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { constClassExpr, constructorOf, newClassExprCaptures } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
+import { collectionInitPlan } from '../semantics/apis/dataview.ts';
 
 export const constructionMethods = {
 	/** The library error a class is under whose constructors, its own and its program bases', are none; null for another class. */
@@ -128,17 +129,18 @@ export const constructionMethods = {
 		const own = ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
 		const collection = own && ts.isClassLike(own) && !own.getSourceFile().isDeclarationFile && !constructorOf(own, this.checker) ? this.instantiatedCollection(e) : null;
 		if (/^JS(Map|Set)</.test(t) || (collection && /^JS(Map|Set)</.test(collection))) {
-			if (!args.length) return `${t}()`;
-			const src = args[0];
-			// A Set of typed values from an untyped iterable (`new GPUSupportedFeatures(native.features)`): each value converted.
 			const element = /^JSSet<(.*)>$/.exec(collection ?? t)?.[1];
-			if (element && this.isAny(src)) return `${t}(try ${RT.jsCollectionSource}(${this.expr(src)})${isUntyped(spelledType(element)) ? '' : `.map { ${this.fromAnyCode('$0', element, true)} }`})`;
+			const entry = /^JSMap<(.*)>$/.exec(collection ?? t)?.[1];
+			const plan = collectionInitPlan(args, this.checker, (x) => this.isAny(x), !!entry, true);
+			if (plan?.kind === 'empty') return `${t}()`;
+			const src = args[0];
+			// A Set of typed values from an untyped or non-iterable source: each value converted.
+			if (element && plan?.kind === 'dynamic') return `${t}(try ${RT.jsCollectionSource}(${this.coerce(src, 'Any?')})${isUntyped(spelledType(element)) ? '' : `.map { ${this.fromAnyCode('$0', element, true)} }`})`;
 			if (element && ts.isArrayLiteralExpression(src) && !src.elements.some(ts.isSpreadElement)) return `${t}(${this.array(src, `JSArray<${element}>`)})`;
 			// Entries written in place take the map's own types (a function value, which lenient code would hold optional).
-			const entry = /^JSMap<(.*)>$/.exec(collection ?? t)?.[1];
-			if (entry && this.isAny(src)) {
+			if (entry && plan?.kind === 'dynamic') {
 				const [k, v] = splitTopLevel(entry);
-				return `${t}(try ${RT.jsMapEntries}(${this.expr(src)})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { (${this.fromAnyCode('$0.0', k, true)}, ${this.fromAnyCode('$0.1', v, true)}) }`})`;
+				return `${t}(try ${RT.jsMapEntries}(${this.coerce(src, 'Any?')})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { (${this.fromAnyCode('$0.0', k, true)}, ${this.fromAnyCode('$0.1', v, true)}) }`})`;
 			}
 			if (entry && ts.isArrayLiteralExpression(src) && splitTopLevel(entry).length === 2) return `${t}(${this.coerce(src, `JSArray<(${splitTopLevel(entry).join(', ')})>`)})`;
 			const iter = isOptional(this.typeOf(src)) ? `(${this.iterable(src)} ?? ${this.typeOf(src).replace(/\?$/, '')}())` : this.iterable(src);
@@ -278,7 +280,10 @@ export const constructionMethods = {
 		}
 		if (ts.isIdentifier(callee)) {
 			const decl = this.checker.getTypeAtLocation(callee).getSymbol()?.valueDeclaration;
-			if (decl && ts.isClassLike(decl) && !decl.getSourceFile().isDeclarationFile) return `${t}(${this.args(e).join(', ')})`;
+			if (decl && ts.isClassLike(decl) && !decl.getSourceFile().isDeclarationFile) {
+				if (args.length === 1 && !constructorOf(decl, this.checker) && this.collectionBase(decl)?.startsWith('JSArray<')) return `${t}(jsSingle: ${this.coerce(args[0], 'Any?')})`;
+				return `${t}(${this.args(e).join(', ')})`;
+			}
 			if (!args.length) return `${t}()`;
 			return `${t}(${this.args(e).join(', ')})`;
 		}

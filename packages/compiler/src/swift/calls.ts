@@ -105,7 +105,7 @@ export const callsMethods = {
 			return cls.endsWith('.self') ? cls : `${cls}.self`;
 		}
 		// `o.hasOwnProperty(key)`, `o.propertyIsEnumerable(key)`, `o.isPrototypeOf(v)`: Object.prototype's, whatever Swift type o is.
-		const objProto = ts.isPropertyAccessExpression(callee) && !this.isAny(callee.expression) ? libObjectPrototypeCall(callee, e, this.checker, (x) => this.coerce(x, 'Any?'), (x) => this.propertyKey(x), { hasOwn: RT.jsHasOwn, propEnum: RT.jsPropertyIsEnumerable, isProto: RT.jsIsPrototypeOf }) : null;
+		const objProto = ts.isPropertyAccessExpression(callee) && (!this.isAny(callee.expression) || this.isPrototypeRef(callee.expression)) ? libObjectPrototypeCall(callee, e, this.checker, (x) => this.coerce(x, 'Any?'), (x) => this.propertyKey(x), { hasOwn: RT.jsHasOwn, propEnum: RT.jsPropertyIsEnumerable, isProto: RT.jsIsPrototypeOf }) : null;
 		if (objProto) return objProto;
 		// Reading a callable signal (`count()`, an input, a computed field), including optional-chained `sig?.()`.
 		const sigName = this.symbolName(callee) || (e.questionDotToken ? (this.checker.getNonNullableType(this.checker.getTypeAtLocation(callee)).getSymbol()?.name ?? '') : '');

@@ -237,7 +237,7 @@ export const functionsMethods = {
 		if (BUFFER_TYPES.has(e.text)) return `JS${e.text}.self`;
 		const ctorBase = BUILTIN_CONSTRUCTOR_CLASSES[e.text];
 		if (ctorBase) {
-			const suffix = ctorBase === 'JSMap' ? '<Any?, Any?>' : ctorBase === 'JSSet' ? '<Any?>' : ctorBase === 'JSWeakMap' ? '<AnyObject, Any?>' : ctorBase === 'JSWeakSet' ? '<AnyObject>' : '';
+			const suffix = ctorBase === 'JSMap' ? '<Any?, Any?>' : ctorBase === 'JSSet' ? '<Any?>' : ctorBase === 'JSWeakMap' ? '<AnyObject, Any?>' : ctorBase === 'JSWeakSet' ? '<AnyObject>' : ctorBase === 'JSWeakRef' ? '<AnyObject>' : '';
 			return `${ctorBase}${suffix}.self`;
 		}
 		if (e.text === 'Promise') return 'JSPromiseConstructor.promise';

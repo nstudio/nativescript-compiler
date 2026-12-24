@@ -69,6 +69,10 @@ public enum JSPrototypes {
         }
         let p = JSObject()
         // Populate before setting `isClassPrototype` so `defineProperty` never acquires `holdersLock` under `tableLock`.
+        if cls === JSError.self {
+            try? p.defineProperty("name", JSPropertyDescriptor(value: "Error", enumerable: false, writable: true, configurable: true))
+            try? p.defineProperty("message", JSPropertyDescriptor(value: "", enumerable: false, writable: true, configurable: true))
+        }
         for (key, d) in declared[id] ?? [] { try? p.defineProperty(key, d) }
         p.isClassPrototype = true
         table[id] = p

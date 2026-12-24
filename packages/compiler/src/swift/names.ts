@@ -9,6 +9,7 @@ import { isCoreDeclaration } from '../program/core-facts.ts';
 import { clashingFunctionObjectTypes, collectNamespaceTypes, collectTopDecls, declarationsNamedWith, keptDeclaration, moduleSuffixedName, recordNamespaceClasses } from '../semantics/top-names.ts';
 import { moduleOfDeclaration, nativeTable, swiftTypeNames } from './native/sdk.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
+import { uriValueParamType } from '../semantics/apis/globals.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { dynamicEmptySubclass } from '../semantics/classes.ts';
 import { isAmbientJavaDeclaration } from './types.ts';
@@ -78,10 +79,11 @@ export const namesMethods = {
 		if (name === 'Object' && isLibDeclaration(libDecl) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)) return 'jsObjectBuiltin';
 		if (name === 'Function' && isLibDeclaration(libDecl) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)) return 'jsFunctionConstructor';
 		if (name === 'parseFloat' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return RT.jsParseFloat;
-		if (name === 'decodeURIComponent' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsDecodeURIComponent';
-		if (name === 'encodeURIComponent' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsEncodeURIComponent';
-		if (name === 'decodeURI' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsDecodeURI';
-		if (name === 'encodeURI' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return 'jsEncodeURI';
+		const uriFn = ({ decodeURIComponent: RT.jsDecodeURIComponent, encodeURIComponent: RT.jsEncodeURIComponent, decodeURI: RT.jsDecodeURI, encodeURI: RT.jsEncodeURI } as Record<string, string>)[name];
+		if (uriFn && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) {
+			const pt = uriValueParamType(this, e);
+			return pt === 'String' ? uriFn : `{ (__u0: ${pt}) throws -> String in try ${uriFn}(${RT.jsToString}(__u0)) }`;
+		}
 		if (name === 'isNaN' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) -> Bool in ${RT.jsToNumber}(__v).isNaN }`;
 		if (name === 'isFinite' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) -> Bool in ${RT.jsToNumber}(__v).isFinite }`;
 		const builtinValue = this.builtinConstructorValue(e, libDecl);

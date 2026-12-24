@@ -80,8 +80,9 @@ export const classConstructorMethods = {
 									? [`        for (__k, __v) in ${this.iterable(call.arguments[0])} { self.set(__k, __v) }`]
 									: [`        for __v in ${this.iterable(call.arguments[0])} { self.add(__v) }`]
 								: [];
+						const arraySingle = !appBase && k.collection?.startsWith('JSArray<') && call.arguments.length === 1;
 						const errMsg = errorName ? errorArguments(errorName, call.arguments).message : undefined;
-						const initCode = errorName && (errorArguments(errorName, call.arguments).options || (errMsg && this.typeOf(errMsg) !== 'String')) ? this.errorCall('super.init', errorName, call.arguments, errMsg && this.typeOf(errMsg) !== 'String' ? `${RT.jsStringOrEmpty}(${this.coerce(errMsg, 'Any?')})` : undefined) : populate.length ? 'super.init()' : `super.init(${(given ?? this.args(call)).join(', ')})`;
+						const initCode = errorName && (errorArguments(errorName, call.arguments).options || (errMsg && this.typeOf(errMsg) !== 'String')) ? this.errorCall('super.init', errorName, call.arguments, errMsg && this.typeOf(errMsg) !== 'String' ? `${RT.jsStringOrEmpty}(${this.coerce(errMsg, 'Any?')})` : undefined) : populate.length ? 'super.init()' : arraySingle ? `super.init(jsSingle: ${this.coerce(call.arguments[0], 'Any?')})` : `super.init(${(given ?? this.args(call)).join(', ')})`;
 						return { init: initCode, collectionPopulate: populate };
 					});
 					out.push(`        ${this.tryPrefix(call)}${init}`, ...(selfBox ? [`        ${selfBox} = self`] : []), ...collectionPopulate, ...this.levelStart(cls), ...own(), ...this.statements(stmts.slice(superAt + 1)));
@@ -93,6 +94,9 @@ export const classConstructorMethods = {
 		});
 		this.indent = '    ';
 		k.lines.push(`    ${sameAsBase ? 'override ' : ''}init(${this.params(ctor, false)})${throws} {`, ...body, '    }');
+		if (k.collection?.startsWith('JSArray<')) {
+			k.lines.push(`    required init(arrayLiteral elements: ${k.collection.slice(8, -1)}...) { super.init(elements) }`);
+		}
 		this.declareInit(this.params(ctor, false), !!throws);
 	},
 

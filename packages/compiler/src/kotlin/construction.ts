@@ -9,6 +9,7 @@ import { hasModifier, mapSourceEntryTypes } from '../semantics/ast.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
 import { constClassExpr, constructorOf, dynamicEmptySubclass, newClassExprCaptures, spellInstantiatedCollection } from '../semantics/classes.ts';
 import { resolveWorkerScript } from '../semantics/worker-state.ts';
+import { collectionInitPlan } from '../semantics/apis/dataview.ts';
 
 export const constructionMethods = {
 	/** `new RegExp(…)`: from a pattern, or a copy of an expression with its flags unless others are given. */
@@ -39,18 +40,20 @@ export const constructionMethods = {
 		const collection = own && ts.isClassLike(own) && !own.getSourceFile().isDeclarationFile && !constructorOf(own, this.checker) ? spellInstantiatedCollection(this.checker.getTypeAtLocation(e), this.checker, (a) => this.type(a, e)) : null;
 		const colKind = collection ?? t;
 		if (/^JS(Map|Set)</.test(colKind)) {
-			if (!args.length) return `${t}()`;
+			const isMap = isKit(spelledType(colKind), 'JSMap');
+			const init = collectionInitPlan(args, this.checker, (x) => this.isAny(x), isMap, !this.library);
+			if (init?.kind === 'empty') return `${t}()`;
 			const src = args[0];
-			if (ts.isArrayLiteralExpression(src) && !src.elements.some(ts.isSpreadElement) && isKit(spelledType(colKind), 'JSMap')) {
+			if (ts.isArrayLiteralExpression(src) && !src.elements.some(ts.isSpreadElement) && isMap) {
 				const [k, v] = splitTopLevel(/^JSMap<(.*)>$/.exec(colKind)![1]);
 				return `${t}(listOf(${src.elements.map((x) => (ts.isArrayLiteralExpression(x) ? `Pair<${k}, ${v}>(${this.coerce(x.elements[0], k)}, ${this.coerce(x.elements[1], v)})` : this.expr(x))).join(', ')}))`;
 			}
-			// An untyped source: nothing for null or undefined, each value converted to the collection's types.
-			if (this.isAny(src) && !this.library) {
+			// An untyped or non-iterable source: nothing for null or undefined, each value converted to the collection's types.
+			if (init?.kind === 'dynamic') {
 				const set = /^JSSet<(.*)>$/.exec(colKind)?.[1];
-				if (set) return `${t}(${RT.jsCollectionSource}(${this.expr(src)})${isUntyped(spelledType(set)) ? '' : `.map { ${this.fromAnyCode('it', set, true)} }`})`;
+				if (set) return `${t}(${RT.jsCollectionSource}(${this.coerce(src, 'Any?')})${isUntyped(spelledType(set)) ? '' : `.map { ${this.fromAnyCode('it', set, true)} }`})`;
 				const [k, v] = splitTopLevel(/^JSMap<(.*)>$/.exec(colKind)![1]);
-				return `${t}(${RT.jsMapEntries}(${this.expr(src)})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { Pair<${k}, ${v}>(${this.fromAnyCode('it.first', k, true)}, ${this.fromAnyCode('it.second', v, true)}) }`})`;
+				return `${t}(${RT.jsMapEntries}(${this.coerce(src, 'Any?')})${isUntyped(spelledType(k)) && isUntyped(spelledType(v)) ? '' : `.map { Pair<${k}, ${v}>(${this.fromAnyCode('it.first', k, true)}, ${this.fromAnyCode('it.second', v, true)}) }`})`;
 			}
 			const iter = isNullable(this.typeOf(src)) ? `(${this.iterable(src)} ?: emptyList())` : this.iterable(src);
 			if (isKit(spelledType(colKind), 'JSMap')) {

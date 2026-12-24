@@ -36,7 +36,8 @@ export const NUMBER_METHODS = apiTable<NumberMethod>('method', {
  * other than a Date: valueOf, Symbol.toPrimitive), which can throw, so it converts by the kits' throwing ToNumber.
  */
 export function argumentRunsConversion(t: { heldUntyped(n: ts.Node): boolean; isObjectRef(n: ts.Node): unknown; typeOf(n: ts.Node): string }, x: ts.Expression): boolean {
-	return t.heldUntyped(x) || (!!t.isObjectRef(x) && t.typeOf(x) !== 'JSDate');
+	const base = t.typeOf(x).replace(/[?!]$/, '');
+	return t.heldUntyped(x) || base === 'JSSymbol' || base === 'JSBigInt' || (!!t.isObjectRef(x) && base !== 'JSDate');
 }
 
 /** `number.<name>(…)`; null for a method numbers do not have. */

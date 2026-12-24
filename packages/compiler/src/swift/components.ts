@@ -102,6 +102,7 @@ export const componentMethods = {
 		const params = fn.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'));
 		const own = params.map((p) => escapingParam(untypedArrayDestructuringParam(p, this.checker) ? 'Any?' : this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : p.questionToken || p.initializer || this.states.mayBeNull(p) || nullableTypeNode(p.type) ? optionalType(this.typeOf(p.name)) : this.typeOf(p.name)));
 		if (this.takesRestArray(fn)) return `(JSArray<Any?>) throws -> ${this.closureResult(fn).target}`;
+		if (ts.isFunctionExpression(fn) && this.readsArguments(fn) && (!this.slotOf(fn) || this.slotOf(fn)!.getDeclaration() === fn)) return `(JSArray<Any?>) throws -> ${this.closureResult(fn).target}`;
 		return `(${[...own, ...(this.library && ts.isFunctionExpression(fn) && (isMethodValue(fn) || this.readsArguments(fn)) ? [] : this.unusedParameters(fn))].join(', ')}) throws -> ${this.closureResult(fn).target}`;
 	},
 

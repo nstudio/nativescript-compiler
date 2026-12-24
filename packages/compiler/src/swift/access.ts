@@ -288,6 +288,14 @@ export const accessMethods = {
 			const code = `${RT.jsField}(${this.expr(target)}, ${swiftString(name)})`;
 			return isUntyped(spelledType(t)) ? code : this.readConverts(e, (c) => this.fromAnyCode(c, t, true), code);
 		}
+		// `JSObject` (e.g. `Error.prototype`) and synthetic shapes' inherited `Object.prototype` members (`toString`, `valueOf`, ...): read via `jsGet`/`jsField`.
+		const baseClean = base.replace(/[?!]$/, '');
+		const shapeMissingProto = /^Object_\w+$/.test(baseClean) && ['toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString'].includes(name) && !this.shapes.named(baseClean)?.fields.some((f) => f.name === name);
+		if (!isWriteTarget(e) && !e.questionDotToken && (baseClean === 'JSObject' || shapeMissingProto)) {
+			const t = this.typeOf(e);
+			const code = `${RT.jsField}(${this.expr(target)}, ${swiftString(name)})`;
+			return isUntyped(spelledType(t)) ? code : this.readConverts(e, (c) => this.fromAnyCode(c, t, true), code);
+		}
 		if (byKey(this, e)) {
 			// A key of a dictionary-typed object: undefined when missing.
 			// `limits?.constructor`: the record as optional, whichever Swift holds it as.
@@ -449,10 +457,19 @@ export const accessMethods = {
 		if (decl.typeParameters?.length || decl.asteriskToken || decl.parameters.some((q) => q.dotDotDotToken) || !ts.isClassDeclaration(decl.parent) || decl.getSourceFile().isDeclarationFile || !this.programClass(e.expression)) return null;
 		const fn = functionParts(this.typeOf(e));
 		const cell = fn && fn.rest < 0 ? this.functionCell(escapingFunction(fn)) : null;
-		if (!cell) return null;
+		if (!fn || !cell) return null;
 		const ref = `${this.expr(e.expression)}.${this.memberName(e)}`;
 		if (!this.functionDepth) this.isolatedInit = true;
-		return `${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(ref.replace(/`/g, ''))}, ${ref})`;
+		const wrap = decl.parameters.some((q) => this.constantDefault(q));
+		const fnExpr = wrap
+			? (() => {
+					const args = decl.parameters.map((q, k) => (this.constantDefault(q) ? `(__p${k} ?? ${this.stored(q.initializer!, q, this.typeOf(q.name))})` : `__p${k}`));
+					const call = this.marks.tryIf(this.throwsInfo.fn(decl), `${ref}(${args.join(', ')})`);
+					const body = fn.result !== 'Void' ? `return ${call}` : this.returnTypeOf(decl) === 'Void' ? call : `_ = ${call}`;
+					return `{ (${fn.params.map((t, k) => `__p${k}: ${t}`).join(', ')}) throws -> ${fn.result} in ${body} }`;
+				})()
+			: ref;
+		return `${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(ref.replace(/`/g, ''))}, ${fnExpr})`;
 	},
 
 	/** A read of strict code's parameter its group's form widens, held implicitly unwrapped: it may be nil where its type says not. */

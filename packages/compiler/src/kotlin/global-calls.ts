@@ -150,9 +150,9 @@ export const globalCallsMethods = {
 			return `${resolvers.name}.resolve(${this.restArgument(e, arg(0), resolvers.type)})`;
 		}
 		const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
-		const isFunctionValue = !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
-		const fnType = this.declaredTypeOf(callee) ?? this.typeOf(callee);
 		const varDecl = this.resolve(callee)?.valueDeclaration;
+		const isFunctionValue = !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared) || (!!varDecl && (ts.isVariableDeclaration(varDecl) || ts.isParameter(varDecl) || ts.isBindingElement(varDecl)));
+		const fnType = this.declaredTypeOf(callee) ?? this.typeOf(callee);
 		// A function held untyped (one of several function types): called as script calls it.
 		if (isUntyped(spelledType(fnType)) || isUntyped(spelledType(this.typeOf(callee))) || (varDecl && ts.isVariableDeclaration(varDecl) && isUntyped(spelledType(this.typeOf(varDecl.name)))) || this.isAny(callee)) {
 			const code = `${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`;

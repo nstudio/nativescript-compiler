@@ -175,6 +175,8 @@ export function convertsUntyped(n: ts.Node, untyped: (n: ts.Node) => boolean, li
  */
 export function untypedArithmetic(checker: ts.TypeChecker, e: ts.Node, types: Pick<OperandTypes, 'held' | 'big' | 'string'>): boolean {
 	if (!numericOperation(e) || !operandsHeld(e as ts.BinaryExpression, types) || bothBig(e as ts.BinaryExpression, types)) return false;
+	const b = e as ts.BinaryExpression;
+	if (types.big(b.left) || types.big(b.right)) return true;
 	let x: ts.Node = e;
 	while (ts.isParenthesizedExpression(x.parent)) x = x.parent;
 	const p = x.parent;

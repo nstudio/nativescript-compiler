@@ -179,7 +179,7 @@ export const loopsMethods = {
 		if (t.startsWith('[') && !t.includes(':')) return `${RT.jsIterator}(JSArray<Any?>((${code}).map { $0 as Any? }))`;
 		if (isBuiltinIterable(t, e, this.checker)) return `${RT.jsIterator}(${code})`;
 		// A `[Symbol.iterator]()` giving other than an iterator class: its result checked as the class's `jsAnyIterator` checks it.
-		if (iteratesCheckedResult(e, this.checker, (m) => this.returnTypeOf(m))) return `JSIteratorAdapter<${this.elementTypeOf(e)}>(try ${code}.jsAnyIterator())`;
+		if (iteratesCheckedResult(e, this.checker, (m) => this.returnTypeOf(m)) || this.isObjectShape(t)) return `JSIteratorAdapter<${this.elementTypeOf(e)}>(try ${code}.jsAnyIterator())`;
 		return `JSIteratorAdapter<${this.elementTypeOf(e)}>(${code}.jsSymbolIterator())`;
 	},
 

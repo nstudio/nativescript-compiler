@@ -76,6 +76,12 @@ object JSPrototypes {
             owners[p] = cls
             p["constructor"] = cls
             p.defineProperty("constructor", JSPropertyDescriptor(enumerable = false))
+            if (cls == JSError::class.java) {
+                p["name"] = "Error"
+                p.defineProperty("name", JSPropertyDescriptor(enumerable = false))
+                p["message"] = ""
+                p.defineProperty("message", JSPropertyDescriptor(enumerable = false))
+            }
             val sup = cls.superclass
             p.jsPrototype = if (sup != null && sup != Any::class.java) of(sup) else objectPrototype
             declared[cls]?.forEach { (key, d) -> try { p.defineProperty(key, d) } catch (_: JSException) {} }

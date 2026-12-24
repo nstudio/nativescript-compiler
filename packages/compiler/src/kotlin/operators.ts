@@ -278,7 +278,7 @@ export const operatorsMethods = {
 				if (!libraryClass && this.typeOf(e.right).replace(/\?$/, '').startsWith('Class<')) return `${this.expr(e.right)}.isInstance(${this.coerce(e.left, 'Any?')})`;
 				const name = e.right.getText();
 				// A compiled program makes no String, Number or Boolean wrapper objects.
-				if (['String', 'Number', 'Boolean'].includes(name) && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) {
+				if (['String', 'Number', 'Boolean', 'Symbol'].includes(name) && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) {
 					const left = this.coerce(e.left, 'Any?');
 					return this.marks.isPure(left) ? 'false' : `kotlin.run { ${left}; false }`;
 				}

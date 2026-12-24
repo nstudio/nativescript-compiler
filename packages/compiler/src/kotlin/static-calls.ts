@@ -12,6 +12,7 @@ import { isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
+import { typedArrayOfArg } from '../semantics/apis/dataview.ts';
 import { isPromiseType } from '../semantics/spelled.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { programClassName } from '../semantics/top-names.ts';
@@ -30,7 +31,7 @@ export const staticCallsMethods = {
 			const t = `JS${owner}`;
 			const value = owner.startsWith('Big') ? 'JSBigInt' : 'Double';
 			if (method === 'of') {
-				if (!e.arguments.some(ts.isSpreadElement)) return `${t}.of(${e.arguments.map((x) => this.restArgument(e, x, value)).join(', ')})`;
+				if (!e.arguments.some(ts.isSpreadElement)) return `${t}.of(${e.arguments.map((x) => typedArrayOfArg(this, owner, x, (n) => this.restArgument(e, n, value), (c) => `${RT.jsToBigIntElement}(${c})`, (c) => `${RT.jsToNumberThrowing}(${c})`)).join(', ')})`;
 				const list = `${this.packed(e.arguments, `JSArray<${value}>`, this.restSlot(e, value))}.storage`;
 				return `${t}.of(*${value === 'Double' ? `${list}.toDoubleArray()` : `${list}.toTypedArray()`})`;
 			}
@@ -247,6 +248,7 @@ export const staticCallsMethods = {
 			return `JSPromise.allAny(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`;
 		}
 		if (method === 'allSettled') {
+			if (n === 0 && result === 'JSPromise<JSArray<Any?>>') return 'JSPromise.resolve(JSArray<Any?>())';
 			if (n === 2 || n === 3) return `${RT.jsPromiseAllSettled}(${list.elements.map((x) => this.expr(x)).join(', ')})`;
 			return `JSPromise.allSettledAny(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`;
 		}

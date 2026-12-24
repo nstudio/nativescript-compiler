@@ -1,6 +1,6 @@
 // DataView.prototype.get*/set* and TypedArray.prototype.set argument coercions shared by Swift and Kotlin.
 import ts from 'typescript';
-import { undefinedLiteral } from '../lang.ts';
+import { optionalBufferArgKind, undefinedLiteral } from '../lang.ts';
 
 const DATAVIEW_GET_ONE = new Set(['getInt8', 'getUint8']);
 const DATAVIEW_GET_TWO = new Set(['getInt16', 'getUint16', 'getInt32', 'getUint32', 'getFloat32', 'getFloat64', 'getBigInt64', 'getBigUint64']);
@@ -128,6 +128,9 @@ export function bufferMethodCall(
 	};
 	if (receiverType === 'JSDataView') return dataViewMethodCall(receiver(), method, args, ops);
 	if (method === 'set') return typedArraySetCall(receiver(), receiverType, args, ops);
+	if (method === 'toLocaleString' && !args.some(ts.isSpreadElement)) {
+		return syntax.wrapCall(`${receiver()}.toLocaleString(${args.slice(0, 2).map((x) => b.coerce(x, 'Any?')).join(', ')})`);
+	}
 	if (typedArrayMismatchedReduce(receiverType, method, args, (fn) => b.returnTypeOf(fn), syntax.voidType, syntax.neverType)) {
 		const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver()}, ${syntax.stringLit(method)}, ${b.coerce(args[0], 'Any?')})`);
 		const resT = b.typeOf(callExpr);
@@ -145,4 +148,113 @@ export function typedArrayMismatchedReduce(typedArrayType: string, method: strin
 	const el = typedArrayType.startsWith('JSBig') ? 'JSBigInt' : 'Double';
 	const cbRet = returnTypeOf(cb);
 	return cbRet !== voidType && cbRet !== neverType && cbRet.replace(/[?!]$/, '') !== el;
+}
+
+/** Whether writing/passing `rhsType` into a TypedArray (`JSBig*Array` or numeric) needs a throwing runtime coercion (`jsToBigIntElement` or `jsToNumberThrowing`). */
+export function typedArrayValueCoercion(typedArrayType: string, rhsType: string): 'bigint' | 'number' | null {
+	const isBig = typedArrayType.startsWith('JSBig') || typedArrayType.startsWith('Big');
+	if (isBig) return rhsType === 'JSBigInt' ? null : 'bigint';
+	const base = rhsType.replace(/[?!]$/, '');
+	if (base === 'Double' || base === 'Bool' || base === 'Boolean' || base === 'String') return null;
+	return 'number';
+}
+
+/** Lower one argument of `TypedArray.of(...)` with throwing BigInt/Number coercion where needed. */
+export function typedArrayOfArg(
+	b: { typeOf(n: ts.Expression): string; coerce(n: ts.Expression, t: string): string },
+	owner: string,
+	x: ts.Expression,
+	fallback: (n: ts.Expression) => string,
+	bigInt: (code: string) => string,
+	number: (code: string) => string,
+): string {
+	const kind = typedArrayValueCoercion(owner, b.typeOf(x));
+	if (kind === 'bigint') return bigInt(b.coerce(x, 'Any?'));
+	if (kind === 'number') return number(b.coerce(x, 'Any?'));
+	return fallback(x);
+}
+
+/** Lower the RHS of a TypedArray numeric element assignment (`arr[i] = right`), or null when the default store suffices. */
+export function typedArrayElementRhs(
+	taType: string,
+	rhsType: string,
+	storeAny: () => string,
+	bigInt: (code: string) => string,
+	number: (code: string) => string,
+): string | null {
+	const kind = typedArrayValueCoercion(taType, rhsType);
+	if (kind === 'bigint') return bigInt(storeAny());
+	if (kind === 'number') return number(storeAny());
+	return null;
+}
+
+/** Lower `arr.fill(val, start?, end?)` or `arr.slice(start?, end?)` with JS optional index coercions. */
+export function arrayFillOrSliceCall(
+	b: { typeOf(n: ts.Expression): string; expr(n: ts.Expression): string; toNumber(n: ts.Expression): string; coerce(n: ts.Expression, t: string): string },
+	name: 'fill' | 'slice',
+	recv: string,
+	e: ts.CallExpression,
+	runsConversion: (x: ts.Expression) => boolean,
+	fillFirst: () => string,
+	spreadIdx: (x: ts.Expression) => string,
+	syntax: { untyped(code: string): string; throwingNumber(code: string): string; zero: string; nullLit: string },
+): string {
+	const idx = (x: ts.Expression) => (ts.isSpreadElement(x) ? spreadIdx(x) : optionalIndexArg(b, x, runsConversion(x), syntax));
+	return name === 'fill' ? `${recv}.fill(${[fillFirst(), ...e.arguments.slice(1).map(idx)].join(', ')})` : `${recv}.slice(${e.arguments.map(idx).join(', ')})`;
+}
+
+/** Lower an optional index argument (`start`/`end` of `Array.prototype.fill`/`slice`) preserving `undefined` as omitted and `null` as `0`. */
+export function optionalIndexArg(
+	b: { typeOf(n: ts.Expression): string; expr(n: ts.Expression): string; toNumber(n: ts.Expression): string; coerce(n: ts.Expression, t: string): string },
+	x: ts.Expression,
+	runsConversion: boolean,
+	syntax: { untyped(code: string): string; throwingNumber(code: string): string; zero: string; nullLit: string },
+): string {
+	switch (optionalBufferArgKind(x, (n) => b.typeOf(n))) {
+		case 'zero':
+			return syntax.zero;
+		case 'omitted':
+			return syntax.nullLit;
+		case 'double':
+			return b.expr(x);
+		case 'untyped':
+			return syntax.untyped(b.expr(x));
+		default:
+			return runsConversion ? syntax.throwingNumber(b.coerce(x, 'Any?')) : b.toNumber(x);
+	}
+}
+
+/** Whether a `new Map(src)` / `new Set(src)` argument is statically empty (`null`/`undefined`), needs dynamic runtime iteration (`jsMapEntries`/`jsCollectionSource`), or can use the typed iterable path. */
+export function collectionArgKind(src: ts.Expression, checker: ts.TypeChecker, isMap: boolean): 'empty' | 'dynamic' | 'typed' {
+	const bare = ts.skipOuterExpressions(src);
+	if (bare.kind === ts.SyntaxKind.NullKeyword || undefinedLiteral(bare)) return 'empty';
+	const t = checker.getTypeAtLocation(src);
+	const emptyMask = ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Never;
+	if ((t.flags & emptyMask) !== 0 && !(t.flags & ~(emptyMask))) return 'empty';
+	if (t.isUnion() && t.types.every((u) => (u.flags & emptyMask) !== 0)) return 'empty';
+	if (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return 'dynamic';
+	if (ts.isArrayLiteralExpression(bare)) return 'typed';
+	const nonNull = checker.getNonNullableType(t);
+	const symName = nonNull.getSymbol()?.name ?? '';
+	if (symName === 'Map' || symName === 'ReadonlyMap') return 'typed';
+	if (!isMap && (symName === 'Set' || symName === 'ReadonlySet' || checker.isArrayType(nonNull) || checker.isTupleType(nonNull) || (nonNull.flags & ts.TypeFlags.StringLike) !== 0)) return 'typed';
+	if (nonNull.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.StringLike)) return 'dynamic';
+	const iterSym = nonNull.getProperties().find((p) => p.escapedName === '__@iterator' || p.name === '[Symbol.iterator]');
+	if (!iterSym && !checker.isArrayType(nonNull) && !checker.isTupleType(nonNull)) return 'dynamic';
+	if (isMap) {
+		const el = checker.getTypeArguments(nonNull as ts.TypeReference)[0];
+		if (!el || (!checker.isTupleType(el) && !el.isUnion())) return 'dynamic';
+		if (el.isUnion() && !el.types.every((u) => checker.isTupleType(u))) return 'dynamic';
+	}
+	return 'typed';
+}
+
+/** Lower `new Map(args)` / `new Set(args)` when empty (`()` / `null` / `undefined`) or dynamically iterated; returns null for the typed iterable path. */
+export function collectionInitPlan(args: readonly ts.Expression[], checker: ts.TypeChecker, isAny: (e: ts.Expression) => boolean, isMap: boolean, allowDynamic: boolean): { kind: 'empty' } | { kind: 'dynamic'; src: ts.Expression } | null {
+	if (!args.length) return { kind: 'empty' };
+	const src = args[0];
+	const kind = collectionArgKind(src, checker, isMap);
+	if (kind === 'empty') return { kind: 'empty' };
+	if (allowDynamic && (isAny(src) || kind === 'dynamic')) return { kind: 'dynamic', src };
+	return null;
 }

@@ -397,7 +397,7 @@ export const conversionMethods = {
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${toShape}(object: $0) }`, !(isOptional(to) || to.endsWith('!'))) : `${toShape}(object: ${code})`;
 		}
 		const fromClass = fromShape !== toShape && this.isObjectShape(toShape) ? this.classNamed(fromShape) : undefined;
-		if (fromShape !== toShape && this.isObjectShape(toShape) && (this.isObjectShape(fromShape) || this.protocols.has(fromShape) || (!!fromClass && this.states.viewedClass(fromClass)))) {
+		if (fromShape !== toShape && this.isObjectShape(toShape) && (fromShape === 'JSObject' || this.isObjectShape(fromShape) || this.protocols.has(fromShape) || (!!fromClass && this.states.viewedClass(fromClass)))) {
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${this.viewOf(toShape, '$0')} }`, !(isOptional(to) || to.endsWith('!'))) : this.viewOf(toShape, code);
 		}
 		const fromGenericCls = /^(\w+)<.+>$/.exec(fromShape)?.[1];

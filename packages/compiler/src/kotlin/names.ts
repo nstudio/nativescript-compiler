@@ -9,7 +9,7 @@ import { hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isLibDeclaration,
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
-import { globalOp } from '../semantics/apis/globals.ts';
+import { globalOp, uriValueParamType } from '../semantics/apis/globals.ts';
 import { dynamicEmptySubclass } from '../semantics/classes.ts';
 
 export const namesMethods = {
@@ -87,12 +87,11 @@ export const namesMethods = {
 		// Global URI encoding/decoding functions passed as values (`ids.map(encodeURIComponent)`).
 		const uriValue = ({ encodeURIComponent: RT.jsEncodeURIComponent, decodeURIComponent: RT.jsDecodeURIComponent, encodeURI: RT.jsEncodeURI, decodeURI: RT.jsDecodeURI } as Record<string, string>)[e.text];
 		if (uriValue && asValue && isLibDeclaration(builtinDecl)) {
-			const ctx = this.checker.getContextualType(e);
-			const sig = ctx && this.checker.getNonNullableType(ctx).getCallSignatures()[0];
-			const p0 = sig?.getParameters()[0];
-			const pt = p0 ? this.type(this.checker.getTypeOfSymbolAtLocation(p0, e), e) : 'Any?';
-			const text = pt === 'String' ? '__u0' : `${RT.jsToString}(__u0)`;
-			return `{ __u0: ${pt} -> ${uriValue}(${text}) }`;
+			const paramT = uriValueParamType(this, e);
+			return `{ __u0: ${paramT} -> ${uriValue}(${paramT === 'String' ? '__u0' : `${RT.jsToString}(__u0)`}) }`;
+		}
+		if ((e.text === 'isNaN' || e.text === 'isFinite') && asValue && isLibDeclaration(builtinDecl)) {
+			return e.text === 'isNaN' ? `{ __v: Any? -> ${RT.jsToNumber}(__v).isNaN() }` : `{ __v: Any? -> ${RT.jsIsFinite}(${RT.jsToNumber}(__v)) }`;
 		}
 		// The global timer functions as values (`const schedule: any = setTimeout`).
 		const timerValue = ({ setTimeout: 'jsSetTimeoutValue', setInterval: 'jsSetIntervalValue', clearTimeout: 'jsClearTimeoutValue', clearInterval: 'jsClearIntervalValue' } as Record<string, string>)[e.text];

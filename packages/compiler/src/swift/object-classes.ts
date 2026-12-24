@@ -57,7 +57,7 @@ export const objectClassesMethods = {
 				this.declare(memberOf(f), { kind: 'var', type: held(f) });
 			});
 		} else
-			for (const f of fields) {
+			for (const f of initOrder(fields)) {
 				lines.push(`    var ${ident(memberOf(f))}: ${held(f)}${observer(f) ? ` { didSet { ${observer(f)} } }` : ''}`);
 				this.declare(memberOf(f), { kind: 'var', type: held(f) });
 			}
@@ -187,7 +187,8 @@ export const objectClassesMethods = {
 	 * closure the literal gives, with the object as `this`.
 	 */
 	accessorClass(this: Translator, name: string, fields: ShapeField[]): string {
-		const lines = [`final class ${name}: JSDynamic, JSAccessorKeyed, JSViewing {`, NONISOLATED_DEINIT];
+		const protocols = this.shapeProtocols(fields);
+		const lines = [`final class ${name}: ${['JSDynamic', 'JSAccessorKeyed', 'JSViewing', ...protocols.map((x) => x.conformance)].join(', ')} {`, NONISOLATED_DEINIT];
 		const params: string[] = [];
 		const inits: string[] = [];
 		const viewArgs: string[] = [];
@@ -208,7 +209,7 @@ export const objectClassesMethods = {
 			}
 			return this.reportedRead(v, this.getterSlot(f.type));
 		};
-		for (const f of fields) {
+		for (const f of initOrder(fields)) {
 			const n = ident(f.name);
 			if (!f.accessor) {
 				lines.push(`    var ${n}: ${f.type}`);
@@ -239,6 +240,10 @@ export const objectClassesMethods = {
 			if (a.set) lines.push(`    var ${n}: ${f.type} {`, `        get { ${get} }`, `        set { __set_${ak}(self, newValue${a.get ? '' : '!'}) }`, '    }');
 			else lines.push(`    var ${n}: ${f.type} {`, `        get${a.throws ? ' throws' : ''} { ${get} }`, '    }');
 			this.declare(f.name, { kind: 'var', type: f.type, throws: !a.set && !!a.throws });
+		}
+		for (const x of protocols) {
+			lines.push(...x.lines);
+			for (const [n, m] of x.members) this.declare(n, m);
 		}
 		lines.push('    private let jsOrder: [String]?', '    private let jsRoot: JSDynamic?', '    var jsViewRoot: JSDynamic? { jsRoot }');
 		lines.push(`    init(${[...params, 'jsOrder: [String]? = nil', 'jsRoot: JSDynamic? = nil'].join(', ')}) {`, ...inits, '        self.jsOrder = jsOrder', '        self.jsRoot = jsRoot', '    }');

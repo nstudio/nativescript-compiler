@@ -296,6 +296,7 @@ public final class JSMatch {
     /// What a replace callback is given: the match, each group, the index, the input, and the groups object when the pattern names any.
     public var replacerArguments: [Any?] { values.storage.map { $0 as Any? } + [index, input] + (groups.map { [$0 as Any?] } ?? []) }
     public var length: Double { values.length }
+    public func toString() -> String { values.join() }
 }
 
 /// A match's `indices` (the `d` flag): `[start, end]` per group, with `groups`.

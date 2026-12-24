@@ -236,7 +236,8 @@ export const conversionMethods = {
 			body.push(`    ${a.set ? 'var' : 'val'} ${n}: ${f.type}`, `        get() = ${a.get ? `__get_${ak}(this)` : 'null'}`);
 			if (a.set) body.push(`        set(v) { __set_${ak}(this, v${a.get ? '' : '!!'}) }`);
 		}
-		const lines = [`class ${name}(${[...params, 'private val jsOrder: List<String>? = null', 'private val jsRoot: JSDynamic? = null'].join(', ')}) : JSDynamic, JSAccessorKeyed, JSViewing {`, ...body];
+		const protocols = this.shapeProtocols(fields);
+		const lines = [`class ${name}(${[...params, 'private val jsOrder: List<String>? = null', 'private val jsRoot: JSDynamic? = null'].join(', ')}) : ${['JSDynamic', 'JSAccessorKeyed', 'JSViewing', ...protocols.map((x) => x.conformance)].join(', ')} {`, ...body, ...protocols.flatMap((x) => x.lines)];
 		lines.push('    override val jsViewRoot: JSDynamic? get() = jsRoot');
 		lines.push('    companion object {', `        fun jsView(o: Any?): ${name} = (o as? ${name}) ?: ${name}(${[...viewArgs, `jsRoot = ${RT.jsViewRootOf}(o)`].join(', ')})`, '    }');
 		lines.push(`    override val jsKeys: List<String> get() = jsRoot?.jsKeys ?: jsOrder ?: listOf(${fields.map((f) => kotlinString(f.name)).join(', ')})`);

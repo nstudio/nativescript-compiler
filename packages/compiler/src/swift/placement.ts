@@ -672,6 +672,9 @@ export const placementMethods = {
 				const d = sym?.valueDeclaration && ts.isFunctionDeclaration(sym.valueDeclaration) && !sym.valueDeclaration.body ? (sym.declarations?.find((x) => ts.isFunctionDeclaration(x) && !!x.body) ?? sym.valueDeclaration) : sym?.valueDeclaration;
 				if (!this.library && d && ts.isFunctionExpression(d) && d.name && d.name.text === (bare as ts.Identifier).text && takesReceiver(d)) return ident(d.name.text);
 				if (d && ts.isFunctionDeclaration(d) && d.body && !d.getSourceFile().isDeclarationFile && !this.takesThis(d)) return this.boxDeclared(this.expr(e), d);
+				if (d && ts.isVariableDeclaration(d) && d.initializer && ts.isFunctionExpression(ts.skipParentheses(d.initializer)) && this.readsArguments(ts.skipParentheses(d.initializer) as ts.FunctionExpression) && /^(\(JSArray<Any\?>\))/.test(source)) {
+					return this.boxFunction(this.expr(e), source, 0);
+				}
 				const propDecl = ts.isPropertyAccessExpression(bare) ? this.checker.getSymbolAtLocation(bare.name)?.valueDeclaration : undefined;
 				const lenientOptFn = !this.library && isFunctionType(source) && (this.declaredTypeOf(bare) === optionalType(source) || (this.lenient && ((!!propDecl && (ts.isPropertyDeclaration(propDecl) || ts.isParameter(propDecl))) || (!!d && ts.isParameter(d)))));
 				let fromFn = lenientOptFn ? optionalType(source) : source;
@@ -833,7 +836,7 @@ export const placementMethods = {
 			}
 		}
 		if (/^JSRecord<.+>[?!]?$/.test(source) && /^JSRecord<Any\?>[?!]?$/.test(target) && !isNamed(spelledType(source), 'JSRecord<Any?>')) return this.convert(this.expr(e), source, target);
-		if (source.replace(/[?!]$/, '') === 'JSObject' && /^JSRecord<.+>[?!]?$/.test(target)) return this.convert(this.expr(e), source, target);
+		if (source.replace(/[?!]$/, '') === 'JSObject' && (/^JSRecord<.+>[?!]?$/.test(target) || this.isObjectShape(target.replace(/[?!]$/, '')))) return this.convert(this.expr(e), source, target);
 		// A promise of one type where a promise of another type is wanted (`Promise<File?[]>` -> `Promise<File[]>`, `Promise<string>` -> `Promise<any>`).
 		if (/^JSPromise<.+>[?!]?$/.test(source) && /^JSPromise<.+>[?!]?$/.test(target) && source.replace(/[?!]$/, '') !== target.replace(/[?!]$/, '')) return this.convert(this.expr(e), source, target);
 		if ((/^Rx(?:Observable|Subject|BehaviorSubject|ReplaySubject)<.+>[?!]?$/.test(source) && /^RxObservable<.+>[?!]?$/.test(target)) || (/^Signal<.+>[?!]?$/.test(source) && /^Signal<.+>[?!]?$/.test(target))) return this.convert(this.expr(e), source, target);
@@ -1095,6 +1098,7 @@ export const placementMethods = {
 		const value = ts.isPropertyAccessExpression(e) ? this.methodValueRead(e) : declared?.startsWith('FunctionCell_') ? declared : null;
 		const hc = value ? this.functionCell(declared && ts.isFunctionDeclaration(decl) ? escapingFunction(functionParts(this.functionValueType(decl))!) : have.text) : null,
 			gc = this.functionCell(want.text);
+		if (value && gc && value.startsWith(`${gc}.`)) return value;
 		if (!value || !hc || !gc) return `{ (${params.join(', ')}) throws -> ${want.result} in ${body} }`;
 		return `{ (__i: JSFunctionAlias) -> ${want.text} in ${RT.jsIdentified}(${gc}(f: { (${params.join(', ')}) throws -> ${want.result} in ${this.keeping('__i', body, want.result)} }), __i).f }(JSFunctionAlias(cell: ${hc}(f: ${value})))`;
 	},

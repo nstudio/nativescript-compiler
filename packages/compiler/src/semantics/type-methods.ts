@@ -3,6 +3,7 @@
 // (`typeOf`: the backend's own type of it, `plainTypeOf`, as the value states hold it), and the questions over that
 // type. Not traced: they read the backend's own spellings (the decision trace records `StateBackend.typeOf`).
 import ts from 'typescript';
+import { isUntypedDestructuringArg } from './shapes.ts';
 import { declaresThis, destructuringSource } from './ast.ts';
 import { intersectionAliasMembers, iteratedType } from './lang.ts';
 import { literalTypeClassOf, type LiteralClassBackend } from './classes.ts';
@@ -51,8 +52,9 @@ export const typeMethods = {
 	type(this: TypeHost, t: ts.Type, where?: ts.Node): string {
 		const s = this.typeView.spelling;
 		const untypedArray = () => s.spell(nativeType(s, 'array', 'JSArray', [untyped(s)]));
-		const at = this.spelling.findIndex((x) => x.type === t);
-		if (at >= 0 || this.shaping.has(t)) {
+		const same = (u: ts.Type) => u === t || (!!t.symbol && u.symbol === t.symbol && t.symbol.getName() === '__object');
+		const at = this.spelling.findIndex((x) => same(x.type));
+		if (at >= 0 || this.shaping.has(t) || [...this.shaping].some(same)) {
 			if (at >= 0) for (const x of this.spelling.slice(at)) x.cycle = true;
 			return this.checker.isTupleType(t) || this.checker.isArrayType(t) ? untypedArray() : s.spell(untyped(s));
 		}
@@ -76,6 +78,7 @@ export const typeMethods = {
 		const narrowed = this.narrowedHeld(n);
 		if (narrowed) return this.type(narrowed.type, n);
 		if (this.untypedArithmetic(n)) return s.spell(untyped(s));
+		if (ts.isArrayLiteralExpression(n) && isUntypedDestructuringArg(n, this.checker)) return s.spell(nativeType(s, 'array', 'JSArray', [untyped(s)]));
 		// A tuple literal where an array is held (a rest tuple, one on a recursive alias's cycle) is built as that array by `array`.
 		let tupleArray: string | null = null;
 		if (ts.isArrayLiteralExpression(n) && this.checker.isTupleType(this.checker.getTypeAtLocation(n))) {

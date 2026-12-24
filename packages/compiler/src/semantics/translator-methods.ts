@@ -9,7 +9,7 @@ import type { ValueStates } from './states/value-states.ts';
 import { declaresThis, isWriteTarget, notIterable, resolveSymbol, thisNodes } from './ast.ts';
 import { augmentedPropertyRead, ignoresThisArg, implementedInterfaces, iterationThrows, thisArgCall, untypedNarrowedId, withoutThisArg, WELL_KNOWN_MEMBERS, type ThisArgUse } from './lang.ts';
 import { isLibDeclaration } from './ast.ts';
-import { isLibGlobal } from './globals.ts';
+import { ERRORS, isLibGlobal } from './globals.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import type { ProgramFacts } from './facts.ts';
 import type { UnsetGroupTyping } from './regexp.ts';
@@ -398,7 +398,8 @@ export const frontMethods = traceMethods('front', {
 	isPrototypeRef(this: Front & Pick<StateBackend, 'resolve'>, e: ts.Node): boolean {
 		if (!ts.isPropertyAccessExpression(e) || e.name.text !== 'prototype') return false;
 		const target = e.expression;
-		if (ts.isIdentifier(target) && target.text === 'Object' && isLibGlobal(this, target)) return true;
+		if (ts.isIdentifier(target) && (target.text === 'Object' || target.text === 'Function') && isLibGlobal(this, target)) return true;
+		if (ts.isIdentifier(target) && ERRORS[target.text] && this.resolve(target)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile)) return true;
 		const sym = this.resolve(target);
 		return !!(sym && sym.flags & ts.SymbolFlags.Class) && (!!this.library || !sym.declarations?.every((d) => d.getSourceFile().isDeclarationFile));
 	},
@@ -705,14 +706,18 @@ export const frontMethods = traceMethods('front', {
 			const visit = (n: ts.Node) => {
 				if (ts.isClassLike(n)) {
 					const base = n.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
-					if (base && ts.isIdentifier(base.expression)) {
-						this.extended.add(base.expression.text);
-						const d = this.resolve(base.expression)?.valueDeclaration;
+					let baseExpr: ts.Expression | undefined = base?.expression;
+					while (baseExpr && (ts.isParenthesizedExpression(baseExpr) || (ts.isBinaryExpression(baseExpr) && baseExpr.operatorToken.kind === ts.SyntaxKind.CommaToken))) {
+						baseExpr = ts.isParenthesizedExpression(baseExpr) ? baseExpr.expression : baseExpr.right;
+					}
+					if (baseExpr && ts.isIdentifier(baseExpr)) {
+						this.extended.add(baseExpr.text);
+						const d = this.resolve(baseExpr)?.valueDeclaration;
 						if (d) this.extendedDecls.add(d);
-						const ce = constClassExpr(base.expression, this.checker);
+						const ce = constClassExpr(baseExpr, this.checker);
 						if (ce) this.extendedDecls.add(ce);
-					} else if (base && ts.isPropertyAccessExpression(base.expression)) {
-						const d = this.resolve(base.expression.name)?.valueDeclaration;
+					} else if (baseExpr && ts.isPropertyAccessExpression(baseExpr)) {
+						const d = this.resolve(baseExpr.name)?.valueDeclaration;
 						if (d) this.extendedDecls.add(d);
 					}
 					for (const i of implementedInterfaces(this.checker, n)) {

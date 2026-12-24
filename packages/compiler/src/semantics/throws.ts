@@ -3,7 +3,7 @@ import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isLi
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
 import { derivedConstructorPrimitiveReturn, inAssignmentPattern, isWriteTarget } from './ast.ts';
 import { isIndexableTypeParameter } from './types.ts';
-import { BUFFER_TYPES } from './globals.ts';
+import { BUFFER_TYPES, TYPED_ARRAYS } from './globals.ts';
 import { conversionThrows, convertsPlainly, convertsUntyped, conversionCall } from './apis/operators.ts';
 import { Framework } from '../adapters/hooks.ts';
 
@@ -46,7 +46,7 @@ const THROWING_BUILTINS = new Set([
 	'Generator.next',
 	'Generator.return',
 	'Generator.throw',
-	...['Int8', 'Uint8', 'Uint8Clamped', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float32', 'Float64', 'BigInt64', 'BigUint64'].flatMap((t) => [`${t}Array.set`, `${t}Array.reduce`, `${t}Array.reduceRight`, `${t}Array.from`, `${t}Array.with`, `${t}Array.filter`, `${t}Array.map`, `${t}Array.slice`, `${t}Array.subarray`]),
+	...['Int8', 'Uint8', 'Uint8Clamped', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float32', 'Float64', 'BigInt64', 'BigUint64'].flatMap((t) => [`${t}Array.set`, `${t}Array.reduce`, `${t}Array.reduceRight`, `${t}Array.from`, `${t}Array.with`, `${t}Array.filter`, `${t}Array.map`, `${t}Array.slice`, `${t}Array.subarray`, `${t}Array.toLocaleString`]),
 	...['Int8', 'Uint8', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float32', 'Float64', 'BigInt64', 'BigUint64'].flatMap((t) => [`DataView.get${t}`, `DataView.set${t}`]),
 	'Number.toLocaleString',
 	'BigInt.toLocaleString',
@@ -428,6 +428,14 @@ export class Throws {
 		// A plain, compound or update assignment to an array's or typed array's element at a key that may be no index writes it as script does, by key (`jsSet`).
 		const arrayOrTyped = (t: ts.Type) => c.isArrayLikeType(t) || BUFFER_TYPES.has(t.getSymbol()?.name ?? '');
 		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left) && arrayOrTyped(c.getNonNullableType(c.getTypeAtLocation(n.left.expression))) && !(c.getTypeAtLocation(n.left.argumentExpression).flags & ts.TypeFlags.NumberLike)) return true;
+		// Writing a mismatched value into a TypedArray (e.g. non-BigInt into BigInt64Array or BigInt/Symbol/object into numeric TypedArray) converts via throwing ToBigInt/ToNumber.
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left)) {
+			const recvSym = c.getNonNullableType(c.getTypeAtLocation(n.left.expression)).getSymbol()?.name ?? '';
+			if (TYPED_ARRAYS.includes(recvSym)) {
+				const rt = c.getTypeAtLocation(n.right);
+				if (recvSym.startsWith('Big') ? !(rt.flags & ts.TypeFlags.BigIntLike) : !(rt.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike))) return true;
+			}
+		}
 		if ((ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && readWrite(n, c)) {
 			const t = readWrite(n, c)!.target;
 			if (ts.isElementAccessExpression(t) && c.isArrayLikeType(c.getNonNullableType(c.getTypeAtLocation(t.expression))) && !(c.getTypeAtLocation(t.argumentExpression).flags & ts.TypeFlags.NumberLike)) return true;
@@ -475,8 +483,19 @@ export class Throws {
 		if (ts.isCallExpression(n) && ts.isElementAccessExpression(n.expression) && iterationThrows(c.getTypeAtLocation(n.expression.expression), c)) return true;
 		// A library function iterating an untyped value (`Array.from(x)`, `new Set(x)`) iterates it through the runtime, which throws for what is no iterable.
 		if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.arguments?.some((a, i) => iterableParameter(c, n, i) && this.untyped(a))) return true;
-		// The array overloads of `new Map(x)` and `new Set(x)` resolve for an untyped x, which the runtime still iterates.
-		if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && ['Map', 'Set'].includes(n.expression.text) && n.arguments?.[0] && this.untyped(n.arguments[0]) && (c.getSymbolAtLocation(n.expression)?.declarations ?? []).some((d) => isLibFile(d.getSourceFile()))) return true;
+		// The array overloads of `new Map(x)` and `new Set(x)` resolve for an untyped or non-iterable x, which the runtime still iterates and throws for.
+		if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && ['Map', 'Set'].includes(n.expression.text) && n.arguments?.[0] && (c.getSymbolAtLocation(n.expression)?.declarations ?? []).some((d) => isLibFile(d.getSourceFile()))) {
+			const src = n.arguments[0];
+			const st = c.getTypeAtLocation(src);
+			const emptyMask = ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Never;
+			const isEmpty = ts.skipOuterExpressions(src).kind === ts.SyntaxKind.NullKeyword || ((st.flags & emptyMask) !== 0 && !(st.flags & ~emptyMask));
+			if (!isEmpty && !ts.isArrayLiteralExpression(ts.skipOuterExpressions(src))) {
+				const nonNull = c.getNonNullableType(st);
+				const isMap = n.expression.text === 'Map';
+				const iterSym = nonNull.getProperties().find((p) => p.escapedName === '__@iterator' || p.name === '[Symbol.iterator]');
+				if (this.untyped(src) || (!iterSym && !c.isArrayType(nonNull) && !c.isTupleType(nonNull)) || (isMap && nonNull.getSymbol()?.name !== 'Map' && nonNull.getSymbol()?.name !== 'ReadonlyMap')) return true;
+			}
+		}
 		if (ts.isVariableDeclaration(n) && (ts.isObjectBindingPattern(n.name) || ts.isArrayBindingPattern(n.name)) && n.initializer && this.untyped(n.initializer)) return true;
 		// Destructuring runs the getters of the members it reads.
 		if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer) {
@@ -545,6 +564,7 @@ export class Throws {
 		if (call.expression.kind === ts.SyntaxKind.SuperKeyword) {
 			const cls = ts.findAncestor(call, ts.isClassLike);
 			const base = cls && this.ancestors(cls)[1];
+			if (!base && cls && call.arguments?.length === 1 && cls.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword && h.types.some((t) => ts.isIdentifier(t.expression) && t.expression.text === 'Array'))) return true;
 			return base ? this.initThrows(base) : !!cls && this.baseInitThrows(cls);
 		}
 		// A call through a variable, parameter, property or getter holding a function: Swift function types throw.
@@ -604,6 +624,10 @@ export class Throws {
 		// A weak collection made from entries rejects a primitive key.
 		if (ts.isNewExpression(call) && args.length && ts.isIdentifier(call.expression) && ['WeakMap', 'WeakSet'].includes(call.expression.text)) return true;
 		// A program class constructed by the constructor it inherits from a declared one (`class TestClass extends ViewBase`): its own initializer.
+		if (ts.isNewExpression(call) && args.length === 1 && ts.isIdentifier(call.expression)) {
+			const cd = c.getTypeAtLocation(call.expression).getSymbol()?.valueDeclaration;
+			if (cd && ts.isClassLike(cd) && !cd.getSourceFile().isDeclarationFile && !cd.members.some(ts.isConstructorDeclaration) && cd.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword && h.types.some((t) => ts.isIdentifier(t.expression) && t.expression.text === 'Array'))) return true;
+		}
 		if (ts.isNewExpression(call) && decl && ts.isConstructorDeclaration(decl) && decl.getSourceFile().isDeclarationFile && this.implicitConstructorThrows(call)) return true;
 		if (!decl || ts.isJSDocSignature(decl)) {
 			if (ts.isNewExpression(call)) return this.implicitConstructorThrows(call);
@@ -637,6 +661,17 @@ export class Throws {
 			if (owner === 'Number.toString' || owner === 'BigInt.toString') return !!args[0] && digitsLiteral(args[0], 2, 36, null) === null;
 			if (owner && /^Date\.set(?:UTC)?(?:Milliseconds|Seconds|Minutes|Hours|Date|Month|FullYear)$/.test(owner) && args.some((a) => !numberLike(c.getTypeAtLocation(a)))) return true;
 			if (owner && /^(?:BigInt64|BigUint64)Array\.fill$/.test(owner) && !!args[0] && !(c.getTypeAtLocation(args[0]).flags & ts.TypeFlags.BigIntLike)) return true;
+			if (owner && /^(?:Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64|BigInt64|BigUint64)Array\.of$/.test(owner)) {
+				const isBig = owner.startsWith('Big');
+				if (args.some((a) => {
+					const at = c.getTypeAtLocation(a);
+					return isBig ? !(at.flags & ts.TypeFlags.BigIntLike) : !(at.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike));
+				})) return true;
+			}
+			if (owner && (owner === 'Array.fill' || owner === 'Array.slice') && args.slice(owner === 'Array.fill' ? 1 : 0).some((a) => {
+				const at = c.getTypeAtLocation(a);
+				return !(at.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void));
+			})) return true;
 			if (owner && /\.(?:sort|toSorted)$/.test(owner) && !!args[0]) {
 				const cb = skipParens(args[0]);
 				if ((ts.isFunctionExpression(cb) || ts.isArrowFunction(cb)) && cb.parameters.length < 2) return true;

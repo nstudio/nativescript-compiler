@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { untypedArrayDestructuringParam } from './ast.ts';
 import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES } from './globals.ts';
 import { heldOf, isPrimitive, isUntyped, presentOf, spelledType } from './types.ts';
 import type { Form } from './forms/forms.ts';
@@ -226,6 +227,18 @@ export function contextualLiteralType(e: ts.ObjectLiteralExpression, checker: ts
 	return found;
 }
 
+/** Whether an array literal is passed into an unannotated array-destructuring parameter whose element type is erased to untyped (`f([[]])` for `function*([[,] = g()])`). */
+export function isUntypedDestructuringArg(e: ts.ArrayLiteralExpression, checker: ts.TypeChecker): boolean {
+	let up: ts.Node = e;
+	while (ts.isParenthesizedExpression(up.parent) || ts.isArrayLiteralExpression(up.parent)) up = up.parent;
+	if (!ts.isCallExpression(up.parent)) return false;
+	const idx = up.parent.arguments.indexOf(up as ts.Expression);
+	if (idx < 0) return false;
+	const sig = checker.getResolvedSignature(up.parent) ?? checker.getTypeAtLocation(up.parent.expression).getCallSignatures()[0];
+	const p = sig?.getParameters()[idx]?.valueDeclaration;
+	return !!p && ts.isParameter(p) && untypedArrayDestructuringParam(p, checker);
+}
+
 /**
  * The contextual type an array literal may adopt: non-any/unknown/type-parameter, and compatible with its own
  * elements when it sits on the fallback RHS of `??` or `||` (so an un-checked LHS hint like `string[]` on
@@ -234,6 +247,7 @@ export function contextualLiteralType(e: ts.ObjectLiteralExpression, checker: ts
  */
 export function contextualArrayType(e: ts.ArrayLiteralExpression, context: ts.Type | undefined, checker: ts.TypeChecker): ts.Type | undefined {
 	if (!context || context.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) return undefined;
+	if (isUntypedDestructuringArg(e, checker)) return undefined;
 	let up: ts.Node = e;
 	while (ts.isParenthesizedExpression(up.parent)) up = up.parent;
 	const fallbackRhs =

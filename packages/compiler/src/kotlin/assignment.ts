@@ -10,6 +10,7 @@ import { assignedTo, negatedCell } from '../semantics/placement.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { symbolField, isPromiseType } from '../semantics/spelled.ts';
 import { untypedUnary } from '../semantics/apis/operators.ts';
+import { typedArrayElementRhs } from '../semantics/apis/dataview.ts';
 import { planUnary } from '../semantics/lower.ts';
 import { rootErrorBase } from '../semantics/classes.ts';
 
@@ -97,7 +98,7 @@ export const assignmentMethods = {
 			const test = op === K.AmpersandAmpersandEqualsToken ? `${RT.jsTruthy}(${read})` : op === K.BarBarEqualsToken ? `!${RT.jsTruthy}(${read})` : `${RT.jsIsNullish}(${read})`;
 			const target = this.declaredTypeOf(e.left) ?? this.typeOf(e.left);
 			const exprT = this.typeOf(e);
-			const narrowRet = !this.isAny(e.left) && isUntyped(spelledType(target)) && !isUntyped(spelledType(exprT)) && exprT !== 'Unit';
+			const narrowRet = (op === K.QuestionQuestionEqualsToken || !this.isAny(e.left)) && isUntyped(spelledType(target)) && !isUntyped(spelledType(exprT)) && exprT !== 'Unit';
 			const t = narrowRet ? exprT : this.isAny(e.left) ? 'Any?' : exprT;
 			const kept = narrowRet ? this.fromAny(read, exprT) : isNullable(target) && !isUntyped(spelledType(t)) ? this.undefinedAs(read, t) : this.recordEntry(e.left) ? this.asserted(read) : read;
 			if (this.typeOf(e.right) === 'Unit') {
@@ -265,6 +266,7 @@ export const assignmentMethods = {
 				if (km && km.kind === 'var' && km.type.trim() !== targetType) targetType = km.type.trim();
 			}
 		}
-		return `${lv} = ${this.stored(right, left, targetType, checks)}`;
+		const taRhs = typedElement && ts.isElementAccessExpression(left) ? typedArrayElementRhs(this.typeOf(left.expression).replace(/\?$/, ''), this.typeOf(right), () => this.stored(right, left, 'Any?', checks), (c) => `${RT.jsToBigIntElement}(${c})`, (c) => `${RT.jsToNumberThrowing}(${c})`) : null;
+		return `${lv} = ${taRhs ?? this.stored(right, left, targetType, checks)}`;
 	},
 };

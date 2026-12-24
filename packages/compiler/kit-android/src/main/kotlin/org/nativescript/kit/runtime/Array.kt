@@ -28,6 +28,8 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
 
     constructor() : this(ArrayList())
     constructor(items: Collection<T>) : this(ArrayList(items))
+    constructor(length: Double) : this(ArrayList()) { this.length = length }
+    constructor(length: Double?) : this(ArrayList()) { if (length != null) this.length = length }
 
     @Suppress("UNCHECKED_CAST")
     @PublishedApi internal fun materializeDoubles(d: DoubleArray): ArrayList<T> {
@@ -474,18 +476,18 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
         trigger()
     }
 
-    fun fill(value: T, start: Double = 0.0, end: Double? = null): JSArray<T> {
+    fun fill(value: T, start: Double? = null, end: Double? = null): JSArray<T> {
         val d = doubles
         if (d != null && value is Double) {
             val n = dSize
-            val s = jsRelativeIndex(start, n)
+            val s = jsRelativeIndex(start ?: 0.0, n)
             val e = if (end == null) n else jsRelativeIndex(end, n)
             if (s < e) java.util.Arrays.fill(d, s, e, value)
             return this
         }
         val list = storage
         val n = list.size
-        val s = jsRelativeIndex(start, n)
+        val s = jsRelativeIndex(start ?: 0.0, n)
         val e = if (end == null) n else jsRelativeIndex(end, n)
         for (i in s until e) list[i] = value
         if (s < e) jsHoles?.clear(s, e)
@@ -496,18 +498,18 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
     // Copies and searches
 
     @Suppress("UNCHECKED_CAST")
-    fun slice(start: Double = 0.0, end: Double? = null): JSArray<T> {
+    fun slice(start: Double? = null, end: Double? = null): JSArray<T> {
         val d = doubles
         if (d != null) {
             val n = dSize
-            val s = jsRelativeIndex(start, n)
+            val s = jsRelativeIndex(start ?: 0.0, n)
             val e = if (end == null) n else jsRelativeIndex(end, n)
             return (if (s < e) ofDoubles(d.copyOfRange(s, e), e - s) else ofDoubles(DoubleArray(0), 0)) as JSArray<T>
         }
         track()
         val list = storage
         val n = list.size
-        val s = jsRelativeIndex(start, n)
+        val s = jsRelativeIndex(start ?: 0.0, n)
         val e = if (end == null) n else jsRelativeIndex(end, n)
         return if (s < e) JSArray(ArrayList(list.subList(s, e))) else JSArray()
     }

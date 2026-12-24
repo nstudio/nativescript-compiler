@@ -78,7 +78,7 @@ export const globalCallsMethods = {
 				case 'Boolean':
 					return arg(0) ? this.cond(arg(0)) : 'false';
 				case 'parseInt':
-					return `${RT.jsParseInt}(${this.str(arg(0))}${arg(1) ? `, ${this.expr(arg(1))}` : ', nil'})`;
+					return `${RT.jsParseInt}(${this.str(arg(0))}${arg(1) ? `, ${this.optBufferNum(arg(1))}` : ', nil'})`;
 				case 'isNaN':
 					return `(${(arg(0) && conversionCallThrowing(this, e)) || this.toNumber(arg(0))}).isNaN`;
 				case 'isFinite':

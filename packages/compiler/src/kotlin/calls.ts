@@ -183,8 +183,8 @@ export const callsMethods = {
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
 			const declared = this.checker.getResolvedSignature(e)?.getDeclaration();
-			const nsValDecl = ts.isPropertyAccessExpression(callee) ? this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration : undefined;
-			const isNsFunctionVal = !!nsValDecl && ts.isVariableDeclaration(nsValDecl);
+			const nsValDecl = ts.isPropertyAccessExpression(callee) ? this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration : ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
+			const isNsFunctionVal = !!nsValDecl && (ts.isVariableDeclaration(nsValDecl) || ts.isParameter(nsValDecl) || ts.isBindingElement(nsValDecl));
 			const isFunctionValue = isNsFunctionVal || !declared || ts.isJSDocSignature(declared) || !('body' in declared && declared.body) || ts.isArrowFunction(declared) || ts.isFunctionExpression(declared);
 			const nsArgs = this.args(e, isFunctionValue ? undefined : this.arity(e));
 			if (isNsFunctionVal) {

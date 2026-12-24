@@ -195,6 +195,7 @@ public protocol JSTypedArrayElement {
     /// `===`, or SameValueZero (NaN equal to itself).
     static func same(_ a: Value, _ b: Value, zero: Bool) -> Bool
     static func string(_ value: Value) -> String
+    static func localeString(_ value: Value, _ locales: Any?, _ options: Any?) throws -> String
 }
 
 extension JSTypedArrayElement where Value == Double {
@@ -212,6 +213,7 @@ extension JSTypedArrayElement where Value == Double {
     }
     public static func same(_ a: Double, _ b: Double, zero: Bool) -> Bool { a == b || (zero && a.isNaN && b.isNaN) }
     public static func string(_ value: Double) -> String { jsNumberToString(value) }
+    public static func localeString(_ value: Double, _ locales: Any?, _ options: Any?) throws -> String { try jsNumberToLocaleString(value, locales, options) }
 }
 
 extension JSTypedArrayElement where Value == JSBigInt {
@@ -221,6 +223,7 @@ extension JSTypedArrayElement where Value == JSBigInt {
     public static func less(_ a: JSBigInt, _ b: JSBigInt) -> Bool { a < b }
     public static func same(_ a: JSBigInt, _ b: JSBigInt, zero: Bool) -> Bool { a == b }
     public static func string(_ value: JSBigInt) -> String { value.toString() }
+    public static func localeString(_ value: JSBigInt, _ locales: Any?, _ options: Any?) throws -> String { try jsBigIntToLocaleString(value, locales, options) }
 }
 
 public enum JSInt8Element: JSTypedArrayElement {
@@ -845,7 +848,9 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     public func join(_ separator: String? = ",") -> String { (0..<count).map { Kind.string(value($0)) }.joined(separator: separator ?? ",") }
 
     public func toString() -> String { join() }
-    public func toLocaleString() -> String { join() }
+    public func toLocaleString(_ locales: Any? = nil, _ options: Any? = nil) throws -> String {
+        try (0..<count).map { try Kind.localeString(value($0), locales, options) }.joined(separator: ",")
+    }
 
     // MARK: JSDynamic
 
@@ -952,7 +957,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         case "includes": return search().map { includes($0, number(1)) } ?? false
         case "join": return join(jsIsNullish(jsArg(args, 0)) ? "," : jsToString(jsArg(args, 0)))
         case "toString": return toString()
-        case "toLocaleString": return toLocaleString()
+        case "toLocaleString": return try toLocaleString(jsArg(args, 0), jsArg(args, 1))
         case "forEach": try jsCheckCallable(callback); _ = try first { v, k in _ = try test(v, k); return false }; return .some(nil)
         case "map":
             try jsCheckCallable(callback)

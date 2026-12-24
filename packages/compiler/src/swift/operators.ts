@@ -243,13 +243,16 @@ export const operatorsMethods = {
 					return checked ? this.marks.tryCode(this.marks.helper('jsObjectRequired', `((${maybe}) ?? ${checked})`)) : this.marks.leading(`((${maybe}) ?? ${right})`, maybe);
 				}
 				if (this.isAny(e.left) && !isUntyped(spelledType(t)) && this.states.heldNullish(left)) return `(${this.fromAny(l(), optionalType(t))} ?? ${this.coerce(e.right, t)})`;
-				if (this.isAny(e.left)) return `${RT.jsNullishCoalesce}(${l()}, ${this.coerce(e.right, 'Any?')})`;
+				if (this.isAny(e.left)) {
+					const raw = `${RT.jsNullishCoalesce}(${l()}, ${this.coerce(e.right, 'Any?')})`;
+					return !isUntyped(spelledType(t)) && t !== 'Void' ? this.fromAny(raw, t) : raw;
+				}
 				// A Swift closure an untyped whole may give is held as script holds a function, which an untyped call can call.
 				if (isUntyped(spelledType(t)) && isFunctionType(unwrapFunction(lt))) return `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
 				// An optional of another type than the whole's untyped value (`parts[k] ?? 1`, lenient `buffer ?? null`): its nil is missing, not a value.
 				if (isUntyped(spelledType(t)) && (isOptional(lt) || (this.lenient && this.lenientRef(lt) !== lt)) && !isUntyped(spelledType(lt))) return `${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`;
-				// A left side Swift holds as no optional is never missing (e.g. template interpolation `weekdays.indexOf(day) ?? ""`).
-				if (!isOptional(lt) && !lt.endsWith('!') && !isUntyped(spelledType(lt)) && (lt === t || (ts.isStringLiteral(e.right) && e.right.text === '')) && !inOptionalChain(e.left) && this.definitelyPresent(e.left)) return l();
+				// A left side Swift holds as no optional is never missing (e.g. template interpolation `weekdays.indexOf(day) ?? ""`, or `42 ?? 43`, `(a || b) ?? 43`).
+				if (!isOptional(lt) && !lt.endsWith('!') && !isUntyped(spelledType(lt)) && !inOptionalChain(e.left) && (lt === t || optionalType(lt) === t || (ts.isStringLiteral(e.right) && e.right.text === '')) && (this.definitelyPresent(e.left) || (!ts.isIdentifier(left) && !ts.isPropertyAccessExpression(left) && !ts.isElementAccessExpression(left) && !ts.isCallExpression(left)))) return l();
 				const ltField2 = ts.isPropertyAccessExpression(left) ? this.shapeOrInterfaceFieldType(left.expression, left.name.text)?.replace(/[?!]$/, '') : undefined;
 				const ltPlain2 = ltField2 ?? lt.replace(/[?!]$/, '');
 				const rightTarget2 = t.replace(/[?!]$/, '') === optionalElementsType(ltPlain2) && ltPlain2 !== t.replace(/[?!]$/, '') ? (t.endsWith('?') ? optionalType(ltPlain2) : ltPlain2) : t;
@@ -319,7 +322,7 @@ export const operatorsMethods = {
 						? isOptional(leftType) || isOptional(setSource)
 							? `(${v}).map { JSSet<Any?>($0.map { $0 as Any? }) }`
 							: `JSSet<Any?>(${v}.map { $0 as Any? })`
-						: leftType === t && !t.endsWith('?') && t !== 'Void'
+						: leftType === t && !t.endsWith('?') && t !== 'Void' && !['Double', 'String', 'Bool'].includes(leftType)
 						? `${RT.jsPresent}(${v})`
 						: isUntyped(spelledType(t)) && leftType !== t && isFunctionType(leftType.replace(/^\((.*)\)[?!]$/, '$1'))
 							? this.convert(v, leftType, t)
@@ -341,7 +344,7 @@ export const operatorsMethods = {
 													t.endsWith('?') && op === K.AmpersandAmpersandToken && this.isObjectRef(left) && leftType.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '')
 													? 'nil'
 													: v;
-				const leftDecl = `let ${v}${leftCode === 'nil' ? ': Any?' : ''} = ${this.marks.tryBefore(lt, leftCode)}`;
+				const leftDecl = `let ${v}${leftCode === 'nil' ? ': Any?' : leftType === 'Double' && /^\(?[+-]?\d+\)?$/.test(leftCode) ? ': Double' : ''} = ${this.marks.tryBefore(lt, leftCode)}`;
 				// `a || b` of two distinct function types (`descriptor.get || descriptor.set`): box both as `Any?` in separate returns so Swift does not unify incompatible closure types.
 				if (op === K.BarBarToken && isFunctionType(unwrapFunction(leftType)) && isFunctionType(unwrapFunction(t)) && unwrapFunction(leftType) !== unwrapFunction(t)) {
 					return `({ () ${throws}-> Any? in ${leftDecl}; if ${RT.jsTruthy}(${v}) { return ${this.convert(v, leftType, 'Any?')} }; return ${rt}${this.coerce(e.right, 'Any?')} }())`;
@@ -380,7 +383,7 @@ export const operatorsMethods = {
 				if (ce) return `(${this.observed(e.left)} is ${this.emitClassExpr(ce)})`;
 				const name = e.right.getText();
 				// A compiled program makes no String, Number or Boolean wrapper objects.
-				if (['String', 'Number', 'Boolean'].includes(name) && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) return `({ _ = ${this.coerce(e.left, 'Any?')}; return false }())`;
+				if (['String', 'Number', 'Boolean', 'Symbol'].includes(name) && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) return `({ _ = ${this.coerce(e.left, 'Any?')}; return false }())`;
 				// The library's classes: the runtime's type of any of their instances (a promise of any result).
 				const builtin = BUILTIN_CLASSES[name];
 				if (builtin && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) return `(${l()} is ${builtin})`;
@@ -608,6 +611,8 @@ export const operatorsMethods = {
 			return ts.isIdentifier(x) || ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x);
 		};
 		if (this.lenient && strict && lt === 'Double' && rt === 'Double' && held(a) && held(b) && a.getText() !== b.getText()) return `${negate ? '!' : ''}${RT.jsLenientNumberEquals}(${this.expr(a)}, ${this.expr(b)})`;
-		return `${compared(a)} ${negate ? '!=' : '=='} ${compared(b)}`;
+		const [ca, cb] = [compared(a), compared(b)];
+		if (lt === 'Double' && rt === 'Double' && /^\(?[+-]?\d+(?:\.\d+)?\)?$/.test(ca) && /^\(?[+-]?\d+(?:\.\d+)?\)?$/.test(cb)) return `Double(${ca}) ${negate ? '!=' : '=='} Double(${cb})`;
+		return `${ca} ${negate ? '!=' : '=='} ${cb}`;
 	},
 };
