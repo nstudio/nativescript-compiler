@@ -606,7 +606,7 @@ export const builtinMethods = {
 			const raw = e.arguments[k];
 			if (!raw || undefinedLiteral(raw)) return '"undefined"';
 			if (this.isString(raw) || this.isAny(raw) || this.typeOf(raw) === 'Void') return a[k] ?? this.expr(raw);
-			return this.marks.tryCode(`${RT.jsStringThrowing}(${this.coerce(raw, 'Any?')})`);
+			return this.marks.tryCode(`${RT.jsToStringThrowing}(${this.coerce(raw, 'Any?')})`);
 		};
 		const toNumArg = (raw: ts.Expression, existing: string | undefined, fallback: string) => {
 			if (ts.skipOuterExpressions(raw).kind === ts.SyntaxKind.NullKeyword) return '0';

@@ -5,10 +5,11 @@ import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionTypeParts, ident, isNullable, isThisParameter, kotlinString, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { convertCombinatorPromise, undefinedLiteral } from '../semantics/lang.ts';
-import { arrayFromLengthInit } from '../semantics/ast.ts';
+import { arrayFromLengthInit, objectCoercibleArgMayBeNullish } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { arrayFromArgumentsCall, arrayOfCall, isZeroArgCallback } from '../semantics/apis/array.ts';
+import { checkedObjectHasOwn, checkDefinePropertiesDescriptors } from '../semantics/apis/object.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
@@ -60,18 +61,26 @@ export const staticCallsMethods = {
 				}
 				break;
 			case 'Object': {
+				const checkedHasOwn = method === 'hasOwn' ? checkedObjectHasOwn(e, this.checker, !!this.library, (x) => (x ? this.restArgument(e, x, 'Any?') : 'null'), (x) => (x ? this.propertyKey(x) : '"undefined"'), (recv, key) => `kotlin.run { val __o: Any? = ${recv}; ${RT.jsRequireObjectCoercible}(__o); ${RT.jsHasOwn}(__o, ${key}) }`) : null;
+				if (checkedHasOwn) return checkedHasOwn;
+				const requireObj = !this.library && objectCoercibleArgMayBeNullish(e, this.checker);
 				// A literal there is built untyped (the parameter is `{}`): its keys read by name.
-				const record = isKit(spelledType(this.typeOf(arg(0))), 'JSRecord') && !ts.isObjectLiteralExpression(ts.skipOuterExpressions(arg(0)));
+				const record = arg(0) && isKit(spelledType(this.typeOf(arg(0))), 'JSRecord') && !ts.isObjectLiteralExpression(ts.skipOuterExpressions(arg(0)));
 				if (record && ['keys', 'values', 'entries'].includes(method)) return `${this.expr(arg(0))}.${method}`;
-				if (method === 'keys') return `${RT.jsObjectKeys}(${this.expr(arg(0))})`;
+				if (method === 'keys') {
+					const recv = arg(0) ? this.expr(arg(0)) : 'null';
+					return requireObj ? `kotlin.run { val __o: Any? = ${recv}; ${RT.jsRequireObjectCoercible}(__o); ${RT.jsObjectKeys}(__o) }` : `${RT.jsObjectKeys}(${recv})`;
+				}
 				if (method === 'values' || method === 'entries') {
 					// Untyped (`(<any>Object).entries(o)`): an array of untyped values, or of key and value pairs.
 					const array = isUntyped(spelledType(T())) ? (method === 'values' ? 'JSArray<Any?>' : 'JSArray<Pair<String, Any?>>') : T();
 					const el = array.replace(/^JSArray<(.*)>$/, '$1');
 					const declared = method === 'values' ? el : el.replace(/^Pair<String, (.*)>$/, '$1');
-					const value = this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
+					const value = arg(0) && this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
 					const read = this.fromAnyCode(`${RT.jsField}(__o, it)`, value);
-					return `kotlin.run { val __o: Any? = ${this.expr(arg(0))}; JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
+					const recv = arg(0) ? this.expr(arg(0)) : 'null';
+					const check = requireObj ? `${RT.jsRequireObjectCoercible}(__o); ` : '';
+					return `kotlin.run { val __o: Any? = ${recv}; ${check}JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
 				}
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, ${method === 'seal'})`;
 				// A declared function by its reference, which every read of it gives (its properties are keyed by it).
@@ -103,8 +112,7 @@ export const staticCallsMethods = {
 				}
 				if (method === 'defineProperties') {
 					const d = arg(1);
-					if (!ts.isObjectLiteralExpression(d)) this.checkFieldDefinition(arg(0), undefined, d);
-					else for (const p of d.properties) this.checkFieldDefinition(arg(0), ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) ? p.name : undefined, ts.isPropertyAssignment(p) ? p.initializer : p);
+					checkDefinePropertiesDescriptors(arg(0), d, (t, k, desc) => this.checkFieldDefinition(t, k, desc));
 					const code = `${RT.jsDefineProperties}(${definedOn(arg(0))}, ${ts.isObjectLiteralExpression(d) ? this.dynamicObject(d) : this.coerce(d, 'Any?')})`;
 					return isUntyped(spelledType(T())) || ts.isExpressionStatement(e.parent) ? code : this.fromAnyCode(code, T(), true);
 				}

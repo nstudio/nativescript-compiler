@@ -2725,16 +2725,16 @@ public var jsGlobalThis: JSObject { JSRealm.current().global }
 /// `Object` held as a value (`(<any>Object).entries(o)`): its functions over objects, called as script calls them.
 public let jsFunctionConstructor = jsBuiltinFunction("Function", 1, { _ in throw JSException(JSEvalError("Code generation from strings disallowed for this context")) }, [])
 public let jsObjectBuiltin = jsBuiltinFunction("Object", 1, { a in jsIsNullish(jsArg(a, 0)) ? JSObject() : jsArg(a, 0) }, [
-    ("keys", jsFunction("keys", 1) { a in jsObjectKeys(jsArg(a, 0)) }),
-    ("values", jsFunction("values", 1) { a in jsObjectValues(jsArg(a, 0)) }),
-    ("entries", jsFunction("entries", 1) { a in JSArray<Any?>(jsObjectEntries(jsArg(a, 0)).storage.map { JSArray<Any?>([$0.0, $0.1]) as Any? }) }),
+    ("keys", jsFunction("keys", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return jsObjectKeys(jsArg(a, 0)) }),
+    ("values", jsFunction("values", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return jsObjectValues(jsArg(a, 0)) }),
+    ("entries", jsFunction("entries", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return JSArray<Any?>(jsObjectEntries(jsArg(a, 0)).storage.map { JSArray<Any?>([$0.0, $0.1]) as Any? }) }),
     ("assign", jsFunction("assign", 2) { a in try jsObjectAssign(jsArg(a, 0), spread: Array(a.dropFirst())) }),
     ("create", jsFunction("create", 2) { a in try jsObjectCreate(jsArg(a, 0), a.count > 1 ? jsArg(a, 1) : nil) }),
     ("getOwnPropertyDescriptors", jsFunction("getOwnPropertyDescriptors", 1) { a in try jsOwnPropertyDescriptors(jsArg(a, 0)) }),
     ("getPrototypeOf", jsFunction("getPrototypeOf", 1) { a in try jsGetPrototypeOf(jsArg(a, 0)) }),
     ("setPrototypeOf", jsFunction("setPrototypeOf", 2) { a in try jsSetPrototypeOf(jsArg(a, 0), jsArg(a, 1)) }),
     ("defineProperty", jsFunction("defineProperty", 3) { a in try jsDefineProperty(jsArg(a, 0), jsPropertyKey(jsArg(a, 1)), jsArg(a, 2)) }),
-    ("hasOwn", jsFunction("hasOwn", 2) { a in jsHasOwn(jsArg(a, 0), jsPropertyKey(jsArg(a, 1))) }),
+    ("hasOwn", jsFunction("hasOwn", 2) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return jsHasOwn(jsArg(a, 0), jsPropertyKey(jsArg(a, 1))) }),
     ("fromEntries", jsFunction("fromEntries", 1) { a in try jsObjectFromEntries(try jsIteratorOf(jsArg(a, 0)).jsCollect()) }),
     ("is", jsFunction("is", 2) { a in jsSameValue(jsArg(a, 0), jsArg(a, 1)) }),
     ("prototype", JSPrototypes.objectPrototype),

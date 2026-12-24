@@ -443,7 +443,11 @@ export const builtinMethods = {
 		if (boxedReplacement(name, e, this.checker)) return this.boxedReplace(name, t, e);
 		const asserted = !!first && name !== 'matchAll' && assertedPattern(first, this.checker);
 		if (first && this.typeOf(first) === 'JSRegExp' && !asserted) return this.regexpStringMethod(name, t, e);
-		const s = (k: number) => this.str(e.arguments[k]);
+		const s = (k: number) => {
+			const raw = e.arguments[k];
+			if (raw && this.typeOf(raw).replace(/\?$/, '') === 'JSSymbol') return `${RT.jsToStringThrowing}(${this.coerce(raw, 'Any?')})`;
+			return this.str(raw);
+		};
 		const untyped = !first ? undefined : asserted ? this.assertedPatternValue(first) : this.isAny(first) ? this.expr(first) : undefined;
 		const n = (k: number) => this.toNumber(e.arguments[k]);
 		const opt = (k: number) => (e.arguments[k] ? `, ${n(k)}` : '');
@@ -539,6 +543,9 @@ export const builtinMethods = {
 					const decl = this.checker.getTypeAtLocation(second).getCallSignatures()[0]?.getDeclaration();
 					const restAt = decl && !ts.isJSDocSignature(decl) ? decl.parameters.findIndex((p) => p.dotDotDotToken) : -1;
 					const branched = ts.isConditionalExpression(ts.skipOuterExpressions(second));
+					if (decl && ts.isFunctionLike(decl) && !ts.isJSDocSignature(decl) && !branched && this.readsArguments(decl)) {
+						return `${fn}(${s}, ${r}, fun(__m: JSMatch): String = ${RT.jsToString}((${this.functionValue(second)})(JSArray<Any?>(ArrayList(__m.replacerArguments)))))`;
+					}
 					if (decl && !ts.isJSDocSignature(decl) && !branched && restAt >= 0 && restAt === decl.parameters.length - 1) {
 						const args = decl.parameters.map((p, k) => {
 							if (k < restAt) return this.fromAnyCode(this.marks.pureCode(`__m.replacerArguments.getOrNull(${k})`), this.paramType(p), true);

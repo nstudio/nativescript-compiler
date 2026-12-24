@@ -4,10 +4,11 @@ import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionParts, heldType, ident, isFunctionType, isNullish, isOptional, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { convertCombinatorPromise, literalKey, statementLevel, undefinedLiteral } from '../semantics/lang.ts';
-import { arrayFromLengthInit } from '../semantics/ast.ts';
+import { arrayFromLengthInit, objectCoercibleArgMayBeNullish } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, definesDuringConstruction, restrictsField, definedField, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { arrayFromArgumentsCall, arrayOfCall, isZeroArgCallback } from '../semantics/apis/array.ts';
+import { checkedObjectHasOwn, checkDefinePropertiesDescriptors } from '../semantics/apis/object.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
@@ -57,27 +58,32 @@ export const staticCallsMethods = {
 				}
 				break;
 			case 'Object': {
+				const checkedHasOwn = method === 'hasOwn' ? checkedObjectHasOwn(e, this.checker, !!this.library, (x) => (x ? this.restArgument(e, x, 'Any?') : 'nil'), (x) => (x ? this.propertyKey(x) : '"undefined"'), (recv, key) => this.marks.tryCode(`{ () throws -> Bool in let __o: Any? = ${recv}; _ = try ${RT.jsRequireObjectCoercible}(__o); return ${RT.jsHasOwn}(__o, ${key}) }()`)) : null;
+				if (checkedHasOwn) return checkedHasOwn;
+				const requireObj = !this.library && objectCoercibleArgMayBeNullish(e, this.checker);
 				// A literal (with spreads) is built as an untyped object whatever record type it has.
 				const record = ['keys', 'values', 'entries'].includes(method) && isKit(spelledType(this.typeOf(arg(0))), 'JSRecord') && !ts.isObjectLiteralExpression(arg(0));
 				if (record) return `${this.expr(arg(0))}.${method}`;
 				// A function's keys are its function object's.
-				const keyed = (x: ts.Expression) => (isFunctionType(this.typeOf(x)) ? this.coerce(x, 'Any?') : this.expr(x));
-				if (method === 'keys') return `JSArray(${RT.jsKeysOf}(${keyed(arg(0))}))`;
+				const keyed = (x: ts.Expression | undefined) => (!x ? 'nil' : isFunctionType(this.typeOf(x)) ? this.coerce(x, 'Any?') : this.expr(x));
+				if (method === 'keys') {
+					return requireObj
+						? this.marks.tryCode(`{ (__o: Any?) throws -> JSArray<String> in _ = try ${RT.jsRequireObjectCoercible}(__o); return JSArray(${RT.jsKeysOf}(__o)) }(${keyed(arg(0))})`)
+						: `JSArray(${RT.jsKeysOf}(${keyed(arg(0))}))`;
+				}
 				if (method === 'values' || method === 'entries') {
 					const el = T().replace(/^JSArray<(.*)>$/, '$1');
 					const declared = method === 'values' ? el : el.replace(/^\(String, (.*)\)$/, '$1');
-					const value = this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
+					const value = arg(0) && this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
 					const read = this.fromAnyCode(`${RT.jsField}(__o, $0)`, value);
-					return `{ (__o: Any?) -> JSArray<${method === 'values' ? value : `(String, ${value})`}> in JSArray(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `($0, ${read})`} }) }(${keyed(arg(0))})`;
+					const check = requireObj ? `_ = try ${RT.jsRequireObjectCoercible}(__o); return ` : '';
+					const made = `{ (__o: Any?) ${requireObj ? 'throws ' : ''}-> JSArray<${method === 'values' ? value : `(String, ${value})`}> in ${check}JSArray(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `($0, ${read})`} }) }(${keyed(arg(0))})`;
+					return requireObj ? this.marks.tryCode(made) : made;
 				}
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, sealed: ${method === 'seal'})`;
 				if (method === 'getOwnPropertyDescriptor') return `${RT.jsOwnPropertyDescriptor}(${this.restArgument(e, arg(0), 'Any?')}, ${this.propertyKey(arg(1))})`;
 				if (method === 'defineProperty' || method === 'defineProperties') this.refuseRunTimeDefine(e);
-				if (method === 'defineProperties') {
-					const d = arg(1);
-					if (!ts.isObjectLiteralExpression(d)) this.checkFieldDefinition(arg(0), undefined, d);
-					else for (const p of d.properties) this.checkFieldDefinition(arg(0), ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) ? p.name : undefined, ts.isPropertyAssignment(p) ? p.initializer : p);
-				}
+				if (method === 'defineProperties') checkDefinePropertiesDescriptors(arg(0), arg(1), (t, k, d) => this.checkFieldDefinition(t, k, d));
 				if (method === 'defineProperties') {
 					if (ts.isObjectLiteralExpression(arg(1))) return this.defineProperties(arg(0), arg(1) as ts.ObjectLiteralExpression);
 					const code = `${RT.jsDefineProperties}(${this.restArgument(e, arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')})`;

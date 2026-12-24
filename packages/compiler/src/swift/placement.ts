@@ -954,8 +954,8 @@ export const placementMethods = {
 			return this.marks.ownTried(`${RT.jsToNumberThrowing}(${this.expr(e)})`);
 		}
 		if ((source === 'JSSymbol' || source === 'JSSymbol?') && (target === 'String' || target === 'String?')) {
-			if (target === 'String?') return this.marks.ownTried(`(${this.expr(e)} as JSSymbol?).map { try ${RT.jsStringThrowing}($0) }`);
-			return this.marks.ownTried(`${RT.jsStringThrowing}(${this.expr(e)})`);
+			if (target === 'String?') return this.marks.ownTried(`(${this.expr(e)} as JSSymbol?).map { try ${RT.jsToStringThrowing}($0) }`);
+			return this.marks.ownTried(`${RT.jsToStringThrowing}(${this.expr(e)})`);
 		}
 		if (!this.library && /^JS(Map|Set)<.+>[?!]?$/.test(target) && this.classNamed(source.replace(/[?!]$/, '')) && !/^JS(Map|Set)</.test(source.replace(/[?!]$/, ''))) return this.fromAnyCode(this.expr(e), target);
 		if (!this.library && /^JS(?:Array|Record|Map|Nullish)<.+>[?!]?$/.test(source) && /^JS(?:Array|Record|Map|Nullish)<.+>[?!]?$/.test(target) && ['elements', 'view', 'nullish'].includes(structural(parseNativeType(source), parseNativeType(target), this.structuralFacts())?.step ?? '')) {

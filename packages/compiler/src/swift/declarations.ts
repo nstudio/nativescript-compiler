@@ -314,7 +314,8 @@ export const declarationsMethods = {
 		const heldType = _type || this.typeOf(name);
 		const rawHeld = heldType.replace(/[?!]$/, '');
 		let arrayValue = isKit(spelledType(rawHeld), 'JSArray');
-		const isTuple = !isUntyped(spelledType(rawHeld)) && (this.checker.isTupleType(nonNullSource) || (nonNullSource.isUnion() && nonNullSource.types.every((u) => this.checker.isTupleType(u))) || rawHeld.startsWith('(')) && !arrayValue;
+		let iteratedAny = false;
+		const isTuple = !isUntyped(spelledType(heldType)) && (this.checker.isTupleType(nonNullSource) || (nonNullSource.isUnion() && nonNullSource.types.every((u) => this.checker.isTupleType(u))) || rawHeld.startsWith('(')) && !arrayValue;
 		const matchValue = ts.isArrayBindingPattern(name) && /^JSMatch[?!]?$/.test(heldType);
 		if (ts.isArrayBindingPattern(name) && !isTuple && !arrayValue && !matchValue) {
 			const iterTmp = this.fresh('__arr');
@@ -326,11 +327,12 @@ export const declarationsMethods = {
 				arrayValue = true;
 			} else {
 				const iterExpr = /^JS(Iterator|Generator)</.test(rawHeld) ? value : isKit(spelledType(rawHeld), 'JSIterable') ? `${value}.jsIterator()` : `${RT.jsIteratorOf}(${value})`;
-				const stepped = hasRest ? (!isUntyped(spelledType(rawHeld)) && !iterExpr.startsWith(RT.jsIteratorOf) ? `JSArray((${iterExpr}.jsCollect()).map { $0 as Any? })` : `JSArray(${iterExpr}.jsCollect())`) : `${iterExpr}.jsTake(${name.elements.length})`;
+				const stepped = hasRest ? (!isUntyped(spelledType(heldType)) && !iterExpr.startsWith(RT.jsIteratorOf) ? `JSArray((${iterExpr}.jsCollect()).map { $0 as Any? })` : `JSArray(${iterExpr}.jsCollect())`) : `${iterExpr}.jsTake(${name.elements.length})`;
 				lines.push(`${i}let ${iterTmp}: JSArray<Any?> = try ${stepped}`);
 				value = iterTmp;
 				_type = 'JSArray<Any?>';
 				arrayValue = true;
+				iteratedAny = true;
 			}
 		}
 		if (ts.isObjectBindingPattern(name) && !name.elements.length) return `${i}try ${RT.jsRequireObjectCoercible}(${value})`;
@@ -470,9 +472,9 @@ export const declarationsMethods = {
 				const rawPartT = this.partType(name, el, k, source, _type);
 				const partT = rawPartT === 'Never' ? 'Any?' : rawPartT;
 				const partIsUntyped = !!partT && isUntyped(spelledType(partT));
-				const untypedPart = coalescedAny || partIsUntyped || ((this.isAny(name) || isUntyped(spelledType(_type)) || meets === 'keyed') && !this.isAny(el.name));
+				const untypedPart = coalescedAny || partIsUntyped || iteratedAny || ((this.isAny(name) || isUntyped(spelledType(_type)) || meets === 'keyed') && !this.isAny(el.name));
 				// Typed: an implicitly unwrapped field read into an untyped constant is an optional.
-				const part = coalescedAny || partIsUntyped ? 'Any?' : el.initializer || untypedPart ? null : partT;
+				const part = coalescedAny || partIsUntyped || iteratedAny ? 'Any?' : el.initializer || untypedPart ? null : partT;
 				const nestedType = untypedPart ? 'Any?' : initTarget && !isOptional(initTarget) && !initTarget.endsWith('!') && !isUntyped(spelledType(initTarget)) ? initTarget : '';
 				lines.push(`${i}let ${tmp}${part ? `: ${part}` : ''} = ${read}`, this.bindTo(el.name, tmp, nestedType, mutable));
 			}

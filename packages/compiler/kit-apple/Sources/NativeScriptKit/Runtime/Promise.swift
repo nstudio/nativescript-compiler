@@ -264,25 +264,34 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
             }
             return
         }
-        if !(resolution is Any.Type), let object = resolution as? JSDynamic, !(object is JSError), let then = jsThenFunction(object) {
-            Microtasks.enqueue { [self] in
-                let resolvers = JSResolvers(self)
-                let resolve: JSFunction = { arguments in
-                    let value = arguments.first ?? nil
-                    if let typed: T = jsConverted(value) { resolvers.resolve(typed) } else { resolvers.reject(jsTypeMismatch(value, T.self)) }
-                    return nil
-                }
-                let reject: JSFunction = { arguments in
-                    resolvers.reject(arguments.first ?? nil)
-                    return nil
-                }
-                do {
-                    _ = try then(object, [resolve, reject])
-                } catch {
-                    resolvers.reject(jsCaught(error))
-                }
+        if !(resolution is Any.Type), let object = resolution as? JSDynamic, !(object is JSError) {
+            let thenValue: Any?
+            do {
+                thenValue = try jsGet(object, "then")
+            } catch {
+                settleRejected(jsCaught(error))
+                return
             }
-            return
+            if let then = jsCallableMethod(thenValue) {
+                Microtasks.enqueue { [self] in
+                    let resolvers = JSResolvers(self)
+                    let resolve: JSFunction = { arguments in
+                        let value = arguments.first ?? nil
+                        if let typed: T = jsConverted(value) { resolvers.resolve(typed) } else { resolvers.reject(jsTypeMismatch(value, T.self)) }
+                        return nil
+                    }
+                    let reject: JSFunction = { arguments in
+                        resolvers.reject(arguments.first ?? nil)
+                        return nil
+                    }
+                    do {
+                        _ = try then(object, [resolve, reject])
+                    } catch {
+                        resolvers.reject(jsCaught(error))
+                    }
+                }
+                return
+            }
         }
         settleFulfilled(resolution)
     }
@@ -935,10 +944,11 @@ public func jsPromiseOf<T>(_ value: Any?, _ element: @escaping (Any?) throws -> 
 }
 
 /// A thenable's `then`, called with the thenable as `this`.
-private func jsThenFunction(_ object: JSDynamic) -> JSMethod? {
-    switch jsFlat(object[jsKey: "then"]) {
+private func jsCallableMethod(_ value: Any?) -> JSMethod? {
+    switch jsFlat(value) {
     case let f as JSFunctionObject: return { this, arguments in try f.call(this, arguments) }
     case let f as JSFunction: return { _, arguments in try f(arguments) }
+    case let m as JSMethod: return m
     default: return nil
     }
 }

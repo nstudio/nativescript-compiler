@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isLibMethodWrite, isStrictFunctionPropWrite, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
-import { derivedConstructorPrimitiveReturn, inAssignmentPattern, isWriteTarget } from './ast.ts';
+import { derivedConstructorPrimitiveReturn, inAssignmentPattern, isWriteTarget, objectCoercibleArgMayBeNullish } from './ast.ts';
 import { isIndexableTypeParameter } from './types.ts';
 import { BUFFER_TYPES, TYPED_ARRAYS } from './globals.ts';
 import { conversionThrows, convertsPlainly, convertsUntyped, conversionCall } from './apis/operators.ts';
@@ -525,6 +525,8 @@ export class Throws {
 				}
 			}
 		}
+		// `Object.{keys,values,entries,hasOwn}` throws TypeError when its first argument may be null or undefined.
+		if (ts.isCallExpression(n) && objectCoercibleArgMayBeNullish(n, c)) return true;
 		if (ts.isCallExpression(n) || ts.isNewExpression(n)) return this.callThrows(n);
 		if (ts.isTaggedTemplateExpression(n)) return !isStringRaw(n.tag, c) && this.tagThrows(n);
 		if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {

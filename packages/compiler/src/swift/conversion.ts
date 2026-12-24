@@ -20,7 +20,7 @@ export const conversionMethods = {
 	 * string) and a typed field refuses a value of another type with a TypeError.
 	 */
 	untypedWrite(this: Translator, left: ts.Expression, right: ts.Expression): boolean {
-		if (this.lenient || this.library || !ts.isPropertyAccessExpression(left) || left.questionDotToken) return false;
+		if (this.lenient || this.library || !ts.isPropertyAccessExpression(left) || left.questionDotToken || ts.isPrivateIdentifier(left.name)) return false;
 		if (notedField(this.states, left)) return true;
 		if (this.checkedPlacementEntry(right)) return false;
 		try {

@@ -931,31 +931,31 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
 
     /// The methods untyped code calls by name, with JavaScript values.
     public func jsInvoke(_ key: String, _ args: [Any?]) throws -> Any?? {
-        let number = { (i: Int) -> Double? in jsIsNullish(jsArg(args, i)) ? nil : jsToNumber(jsArg(args, i)) }
+        let number = { (i: Int) throws -> Double? in jsIsNullish(jsArg(args, i)) ? nil : try jsToNumberThrowing(jsArg(args, i)) }
         let callback = jsArg(args, 0)
         let test = { (v: Kind.Value, k: Int) throws -> Bool in jsIsTruthy(try jsCall(callback, v, Double(k), self)) }
         let search = { () -> Kind.Value? in jsFlat(jsArg(args, 0)) as? Kind.Value }
         switch key {
-        case "set": try set(jsArg(args, 0), number(1)); return .some(nil)
-        case "subarray": return try subarray(number(0), number(1))
-        case "slice": return try slice(number(0), number(1))
-        case "fill": return fill(try Kind.convert(jsArg(args, 0)), number(1), number(2))
-        case "copyWithin": return copyWithin(number(0) ?? 0, number(1), number(2))
+        case "set": try set(jsArg(args, 0), try number(1)); return .some(nil)
+        case "subarray": return try subarray(try number(0), try number(1))
+        case "slice": return try slice(try number(0), try number(1))
+        case "fill": return fill(try Kind.convert(jsArg(args, 0)), try number(1), try number(2))
+        case "copyWithin": return copyWithin(try number(0) ?? 0, try number(1), try number(2))
         case "reverse": return reverse()
         case "toReversed": return toReversed()
         case "sort":
             if jsFlat(callback) == nil { return sort() }
             try jsCheckCallable(callback)
-            return try sort { a, b in jsToNumber(try jsCall(callback, a, b)) }
+            return try sort { a, b in try jsToNumberThrowing(try jsCall(callback, a, b)) }
         case "toSorted":
             if jsFlat(callback) == nil { return toSorted() }
             try jsCheckCallable(callback)
-            return try toSorted { a, b in jsToNumber(try jsCall(callback, a, b)) }
-        case "at": return .some(at(number(0) ?? 0))
-        case "indexOf": return search().map { indexOf($0, number(1)) } ?? -1.0
-        case "lastIndexOf": return search().map { args.count > 1 ? lastIndexOf($0, number(1) ?? 0) : lastIndexOf($0) } ?? -1.0
-        case "includes": return search().map { includes($0, number(1)) } ?? false
-        case "join": return join(jsIsNullish(jsArg(args, 0)) ? "," : jsToString(jsArg(args, 0)))
+            return try toSorted { a, b in try jsToNumberThrowing(try jsCall(callback, a, b)) }
+        case "at": return .some(at(try number(0) ?? 0))
+        case "indexOf": return try search().map { indexOf($0, try number(1)) } ?? -1.0
+        case "lastIndexOf": return try search().map { args.count > 1 ? lastIndexOf($0, try number(1) ?? 0) : lastIndexOf($0) } ?? -1.0
+        case "includes": return try search().map { includes($0, try number(1)) } ?? false
+        case "join": return join(jsIsNullish(jsArg(args, 0)) ? "," : try jsToStringThrowing(jsArg(args, 0)))
         case "toString": return toString()
         case "toLocaleString": return try toLocaleString(jsArg(args, 0), jsArg(args, 1))
         case "forEach": try jsCheckCallable(callback); _ = try first { v, k in _ = try test(v, k); return false }; return .some(nil)

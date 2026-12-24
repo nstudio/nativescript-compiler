@@ -711,3 +711,18 @@ export function zeroCallbackArgs(
 		return p.valueDeclaration && ts.isParameter(p.valueDeclaration) && p.valueDeclaration.dotDotDotToken ? restValue(pt) : emptyValue(pt);
 	});
 }
+
+/** Whether an `Object.{keys,values,entries,hasOwn}` call's first argument may be null or undefined (requiring `ToObject` / `RequireObjectCoercible` TypeError). */
+export function objectCoercibleArgMayBeNullish(e: ts.CallExpression, checker: ts.TypeChecker): boolean {
+	if (!ts.isPropertyAccessExpression(e.expression) || !ts.isIdentifier(e.expression.expression) || e.expression.expression.text !== 'Object') return false;
+	if (!['keys', 'values', 'entries', 'hasOwn'].includes(e.expression.name.text)) return false;
+	const decls = checker.getSymbolAtLocation(e.expression.expression)?.declarations ?? [];
+	if (decls.length && !decls.some((d) => d.getSourceFile().isDeclarationFile)) return false;
+	const arg0 = e.arguments[0];
+	if (!arg0) return true;
+	const bare = ts.skipOuterExpressions(arg0);
+	if (bare.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(bare) && bare.text === 'undefined')) return true;
+	const t = checker.getTypeAtLocation(arg0);
+	const mask = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+	return !!(t.flags & mask) || (t.isUnion() && t.types.some((u) => !!(u.flags & mask)));
+}
