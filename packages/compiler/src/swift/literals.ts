@@ -4,7 +4,7 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralNeedsSelf, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
@@ -321,7 +321,9 @@ export const literalsMethods = {
 		// Methods that read `this` see the object through a weak reference the literal sets once it exists.
 		// A function expression as a member (`onViewLoaded: function () { this.loadedCount++ }`) reads the object as `this` too.
 		const thisFunction = (p: ts.ObjectLiteralElementLike): p is ts.PropertyAssignment & { initializer: ts.FunctionExpression } => ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0;
-		const self = e.properties.some((p) => (ts.isMethodDeclaration(p) && thisNodes(p).length) || thisFunction(p)) ? this.fresh('__self') : null;
+		const self = objectLiteralNeedsSelf(e)
+			? this.fresh('__self')
+			: null;
 		for (const p of e.properties) {
 			if (ts.isPropertyAssignment(p)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();

@@ -4,7 +4,7 @@ import { isUntypedTemplateTag, taggedTemplateArgs } from '../semantics/apis/glob
 import { propertyKeyCode, templateSubstitution } from '../semantics/apis/operators.ts';
 import { awaitedCell, conditionCell, nullishField, type ConditionCell } from '../semantics/placement.ts';
 import { assignmentValue, functionParts, hasTopLevelArrow, ident, isCompoundAssignment, isFunctionType, isNullish, isOptional, metatype, negation, numberLiteral, optionalType, postfixOnly, sameClass, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
-import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete } from '../semantics/classes.ts';
+import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete, superInObjectLiteral } from '../semantics/classes.ts';
 import type { Translator } from './translator.ts';
 import { globalProxyUse, isStringRaw, readWrite, statementLevel, substitutedExpr, templateParts, isSelf } from '../semantics/lang.ts';
 import { readKeyOf } from '../semantics/nullish.ts';
@@ -223,7 +223,7 @@ export const expressionsMethods = {
 			this.refuseStoredThis(e);
 			return 'self';
 		}
-		if (e.kind === ts.SyntaxKind.SuperKeyword) return 'super';
+		if (e.kind === ts.SyntaxKind.SuperKeyword) return superInObjectLiteral(e) ? this.marks.tryCode(`${RT.jsGetPrototypeOf}(${this.superThis.get(e) ?? 'self'})`) : 'super';
 		if (ts.isIdentifier(e)) {
 			if (this.states.nullishRead(e)) {
 				if (isWriteTarget(e)) throw this.error(e, 'a compound assignment to a slot that may be null or undefined both');

@@ -2,7 +2,8 @@
 // installed on each prototype as `frontMethods` are. Not traced: they answer nothing.
 import ts from 'typescript';
 import type { AsyncCtx, AsyncLowering, AsyncSyntax } from './async.ts';
-import { isWriteTarget, thisNodes } from './ast.ts';
+import { isWriteTarget, superNodes, thisNodes } from './ast.ts';
+import { superInObjectLiteral } from './classes.ts';
 import { planEquality } from './lower.ts';
 import type { RuntimeColumn, SharedOp } from './runtime.ts';
 import { intersectionAliasMembers, isConstant } from './lang.ts';
@@ -36,6 +37,7 @@ interface SharedTranslatorHost extends PlacementHost {
 	readonly nullishCalls: Set<ts.Node>;
 	readonly subst: Map<ts.Node, string>;
 	readonly untypedThis: Set<ts.Node>;
+	readonly superThis: Map<ts.Node, string>;
 	readonly shapes: ShapeMap<{ readonly name: string; readonly fields: readonly FieldEntry[] }>;
 	readonly interfaceFieldsCache: Map<string, FieldEntry[]>;
 	readonly ledger: Ledger;
@@ -306,10 +308,12 @@ export const loweringMethods = {
 	/** Runs `body` with `this` in `fn` (and in the arrow functions inside it) read as `name`. */
 	withThis<T>(this: SharedTranslatorHost, fn: ts.Node, name: string, untyped: boolean, body: () => T): T {
 		const nodes = thisNodes(fn);
+		const supers = superInObjectLiteral(fn) ? superNodes(fn) : [];
 		for (const n of nodes) {
 			this.subst.set(n, name);
 			if (untyped) this.untypedThis.add(n);
 		}
+		for (const s of supers) this.superThis.set(s, name);
 		try {
 			return body();
 		} finally {
@@ -317,6 +321,7 @@ export const loweringMethods = {
 				this.subst.delete(n);
 				this.untypedThis.delete(n);
 			}
+			for (const s of supers) this.superThis.delete(s);
 		}
 	},
 

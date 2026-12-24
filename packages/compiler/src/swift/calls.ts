@@ -10,7 +10,7 @@ import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isDomGlob
 import { implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
 import { digitsLiteral, isStatic } from '../semantics/throws.ts';
 import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
-import { baseMethod } from '../semantics/classes.ts';
+import { baseMethod, objectLiteralSuperCall } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { isKitInstanceMethod } from '../program/core-facts.ts';
 import { appModuleRegistrations, dynamicImportModule } from '../program/module-order.ts';
@@ -219,7 +219,9 @@ export const callsMethods = {
 			return !rt.endsWith('?') && !isUntyped(spelledType(rt)) && !ts.isExpressionStatement(e.parent) && !this.rawOptional.has(e) ? this.undefinedAs(code, rt) : code;
 		}
 		// `callback?.(x)` of a parameter or property declared present: Swift has it as non-optional, and the call is a plain one.
-		if (e.questionDotToken && !this.isPresentCallable(callee) && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee) && !(ts.isIdentifier(callee) && isLibGlobal(this, callee))) {
+		const fnVarDecl = e.questionDotToken && ts.isIdentifier(callee) ? this.resolve(callee)?.valueDeclaration : undefined;
+		const knownNonOptFn = !!fnVarDecl && ts.isVariableDeclaration(fnVarDecl) && !!fnVarDecl.initializer && (ts.isArrowFunction(fnVarDecl.initializer) || ts.isFunctionExpression(fnVarDecl.initializer)) && !isOptional(this.declaredTypeOf(callee) ?? this.typeOf(callee)) && !isOptional(this.typeOf(callee));
+		if (e.questionDotToken && !knownNonOptFn && !this.isPresentCallable(callee) && !isKitInstanceMethod(this.core, callee) && !declaredMethod && !declaredFunction(callee) && !(ts.isIdentifier(callee) && isLibGlobal(this, callee))) {
 			// A field narrowed to a function already reads unwrapped. When the callee is an open optional chain (`a?.fn`),
 			// parenthesize it before `?(...)` so Swift lifts a non-optional member closure to Optional rather than applying
 			// optional chaining directly to the non-optional member.
@@ -332,6 +334,12 @@ export const callsMethods = {
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Void' ? call : this.fromAny(call, rt);
 			}
+			const objSuper = objectLiteralSuperCall(target, this.superThis, 'self', (recv) => {
+				const args = e.arguments.some(ts.isSpreadElement) ? `${this.packed(e.arguments, 'JSArray<Any?>', this.restSlot(e, 'Any?'))}.storage` : `[${e.arguments.map((a) => this.restArgument(e, a, 'Any?')).join(', ')}]`;
+				const call = this.marks.tryCode(`${RT.jsCallValue}(try ${RT.jsGet}(try ${RT.jsGetPrototypeOf}(${recv}), ${swiftString(method)}), this: ${recv}, optional: false, ${args})`);
+				return isUntyped(spelledType(this.typeOf(e))) || this.typeOf(e) === 'Void' ? call : this.fromAny(call, this.typeOf(e));
+			});
+			if (objSuper) return objSuper;
 			if (this.isAny(target)) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
 				const recvRaw = this.expr(target);

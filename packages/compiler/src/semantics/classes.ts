@@ -98,6 +98,33 @@ export function superReadByKey(e: ts.ElementAccessExpression, checker: ts.TypeCh
 	return !(t.flags & ts.TypeFlags.UniqueESSymbol) && !!(t.flags & (ts.TypeFlags.ESSymbol | ts.TypeFlags.Any | ts.TypeFlags.Unknown));
 }
 
+/** `super[2]` or `super['foo']` inside a class: emits `Base._2` (static) or `super._2` (instance), or null. */
+export function superLiteralElementCode(e: ts.ElementAccessExpression, checker: ts.TypeChecker, className: (c: ts.ClassLikeDeclaration) => string, ident: (s: string) => string): string | null {
+	const key = ts.skipParentheses(e.argumentExpression);
+	if (e.expression.kind !== ts.SyntaxKind.SuperKeyword || (!ts.isNumericLiteral(key) && !ts.isStringLiteralLike(key))) return null;
+	const k = ts.isNumericLiteral(key) ? String(Number(key.text.replace(/_/g, ''))) : key.text;
+	const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
+	const staticBase = member && !ts.isClassLike(member) && isStatic(member) && ts.isClassLike(member.parent) ? programBase(member.parent, checker) : undefined;
+	return `${staticBase ? className(staticBase) : 'super'}.${ident(k)}`;
+}
+
+/** Whether a `super` keyword node is inside an object literal method/accessor rather than a class. */
+export function superInObjectLiteral(node: ts.Node): boolean {
+	const owner = ts.findAncestor(node, (n) => ts.isClassLike(n) || ts.isObjectLiteralExpression(n));
+	return !!owner && ts.isObjectLiteralExpression(owner);
+}
+
+/** Emits `super.m(...)` inside an object literal method via `jsCallValue(jsGet(jsGetPrototypeOf(recv), m), recv, ...)`, or null. */
+export function objectLiteralSuperCall(
+	target: ts.Expression,
+	superThis: ReadonlyMap<ts.Node, string>,
+	fallback: string,
+	emit: (recv: string) => string,
+): string | null {
+	if (target.kind !== ts.SyntaxKind.SuperKeyword || !superInObjectLiteral(target)) return null;
+	return emit(superThis.get(target) ?? fallback);
+}
+
 export function programBase(cls: ts.ClassLikeDeclaration, checker: ts.TypeChecker): ts.ClassLikeDeclaration | undefined {
 	const h = cls.heritageClauses?.find((x) => x.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
 	const d = h && checker.getTypeAtLocation(h.expression).getSymbol()?.valueDeclaration;

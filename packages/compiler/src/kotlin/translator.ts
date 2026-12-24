@@ -359,6 +359,7 @@ export class Translator implements AsyncTranslator {
 
 	/** `this` nodes that read an untyped object (a method of an object literal typed `any`). */
 	untypedThis = new Set<ts.Node>();
+	superThis = new Map<ts.Node, string>();
 	/** `this` nodes held as a class other than the checker's type (`classBoundThis`). */
 	thisTypes = new Map<ts.Node, string>();
 

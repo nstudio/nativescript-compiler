@@ -233,6 +233,17 @@ export function isObjectToStringCall(callee: ts.Expression, checker: ts.TypeChec
 	return ts.isIdentifier(owner) && owner.text === 'Object' && !!checker.getSymbolAtLocation(owner)?.declarations?.every((d) => d.getSourceFile().isDeclarationFile);
 }
 
+/** Whether `left` writes `.caller` or `.arguments` on a function (always throws `TypeError` in strict mode). */
+export function isStrictFunctionPropWrite(left: ts.Expression, checker: ts.TypeChecker): boolean {
+	if (!ts.isPropertyAccessExpression(left) || (left.name.text !== 'caller' && left.name.text !== 'arguments')) return false;
+	const recvType = checker.getTypeAtLocation(left.expression);
+	if (!recvType.getCallSignatures().length) return false;
+	const propDecl = recvType.getProperty(left.name.text)?.valueDeclaration;
+	return !propDecl || propDecl.getSourceFile().isDeclarationFile;
+}
+
+export const STRICT_FUNCTION_PROP_ERROR = `throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions"))`;
+
 /** A property name as the key it makes: computed names only when the checker knows their literal value. */
 export function literalKey(name: ts.PropertyName, checker: ts.TypeChecker): string | null {
 	if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) return name.text;

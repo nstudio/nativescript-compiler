@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isLibMethodWrite, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
+import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isLibMethodWrite, isStrictFunctionPropWrite, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
 import { derivedConstructorPrimitiveReturn, inAssignmentPattern, isWriteTarget } from './ast.ts';
 import { isIndexableTypeParameter } from './types.ts';
@@ -436,6 +436,12 @@ export class Throws {
 				if (recvSym.startsWith('Big') ? !(rt.flags & ts.TypeFlags.BigIntLike) : !(rt.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike))) return true;
 			}
 		}
+		// Writing a non-number to `RegExp.lastIndex` coerces via throwing ToNumber (`valueOf`/`toString`).
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && n.left.name.text === 'lastIndex' && c.getNonNullableType(c.getTypeAtLocation(n.left.expression)).getSymbol()?.name === 'RegExp' && !(c.getTypeAtLocation(n.right).flags & ts.TypeFlags.NumberLike)) return true;
+		// Writing `.caller` / `.arguments` on a strict-mode function throws `TypeError`.
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && isStrictFunctionPropWrite(n.left, c)) return true;
+		// `super` inside an object literal method resolves `jsGetPrototypeOf` / `jsGet` / `jsCallValue` dynamically.
+		if (n.kind === ts.SyntaxKind.SuperKeyword && ts.findAncestor(n, (x) => ts.isClassLike(x) || ts.isObjectLiteralExpression(x))?.kind === ts.SyntaxKind.ObjectLiteralExpression) return true;
 		if ((ts.isBinaryExpression(n) || ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && readWrite(n, c)) {
 			const t = readWrite(n, c)!.target;
 			if (ts.isElementAccessExpression(t) && c.isArrayLikeType(c.getNonNullableType(c.getTypeAtLocation(t.expression))) && !(c.getTypeAtLocation(t.argumentExpression).flags & ts.TypeFlags.NumberLike)) return true;

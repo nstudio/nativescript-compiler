@@ -35,7 +35,7 @@ export interface ClassParts {
 	/** The class's lines; the first is its header's place. */
 	lines: string[];
 	fieldInits: string[];
-	fields: { name: string; type: string; at?: ts.PropertyDeclaration; made?: 'unset' | 'inherited' }[];
+	fields: { name: string; member?: string; type: string; at?: ts.PropertyDeclaration; made?: 'unset' | 'inherited' }[];
 	paramPropValues: Map<ts.ParameterDeclaration, string>;
 	symbolFields: { key: string; member: string; type: string }[];
 	symbolMethods: SymbolMethod[];
@@ -142,7 +142,10 @@ export const classDeclMethods = {
 		if (heritage) {
 			const baseName = heritage.expression.getText();
 			const errBase = errorClassName(baseName);
-			if (appBase) base = this.className(appBase) + this.typeArguments(heritage, appBase);
+			if (appBase) {
+				if (ts.isClassExpression(appBase)) this.emitClassExpr(appBase);
+				base = this.className(appBase) + this.typeArguments(heritage, appBase);
+			}
 			else if (kitRoot && (isCoreDeclaration(baseDecl) || isShimDeclaration(baseDecl))) base = kitRoot;
 			else if (errBase) base = errBase;
 			else if (collection) base = collection;

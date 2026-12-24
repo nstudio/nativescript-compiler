@@ -20,7 +20,7 @@ import { assertedOperand, hasLooseJoinSeparator, implementedInterfaces, substitu
 import { unsetGroupTyping, type UnsetGroupTyping } from '../semantics/regexp.ts';
 import { strictFile, type TrustScope } from '../semantics/trust.ts';
 import { ValueStates } from '../semantics/states/value-states.ts';
-import { hasModifier, thisNodes, isWriteTarget } from '../semantics/ast.ts';
+import { hasModifier, superNodes, thisNodes, isWriteTarget } from '../semantics/ast.ts';
 import { ClassExprRegistry, programBase } from '../semantics/classes.ts';
 import { SwiftMarks } from './marks.ts';
 import { LIB_CONSTANT_PATHS } from './library.ts';
@@ -405,6 +405,7 @@ export class Translator implements AsyncTranslator {
 
 	/** `this` nodes that read an untyped object (a method of an object literal typed `any`). */
 	untypedThis = new Set<ts.Node>();
+	superThis = new Map<ts.Node, string>();
 
 	/** Lenient code's class-typed parameters given objects of sibling classes, and the common base class they are held as (`siblingWidened`). */
 	siblingParams: Map<ts.ParameterDeclaration, ts.ClassDeclaration> | null = null;
@@ -935,7 +936,7 @@ export class Translator implements AsyncTranslator {
 						return `${ts.isIdentifier(q.name) ? ident(q.name.text) : `__p${k}`}: ${bindT}`;
 					})
 					.join(', ');
-		if (!thisNodes(p).length && !this.readsArguments(p))
+		if (!thisNodes(p).length && !superNodes(p).length && !this.readsArguments(p))
 			return this.boxFunction(
 				`{ (${cparams}) throws -> ${ret} in${this.functionBody(p, ret, this.indent).slice(1)}`,
 				type,

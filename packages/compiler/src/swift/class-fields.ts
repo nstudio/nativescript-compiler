@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { ident, isFunctionType, isOptional, metatype, nullishType, optionalType, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
-import { implementedOptionalMembers } from '../semantics/shapes.ts';
+import { fieldMemberSlot, implementedOptionalMembers } from '../semantics/shapes.ts';
 import { hasModifier, refersToThis } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { inheritsPropertyDecl, jsAssignedOwnFields, jsAssignedStaticFields, overAbstractOnly, prototypeDecorated, readEarly } from '../semantics/classes.ts';
@@ -327,8 +327,7 @@ export const classFieldsMethods = {
 			this.declare(n, { kind: 'var', type: `${held}?`, available: needs });
 			return;
 		}
-		// A field of its own beside the kit's property of its name: script reads the property by that name, the kit's.
-		const own: ClassParts['fields'][number] | undefined = this.kitRedeclared(m) ? undefined : { name: n, type: t, at: m, ...(this.madeField(cls, n) ? { made: 'unset' as const } : {}) };
+		const { mem, memberProp } = fieldMemberSlot(m.name, n), own: ClassParts['fields'][number] | undefined = this.kitRedeclared(m) ? undefined : { name: n, ...memberProp, type: t, at: m, ...(this.madeField(cls, n) ? { made: 'unset' as const } : {}) };
 		if (own) k.fields.push(own);
 		// A field held implicitly unwrapped where its type has a zero (a non-strict app's array): undefined is stored as nil.
 		const heldAs = (h: string) => {
@@ -337,8 +336,8 @@ export const classFieldsMethods = {
 		};
 		// `field: string = null` in code checked without strictNullChecks: unset, read as the type's zero or an unwrapped nil.
 		if (m.initializer && (m.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(m.initializer) && m.initializer.text === 'undefined')) && !isOptional(t)) {
-			lines.push(`    var ${ident(n)}: ${heldAs(this.fieldType(t))}`);
-			this.declare(n, { kind: 'var', type: this.fieldType(t) });
+			lines.push(`    var ${ident(mem)}: ${heldAs(this.fieldType(t))}`);
+			this.declare(mem, { kind: 'var', type: this.fieldType(t) });
 			return;
 		}
 		// Read before it is set (`readEarly`): undefined until the class's own initialization, which runs after its base's;
@@ -346,28 +345,28 @@ export const classFieldsMethods = {
 		const early = !!m.initializer && readEarly(m, this) && !overAbstractOnly(m, this.checker);
 		const undefinedAs = early ? this.undefinedValue(t) : null;
 		if (undefinedAs && undefinedAs !== 'nil') {
-			const backing = `__early_${n.replace(/\W/g, '_')}`;
-			lines.push(`    var ${backing}: Optional<${t}> = nil${this.keyObservers(cls, n)}`, `    var ${ident(n)}: ${t} { get { ${backing} ?? ${undefinedAs} } set { ${backing} = .some(newValue) } }`);
+			const backing = `__early_${mem.replace(/\W/g, '_')}`;
+			lines.push(`    var ${backing}: Optional<${t}> = nil${this.keyObservers(cls, n)}`, `    var ${ident(mem)}: ${t} { get { ${backing} ?? ${undefinedAs} } set { ${backing} = .some(newValue) } }`);
 			this.declare(backing, { kind: 'var', type: `Optional<${t}>` });
-			this.declare(n, { kind: 'var', type: t });
+			this.declare(mem, { kind: 'var', type: t });
 			this.indent = '        ';
-			fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer!), this.stored(m.initializer!, m, t))}`);
+			fieldInits.push(`        self.${ident(mem)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer!), this.stored(m.initializer!, m, t))}`);
 			this.indent = '    ';
 			return;
 		}
 		if (m.initializer && !early && this.pure(m.initializer) && !refersToThis(m.initializer) && !this.throwsInfo.expr(m.initializer)) {
-			lines.push(`    var ${ident(n)}: ${this.lenientRef(t)} = ${this.storedInit(m.initializer, t, false, m)}${this.keyObservers(cls, n)}`);
-			this.declare(n, { kind: 'var', type: this.lenientRef(t) });
+			lines.push(`    var ${ident(mem)}: ${this.lenientRef(t)} = ${this.storedInit(m.initializer, t, false, m)}${this.keyObservers(cls, n)}`);
+			this.declare(mem, { kind: 'var', type: this.lenientRef(t) });
 			return;
 		}
 		// A field the constructor assigns before anything can read it holds its type, not an implicitly unwrapped one.
 		const deferred = this.fieldType(t);
 		const held = heldAs(deferred.endsWith('!') && !m.initializer && !this.keyPlan(cls)?.ordered && this.facts.definiteFields(cls).has(m) ? t : deferred);
-		this.declare(n, { kind: 'var', type: held });
-		lines.push(`    ${this.weak.fields.has(`${cls.name?.text}.${n}`) && /^[A-Z][\w.]*[!?]$/.test(held) ? 'weak ' : ''}var ${ident(n)}: ${held}${own || !this.madeField(cls, n) ? this.keyObservers(cls, n) : ''}`);
+		this.declare(mem, { kind: 'var', type: held });
+		lines.push(`    ${this.weak.fields.has(`${cls.name?.text}.${n}`) && /^[A-Z][\w.]*[!?]$/.test(held) ? 'weak ' : ''}var ${ident(mem)}: ${held}${own || !this.madeField(cls, n) ? this.keyObservers(cls, n) : ''}`);
 		if (m.initializer) {
 			this.indent = '        ';
-			fieldInits.push(`        self.${ident(n)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);
+			fieldInits.push(`        self.${ident(mem)} = ${this.marks.tryBefore(this.tryPrefix(m.initializer), this.stored(m.initializer, m, t))}`);
 			this.indent = '    ';
 		}
 	},

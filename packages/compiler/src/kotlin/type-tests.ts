@@ -145,6 +145,9 @@ export const typeTestsMethods = {
 		if (decls?.length && decls.every((d) => IOS_TYPINGS.test(d.getSourceFile().fileName))) return '"undefined"';
 		if (ts.isIdentifier(e.expression) && UNSUPPORTED_LIB_GLOBALS.has(e.expression.text) && decls?.length && decls.every((d) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(d.getSourceFile().fileName))) return '"undefined"';
 		if (this.namesClass(e.expression) || this.libCallable(e.expression)) return '"function"';
+		// A function declaration referenced directly (`typeof fn`): always `"function"` without emitting a bare Kotlin `fun` name.
+		const fnDecl = ts.isIdentifier(read) ? this.resolve(read)?.valueDeclaration : undefined;
+		if (fnDecl && ts.isFunctionDeclaration(fnDecl) && !fnDecl.getSourceFile().isDeclarationFile) return '"function"';
 		// A parameter callers give other values than its type (`typeTested`): what it holds, never its declared type's.
 		const tested = ts.isIdentifier(e.expression) ? this.resolve(e.expression)?.valueDeclaration : undefined;
 		if (tested && ts.isParameter(tested) && (this.typeTested(tested) || this.untypedNarrowed(tested))) return `${RT.jsTypeof}(${ident((e.expression as ts.Identifier).text)})`;

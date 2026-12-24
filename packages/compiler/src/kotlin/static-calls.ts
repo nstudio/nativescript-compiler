@@ -8,7 +8,7 @@ import { convertCombinatorPromise, undefinedLiteral } from '../semantics/lang.ts
 import { arrayFromLengthInit } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
-import { isZeroArgCallback } from '../semantics/apis/array.ts';
+import { arrayFromArgumentsCall, arrayOfCall, isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
@@ -22,7 +22,6 @@ export const staticCallsMethods = {
 		const s = staticFunction(owner, member);
 		if (!s) throw this.error(e, `${owner}.${member}`, 'library-member');
 		const method = s.name;
-		const a = () => this.args(e);
 		const arg = (k: number) => e.arguments[k];
 		const T = () => this.typeOf(e);
 		if (owner === 'ArrayBuffer' && method === 'from') return `JSArrayBuffer.from(${this.expr(arg(0))})`;
@@ -153,10 +152,15 @@ export const staticCallsMethods = {
 					return this.ignoringThisArg(e, arg(0), () => {
 						const seq = this.iterable(arg(0));
 						const cb = arg(1);
+						const outEl = T().replace(/^JSArray<(.*)>\??$/, '$1');
+						const fromArgs = arrayFromArgumentsCall(cb, this.checker, this.isAny(cb), (d) => this.readsArguments(d), () => {
+							const raw = `${RT.jsCall}(${this.coerce(cb, 'Any?')}, __e, __i)`;
+							return `JSArray(${seq}.toList()).map({ __e: Any?, __i: Double -> ${isUntyped(spelledType(outEl)) ? raw : this.fromAnyCode(raw, outEl, true)} })`;
+						});
+						if (fromArgs) return fromArgs;
 						const p0 = functionTypeParts(this.typeOf(cb).replace(/^\((.*)\)\?$/, '$1'))?.params[0];
 						const arr = p0 && !isUntyped(spelledType(p0)) && (this.isAny(arg(0)) || !!this.jsIteration(arg(0))) ? `JSArray<${p0}>(${seq}.map { ${this.fromAny('it', p0)} })` : `JSArray(${seq}.toList())`;
 						if (isZeroArgCallback(cb, this.checker)) {
-							const outEl = T().replace(/^JSArray<(.*)>\??$/, '$1');
 							const lit = ts.isArrowFunction(cb) || ts.isFunctionExpression(cb);
 							const retT = lit ? this.returnTypeOf(cb) : (functionTypeParts(this.typeOf(cb).replace(/^\((.*)\)\?$/, '$1'))?.ret ?? 'Any?');
 							const decl = !lit && ts.isIdentifier(cb) ? this.resolve(cb)?.valueDeclaration : undefined;
@@ -167,7 +171,7 @@ export const staticCallsMethods = {
 						return `${arr}.map(${this.fn(cb)})`;
 					});
 				}
-				if (method === 'of') return `${RT.jsArrayOf}<${T().replace(/^JSArray<(.*)>$/, '$1')}>(${a().join(', ')})`;
+				if (method === 'of') return arrayOfCall(e, T(), () => this.packed(e.arguments, T()), (el, items) => `${RT.jsArrayOf}<${el}>(${items.join(', ')})`, (x, el) => this.restArgument(e, x, el));
 				// `Array.apply(thisArg, list)`: `Array(...list)`, a length when the list is one number.
 				if (method === 'apply' && e.arguments.length === 2) {
 					const made = `${RT.jsArrayConstruct}(${this.restArgument(e, arg(1), 'JSArray<Any?>')}.storage)`;

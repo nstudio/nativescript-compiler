@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { ident, isFunctionType, isNullish, negation, splitTopLevel, swiftString, throwingSetter, RT } from './syntax.ts';
 import { isTypedArrayType } from './library.ts';
 import type { Translator } from './translator.ts';
-import { asOperation, assignmentOf, isLibMethodWrite, methodValues, type ReadWrite } from '../semantics/lang.ts';
+import { asOperation, assignmentOf, isLibMethodWrite, isStrictFunctionPropWrite, methodValues, STRICT_FUNCTION_PROP_ERROR, type ReadWrite } from '../semantics/lang.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isArrayLengthWrite } from '../semantics/throws.ts';
@@ -202,6 +202,7 @@ export const assignmentMethods = {
 		const fnObject = ts.isPropertyAccessExpression(left) ? this.functionObjectOf(left) : null;
 		if (fnObject && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) return `${fnObject}[jsKey: ${swiftString((left as ts.PropertyAccessExpression).name.text)}] = ${this.stored(right, left, 'Any?', checks)}`;
 		if (fnObject) throw this.error(e, `${ts.tokenToString(e.operatorToken.kind)} on a function's property`);
+		if (isStrictFunctionPropWrite(left, this.checker)) return this.marks.tryCode(`({ () throws -> Void in ${STRICT_FUNCTION_PROP_ERROR} }())`);
 		if (ts.isIdentifier(left)) {
 			const decl = this.resolve(left)?.valueDeclaration;
 			if (decl && ts.isVariableDeclaration(decl) && this.facts.tdzBindings().has(decl) && !(decl.parent.flags & ts.NodeFlags.Const)) {

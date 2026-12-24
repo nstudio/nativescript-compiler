@@ -371,11 +371,19 @@ export const builtinMethods = {
 					if (literal) return `${t}.${name}(${literal})`;
 					const held = isLiteral ? null : !(ts.isIdentifier(callback) && this.builtinConstructorValue(callback, this.resolve(callback)?.declarations?.[0])) ? functionParts(this.functionValueOf(callback)) : null;
 					const want = held && !isLiteral ? (name === 'map' ? this.typeOf(e).replace(/^JSArray<(.*)>$/, '$1') : name === 'forEach' ? 'Void' : held.result) : held?.result;
-					if (held?.params.length === 1 && (held.params[0] !== el || held.result !== want)) {
+					const cbSlot = [el, 'Double', `JSArray<${el}>`];
+					if (held && held.params.length >= 1 && held.params.length <= 3 && (held.params.some((hp, k) => hp !== cbSlot[k]) || held.result !== want)) {
 						// Throwing only as the function it calls does: a call given a throwing closure throws, and is tried.
 						const throwing = isLiteral ? this.throwsInfo.fn(callback) : this.valueThrows(callback);
-						const body = this.marks.tryIf(throwing, `(${this.fn(callback)})(${isUntyped(spelledType(el)) && isUntyped(spelledType(heldType(held.params[0].replace(/^@escaping /, '')))) && !isOptional(held.params[0]) ? this.presentFromAny('__e', held.params[0].replace(/^@escaping /, '')) : this.convert('__e', el, held.params[0])})`);
-						return `${t}.${name}({ (__e: ${el}) ${throwing ? 'throws ' : ''}-> ${want} in ${want === 'Void' ? (held.result === 'Void' ? body : `_ = ${body}`) : `return ${this.convert(body, held.result, want!)}`} })`;
+						const pNames = ['__e', '__i', '__a'].slice(0, held.params.length);
+						const declParams = pNames.map((pn, k) => `${pn}: ${cbSlot[k]}`).join(', ');
+						const callArgs = held.params.map((hp, k) => {
+							const src = pNames[k];
+							const srcT = cbSlot[k];
+							return isUntyped(spelledType(srcT)) && isUntyped(spelledType(heldType(hp.replace(/^@escaping /, '')))) && !isOptional(hp) ? this.presentFromAny(src, hp.replace(/^@escaping /, '')) : this.convert(src, srcT, hp);
+						}).join(', ');
+						const body = this.marks.tryIf(throwing, `(${this.fn(callback)})(${callArgs})`);
+						return `${t}.${name}({ (${declParams}) ${throwing ? 'throws ' : ''}-> ${want} in ${want === 'Void' ? (held.result === 'Void' ? body : `_ = ${body}`) : `return ${this.convert(body, held.result, want!)}`} })`;
 					}
 					if (held?.params.length === 0 || (isLiteral && callback.parameters.length === 0 && !this.unusedParameters(callback).length)) {
 						const throwing = isLiteral ? this.throwsInfo.fn(callback) : this.valueThrows(callback);
@@ -461,6 +469,14 @@ export const builtinMethods = {
 					const throws = this.throwsInfo.fn(cmp);
 					return `${t}.${name}({ (__a: ${el}, __b: ${el}) ${throws ? 'throws ' : ''}-> Double in ${throws ? 'try ' : ''}(${this.fn(cmp)})(${['__a', '__b'].slice(0, cmp.parameters.length).join(', ')}) })`;
 				}
+				const heldCmp = !(ts.isArrowFunction(cmp) || ts.isFunctionExpression(cmp)) ? functionParts(this.functionValueOf(cmp)) : null;
+				if (heldCmp && heldCmp.params.length <= 2 && (heldCmp.params.length < 2 || heldCmp.params.some((hp) => hp !== el) || heldCmp.result !== 'Double')) {
+					const throwing = this.valueThrows(cmp);
+					const args = ['__a', '__b'].slice(0, heldCmp.params.length).map((pn, k) => this.convert(pn, el, heldCmp.params[k])).join(', ');
+					const call = this.marks.tryIf(throwing, `(${this.fn(cmp)})(${args})`);
+					const res = heldCmp.result === 'Never' ? call : heldCmp.result === 'Void' ? `${call}; return 0` : `return ${this.convert(call, heldCmp.result, 'Double')}`;
+					return `${t}.${name}({ (__a: ${el}, __b: ${el}) ${throwing ? 'throws ' : ''}-> Double in ${res} })`;
+				}
 				return `${t}.${name}(${this.fn(cmp)})`;
 			}
 			case 'toReversed':
@@ -520,7 +536,7 @@ export const builtinMethods = {
 					const call = this.marks.tryIf(throwing, `(${this.closure(callback)})(${callArgs})`);
 					f = `{ (${declParams}) ${throwing ? 'throws ' : ''}-> ${acc} in ${retT === 'Void' ? `${call}; return ${this.undefinedAs('nil', acc)}` : `return ${this.convert(call, retT, acc)}`} }`;
 				} else if (literal) f = literal;
-				else if (held && held.params.length <= 4 && (held.params.some((hp, k) => hp !== slot[k]) || held.result !== acc)) {
+				else if (held && held.params.length <= 4 && (held.params.length < 2 || held.params.some((hp, k) => hp !== slot[k]) || held.result !== acc)) {
 					const throwing = this.valueThrows(callback);
 					const argNames = ['__a', '__e', '__i', '__r'];
 					const declCount = Math.max(2, held.params.length);
@@ -1080,7 +1096,7 @@ export const builtinMethods = {
 				return `${t}.${name}()`;
 			case 'forEach': {
 				const f = e.arguments[0];
-				if (isDynamicCallback(f, 'forEach', this.checker, !!f && this.isAny(f), (d) => this.readsArguments(d))) return this.marks.tryCode(`${RT.jsCallMethod}(${t}, "forEach"${e.arguments.length ? `, ${e.arguments.map((x) => this.coerce(x, 'Any?')).join(', ')}` : ''})`);
+				if (isDynamicCallback(f, 'forEach', this.checker, !!f && this.isAny(f), (d) => this.readsArguments(d), true)) return this.marks.tryCode(`${RT.jsCallMethod}(${t}, "forEach"${e.arguments.length ? `, ${e.arguments.map((x) => this.coerce(x, 'Any?')).join(', ')}` : ''})`);
 				const adapted = this.optionalElementCallback(f, target, v || k, v ? [v, k] : [k, k], v ? [0] : [0, 1]);
 				if (adapted) return this.ignoringThisArg(e, target, () => `${t}.forEach(${adapted})`);
 				if (!(ts.isArrowFunction(f) || ts.isFunctionExpression(f))) {

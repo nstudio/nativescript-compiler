@@ -7,7 +7,7 @@ import { convertCombinatorPromise, literalKey, statementLevel, undefinedLiteral 
 import { arrayFromLengthInit } from '../semantics/ast.ts';
 import { assignsArrayIntoObject, definesDuringConstruction, restrictsField, definedField, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
-import { isZeroArgCallback } from '../semantics/apis/array.ts';
+import { arrayFromArgumentsCall, arrayOfCall, isZeroArgCallback } from '../semantics/apis/array.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
@@ -163,8 +163,13 @@ export const staticCallsMethods = {
 					return this.ignoringThisArg(e, arg(0), () => {
 						const srcEl = this.elementTypeOf(arg(0));
 						const mapFn = arg(1);
+						const outEl = T().replace(/^JSArray<(.*)>[?!]?$/, '$1');
+						const fromArgs = arrayFromArgumentsCall(mapFn, this.checker, this.isAny(mapFn), (d) => this.readsArguments(d), () => {
+							const raw = this.marks.tryCode(`${RT.jsCall}(${this.coerce(mapFn, 'Any?')}, __e, __i)`);
+							return `JSArray<${srcEl}>.from(${this.iterable(arg(0))}).map({ (__e: ${srcEl}, __i: Double) throws -> ${outEl} in ${isUntyped(spelledType(outEl)) ? raw : this.fromAnyCode(raw, outEl, true)} })`;
+						});
+						if (fromArgs) return fromArgs;
 						if (isZeroArgCallback(mapFn, this.checker)) {
-							const outEl = T().replace(/^JSArray<(.*)>[?!]?$/, '$1');
 							const isLit = ts.isArrowFunction(mapFn) || ts.isFunctionExpression(mapFn);
 							const throwing = isLit ? this.throwsInfo.fn(mapFn) : this.valueThrows(mapFn);
 							const retT = isLit ? this.returnTypeOf(mapFn) : (functionParts(this.typeOf(mapFn).replace(/^\((.*)\)[?!]$/, '$1'))?.result ?? 'Any?');
@@ -174,7 +179,7 @@ export const staticCallsMethods = {
 						}
 						return `JSArray<${srcEl}>.from(${this.iterable(arg(0))}).map(${this.expr(mapFn)})`;
 					});
-				if (method === 'of') return e.arguments.some(ts.isSpreadElement) ? this.packed(e.arguments, T()) : `${T()}([${e.arguments.map((x) => this.restArgument(e, x, T().replace(/^JSArray<(.*)>$/, '$1'))).join(', ')}])`;
+				if (method === 'of') return arrayOfCall(e, T(), () => this.packed(e.arguments, T()), (_el, items) => `${T()}([${items.join(', ')}])`, (x, el) => this.restArgument(e, x, el));
 				// `Array.apply(thisArg, list)`: `Array(...list)`, a length when the list is one number.
 				if (method === 'apply' && e.arguments.length === 2) {
 					const made = `${RT.jsArrayConstruct}(${this.restArgument(e, arg(1), 'JSArray<Any?>')}.storage)`;

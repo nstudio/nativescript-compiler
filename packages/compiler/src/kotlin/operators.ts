@@ -282,6 +282,10 @@ export const operatorsMethods = {
 					const left = this.coerce(e.left, 'Any?');
 					return this.marks.isPure(left) ? 'false' : `kotlin.run { ${left}; false }`;
 				}
+				if (name === 'Function' && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) {
+					const leftDecl = ts.isIdentifier(e.left) ? this.resolve(e.left)?.valueDeclaration : undefined;
+					if (leftDecl && ts.isFunctionDeclaration(leftDecl) && !leftDecl.getSourceFile().isDeclarationFile) return 'true';
+				}
 				// The library's classes: the runtime's type of any of their instances (a promise of any result).
 				const builtin = BUILTIN_CLASSES[name];
 				if (builtin && isLibDeclaration(this.resolve(e.right)?.declarations?.[0])) return `(${this.observed(e.left)} is ${builtin})`;
@@ -304,7 +308,7 @@ export const operatorsMethods = {
 						.replace(/^typeof /, '')
 						.replace(/\?$/, '')
 						.replace(/<>$/, generic ? `<${Array(generic).fill('*').join(', ')}>` : '');
-				if ((tested === 'Any' || !tested) && !(rightSym && (rightSym.flags & ts.SymbolFlags.Class || isLibDeclaration(rightSym.declarations?.[0])))) {
+				if (((tested === 'Any' || !tested) && !(rightSym && (rightSym.flags & ts.SymbolFlags.Class || isLibDeclaration(rightSym.declarations?.[0])))) || isFunctionType(tested)) {
 					const alias = ts.isIdentifier(e.right) ? this.native?.identifier(e.right) : null;
 					return `${RT.jsInstanceOf}(${this.coerce(e.left, 'Any?')}, ${alias ?? this.coerce(e.right, 'Any?')})`;
 				}

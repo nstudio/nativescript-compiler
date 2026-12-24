@@ -229,6 +229,11 @@ export const builtinMethods = {
 				// A non-literal 0-parameter function value (`[11].map(callbackfn)` where `function callbackfn() { ... }`): Kotlin's overloads start at 1 param.
 				if (!literal && fnParts0 && fnParts0.params.length === 0) {
 					const retT = name === 'forEach' ? 'Unit' : name === 'map' ? (out ?? fnParts0.ret) : name === 'flatMap' ? fnParts0.ret : 'Boolean';
+					if (name === 'flatMap' && !/^JSArray</.test(retT.replace(/\?$/, ''))) {
+						const call = `${RT.jsCallMethod}(${t}, "flatMap", ${this.coerce(f, 'Any?')})`;
+						const rt = this.typeOf(e);
+						return isUntyped(spelledType(rt)) ? call : this.fromAny(call, rt);
+					}
 					const fnDecl = ts.isIdentifier(f) ? this.resolve(f)?.valueDeclaration : undefined;
 					const call0 = fnDecl && ts.isFunctionDeclaration(fnDecl) ? `${this.refName(f as ts.Identifier)}()` : `(${this.expr(f)})()`;
 					const body0 = retT === 'Unit' ? `kotlin.run { ${call0}; Unit }` : retT === 'Boolean' && fnParts0.ret !== 'Boolean' ? `${RT.jsTruthy}(${call0})` : this.convert(call0, fnParts0.ret, retT);
@@ -271,7 +276,8 @@ export const builtinMethods = {
 					if (!/^JSArray</.test(cbRet.replace(/\?$/, ''))) {
 						const outEl = flatOut ?? cbRet;
 						const names = params.map((_, k) => `__e${k}`);
-						return this.ignoringThisArg(e, target, () => `${t}.${name}(kotlin.run<(${params.join(', ')}) -> JSArray<${outEl}>> { val __f = ${this.closure(f)}; { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${RT.jsArrayOf}<${outEl}>(${this.convert(`__f(${names.join(', ')})`, cbRet, outEl)}) } })`);
+						const callArgNames = names.slice(0, f.parameters.filter((q) => !isThisParameter(q)).length);
+						return this.ignoringThisArg(e, target, () => `${t}.${name}(kotlin.run<(${params.join(', ')}) -> JSArray<${outEl}>> { val __f = ${this.closure(f)}; { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${RT.jsArrayOf}<${outEl}>(${this.convert(`__f(${callArgNames.join(', ')})`, cbRet, outEl)}) } })`);
 					}
 					if (!this.library && flatOut && !isUntyped(spelledType(flatOut)) && !slot) {
 						return this.ignoringThisArg(e, target, () => `${t}.${name}(${this.fn(f, `(${params.join(', ')}) -> JSArray<${flatOut}>?`)})`);

@@ -3,12 +3,12 @@ import ts from 'typescript';
 import { cast, ident, isNullable, jsObjectCode, kotlinString, optionalType, splitTopLevel, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted, wellKnownMember } from '../semantics/lang.ts';
-import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralNeedsSelf, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { structural, type Structural, type StructuralFacts } from '../semantics/conversion.ts';
 import { arrayUnionArms, heldOf, isKit, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { boxStep, unboxStep, type TypeStep } from '../semantics/type-step.ts';
 import { place } from '../semantics/placement.ts';
-import { destructuringSource, hasModifier, invalidIteratorMember, isLibDeclaration, thisNodes, tupleSpreadTypes } from '../semantics/ast.ts';
+import { destructuringSource, hasModifier, invalidIteratorMember, isLibDeclaration, superNodes, thisNodes, tupleSpreadTypes } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
@@ -88,7 +88,7 @@ export const literalsMethods = {
 				.map(() => 'null');
 			return `${t.replace(/<.*/, '')}(${[...e.elements.map((x, k) => this.coerce(x, types[k])), ...missing].join(', ')})`;
 		}
-		if (isUntyped(spelledType(t)) || t === 'Any' || t === 'JSArray<Nothing>') t = 'JSArray<Any?>';
+		if (isUntyped(spelledType(t)) || t === 'Any' || t === 'JSArray<Nothing>' || t === 'JSArray<Unit>') t = 'JSArray<Any?>';
 		const el = t.replace(/^JSArray<(.*)>$/, '$1');
 		if (!e.elements.length) {
 			if (/^JSIterator<(.*)>$/.test(t)) return `${RT.jsIterator}(JSArray<${t.slice('JSIterator<'.length, -1)}>())`;
@@ -229,7 +229,7 @@ export const literalsMethods = {
 		// Methods that read `this` see the object through a variable the literal sets once it exists.
 		// A function expression as a member (`onViewLoaded: function () { this.loadedCount++ }`) reads the object as `this` too.
 		const thisFunction = (p: ts.ObjectLiteralElementLike): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0;
-		const self = e.properties.some((p) => (ts.isMethodDeclaration(p) && thisNodes(p).length) || thisFunction(p)) ? this.fresh('__self') : null;
+		const self = objectLiteralNeedsSelf(e) ? this.fresh('__self') : null;
 		const spreadTemps: string[] = [];
 		// A field the literal sets to null, which the shape holds as Kotlin's null, is noted as null (JSON, keys, untyped reads).
 		const protocolObject = target === `${name}Object` && !this.library;
@@ -314,7 +314,7 @@ export const literalsMethods = {
 				}
 				continue;
 			}
-			if (ts.isMethodDeclaration(p) && self && thisNodes(p).length) {
+			if (ts.isMethodDeclaration(p) && self && (thisNodes(p).length || superNodes(p).length)) {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();
 				const want = order.find((f) => f.name === key)?.type;
 				given.set(

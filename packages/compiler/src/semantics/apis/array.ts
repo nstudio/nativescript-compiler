@@ -145,3 +145,27 @@ export function isDynamicCallback(
 	const shape = arrayCallbackShape(callback, method, checker, isAny, readsArguments, false);
 	return shape.kind === 'nonCallable' || shape.kind === 'readsArguments';
 }
+
+/** Lower `Array.from(src, mapFn, thisArg?)` when `mapFn` reads `arguments`, or null otherwise. */
+export function arrayFromArgumentsCall(
+	callback: ts.Expression,
+	checker: ts.TypeChecker,
+	isAny: boolean,
+	readsArguments: (fn: ts.FunctionLikeDeclaration) => boolean,
+	emit: () => string,
+): string | null {
+	return arrayCallbackShape(callback, 'map', checker, isAny, readsArguments, false).kind === 'readsArguments' ? emit() : null;
+}
+
+/** Lower `Array.of(...args)` for a target `JSArray<el>` type: spread uses `packed`, non-spread maps each element. */
+export function arrayOfCall(
+	e: ts.CallExpression,
+	arrayType: string,
+	packed: () => string,
+	literal: (el: string, mapped: string[]) => string,
+	mapArg: (arg: ts.Expression, el: string) => string,
+): string {
+	if (e.arguments.some(ts.isSpreadElement)) return packed();
+	const el = arrayType.replace(/^JSArray<(.*)>$/, '$1');
+	return literal(el, e.arguments.map((x) => mapArg(x, el)));
+}

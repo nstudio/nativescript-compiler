@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { propSignal } from '../semantics/signals.ts';
 import { KIT_NAMES_ANDROID, LIB_CONSTANTS, MATH } from './library.ts';
-import { prototypeClassSymbol, superReadByKey } from '../semantics/classes.ts';
+import { prototypeClassSymbol, superLiteralElementCode, superReadByKey } from '../semantics/classes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { mathFunctionValue } from '../semantics/apis/math.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
@@ -19,7 +19,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, declaredCallableName, declaredClassName, enclosingStaticReceiverName, programBase } from '../semantics/classes.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
 import { planDestructuredProperty } from '../semantics/destructuring.ts';
-import { definedField } from '../semantics/shapes.ts';
+import { definedField, fieldMember } from '../semantics/shapes.ts';
 import { erasedField } from '../semantics/conversion.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { byKey, keyedCall, symbolField } from '../semantics/spelled.ts';
@@ -572,6 +572,8 @@ export const accessMethods = {
 			const code = `super.jsGet(${this.propertyKey(key)})`;
 			return isUntyped(spelledType(rt)) ? code : this.fromAny(code, rt);
 		}
+		const superLit = superLiteralElementCode(e, this.checker, (c) => this.className(c), ident);
+		if (superLit) return superLit;
 		const javaEnum = this.native?.enumConstantByName?.(e);
 		if (javaEnum) return javaEnum;
 		// `Enum[name]`, `Enum[value]`: the object JavaScript makes of the enum, by key.
@@ -668,7 +670,7 @@ export const accessMethods = {
 				const method = this.isCompiledMethod(prop) ? this.compiledMethodIdent(prop, key.text) : ident(key.text);
 				return q === '?' ? `${target}?.let { __r -> __r::${method} }` : `${target}::${method}`;
 			}
-			return `${target}${q}.${ident(key.text)}`;
+			return `${target}${q}.${ident(fieldMember(key, key.text))}`;
 		}
 		const keyed = symbolField(this, e);
 		if (keyed) {

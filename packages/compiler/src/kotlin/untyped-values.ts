@@ -4,7 +4,7 @@ import { declOf, ident, isFunctionType, isThisParameter, jsObjectCode, kotlinStr
 import type { Translator } from './translator.ts';
 import { inferredFunctionName, methodValues, scriptLength } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
-import { isLibDeclaration, thisNodes, takesOwnThis } from '../semantics/ast.ts';
+import { isLibDeclaration, superNodes, thisNodes, takesOwnThis } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 
 export const untypedValuesMethods = {
@@ -288,7 +288,7 @@ export const untypedValuesMethods = {
 		const rawRet = this.returnTypeOf(p);
 		const ret = !p.type && !isAsync(p) && !p.asteriskToken && rawRet !== 'Unit' ? 'Any?' : rawRet;
 		const rest = p.parameters.some((q) => q.dotDotDotToken);
-		if (!thisNodes(p).length && !rest && !this.readsArguments(p)) {
+		if (!thisNodes(p).length && !superNodes(p).length && !rest && !this.readsArguments(p)) {
 			// Called untyped (an options object's `valueChanged`), with undefined where a number, string or boolean goes, and
 			// an app's object, or null where it may be one, as the script value it is.
 			const types = p.parameters.map((q) => this.paramType(q));

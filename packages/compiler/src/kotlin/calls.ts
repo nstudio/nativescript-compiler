@@ -10,7 +10,7 @@ import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isObjectT
 import { callableSignal } from '../semantics/signals.ts';
 import { hasModifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
-import { constClassExpr, enclosingStaticReceiverName, programBase, staticReadsThisName, superReadByKey } from '../semantics/classes.ts';
+import { constClassExpr, enclosingStaticReceiverName, objectLiteralSuperCall, programBase, staticReadsThisName, superReadByKey } from '../semantics/classes.ts';
 import { isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { isCoreDeclaration, isKitInstanceMethod } from '../program/core-facts.ts';
 import { appModuleRegistrations, dynamicImportModule } from '../program/module-order.ts';
@@ -296,6 +296,11 @@ export const callsMethods = {
 			const staticOwn = target.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) && !!d.body && isStatic(d));
 			// `super.m(…)` in a static method/accessor of `class C extends B`: Kotlin companions have no `super`, so call `B.m(…)`.
 			if (target.kind === ts.SyntaxKind.SuperKeyword) {
+				const objSuper = objectLiteralSuperCall(target, this.superThis, this.thisAlias ?? 'this', (recv) => {
+					const code = `${RT.jsCallValue}(${RT.jsGet}(${RT.jsGetPrototypeOf}(${recv}), ${kotlinString(method)}), ${recv}, false${this.untypedArgs(e)})`;
+					return isUntyped(spelledType(this.typeOf(e))) || this.typeOf(e) === 'Unit' ? code : this.untypedResult(e, code, this.typeOf(e));
+				});
+				if (objSuper) return objSuper;
 				const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
 				const baseCls = member && !ts.isClassLike(member) && isStatic(member) && ts.isClassLike(member.parent) ? programBase(member.parent, this.checker) : undefined;
 				if (baseCls) {
@@ -375,6 +380,20 @@ export const callsMethods = {
 			}
 			if (TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, '')) && e.arguments.length === 2 && isBigIntTypedArrayWith(rawTyped, method, e, this.typeOf(e.arguments[1]))) {
 				return `${this.expr(target)}${q}.with(${this.toNumber(e.arguments[0])}, ${RT.jsToBigIntElement}(${this.coerce(e.arguments[1], 'Any?')}))`;
+			}
+			if (KOTLIN_BUFFER_SYNTAX.isTypedArray(rawTyped) && method === 'sort' && e.arguments[0] && !ts.isSpreadElement(e.arguments[0])) {
+				const el = rawTyped.startsWith('JSBig') ? 'JSBigInt' : 'Double';
+				const cmp = e.arguments[0];
+				const parts = functionTypeParts(this.typeOf(cmp).replace(/^\((.*)\)\?$/, '$1'));
+				let adapted: string;
+				if (undefinedLiteral(cmp)) adapted = 'null';
+				else if (parts && (parts.params.length < 2 || parts.ret !== 'Double' || parts.params.some((p) => p !== el))) {
+					const callArgs = ['__a', '__b'].slice(0, parts.params.length).map((pn, k) => this.convert(pn, el, parts.params[k])).join(', ');
+					const call = `(${this.expr(cmp)})(${callArgs})`;
+					const res = parts.ret === 'Nothing' ? call : parts.ret === 'Unit' ? `kotlin.run { ${call}; 0.0 }` : this.convert(call, parts.ret, 'Double');
+					adapted = `{ __a: ${el}, __b: ${el} -> ${res} }`;
+				} else adapted = this.fn(cmp, `(${el}, ${el}) -> Double`);
+				return `${this.expr(target)}${q}.sort(${adapted})`;
 			}
 			const regExpCall = regExpTestOrExecCall(t, method, e, () => `${this.expr(target)}${q}`, (a) => this.str(a));
 			if (regExpCall) return regExpCall;

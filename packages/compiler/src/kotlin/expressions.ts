@@ -15,7 +15,7 @@ import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { optionalContext, symbolPresenceDefault } from '../semantics/spelled.ts';
 import { atLossSite, HELD_LOSS } from '../semantics/losses.ts';
-import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete, programBase } from '../semantics/classes.ts';
+import { enclosingThisFunction, isInstanceFieldFunctionExpr, optionalInterfaceDelete, programBase, superInObjectLiteral } from '../semantics/classes.ts';
 import { isStatic } from '../semantics/throws.ts';
 
 /** A string, number or boolean's null as JavaScript converts it: 0, "null", false. */
@@ -190,11 +190,14 @@ export const expressionsMethods = {
 				this.refuseStoredThis(e);
 				return this.marks.pureCode('null');
 			}
+			// Module top-level `this` (including inside top-level arrow functions) is `undefined` in strict ESM.
+			if (!this.library && !this.thisAlias && !owner && !ts.findAncestor(e, ts.isClassLike)) return this.marks.pureCode('null');
 			return this.marks.pureCode(this.thisAlias ?? 'this');
 		}
 		// `import.meta` of the bundled app's module, in the app's files.
 		if (ts.isMetaProperty(e) && e.keywordToken === ts.SyntaxKind.ImportKeyword) return 'jsImportMeta';
 		if (e.kind === ts.SyntaxKind.SuperKeyword) {
+			if (superInObjectLiteral(e)) return `${RT.jsGetPrototypeOf}(${this.superThis.get(e) ?? this.thisAlias ?? 'this'})`;
 			const member = ts.findAncestor(e, (n) => ts.isClassElement(n) || ts.isClassLike(n));
 			const baseCls = member && !ts.isClassLike(member) && isStatic(member) && ts.isClassLike(member.parent) ? programBase(member.parent, this.checker) : undefined;
 			return baseCls ? this.className(baseCls) : 'super';

@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { untypedArrayDestructuringParam } from './ast.ts';
+import { superNodes, thisNodes, untypedArrayDestructuringParam } from './ast.ts';
 import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES } from './globals.ts';
 import { heldOf, isPrimitive, isUntyped, presentOf, spelledType } from './types.ts';
 import type { Form } from './forms/forms.ts';
@@ -709,7 +709,19 @@ export function shapePlanOfShape(fields: readonly { name: string; noted?: boolea
 }
 
 /** A field under a private name (`#count`) is no property: no key, and no member by name. */
-export const isPropertyField = (f: { readonly name: string }): boolean => !f.name.startsWith('#');
+export const isPropertyField = (f: { readonly name: string; readonly at?: ts.PropertyDeclaration }): boolean => !f.name.startsWith('#') || (!!f.at && !ts.isPrivateIdentifier(f.at.name));
+
+/** Whether an object literal has any method or `function` property that reads `this` or `super`. */
+export function objectLiteralNeedsSelf(e: ts.ObjectLiteralExpression): boolean {
+	return e.properties.some((p) => (ts.isMethodDeclaration(p) && (thisNodes(p).length > 0 || superNodes(p).length > 0)) || (ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0));
+}
+export const fieldMember = (name: ts.PropertyName, key: string): string => (!ts.isPrivateIdentifier(name) && key.startsWith('#') ? `__hash_${key.slice(1)}` : key);
+
+/** Resolves a field's native member key plus optional `{ member }` spread when it differs from its JS key. */
+export function fieldMemberSlot(name: ts.PropertyName, key: string): { mem: string; memberProp: { member?: string } } {
+	const mem = fieldMember(name, key);
+	return { mem, memberProp: mem !== key ? { member: mem } : {} };
+}
 
 /** A plan's key state as a class's members by name (`JSDynamic`) read it. */
 export function memberKeysOf(plan: ShapePlan) {

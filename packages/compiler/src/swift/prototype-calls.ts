@@ -7,7 +7,7 @@ import { nonVirtualName, thisNodes } from '../semantics/ast.ts';
 import { isDirectObjectPrototypeMember, isEmptyArrayPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { declaringMethod } from '../semantics/classes.ts';
-import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 import { otherReceiverRefusal } from '../semantics/refuse-receivers.ts';
 
 export const prototypeCallsMethods = {
@@ -179,6 +179,12 @@ export const prototypeCallsMethods = {
 		const fnExpr = own && held !== target ? held : target;
 		if (method === 'apply') {
 			if (rest.length && !ts.isArrayLiteralExpression(rest[0])) {
+				const argT = this.typeOf(rest[0]).replace(/[?!]$/, '');
+				if (!isKit(spelledType(argT), 'JSArray')) {
+					const call = this.marks.tryCode(`${RT.jsCallMethod}(${this.coerce(target, 'Any?')}, "apply", ${thisArg ? this.coerce(thisArg, 'Any?') : 'nil'}, ${this.coerce(rest[0], 'Any?')})`);
+					const rt = this.typeOf(e);
+					return rt === 'Void' || isUntyped(spelledType(rt)) ? call : this.fromAnyCode(call, rt, true);
+				}
 				// A list known only when it runs (`arguments`, a rest array): each parameter its element, undefined past its end.
 				const list = this.fresh('__list');
 				const f = isOptional(type) || type.endsWith('!') ? this.marks.unwrappedCode(this.expr(fnExpr)) : this.expr(fnExpr);

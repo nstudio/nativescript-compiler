@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { chainedThrough, earlyBacking, ident, isFunctionType, isNullable, kotlinString, nullishType, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import type { ClassParts } from './class-declaration.ts';
-import { implementedOptionalMembers } from '../semantics/shapes.ts';
+import { fieldMemberSlot, implementedOptionalMembers } from '../semantics/shapes.ts';
 import { hasModifier, thisNodes } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { inheritsPropertyDecl, jsAssignedOwnFields, jsAssignedStaticFields, programBase, prototypeDecorated } from '../semantics/classes.ts';
@@ -78,7 +78,7 @@ export const classFieldsMethods = {
 	staticBlockCode(this: Translator, k: ClassParts, m: ts.ClassStaticBlockDeclaration): void {
 		// `static { … }`: with the static initializers the module runs where the class is defined, in their order, or
 		// where there are none, the companion's own initialization; `this` is the class.
-		for (const t of thisNodes(m.body)) this.subst.set(t, k.name);
+		for (const t of thisNodes(m.body)) this.subst.set(t, ts.isPropertyAccessExpression(t.parent) && t.parent.expression === t ? k.name : `${k.name}::class.java`);
 		const deferred = !!this.staticInits;
 		const saved = this.indent;
 		this.indent = deferred ? '    ' : '            ';
@@ -351,31 +351,32 @@ export const classFieldsMethods = {
 			t = optionalType(t);
 			if (sym) this.nullableDecls.add(sym);
 		}
+		const { mem, memberProp } = fieldMemberSlot(m.name, n);
 		if ((plugin || readEarly || lateSetter || (!m.initializer && chainedThrough(cls, n))) && (nullInit || !m.initializer) && !isNullable(t) && !isUntyped(spelledType(t)) && t !== 'Unit' && (!overridden.has(n) || baseWidensField)) {
 			// Unset (or `null`) in code checked without strictNullChecks: nullable, unwrapped where it is read.
 			if (sym) this.nullableDecls.add(sym);
-			fields.push({ name: n, type: optionalType(t), at: m, ...made });
-			lines.push(`    ${fieldMods}var ${ident(n)}: ${optionalType(t)} = ${protoDefault ? this.coerce(protoDefault.value, t) : 'null'}`, ...setter);
+			fields.push({ name: n, ...memberProp, type: optionalType(t), at: m, ...made });
+			lines.push(`    ${fieldMods}var ${ident(mem)}: ${optionalType(t)} = ${protoDefault ? this.coerce(protoDefault.value, t) : 'null'}`, ...setter);
 			return;
 		}
-		fields.push({ name: n, type: t, at: m, ...made });
+		fields.push({ name: n, ...memberProp, type: t, at: m, ...made });
 		// Read early by a base class's constructor: null (undefined) until the class's own initialization sets it.
 		if (m.initializer && fieldMods !== '@JvmField ' && this.earlyField(m)) {
-			const backing = earlyBacking(n);
-			lines.push(`    var ${backing}: ${t}? = ${this.stored(m.initializer, m, t)}`, `    ${fieldMods}var ${ident(n)}: ${t}`, `        get() = ${this.undefinedAs(backing, t)}`, setter.length ? setter[0].replace('field = value', `${backing} = value`) : `        set(value) { ${backing} = value }`);
+			const backing = earlyBacking(mem);
+			lines.push(`    var ${backing}: ${t}? = ${this.stored(m.initializer, m, t)}`, `    ${fieldMods}var ${ident(mem)}: ${t}`, `        get() = ${this.undefinedAs(backing, t)}`, setter.length ? setter[0].replace('field = value', `${backing} = value`) : `        set(value) { ${backing} = value }`);
 			return;
 		}
 		if (m.initializer && (layout.initializersAfterParamProps.includes(m) || (literalMade && !this.pure(m.initializer)))) {
-			lines.push(`    ${fieldMods}var ${ident(n)}: ${t} = ${this.zero(t) ?? `${RT.jsUncheckedNull}<${t}>()`}`, ...setter);
+			lines.push(`    ${fieldMods}var ${ident(mem)}: ${t} = ${this.zero(t) ?? `${RT.jsUncheckedNull}<${t}>()`}`, ...setter);
 			this.indent = '        ';
-			k.initsAfterParamProps.push(`        this.${ident(n)} = ${this.stored(m.initializer, m, t)}`);
+			k.initsAfterParamProps.push(`        this.${ident(mem)} = ${this.stored(m.initializer, m, t)}`);
 			this.indent = '    ';
-		} else if (m.initializer) lines.push(`    ${fieldMods}var ${ident(n)}: ${t} = ${this.stored(m.initializer, m, t)}`, ...setter);
+		} else if (m.initializer) lines.push(`    ${fieldMods}var ${ident(mem)}: ${t} = ${this.stored(m.initializer, m, t)}`, ...setter);
 		// A non-strict app's array, map or set field holds undefined until given one.
-		else if (this.lenientApp && !this.library && /^JS(Array|Map|Set)</.test(t)) lines.push(`    ${fieldMods}var ${ident(n)}: ${t} = ${RT.jsUncheckedNull}<${t}>()`, ...setter);
-		else if (protoDefault) lines.push(`    ${fieldMods}var ${ident(n)}: ${t} = ${this.coerce(protoDefault.value, t)}`, ...setter);
+		else if (this.lenientApp && !this.library && /^JS(Array|Map|Set)</.test(t)) lines.push(`    ${fieldMods}var ${ident(mem)}: ${t} = ${RT.jsUncheckedNull}<${t}>()`, ...setter);
+		else if (protoDefault) lines.push(`    ${fieldMods}var ${ident(mem)}: ${t} = ${this.coerce(protoDefault.value, t)}`, ...setter);
 		else {
-			const d = this.deferredDeclaration(ident(n), t);
+			const d = this.deferredDeclaration(ident(mem), t);
 			lines.push(`    ${d.startsWith('lateinit') && fieldMods === '@JvmField ' ? '' : fieldMods}${d}`, ...setter);
 		}
 	},

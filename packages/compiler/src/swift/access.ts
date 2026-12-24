@@ -20,8 +20,8 @@ import { tested } from './native/bridging.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { byKey, keyedCall, symbolField } from '../semantics/spelled.ts';
 import { planDestructuredProperty } from '../semantics/destructuring.ts';
-import { definedField } from '../semantics/shapes.ts';
-import { baseMethod, declaredCallableName, declaredClassName, heldClassName, prototypeClassSymbol } from '../semantics/classes.ts';
+import { definedField, fieldMember } from '../semantics/shapes.ts';
+import { baseMethod, declaredCallableName, declaredClassName, heldClassName, prototypeClassSymbol, superLiteralElementCode } from '../semantics/classes.ts';
 import { MODELLED_BUFFER_PROTOTYPES } from '../semantics/refuse-receivers.ts';
 
 export const accessMethods = {
@@ -530,6 +530,8 @@ export const accessMethods = {
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) ? this.superGet(e, superBase) : this.fromAny(this.superGet(e, superBase), rt);
 		}
+		const supLit = superLiteralElementCode(e, this.checker, (c) => this.className(c), ident);
+		if (supLit) return supLit;
 		const nativeEnum = !isWriteTarget(e) ? this.native.enumCaseByName(e) : null;
 		if (nativeEnum) return nativeEnum;
 		const target = this.expr(e.expression);
@@ -541,6 +543,7 @@ export const accessMethods = {
 			return this.convert(lookup, '(Double) throws -> Double', this.typeOf(e));
 		}
 		const t = this.typeOf(e.expression).replace(/\?$/, '');
+		if ((t === 'JSPromiseConstructor' || target === 'JSPromiseConstructor.promise') && !isWriteTarget(e)) return this.symKeyed('get', target, key);
 		const q = e.questionDotToken ? '?' : '';
 		if (t === 'String') {
 			const kt = this.typeOf(key).replace(/[?!]$/, '');
@@ -648,7 +651,7 @@ export const accessMethods = {
 		}
 		if (ts.isStringLiteral(key) && declared) {
 			const swiftProp = this.native.swiftPropertyName(e.expression, key.text);
-			return `${target}${q}.${swiftProp ?? ident(key.text)}`;
+			return `${target}${q}.${swiftProp ?? ident(fieldMember(key, key.text))}`;
 		}
 		const keyed = symbolField(this, e);
 		if (keyed) {
@@ -794,7 +797,7 @@ export const accessMethods = {
 			if (!ts.isFunctionDeclaration(n) && !ts.isFunctionExpression(n) && !ts.isClassLike(n) && !ts.isMethodDeclaration(n) && !ts.isAccessor(n)) ts.forEachChild(n, visit);
 		};
 		visit(m.body);
-		for (const n of selves) this.subst.set(n, ident(cls));
+		for (const n of selves) this.subst.set(n, ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n ? ident(cls) : `${ident(cls)}.self`);
 		const saved = this.indent;
 		this.indent = '        ';
 		try {

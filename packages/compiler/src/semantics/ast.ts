@@ -127,6 +127,18 @@ export function thisNodes(fn: ts.Node): ts.Node[] {
 	return out;
 }
 
+/** `super` keywords directly owned by `fn` (including inside arrow functions nested in `fn`). */
+export function superNodes(fn: ts.Node): ts.Node[] {
+	const out: ts.Node[] = [];
+	const visit = (n: ts.Node) => {
+		if (n.kind === ts.SyntaxKind.SuperKeyword) out.push(n);
+		if (n !== fn && (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isAccessor(n) || ts.isClassLike(n) || ts.isConstructorDeclaration(n))) return;
+		ts.forEachChild(n, visit);
+	};
+	visit(fn);
+	return out;
+}
+
 /** Whether a `continue label` inside `n` targets the loop labeled `label`. */
 export function continuesTo(n: ts.Node, label: string): boolean {
 	let found = false;

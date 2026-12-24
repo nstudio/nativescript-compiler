@@ -41,7 +41,7 @@ export interface ClassParts {
 	readonly lines: string[];
 	/** The companion object's members. */
 	readonly statics: string[];
-	readonly fields: { name: string; type: string; expando?: boolean; at?: ts.PropertyDeclaration; made?: 'unset' | 'inherited' }[];
+	readonly fields: { name: string; member?: string; type: string; expando?: boolean; at?: ts.PropertyDeclaration; made?: 'unset' | 'inherited' }[];
 	readonly narrowedParams: Map<ts.ParameterDeclaration, string>;
 	readonly initsAfterParamProps: string[];
 	readonly symbolFields: { key: string; fixed?: boolean; either?: boolean; maybeUndefined?: boolean; member: string; type: string }[];
@@ -144,6 +144,7 @@ export const classDeclMethods = {
 			const baseName = heritage.expression.getText();
 			const errBase = errorClassName(baseName);
 			if (appBase) {
+				if (ts.isClassExpression(appBase)) this.emitClassExprCode(appBase);
 				const resolvedBase = appBase;
 				base = resolvedBase.typeParameters?.length ? this.type(c.getTypeAtLocation(heritage), heritage) : this.className(resolvedBase);
 				// `any` for a bounded type parameter (`Test<any>` of `Test<T extends View>`): its bound, as Kotlin holds the parameter to it.

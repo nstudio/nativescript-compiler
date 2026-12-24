@@ -719,6 +719,8 @@ export const frontMethods = traceMethods('front', {
 					} else if (baseExpr && ts.isPropertyAccessExpression(baseExpr)) {
 						const d = this.resolve(baseExpr.name)?.valueDeclaration;
 						if (d) this.extendedDecls.add(d);
+					} else if (baseExpr && ts.isClassExpression(baseExpr)) {
+						this.extendedDecls.add(baseExpr);
 					}
 					for (const i of implementedInterfaces(this.checker, n)) {
 						const sym = this.checker.getTypeAtLocation(i).getSymbol();

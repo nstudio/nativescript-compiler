@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { TYPED_ARRAYS } from '../semantics/globals.ts';
 import { functionTypeParts, ident, isNullable, kotlinString, lambda, negated, setterMethod, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { asOperation, isLibMethodWrite, unsafeReceiver, type ReadWrite } from '../semantics/lang.ts';
+import { asOperation, isLibMethodWrite, isStrictFunctionPropWrite, STRICT_FUNCTION_PROP_ERROR, unsafeReceiver, type ReadWrite } from '../semantics/lang.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isIndexableTypeParameter, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { assignedTo, negatedCell } from '../semantics/placement.ts';
@@ -178,6 +178,7 @@ export const assignmentMethods = {
 			const member = `.${ident(left.name.text)}`;
 			if (place.endsWith(member)) return `${place.slice(0, -member.length)}.${setterMethod(left.name.text)}(${this.stored(right, left, takes, checks)})`;
 		}
+		if (isStrictFunctionPropWrite(left, this.checker)) return STRICT_FUNCTION_PROP_ERROR;
 		if (ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && this.isObjectRef(left.expression)) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
