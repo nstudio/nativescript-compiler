@@ -141,7 +141,7 @@ test("a plugin's Java library, declared by typings its references.d.ts reference
 		const typings = typingsNear([file], 'android', plugin);
 		assert.deepEqual(typings, [join(plugin, 'references.d.ts'), join(plugin, 'types', 'android!Charts.d.ts')]);
 
-		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const sources = { all: () => [{ root: plugin }], has: () => false, hasOrShipsSource: () => false } as unknown as PluginSources;
 		const { checker, program, files } = createProgram([file, loose, ...typings], new Map(), 'android', modulesDir, sources);
 		const translator = new Translator(checker, new Map(), files, {
 			pluginFiles: [file, loose],
@@ -207,7 +207,7 @@ test('untyped argument to a Kotlin Function1<-Param;Unit;> setter casts to ((Par
 			file,
 			'export function attach(cv: com.example.cal.CalendarView, makeListener: () => any) { cv.setMonthScrollListener(makeListener()); }\n',
 		);
-		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const sources = { all: () => [{ root: plugin }], has: () => false, hasOrShipsSource: () => false } as unknown as PluginSources;
 		const { checker, program, files } = createProgram([file, typing], new Map(), 'android', modulesDir, sources);
 		const translator = new Translator(checker, new Map(), files, {
 			pluginFiles: [file],
@@ -255,7 +255,7 @@ export function make() {
   return [l, s];
 }\n`,
 		);
-		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const sources = { all: () => [{ root: plugin }], has: () => false, hasOrShipsSource: () => false } as unknown as PluginSources;
 		const { checker, program, files } = createProgram([file], new Map(), 'android', modulesDir, sources);
 		const translator = new Translator(checker, new Map(), files, {
 			pluginFiles: [file],

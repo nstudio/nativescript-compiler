@@ -11,17 +11,17 @@ on:
       compiler:
         description: '@nstudio/nativescript-compiler (and adapter) version or dist-tag to test'
         required: true
-        default: 'alpha'
+        default: 'latest'
         type: string
       core:
         description: '@nativescript/core version or dist-tag the apps use (must match the compiler kits)'
         required: true
-        default: 'next'
+        default: 'latest'
         type: string
       cli:
-        description: 'nativescript CLI version or dist-tag (ns compile needs 9.1.3-next or later)'
+        description: 'nativescript CLI version or dist-tag (ns compile needs 9.2.0 or later)'
         required: true
-        default: 'next'
+        default: 'latest'
         type: string
       platforms:
         description: 'Platforms to run'

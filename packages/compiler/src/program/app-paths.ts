@@ -4,7 +4,7 @@ import { existsSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 
 /** Packages whose resolution always belongs to the framework/core/kit rather than a monorepo tsconfig path alias. */
-const PACKAGE_ONLY = /^(@nativescript\/(core|types|types-ios|types-android|types-minimal|angular|vue|svelte|react|react-dom|solid|webpack|vite|tailwind|android|ios)|@angular\/|vue|svelte|react|react-dom|solid-js|tslib|typescript)(\/|$)/;
+const PACKAGE_ONLY = /^(@nativescript\/(core|types|types-ios|types-android|types-minimal|runtime-types|angular|vue|svelte|react|react-dom|solid|webpack|vite|vite-angular|tailwind|android|ios)|@angular\/|vue|svelte|react|react-dom|solid-js|tslib|typescript)(\/|$)/;
 
 type ViteAlias = { find: string | RegExp; replacement: string };
 const viteAliasCache = new Map<string, ViteAlias[]>();

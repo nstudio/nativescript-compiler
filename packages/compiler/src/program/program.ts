@@ -211,7 +211,7 @@ export interface Program {
  * Packages whose imports stay on their declarations: core is NativeScriptKit,
  * the framework's are its adapter's, and the rest are typings or tooling.
  */
-const NOT_PLUGINS = /^(@nativescript\/(core|types|types-ios|types-android|types-minimal|webpack|vite|tailwind|android|ios)|tslib|typescript|vite)$/;
+const NOT_PLUGINS = /^(@nativescript\/(core|types|types-ios|types-android|types-minimal|runtime-types|webpack|vite|vite-angular|tailwind|android|ios)|tslib|typescript|vite)$/;
 
 /**
  * Rewrites ES `export default <expr>;` (`ts.ExportAssignment`) into `export { <id> as default };` (introducing
@@ -497,15 +497,17 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			const valueImport = (st: ts.Statement) => ts.isImportDeclaration(st) && !st.importClause?.isTypeOnly && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text === m;
 			const typeOnly = !containingNorm.startsWith('/__shims__/') && ts.isImportDeclaration(lit.parent) && !!lit.parent.importClause?.isTypeOnly && !(lit.parent.parent && ts.isSourceFile(lit.parent.parent) && lit.parent.parent.statements.some(valueImport));
 			// A plugin's augmentation of another's module augments the module the program compiles: that package's source.
-			const augments = ts.isModuleDeclaration(lit.parent) && lit.parent.name === lit && !!plugins?.all().some((p) => containingNorm.startsWith(normPath(p.root) + '/'));
+			const augments = ts.isModuleDeclaration(lit.parent) && lit.parent.name === lit && !!(plugins?.all?.().some((p) => containingNorm.startsWith(normPath(p.root) + '/')));
 			// Every import of `rxjs` (including `import type` and `.d.ts` files like `@angular/cdk`) must resolve to the same compiled `rxjs` source so Observable/OperatorFunction types match across the whole program.
 			const sharedRxjs = m === 'rxjs' || m.startsWith('rxjs/');
 			const appNodeModules = appRoot ? resolve(appRoot, 'node_modules') : undefined;
+			const containingPkg = /[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(containingNorm)?.[1];
+			const fromNotPluginDts = containingNorm.endsWith('.d.ts') && !!containingPkg && notPlugin(containingPkg);
 			if (plugins && (isSource(containingNorm) || pluginFiles.has(containingNorm) || augments || containingNorm.startsWith('/__shims__/') || containingNorm.endsWith('.d.ts')) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
 				const js = runtimeFile(m, modules, platform, localPackages, appNodeModules);
 				// Node builtins, scheme-prefixed and `#subpath` specifiers name no installed package.
 				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containingNorm.endsWith('.d.ts') && !containingNorm.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containingNorm}\0${m}`, { file: containingNorm, specifier: m });
-				const allowTypeOnly = sharedRxjs || (!!js && (plugins.hasOrShipsSource(js.packageDir) || plugins.has(js.packageDir)));
+				const allowTypeOnly = sharedRxjs || (!!js && !!(plugins.has?.(js.packageDir) || (!fromNotPluginDts && plugins.hasOrShipsSource?.(js.packageDir))));
 				if (js && typeOnly && !allowTypeOnly) typeOnlyPluginFallbacks.add(js.packageDir);
 				if (js && (!containingNorm.endsWith('.d.ts') || allowTypeOnly || augments) && (!typeOnly || allowTypeOnly)) {
 					plugins.get(js.packageDir);

@@ -13,10 +13,10 @@
 # Bash 3.2 compatible (macOS /bin/bash).
 set -euo pipefail
 
-compiler=alpha
+compiler=latest
 packed=""
-core=next
-cli=next
+core=latest
+cli=latest
 platforms=both
 templates=ts,ng
 retries=0

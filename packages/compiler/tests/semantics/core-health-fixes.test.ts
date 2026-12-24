@@ -18,7 +18,7 @@ import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
 import { ClassPath } from '../../src/kotlin/native/classfiles.ts';
 import { AndroidNativeAPI } from '../../src/kotlin/native/api.ts';
 import { CoreKotlin } from '../../src/kotlin/core-api.ts';
-import { kitMember, type KitType } from '../../src/kit/kit-index.ts';
+import { kitMember, type KitMember, type KitType } from '../../src/kit/kit-index.ts';
 
 const modulesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
 const skip = !existsSync(join(modulesDir, '@nativescript/types-ios')) ? 'needs the suite modules (npm ci --prefix tests)' : false;
@@ -781,10 +781,54 @@ export function start(): Frame {
 			paths: { '@nativescript/core': [coreDts] },
 		});
 		const sf = program.getSourceFile(f)!;
-		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true }).module(sf).code;
-		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true }).module(sf).code;
+		const seedNavKit = (index: Map<string, KitType>, initKey: string) => {
+			const mk = (name: string, base: string | null, extra: [string, KitMember[]][] = []): KitType => ({
+				name,
+				base,
+				declared: true,
+				props: new Set(),
+				members: new Map<string, KitMember[]>([[initKey, [{ kind: initKey === 'init' ? 'init' : 'func', params: '', type: name, static: false }]], ...extra]),
+			});
+			index.set('ViewBase', mk('ViewBase', null));
+			index.set('View', mk('View', 'ViewBase'));
+			index.set('Page', mk('Page', 'View'));
+			index.set('Frame', mk('Frame', 'View', [['navigate', [{ kind: 'func', params: '_ entry: Any?', type: 'Void', static: false }]]]));
+		};
+		const sw = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true });
+		const swIndex = (sw.core as unknown as { index: Map<string, KitType> }).index;
+		swIndex.clear();
+		seedNavKit(swIndex, 'init');
+		const swOut = sw.module(sf).code;
+		const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], {
+			lenientApp: true,
+			core: (t) => {
+				const c = new CoreKotlin(t);
+				seedNavKit((c as unknown as { index: Map<string, KitType> }).index, '<ctor>');
+				return c;
+			},
+		});
+		const ktOut = kt.module(sf).code;
+		assert.ok(swOut.includes('.navigate(JSObject([("create",'), `expected Swift Frame.navigate to use CoreAPI.navigate:\n${swOut}`);
+		assert.ok(ktOut.includes('.navigate(JSObject("create" to'), `expected Kotlin Frame.navigate to use CoreKotlin.navigate:\n${ktOut}`);
 		assert.doesNotMatch(swOut, /\)\(\)\s*\}\s*as\s+JSFunction/, `Swift Frame.navigate must box create via coerce instead of calling 0-arg ():\n${swOut}`);
 		assert.doesNotMatch(ktOut, /\)\(\)\s*\}\)/, `Kotlin Frame.navigate must box create via coerce instead of calling 0-arg ():\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('NOT_PLUGINS .d.ts imports (e.g. @nativescript/core 9.2.2 css-what) do not pull internal deps into pluginFiles', { skip }, () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'ns-core-dts-not-plugin-')));
+	try {
+		const f = join(root, 'index.ts');
+		write(f, `import { View } from '@nativescript/core';\nexport const name = View.name;\n`);
+		const plugins = new PluginSources({ app: root, platform: 'ios' });
+		const { pluginFiles } = createProgram([f], new Map(), 'ios', modulesDir, plugins);
+		assert.deepEqual(
+			pluginFiles.filter((p) => p.includes('css-what')),
+			[],
+			`core .d.ts import of css-what must not be pulled into pluginFiles: ${pluginFiles.join(', ')}`,
+		);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

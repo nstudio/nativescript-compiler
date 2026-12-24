@@ -90,6 +90,17 @@ else
   if [ -n "$adapter" ]; then dev+=("$adapter@$COMPILER"); fi
 fi
 
+# Ensure any NativeScript official toolchain packages already in the template resolve to latest official releases.
+while IFS= read -r pkg; do
+  [ -n "$pkg" ] && dev+=("${pkg}@latest")
+done < <(node -e "
+const pkg = JSON.parse(require('fs').readFileSync('package.json', 'utf8'));
+const all = Object.assign({}, pkg.dependencies, pkg.devDependencies);
+for (const name of ['@nativescript/ios', '@nativescript/android', '@nativescript/vite', '@nativescript/vite-angular', '@nativescript/types']) {
+  if (all[name]) console.log(name);
+}
+")
+
 if [ "$template" = svelte ]; then
   deps+=("@nativescript-community/svelte-native@rc")
   dev+=("svelte@^5.59.0")
@@ -114,6 +125,9 @@ npm install "${npm_flags[@]}" -D "${dev[@]}" >> "$log" 2>&1 || { tail -40 "$log"
   node -e "
 const pkgs = ['@nativescript/core', '@nstudio/nativescript-compiler', 'nativescript'];
 if (process.argv[1]) pkgs.push(process.argv[1]);
+for (const extra of ['@nativescript/vite', '@nativescript/vite-angular', '@nativescript/ios', '@nativescript/android', '@nativescript/types']) {
+  try { require.resolve(extra + '/package.json'); pkgs.push(extra); } catch {}
+}
 console.log(pkgs.map(p => p + '@' + require(p + '/package.json').version).join(', '));
 " "$adapter"
 } | tee -a "$log"

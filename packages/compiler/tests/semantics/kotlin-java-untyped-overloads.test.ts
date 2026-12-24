@@ -75,7 +75,7 @@ test('untyped arguments between Java overloads: a value test picks the overload 
 		writeFileSync(file, SOURCE);
 
 		const typings = typingsNear([file], 'android', plugin);
-		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const sources = { all: () => [{ root: plugin }], has: () => false, hasOrShipsSource: () => false } as unknown as PluginSources;
 		const { checker, program, files } = createProgram([file, ...typings], new Map(), 'android', modulesDir, sources);
 		const translator = new Translator(checker, new Map(), files, {
 			pluginFiles: [file],
@@ -143,7 +143,7 @@ test('optional-chain Java calls in lenient/library mode do not throw jsObjectReq
 		);
 
 		const typings = typingsNear([file], 'android', plugin);
-		const sources = { all: () => [{ root: plugin }] } as unknown as PluginSources;
+		const sources = { all: () => [{ root: plugin }], has: () => false, hasOrShipsSource: () => false } as unknown as PluginSources;
 		const { checker, program, files } = createProgram([file, ...typings], new Map(), 'android', modulesDir, sources);
 		const translator = new Translator(checker, new Map(), files, {
 			pluginFiles: [file],
