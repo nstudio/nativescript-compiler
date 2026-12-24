@@ -503,10 +503,11 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 			const appNodeModules = appRoot ? resolve(appRoot, 'node_modules') : undefined;
 			const containingPkg = /[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(containingNorm)?.[1];
 			const fromNotPluginDts = containingNorm.endsWith('.d.ts') && !!containingPkg && notPlugin(containingPkg);
-			if (plugins && (isSource(containingNorm) || pluginFiles.has(containingNorm) || augments || containingNorm.startsWith('/__shims__/') || containingNorm.endsWith('.d.ts')) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
+			const schemeSpecifier = /^[a-z][\w+.-]*:/i.test(m);
+			if (plugins && !schemeSpecifier && (isSource(containingNorm) || pluginFiles.has(containingNorm) || augments || containingNorm.startsWith('/__shims__/') || (containingNorm.endsWith('.d.ts') && (!fromNotPluginDts || sharedRxjs || !!plugins.all?.().length))) && !m.startsWith('.') && !isAbsolute(m) && !notPlugin(packageOf(m))) {
 				const js = runtimeFile(m, modules, platform, localPackages, appNodeModules);
 				// Node builtins, scheme-prefixed and `#subpath` specifiers name no installed package.
-				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containingNorm.endsWith('.d.ts') && !containingNorm.startsWith('/__shims__/') && !m.startsWith('#') && !/^[a-z][\w+.-]*:/i.test(m) && !isBuiltin(m)) unfound.set(`${containingNorm}\0${m}`, { file: containingNorm, specifier: m });
+				if (!js && !typeOnly && ts.isImportDeclaration(lit.parent) && !containingNorm.endsWith('.d.ts') && !containingNorm.startsWith('/__shims__/') && !m.startsWith('#') && !isBuiltin(m)) unfound.set(`${containingNorm}\0${m}`, { file: containingNorm, specifier: m });
 				const allowTypeOnly = sharedRxjs || (!!js && !!(plugins.has?.(js.packageDir) || (!fromNotPluginDts && plugins.hasOrShipsSource?.(js.packageDir))));
 				if (js && typeOnly && !allowTypeOnly) typeOnlyPluginFallbacks.add(js.packageDir);
 				if (js && (!containingNorm.endsWith('.d.ts') || allowTypeOnly || augments) && (!typeOnly || allowTypeOnly)) {
@@ -539,6 +540,9 @@ export function createProgram(roots: string[], virtual: Map<string, string>, pla
 					}
 				}
 			}
+			// Ambient NativeScript virtual modules (`ns:interop`, `ns:native/ios/*` in @nativescript/types 9.2+) are declared via
+			// `declare module 'ns:...'` and never exist as files on disk; skipping disk resolution avoids thousands of stat syscalls.
+			if (/^ns:/i.test(m)) return { resolvedModule: undefined };
 			// The shims import core's types from the app's node_modules; a plugin's source is typed against the app's packages.
 			// Shims, plugins' sources and plugin components compiled with the app (outside its folder) import the app's packages.
 			const from = containingNorm.startsWith('/__shims__/') || pluginFiles.has(containingNorm) || (!m.startsWith('.') && !containingNorm.startsWith(normPath(dirname(modules)) + '/')) ? resolve(modules, '..', 'index.ts') : containing;
