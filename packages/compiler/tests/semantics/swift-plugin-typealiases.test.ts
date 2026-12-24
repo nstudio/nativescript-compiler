@@ -145,3 +145,52 @@ test('a closure for a block a typealias names with protocol parameters and a CGF
 	assert.match(swift, /\(__b0: any LineChartDataSetProtocol, __b1: any LineChartDataProvider\) -> CGFloat in /);
 	assert.match(swift, /return CGFloat\(/);
 });
+
+test('optional-chained 0-arg native method read as property invokes () and types shape field as return type', () => {
+	const table = chartsTable();
+	table.classes.NSObject = { swift: 'NSObject', kind: 'class', module: MOD, instance: {}, static: {}, constructors: {}, inits: {} };
+	table.classes.FIRAdditionalUserInfo = {
+		swift: 'AdditionalUserInfo',
+		kind: 'class',
+		module: MOD,
+		base: 'NSObject',
+		instance: {
+			newUser: { kind: 'method', swift: 'newUser', selector: 'newUser', params: [], labels: [], returns: 'Bool' },
+			providerID: { kind: 'property', swift: 'providerID', type: 'String?', readonly: true },
+		},
+		static: {},
+		constructors: {},
+		inits: {},
+	};
+	table.classes.FIRAuthDataResult = {
+		swift: 'AuthDataResult',
+		kind: 'class',
+		module: MOD,
+		base: 'NSObject',
+		instance: {
+			additionalUserInfo: { kind: 'property', swift: 'additionalUserInfo', type: 'AdditionalUserInfo?', readonly: true },
+		},
+		static: {},
+		constructors: {},
+		inits: {},
+	};
+	const dts = `
+		declare class NSObject { static alloc(): NSObject; init(): this; }
+		declare class FIRAdditionalUserInfo extends NSObject { newUser(): boolean; readonly providerID: string; }
+		declare class FIRAuthDataResult extends NSObject { readonly additionalUserInfo: FIRAdditionalUserInfo; }
+	`;
+	const swift = pluginSwift(
+		`
+		export function toInfo(authData: FIRAuthDataResult) {
+			return {
+				newUser: authData?.additionalUserInfo?.newUser,
+				providerId: authData?.additionalUserInfo?.providerID,
+			};
+		}
+		`,
+		dts,
+		table,
+	);
+	assert.match(swift, /\.additionalUserInfo\?\.newUser\(\)/, `expected 0-arg native method invoked with () in optional chain:\n${swift}`);
+	assert.doesNotMatch(swift, /-> Bool/, `object-literal shape field must not stay a function type:\n${swift}`);
+});

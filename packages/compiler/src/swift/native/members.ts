@@ -134,7 +134,9 @@ export const nativeMembersMethods = {
 		const newer = m.kind === 'property' && m.introduced && parseFloat(m.introduced) > DEPLOYMENT && !this.t.availabilityChecked(parseFloat(m.introduced)) ? parseFloat(m.introduced) : 0;
 		const absent = newer && !e.questionDotToken && !ts.isOptionalChain(e) && !isWriteTarget(e) ? this.t.undefinedValue(this.t.typeOf(e)) : null;
 		if (!absent) this.checkAvailable(m, e, `${r.name}.${e.name.text}`);
-		if ((e.questionDotToken || ts.isOptionalChain(e)) && !r.isStatic && m.kind === 'property') return this.chainEnd(e, `${this.chainHead(e.expression)}${m.swift}`, m.type);
+		if ((e.questionDotToken || ts.isOptionalChain(e)) && !r.isStatic && (m.kind === 'property' || (m.kind === 'method' && !m.params.length))) {
+			return this.chainEnd(e, `${this.chainHead(e.expression)}${m.kind === 'property' ? m.swift : `${m.swift}()`}`, m.kind === 'property' ? m.type : m.returns);
+		}
 		const target = r.isStatic ? this.className(lookupClass(r.module, r.name)!) : this.unwrapped(e.expression);
 		if (absent && m.kind === 'property') {
 			const read = this.fromSwift(`${target}.${m.swift}`, m.type, e);
@@ -277,13 +279,15 @@ export const nativeMembersMethods = {
 		return '?.';
 	},
 
-	/** `x?.prop` of a native property on a receiver Swift holds as optional (`receiver`): its Swift name, a number as script reads it; null for anything else. */
+	/** `x?.prop` of a native property (or 0-arg native method read as a property) on a receiver Swift holds as optional (`receiver`): its Swift name, a number as script reads it; null for anything else. */
 	chainedProperty(this: NativeAPI, e: ts.PropertyAccessExpression, receiver: string, dot = '?.'): string | null {
-		const type = this.memberType(e);
-		if (type === null || this.receiver(e.expression)?.isStatic) return null;
-		const r = this.receiver(e.expression)!;
+		if (appMember(e.name, this.t.checker)) return null;
+		const r = this.receiver(e.expression);
+		if (!r || r.isStatic) return null;
 		const m = lookupMember(r.module, r.name, e.name.text, false);
-		const chained = `${receiver}${dot}${m && m.kind === 'property' ? m.swift : e.name.text}`;
+		const type = this.memberType(e) ?? (m?.kind === 'method' && !m.params.length ? m.returns : null);
+		if (type === null) return null;
+		const chained = `${receiver}${dot}${m && m.kind === 'property' ? m.swift : m && m.kind === 'method' ? `${m.swift}()` : e.name.text}`;
 		const b = base(type);
 		return NUMBERS.has(b) && b !== 'Double' && b !== 'TimeInterval' && isNamed(spelledType(this.t.typeOf(e)), 'Double', false) ? `(${chained}).map { Double($0) }` : chained;
 	},

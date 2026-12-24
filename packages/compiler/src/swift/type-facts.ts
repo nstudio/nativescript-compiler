@@ -1,6 +1,6 @@
 // Facts of Swift types: nullish storage, setters and widened parameters, declared types and shapes, and small tests of a type.
 import ts from 'typescript';
-import { implicitType, isFunctionType, isNullish, isOptional, nullishType, optionalType, shapeName } from './syntax.ts';
+import { functionParts, implicitType, isFunctionType, isNullish, isOptional, nullishType, optionalType, shapeName } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
 import { implementedOptionalMembers, largeLiteralRecordType, nonIdentifierShapeType, shapePlanOfLiteral } from '../semantics/shapes.ts';
 import { accessedDeclaration, assignedValues, methodValues, wellKnownMember } from '../semantics/lang.ts';
@@ -349,6 +349,11 @@ export const typeFactsMethods = {
 				const ptype = this.checker.getTypeOfSymbolAtLocation(p, where ?? p.valueDeclaration!);
 				// A field of a type parameter (`{ at, data: T }`): shared by every instantiation, it holds any value.
 				let pt = ptype.flags & ts.TypeFlags.TypeParameter || (p.valueDeclaration && this.states.nullish().held.has(p.valueDeclaration)) ? 'Any?' : this.type(ptype, where);
+				const initExpr = p.valueDeclaration && ts.isPropertyAssignment(p.valueDeclaration) ? ts.skipParentheses(p.valueDeclaration.initializer) : undefined;
+				if (initExpr && ts.isPropertyAccessExpression(initExpr) && functionParts(pt.replace(/^\((.*)\)[?!]$/, '$1'))?.params.length === 0) {
+					const nativeRet = this.native.propertyReturnType(initExpr);
+					if (nativeRet) pt = ts.isOptionalChain(initExpr) || isOptional(pt) ? optionalType(nativeRet) : nativeRet;
+				}
 				if (p.valueDeclaration && (ts.isPropertySignature(p.valueDeclaration) || ts.isPropertyAssignment(p.valueDeclaration) || ts.isShorthandPropertyAssignment(p.valueDeclaration))) pt = this.heldElements(p.valueDeclaration, pt);
 				const symbolic = wellKnownMember(p.name);
 				if (symbolic) return { name: symbolic, type: pt, symbol: true };
