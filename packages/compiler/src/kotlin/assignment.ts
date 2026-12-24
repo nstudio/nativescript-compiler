@@ -179,6 +179,12 @@ export const assignmentMethods = {
 			if (place.endsWith(member)) return `${place.slice(0, -member.length)}.${setterMethod(left.name.text)}(${this.stored(right, left, takes, checks)})`;
 		}
 		if (isStrictFunctionPropWrite(left, this.checker)) return STRICT_FUNCTION_PROP_ERROR;
+		if (!this.library && ts.isPropertyAccessExpression(left) && ts.isIdentifier(left.expression) && left.name.text === 'prototype') {
+			const fnDecl = this.resolve(left.expression)?.valueDeclaration;
+			if (fnDecl && ts.isFunctionDeclaration(fnDecl) && !fnDecl.getSourceFile().isDeclarationFile) {
+				return `${RT.jsSet}(${this.functionValue(left.expression)}, "prototype", ${this.stored(right, left, 'Any?', checks)})`;
+			}
+		}
 		if (ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && this.isObjectRef(left.expression)) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
@@ -257,7 +263,8 @@ export const assignmentMethods = {
 		const erasedField = ts.isPropertyAccessExpression(left) && this.convertingMember(left, false) === 'erased' ? 'Any?' : undefined;
 		const shapeFieldT = !this.library && ts.isPropertyAccessExpression(left) ? this.shapes.named(this.typeOf(left.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === left.name.text)?.type : undefined;
 		const recordValT = !this.library && ts.isElementAccessExpression(left) ? /^JSRecord<(.+)>\??$/.exec(this.declaredTypeOf(left.expression) ?? this.typeOf(left.expression))?.[1] : undefined;
-		let targetType = element ?? erasedField ?? (shapeFieldT?.includes('Any?') ? shapeFieldT : undefined) ?? (recordValT && !isUntyped(spelledType(recordValT)) && isUntyped(spelledType(this.typeOf(left))) ? recordValT : undefined) ?? this.declaredTypeOf(left) ?? this.typeOf(left);
+		const lhsFallback = this.declaredTypeOf(left) ?? this.typeOf(left);
+		let targetType = element ?? erasedField ?? (shapeFieldT && (shapeFieldT.includes('Any?') || isUntyped(spelledType(lhsFallback))) ? shapeFieldT : undefined) ?? (recordValT && !isUntyped(spelledType(recordValT)) && isUntyped(spelledType(this.typeOf(left))) ? recordValT : undefined) ?? lhsFallback;
 		if (!this.library && ts.isPropertyAccessExpression(left)) {
 			const ownerT = this.typeOf(left.expression).replace(/\?$/, '');
 			const ownerDecl = this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getSymbol()?.valueDeclaration;

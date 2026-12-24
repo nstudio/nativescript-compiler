@@ -915,6 +915,9 @@ export class Translator implements AsyncTranslator {
 	/** `new (Cls as any)(…)` constructs Cls: the type of the expression made without the cast. */
 	constructedTypes = new Map<ts.Node, string>();
 
+	/** Local classes already hoisted to module scope (e.g. when a `try` block is translated more than once). */
+	hoistedClasses = new Set<ts.ClassDeclaration>();
+
 	/** The object literals being written as plain JavaScript objects, whose values are stored as they are, undefined included. */
 	dynamicLiterals = new Set<ts.Node>();
 

@@ -11,9 +11,13 @@ import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { globalOp, uriValueParamType } from '../semantics/apis/globals.ts';
 import { dynamicEmptySubclass } from '../semantics/classes.ts';
+import { isForHeadTdzAccess } from '../semantics/tdz.ts';
 
 export const namesMethods = {
 	identifier(this: Translator, e: ts.Identifier): string {
+		if (!this.library && isForHeadTdzAccess(e, this.checker)) {
+			return `(throw JSException(JSReferenceError(${kotlinString(`Cannot access '${e.text}' before initialization`)})))`;
+		}
 		// A built-in constructor as a value: `TypeError` (`e.constructor === TypeError`) its class, as an instance's
 		// constructor reads; `Number`, `String`, `Boolean` (`map(Number)`, `filter(Boolean)`) the conversion they call.
 		const p0 = e.parent;

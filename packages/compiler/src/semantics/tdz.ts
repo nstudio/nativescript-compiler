@@ -209,3 +209,30 @@ export function cyclicModuleBindings(checker: ts.TypeChecker, files: readonly ts
 	}
 	return out;
 }
+
+/** Whether `e` sits in the RHS expression of a `for (let/const … of/in <expr>)` referencing a lexical binding declared in that same loop's head (always in TDZ per ES6 ForIn/OfHeadEvaluation). */
+export function isForHeadTdzAccess(e: ts.Identifier, checker: ts.TypeChecker): boolean {
+	const p = e.parent;
+	if (!p) return false;
+	if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) || ts.isTypeReferenceNode(p)) return false;
+	if (ts.isVariableDeclaration(p) && p.name === e) return false;
+	if (ts.isBindingElement(p) && (p.name === e || p.propertyName === e)) return false;
+	if (ts.isPropertyAccessExpression(p) && p.name === e) return false;
+	if ((ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === e) return false;
+	const decl = resolveSymbol(e, checker)?.valueDeclaration;
+	if (!decl) return false;
+	let vdl: ts.Node | undefined = decl.parent;
+	while (vdl && (ts.isBindingElement(vdl) || ts.isArrayBindingPattern(vdl) || ts.isObjectBindingPattern(vdl) || ts.isVariableDeclaration(vdl))) {
+		vdl = vdl.parent;
+	}
+	if (!vdl || !ts.isVariableDeclarationList(vdl) || !(vdl.flags & ts.NodeFlags.BlockScoped)) return false;
+	const loop = vdl.parent;
+	if (!ts.isForOfStatement(loop) && !ts.isForInStatement(loop)) return false;
+	if (loop.initializer !== vdl) return false;
+	let cur: ts.Node | undefined = e;
+	while (cur && cur !== loop) {
+		if (cur === loop.expression) return true;
+		cur = cur.parent;
+	}
+	return false;
+}

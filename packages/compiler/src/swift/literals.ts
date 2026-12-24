@@ -6,7 +6,7 @@ import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTy
 import { place } from '../semantics/placement.ts';
 import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralNeedsSelf, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
-import { hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
+import { declaresThis, hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
 import { arrayUnionArms, heldOf, isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -321,7 +321,8 @@ export const literalsMethods = {
 		// Methods that read `this` see the object through a weak reference the literal sets once it exists.
 		// A function expression as a member (`onViewLoaded: function () { this.loadedCount++ }`) reads the object as `this` too.
 		const thisFunction = (p: ts.ObjectLiteralElementLike): p is ts.PropertyAssignment & { initializer: ts.FunctionExpression } => ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0;
-		const self = objectLiteralNeedsSelf(e)
+		const thisFnIdent = (p: ts.ObjectLiteralElementLike): ts.FunctionDeclaration | null => (!this.library && ts.isPropertyAssignment(p) && ts.isIdentifier(p.initializer) ? this.thisFunction(p.initializer) : null);
+		const self = objectLiteralNeedsSelf(e) || e.properties.some((p) => !!thisFnIdent(p))
 			? this.fresh('__self')
 			: null;
 		for (const p of e.properties) {
@@ -329,7 +330,26 @@ export const literalsMethods = {
 				const key = literalKey(p.name, this.checker) ?? this.symbolMemberName(p.name) ?? p.name.getText();
 				const field = order.find((f) => f.name === key)?.type ?? 'Any?';
 				const want = loose(field) ? optionalType(field) : field;
-				given.set(key, self && thisFunction(p) ? this.withThis(p.initializer as ts.FunctionExpression, this.marks.unwrappedCode(self), false, () => this.stored(p.initializer, p, want)) : noteKey(p, key, p.initializer, () => this.stored(p.initializer, p, want)));
+				const fnIdent = thisFnIdent(p);
+				const fnParts = fnIdent ? functionParts(want.replace(/\?$/, '')) : null;
+				if (self && fnIdent && fnParts && ts.isIdentifier(p.initializer)) {
+					const declared = declaresThis(fnIdent);
+					const fnParams = declared ? fnIdent.parameters.slice(1) : [...fnIdent.parameters];
+					const pNames = fnParts.params.map((_, k) => `__p${k}`);
+					const pDecls = fnParts.params.map((pt, k) => `_ ${pNames[k]}: ${pt}`).join(', ');
+					const selfType = declared ? this.paramType(fnIdent.parameters[0]) : 'Any?';
+					const selfArg = isUntyped(spelledType(selfType)) ? `${self}!` : this.fromAnyCode(`${self}!`, selfType, true);
+					const callArgs = this.readsArguments(fnIdent)
+						? [selfArg, `JSArray<Any?>([${pNames.join(', ')}])`]
+						: [selfArg, ...fnParams.map((fp, k) => (k < pNames.length ? this.convert(pNames[k], fnParts.params[k], this.paramType(fp)) : (this.zero(this.paramType(fp)) ?? 'nil')))];
+					const call = this.marks.tryIf(this.throwsInfo.fn(fnIdent), `${this.refName(p.initializer)}(${callArgs.join(', ')})`);
+					const ret = this.returnTypeOf(fnIdent);
+					const body = fnParts.result === 'Void' ? (ret === 'Void' ? call : `_ = ${call}`) : `return ${this.convert(call, ret, fnParts.result)}`;
+					const fnThrows = this.throwsInfo.fn(fnIdent) || /\)\s*throws\s*->/.test(want);
+					given.set(key, `{ (${pDecls}) ${fnThrows ? 'throws ' : ''}-> ${fnParts.result} in ${body} }`);
+				} else {
+					given.set(key, self && thisFunction(p) ? this.withThis(p.initializer as ts.FunctionExpression, this.marks.unwrappedCode(self), false, () => this.stored(p.initializer, p, want)) : noteKey(p, key, p.initializer, () => this.stored(p.initializer, p, want)));
+				}
 			} else if (ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? p.name.getText();
 				const f = order.find((x) => x.name === key) as ShapeField | undefined;

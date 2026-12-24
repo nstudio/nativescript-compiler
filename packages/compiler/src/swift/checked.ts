@@ -7,6 +7,7 @@ import { uncheckedMatch } from '../semantics/lang.ts';
 import { slotOf } from '../semantics/trust.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { untypedArrayDestructuringParam } from '../semantics/ast.ts';
+import { isForHeadTdzAccess } from '../semantics/tdz.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { isKit, isUntyped, spelledType, parseNativeType } from '../semantics/types.ts';
@@ -81,7 +82,9 @@ export const checkedMethods = {
 
 	/** A read or write of a cyclic module-level `let`/`const` guarded by a throwing TDZ check. */
 	tdzAccess(this: Translator, n: ts.Node): boolean {
-		if (!this.facts.tdzBindings().size || !ts.isIdentifier(n)) return false;
+		if (!ts.isIdentifier(n)) return false;
+		if (!this.library && isForHeadTdzAccess(n, this.checker)) return true;
+		if (!this.facts.tdzBindings().size) return false;
 		const p = n.parent;
 		if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) || ts.isTypeReferenceNode(p)) return false;
 		if (ts.isVariableDeclaration(p) && p.name === n) return false;

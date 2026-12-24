@@ -415,6 +415,7 @@ export const declarationsMethods = {
 					const fallback = this.coerce(el.initializer, target);
 					// A default of another type makes the binding untyped: a typed field's value is then held as script holds it (a function boxed).
 					if (fieldType && isUntyped(spelledType(target)) && !isUntyped(spelledType(fieldType))) read = this.convert(read, optionalType(fieldType), target);
+					else if (arrayValue && !lhsAny && isUntyped(spelledType(target))) read = `${RT.jsFlat}(${read})`;
 					const initThrows = this.throwsInfo.expr(el.initializer);
 					const lhs = initThrows ? (this.marks.afterTry(read) ?? read) : read;
 					read = initThrows ? this.marks.ownTried(`(${lhs} ?? ${fallback})`) : this.marks.leading(`(${read} ?? ${fallback})`, read);

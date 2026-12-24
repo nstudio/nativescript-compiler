@@ -12,11 +12,16 @@ import { isLibGlobal } from '../semantics/globals.ts';
 import { uriValueParamType } from '../semantics/apis/globals.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { dynamicEmptySubclass } from '../semantics/classes.ts';
+import { isForHeadTdzAccess } from '../semantics/tdz.ts';
 import { isAmbientJavaDeclaration } from './types.ts';
 
 export const namesMethods = {
 	identifier(this: Translator, e: ts.Identifier): string {
 		const name = e.text;
+		if (!this.library && isForHeadTdzAccess(e, this.checker)) {
+			const t = this.typeOf(e);
+			return this.marks.tryCode(`{ () throws -> ${t === 'Void' ? 'Any?' : t} in throw JSException(JSReferenceError(${swiftString(`Cannot access '${name}' before initialization`)})) }()`);
+		}
 		// `parseInt`, `parseFloat` as values (`valueConverter: parseInt`): functions of the string they are given.
 		const parse = this.parseFunction(e);
 		if (parse) return parse.code;

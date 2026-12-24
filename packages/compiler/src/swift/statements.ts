@@ -405,7 +405,11 @@ export const statementsMethods = {
 						this.staticInits = [];
 						let inits: string[];
 						try {
-							this.hoisted.push(this.classDecl(s));
+							const declCode = this.classDecl(s);
+							if (!this.hoistedClasses.has(s)) {
+								this.hoistedClasses.add(s);
+								this.hoisted.push(declCode);
+							}
 						} finally {
 							inits = this.staticInits;
 							this.staticInits = prevInits;

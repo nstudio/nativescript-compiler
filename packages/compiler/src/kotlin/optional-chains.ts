@@ -20,7 +20,7 @@ export const optionalChainsMethods = {
 			}
 			const rightBare = ts.skipParentheses(e.right);
 			const rightDecl = ts.isIdentifier(rightBare) && !this.narrowing(rightBare) ? this.declaredTypeOf(rightBare) : null;
-			const rightMaybe = this.maybeUndefined(e.right) ?? (rightDecl === optionalType(this.typeOf(e)) ? ident((rightBare as ts.Identifier).text) : null);
+			const rightMaybe = this.maybeUndefined(e.right) ?? (rightDecl === optionalType(this.typeOf(e)) ? this.refName(rightBare as ts.Identifier) : null);
 			if (rightMaybe) return `(${this.coerce(e.left, optionalType(this.typeOf(e)))} ?: ${rightMaybe})`;
 		}
 		// A kit method whose Kotlin signature returns nullable (`ViewBase.getViewById`: `ViewBase?`) though core's typings say present.
@@ -123,7 +123,7 @@ export const optionalChainsMethods = {
 				const t = this.typeOf(e);
 				return isUntyped(spelledType(rawHeld)) && !isUntyped(spelledType(t)) && !scriptPrimitive(t) ? this.fromAny(code, optionalType(t)) : code;
 			};
-			if (sym && this.undefinedVars.has(sym)) return narrowUntyped(ident(e.text));
+			if (sym && this.undefinedVars.has(sym)) return narrowUntyped(this.refName(e));
 			if (this.states.narrowedMissing(e) && !this.rawNames.has(e)) {
 				this.rawNames.add(e);
 				try {

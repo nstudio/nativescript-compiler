@@ -101,6 +101,7 @@ export const stateBackendMethods = {
 	readHeld(this: Translator, x: ts.Expression): ReturnType<typeof heldAs> {
 		const e = ts.skipOuterExpressions(x, ts.OuterExpressionKinds.Parentheses);
 		if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return this.states.heldType(x);
+		if (!this.library && ts.isIdentifier(e) && this.thisFunction(e)) return heldAs('Any?', false);
 		if (this.narrowedHeld(e) || typeof this.narrowing(e) === 'function' || (ts.isPropertyAccessExpression(e) && this.convertingMember(e))) {
 			const t = (ts.isPropertyAccessExpression(e) && this.heldWeakRef(e)) || this.typeOf(e);
 			return heldAs(t, isOptional(t) || t.endsWith('!'));

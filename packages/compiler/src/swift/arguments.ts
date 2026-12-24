@@ -151,7 +151,7 @@ export const argumentsMethods = {
 
 	args(this: Translator, e: ts.CallExpression | ts.NewExpression, count?: number): string[] {
 		const all = e.arguments ?? ts.factory.createNodeArray();
-		const list = count === undefined ? all : all.slice(0, count);
+		let list = count === undefined ? all : all.slice(0, count);
 		const sig = this.checker.getResolvedSignature(e);
 		// An overload's call is the implementation's in Swift: its parameters take the arguments.
 		const impl = resolvedCallImplementation(sig);
@@ -175,6 +175,9 @@ export const argumentsMethods = {
 			const checkType = target && (ts.isFunctionDeclaration(target) || ts.isMethodDeclaration(target)) && (target === impl || !!target.body) ? (p.valueDeclaration.type ? this.checker.getTypeFromTypeNode(p.valueDeclaration.type) : null) : this.checker.getTypeOfSymbol(p);
 			return !(checkType && this.checker.isTupleType(checkType) && !((checkType as ts.TypeReference).target as ts.TupleType).hasRestElement);
 		});
+		if (count === undefined && restAt < 0 && calleeFn && calleeFn.rest < 0 && list.length > calleeFn.params.length && list.slice(calleeFn.params.length).every((x) => this.pure(x))) {
+			list = list.slice(0, calleeFn.params.length);
+		}
 		// A function type's rest parameter too (`mainThreadify(fn)` gives `(...args) => void`, or `String.fromCharCode.bind(String)`): Swift's function type takes it as `JSRest`.
 		const calleeRest = !this.library && ts.isCallExpression(e) && restAt >= 0 && !isCoreDeclaration(sig?.getDeclaration()) && functionParts(this.typeOf(e.expression).replace(/^\((.*)\)[?!]$/, '$1'))?.rest === restAt;
 		const appDeclared = (!!sig?.getDeclaration() && (!sig!.getDeclaration().getSourceFile().isDeclarationFile || (!this.library && ts.isFunctionTypeNode(sig!.getDeclaration())))) || (!!impl && !impl.getSourceFile().isDeclarationFile) || calleeRest;

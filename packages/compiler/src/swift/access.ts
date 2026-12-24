@@ -66,9 +66,11 @@ export const accessMethods = {
 	functionObjectOf(this: Translator, e: ts.PropertyAccessExpression): string | null {
 		const target = ts.skipOuterExpressions(e.expression, ts.OuterExpressionKinds.Parentheses);
 		if (this.library || !ts.isIdentifier(target)) return null;
-		// Only the program's own: `call`, `name` and the other members of the language's Function are read as before.
+		// Only the program's own: `call`, `name` and the other members of the language's Function are read as before,
+		// except writes to `fn.prototype` (`g.prototype = null`).
 		const own = this.checker.getSymbolAtLocation(e.name)?.declarations;
-		if (!own?.length || own.some((x) => x.getSourceFile().isDeclarationFile)) return null;
+		const isProtoWrite = e.name.text === 'prototype' && isWriteTarget(e);
+		if (!isProtoWrite && (!own?.length || own.some((x) => x.getSourceFile().isDeclarationFile))) return null;
 		const d = this.resolve(target)?.valueDeclaration;
 		if (!d || !ts.isFunctionDeclaration(d) || !d.body || d.getSourceFile().isDeclarationFile) return null;
 		const localMethod = this.thisFunctionLocals.get(d);

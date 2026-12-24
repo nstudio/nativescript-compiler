@@ -289,7 +289,7 @@ export const optionalChainsMethods = {
 				a = access;
 			const base = this.typeOf(access.expression).replace(/\?$/, '');
 			if (!t.endsWith('?') && t !== 'Never' && !isUntyped(spelledType(t)) && this.isObjectRef(e) && !/^JS(Array|Record|Match)/.test(base) && !base.startsWith('(') && base !== 'String') {
-				const optExpr = a.questionDotToken || isOptional(this.declaredTypeOf(a.expression) ?? '');
+				const optExpr = a.questionDotToken || (isOptional(this.declaredTypeOf(a.expression) ?? '') && !this.narrowing(a.expression));
 				return () => `(${this.expr(a.expression)}${optExpr ? '?' : ''}[jsKey: ${this.propertyKey(a.argumentExpression)}] as? ${t})`;
 			}
 		}

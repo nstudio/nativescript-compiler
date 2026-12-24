@@ -939,6 +939,11 @@ export const placementMethods = {
 			if (source === 'String?') return `${RT.jsNumberFromString}(${this.expr(e)} ?? "")`;
 			return `${RT.jsNumberFromString}(${this.expr(e)})`;
 		}
+		if ((source === 'Double' || source === 'Double?') && (target === 'String' || target === 'String?')) {
+			if (source === 'Double?' && target === 'String?') return `(${this.expr(e)}).map { ${RT.jsToString}($0) }`;
+			if (source === 'Double?') return `((${this.expr(e)}).map { ${RT.jsToString}($0) } ?? "")`;
+			return `${RT.jsToString}(${this.expr(e)})`;
+		}
 		if ((source === 'Bool' || source === 'Bool?') && (target === 'Double' || target === 'Double?')) {
 			if (source === 'Bool?' && target === 'Double?') return `(${this.expr(e)}).map { $0 ? 1.0 : 0.0 }`;
 			if (source === 'Bool?') return `((${this.expr(e)}) == true ? 1.0 : 0.0)`;
