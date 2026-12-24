@@ -5,7 +5,7 @@ const BAD = 'http://[';
 function either(a: string, b: string): string {
   const url = NSURL.URLWithString(a) ?? NSURL.URLWithString(b);
   if (!url) return 'neither';
-  return url.absoluteString;
+  return url.absoluteString!;
 }
 function inline(a: string, b: string): string {
   return (NSURL.URLWithString(a) ?? NSURL.URLWithString(b)) ? 'some' : 'none';

@@ -322,7 +322,7 @@ export const operatorsMethods = {
 						? isOptional(leftType) || isOptional(setSource)
 							? `(${v}).map { JSSet<Any?>($0.map { $0 as Any? }) }`
 							: `JSSet<Any?>(${v}.map { $0 as Any? })`
-						: leftType === t && !t.endsWith('?') && t !== 'Void' && !['Double', 'String', 'Bool'].includes(leftType)
+						: leftType === t && !t.endsWith('?') && t !== 'Void'
 						? `${RT.jsPresent}(${v})`
 						: isUntyped(spelledType(t)) && leftType !== t && isFunctionType(leftType.replace(/^\((.*)\)[?!]$/, '$1'))
 							? this.convert(v, leftType, t)

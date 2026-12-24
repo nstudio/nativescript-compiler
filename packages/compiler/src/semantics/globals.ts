@@ -55,12 +55,12 @@ export function errorArguments(name: string, args: readonly ts.Expression[]): { 
 }
 
 /** WinterTC's web classes as NativeScript's globals declare them: the runtime's class of each name with a `JS` prefix. */
-const WEB_CLASSES = ['TextEncoder', 'TextDecoder', 'Crypto', 'SubtleCrypto', 'CryptoKey', 'CryptoKeyPair', 'KeyAlgorithm', 'DOMException'];
+const WEB_CLASSES = ['TextEncoder', 'TextDecoder', 'Crypto', 'SubtleCrypto', 'CryptoKey', 'CryptoKeyPair', 'KeyAlgorithm', 'DOMException', 'URLSearchParams'];
 /** The worker API's classes, web classes of a kit that runs workers. */
 const WORKER_CLASSES = ['Worker', 'MessageEvent', 'ErrorEvent', 'URL'];
 
 /** Web API classes that have native/kit representations (as opposed to DOM-only element/node interfaces held untyped). */
-export const ALL_WEB_CLASSES: ReadonlySet<string> = new Set([...WEB_CLASSES, ...WORKER_CLASSES, 'URLSearchParams', 'AbortController', 'AbortSignal', 'Blob', 'File', 'FormData', 'Headers', 'Request', 'Response', 'Event', 'EventTarget', 'CustomEvent', 'CloseEvent', 'WebSocket', 'ReadableStream', 'WritableStream', 'TransformStream']);
+export const ALL_WEB_CLASSES: ReadonlySet<string> = new Set([...WEB_CLASSES, ...WORKER_CLASSES, 'AbortController', 'AbortSignal', 'Blob', 'File', 'FormData', 'Headers', 'Request', 'Response', 'Event', 'EventTarget', 'CustomEvent', 'CloseEvent', 'WebSocket', 'ReadableStream', 'WritableStream', 'TransformStream']);
 
 /** `name` is a web class the kit implements. */
 export function isWebClass(_ledger: Ledger, name: string): boolean {

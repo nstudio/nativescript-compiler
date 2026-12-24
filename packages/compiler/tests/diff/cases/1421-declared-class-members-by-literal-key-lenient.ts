@@ -4,7 +4,6 @@
 // type does not declare is the object's own property, and one a `declare class` adds to the native class it extends is
 // the subclass's field.
 declare class ISheetHolder extends NSObject {
-  static new(): ISheetHolder;
   animated: boolean;
 }
 

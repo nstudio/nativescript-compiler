@@ -3,7 +3,6 @@
 // plugin's controllers do (`declare class IController extends UIViewController` for its `@NativeClass` subclass):
 // fields, parameters and casts typed by it hold the native class's instance.
 declare class IHolderImpl extends NSObject {
-  static new(): IHolderImpl;
   owner: WeakRef<Owner>;
   pinned: boolean;
 }

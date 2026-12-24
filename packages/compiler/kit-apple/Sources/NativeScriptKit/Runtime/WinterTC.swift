@@ -485,7 +485,7 @@ private func hmac(_ data: Data, _ key: SymmetricKey, _ hash: String) -> Data {
 
 /// WinterTC `URLSearchParams`: query-string builder and reader.
 public final class JSURLSearchParams: JSDynamic {
-    private var entries: [(String, String)] = []
+    private var pairs: [(String, String)] = []
 
     public init(_ initial: Any? = nil) {
         let v = jsFlat(initial)
@@ -498,59 +498,61 @@ public final class JSURLSearchParams: JSDynamic {
                     if let eq = str.firstIndex(of: "=") {
                         let k = String(str[..<eq]).replacingOccurrences(of: "+", with: " ")
                         let val = String(str[str.index(after: eq)...]).replacingOccurrences(of: "+", with: " ")
-                        entries.append(((try? jsDecodeURIComponent(k)) ?? k, (try? jsDecodeURIComponent(val)) ?? val))
+                        pairs.append(((try? jsDecodeURIComponent(k)) ?? k, (try? jsDecodeURIComponent(val)) ?? val))
                     } else {
                         let k = str.replacingOccurrences(of: "+", with: " ")
-                        entries.append(((try? jsDecodeURIComponent(k)) ?? k, ""))
+                        pairs.append(((try? jsDecodeURIComponent(k)) ?? k, ""))
                     }
                 }
             }
         } else if let other = v as? JSURLSearchParams {
-            entries = other.entries
+            pairs = other.pairs
         } else if let arr = (try? jsIteratorOf(v).jsCollect()) {
             for item in arr {
                 if let pair = (try? jsIteratorOf(item).jsCollect()), pair.count >= 2 {
-                    entries.append((jsToString(pair[0]), jsToString(pair[1])))
+                    pairs.append((jsToString(pair[0]), jsToString(pair[1])))
                 }
             }
         } else {
             for k in jsKeysOf(v) {
                 let pv = (try? jsGet(v, k)) ?? nil
-                entries.append((k, jsToString(pv)))
+                pairs.append((k, jsToString(pv)))
             }
         }
     }
 
-    public func append(_ name: String, _ value: Any?) { entries.append((name, jsToString(value))) }
+    public var size: Double { Double(pairs.count) }
+    public func append(_ name: String, _ value: Any?) { pairs.append((name, jsToString(value))) }
 
     public func set(_ name: String, _ value: Any?) {
         let v = jsToString(value)
-        if let idx = entries.firstIndex(where: { $0.0 == name }) {
-            entries[idx] = (name, v)
-            var i = entries.count - 1
+        if let idx = pairs.firstIndex(where: { $0.0 == name }) {
+            pairs[idx] = (name, v)
+            var i = pairs.count - 1
             while i > idx {
-                if entries[i].0 == name { entries.remove(at: i) }
+                if pairs[i].0 == name { pairs.remove(at: i) }
                 i -= 1
             }
         } else {
-            entries.append((name, v))
+            pairs.append((name, v))
         }
     }
 
-    public func delete(_ name: String) { entries.removeAll { $0.0 == name } }
-    public func get(_ name: String) -> String? { entries.first { $0.0 == name }?.1 }
-    public func getAll(_ name: String) -> JSArray<String> { JSArray(entries.filter { $0.0 == name }.map { $0.1 }) }
-    public func has(_ name: String) -> Bool { entries.contains { $0.0 == name } }
-    public func sort() { entries.sort { $0.0 < $1.0 } }
-    public func keys() -> JSArray<String> { JSArray(entries.map { $0.0 }) }
-    public func values() -> JSArray<String> { JSArray(entries.map { $0.1 }) }
-    public func entryPairs() -> JSArray<JSArray<String>> { JSArray(entries.map { JSArray([$0.0, $0.1]) }) }
+    public func delete(_ name: String) { pairs.removeAll { $0.0 == name } }
+    public func get(_ name: String) -> String? { pairs.first { $0.0 == name }?.1 }
+    public func getAll(_ name: String) -> JSArray<String> { JSArray(pairs.filter { $0.0 == name }.map { $0.1 }) }
+    public func has(_ name: String) -> Bool { pairs.contains { $0.0 == name } }
+    public func sort() { pairs.sort { $0.0 < $1.0 } }
+    public func keys() -> JSArray<String> { JSArray(pairs.map { $0.0 }) }
+    public func values() -> JSArray<String> { JSArray(pairs.map { $0.1 }) }
+    public func entryPairs() -> JSArray<JSArray<String>> { JSArray(pairs.map { JSArray([$0.0, $0.1]) }) }
+    public func entries() -> JSArray<JSArray<String>> { entryPairs() }
     public func forEach(_ cb: Any?) throws {
-        for (k, v) in entries { _ = try jsCall(cb, v, k, self) }
+        for (k, v) in pairs { _ = try jsCall(cb, v, k, self) }
     }
 
     public func toString() -> String {
-        entries.map { (k, v) in
+        pairs.map { (k, v) in
             let ek = ((try? jsEncodeURIComponent(k)) ?? k).replacingOccurrences(of: "%20", with: "+")
             let ev = ((try? jsEncodeURIComponent(v)) ?? v).replacingOccurrences(of: "%20", with: "+")
             return "\(ek)=\(ev)"
@@ -575,7 +577,7 @@ public final class JSURLSearchParams: JSDynamic {
             case "entries": return jsFunction("entries", 0) { _ in self.entryPairs() }
             case "forEach": return jsFunction("forEach", 1) { a in try self.forEach(jsArg(a, 0)); return nil }
             case "toString": return jsFunction("toString", 0) { _ in self.toString() }
-            case "size": return Double(entries.count)
+            case "size": return Double(pairs.count)
             default: return nil
             }
         }

@@ -581,7 +581,7 @@ fun jsFetch(input: Any?, init: Any? = null): JSPromise<Any?> = try {
 
 /** WinterTC `URLSearchParams`: query-string builder and reader. */
 class JSURLSearchParams(init: Any? = null) : JSDynamic {
-    private val entries = mutableListOf<Pair<String, String>>()
+    private val pairs = mutableListOf<Pair<String, String>>()
 
     init {
         when (val v = jsBox(init)) {
@@ -596,54 +596,56 @@ class JSURLSearchParams(init: Any? = null) : JSDynamic {
                         val valPart = if (eq >= 0) part.substring(eq + 1) else ""
                         val dk = k.replace('+', ' ').let { try { jsDecodeURIComponent(it) } catch (_: JSException) { it } }
                         val dv = valPart.replace('+', ' ').let { try { jsDecodeURIComponent(it) } catch (_: JSException) { it } }
-                        entries.add(dk to dv)
+                        pairs.add(dk to dv)
                     }
                 }
             }
-            is JSURLSearchParams -> entries.addAll(v.entries)
+            is JSURLSearchParams -> pairs.addAll(v.pairs)
             is JSArray<*> -> {
                 for (item in v.storage) {
                     val pair = jsBox(item) as? JSArray<*> ?: continue
                     if (pair.storage.size >= 2) {
-                        entries.add(jsToString(pair.storage[0]) to jsToString(pair.storage[1]))
+                        pairs.add(jsToString(pair.storage[0]) to jsToString(pair.storage[1]))
                     }
                 }
             }
             else -> {
                 for (k in jsKeysOf(v)) {
                     val pv = jsGetOptional(v, k)
-                    entries.add(k to jsToString(pv))
+                    pairs.add(k to jsToString(pv))
                 }
             }
         }
     }
 
-    fun append(name: String, value: Any?) { entries.add(name to jsToString(value)) }
+    val size: Double get() = pairs.size.toDouble()
+    fun append(name: String, value: Any?) { pairs.add(name to jsToString(value)) }
     fun set(name: String, value: Any?) {
         val v = jsToString(value)
-        val idx = entries.indexOfFirst { it.first == name }
+        val idx = pairs.indexOfFirst { it.first == name }
         if (idx >= 0) {
-            entries[idx] = name to v
-            var i = entries.size - 1
+            pairs[idx] = name to v
+            var i = pairs.size - 1
             while (i > idx) {
-                if (entries[i].first == name) entries.removeAt(i)
+                if (pairs[i].first == name) pairs.removeAt(i)
                 i--
             }
         } else {
-            entries.add(name to v)
+            pairs.add(name to v)
         }
     }
-    fun delete(name: String) { entries.removeAll { it.first == name } }
-    fun get(name: String): String? = entries.firstOrNull { it.first == name }?.second
-    fun getAll(name: String): JSArray<String> = JSArray(entries.filter { it.first == name }.map { it.second }.toMutableList())
-    fun has(name: String): Boolean = entries.any { it.first == name }
-    fun sort() { entries.sortBy { it.first } }
-    fun keys(): JSArray<String> = JSArray(entries.map { it.first }.toMutableList())
-    fun values(): JSArray<String> = JSArray(entries.map { it.second }.toMutableList())
-    fun entryPairs(): JSArray<JSArray<String>> = JSArray(entries.map { JSArray(mutableListOf(it.first, it.second)) }.toMutableList())
-    fun forEach(cb: Any?) { for ((k, v) in entries) jsCall(cb, v, k, this) }
+    fun delete(name: String) { pairs.removeAll { it.first == name } }
+    fun get(name: String): String? = pairs.firstOrNull { it.first == name }?.second
+    fun getAll(name: String): JSArray<String> = JSArray(pairs.filter { it.first == name }.map { it.second }.toMutableList())
+    fun has(name: String): Boolean = pairs.any { it.first == name }
+    fun sort() { pairs.sortBy { it.first } }
+    fun keys(): JSArray<String> = JSArray(pairs.map { it.first }.toMutableList())
+    fun values(): JSArray<String> = JSArray(pairs.map { it.second }.toMutableList())
+    fun entryPairs(): JSArray<JSArray<String>> = JSArray(pairs.map { JSArray(mutableListOf(it.first, it.second)) }.toMutableList())
+    fun entries(): JSArray<JSArray<String>> = entryPairs()
+    fun forEach(cb: Any?) { for ((k, v) in pairs) jsCall(cb, v, k, this) }
 
-    override fun toString(): String = entries.joinToString("&") { (k, v) ->
+    override fun toString(): String = pairs.joinToString("&") { (k, v) ->
         val ek = try { jsEncodeURIComponent(k) } catch (_: JSException) { k }
         val ev = try { jsEncodeURIComponent(v) } catch (_: JSException) { v }
         "${ek.replace("%20", "+")}=${ev.replace("%20", "+")}"
@@ -664,7 +666,7 @@ class JSURLSearchParams(init: Any? = null) : JSDynamic {
         "entries" -> jsFunction(0) { _ -> entryPairs() }
         "forEach" -> jsFunction(1) { a -> forEach(a.getOrNull(0)); null }
         "toString" -> jsFunction(0) { _ -> toString() }
-        "size" -> entries.size.toDouble()
+        "size" -> pairs.size.toDouble()
         else -> null
     }
     override fun jsSet(key: String, value: Any?) {}
