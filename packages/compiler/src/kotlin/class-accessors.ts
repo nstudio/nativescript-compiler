@@ -103,8 +103,9 @@ export const classAccessorsMethods = {
 			lines.push(`    override var ${ident(n)}: ${kitVarType}`, getter, setter);
 			return;
 		}
-		const target = a.get && isStatic(a.get) ? statics : lines;
-		const pad = a.get && isStatic(a.get) ? '        ' : '    ';
+		const staticAcc = isStatic((a.get ?? a.set)!);
+		const target = staticAcc ? statics : lines;
+		const pad = staticAcc ? '        ' : '    ';
 		const parts: string[] = [];
 		// `abstract get name(): T`: each subclass's.
 		if (a.get && !a.get.body && hasModifier(a.get, ts.SyntaxKind.AbstractKeyword)) {
@@ -123,7 +124,7 @@ export const classAccessorsMethods = {
 		const getterOnly = !!a.get && !a.set && getterOnlyOverride(a.get, this.checker);
 		const refused = `throw ${RT.jsGetterOnlyWrite}(${kotlinString(cls.name?.text ?? '')}, ${kotlinString(n)})`;
 		if (getterOnly) parts.push(`${pad}    set(@Suppress("UNUSED_PARAMETER") value) { ${refused} }`);
-		let mod = a.get && isStatic(a.get) ? '' : n === 'jsToStringTag' ? 'override ' : this.memberMods(k, n);
+		let mod = staticAcc ? '' : n === 'jsToStringTag' ? 'override ' : this.memberMods(k, n);
 		// An open property whose JVM getter a method of the class names: final where no subclass redeclares it, so it can be renamed.
 		const { mod: accMod, jvm } = this.accessorJvmMod(cls, n, !!a.set || getterOnly, mod);
 		target.push(`${pad}${jvm}${accMod}${a.set || getterOnly ? 'var' : 'val'} ${ident(n)}: ${t}`, ...parts);

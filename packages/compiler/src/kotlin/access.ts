@@ -234,7 +234,11 @@ export const accessMethods = {
 		const core = this.untypedThis.has(target) || targetDeclaredUntyped ? null : this.core?.property(e);
 		if (core) return core;
 		const ce = constClassExpr(target, this.checker);
-		if (ce) return `${this.emitClassExprCode(ce)}.${ident(name)}`;
+		if (ce) {
+			const calledCe = ts.isCallExpression(e.parent) && e.parent.expression === e;
+			const staticMethod = !calledCe && !isWriteTarget(e) && ce.members.some((m) => ts.isMethodDeclaration(m) && isStatic(m) && (literalKey(m.name, this.checker) ?? m.name.getText()) === name);
+			return `${this.emitClassExprCode(ce)}${staticMethod ? '::' : '.'}${ident(name)}`;
+		}
 		if (this.isExpando(e) && !this.native?.untypedClass?.(e) && !this.native?.untypedClass?.(target)) {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
@@ -355,8 +359,12 @@ export const accessMethods = {
 		// A method used as a value is a bound reference.
 		const symbol = this.checker.getSymbolAtLocation(e.name);
 		const called = ts.isCallExpression(e.parent) && e.parent.expression === e;
-		// Library mode: a promise's method, its Kotlin overloads generic: the method as script reads it.
-		if (this.library && symbol && symbol.flags & ts.SymbolFlags.Method && !called && isLibDeclaration(symbol.declarations?.[0]) && /^JSPromise</.test(base)) return this.fromAnyCode(`${RT.jsGet}(${this.coerce(target, 'Any?')}, ${kotlinString(name)})`, this.typeOf(e), true);
+		// A promise's method (its Kotlin overloads are generic) or Array.prototype.flat read as a value: as script reads it.
+		if (symbol && symbol.flags & ts.SymbolFlags.Method && !called && !isWriteTarget(e) && isLibDeclaration(symbol.declarations?.[0])) {
+			const basePlain = base.replace(/\?$/, '');
+			if (isKit(spelledType(basePlain), 'JSArray') && name === 'flat') return `${RT.jsGet}(${this.coerce(target, 'Any?')}, "flat")`;
+			if (/^JSPromise</.test(basePlain)) return this.fromAnyCode(`${RT.jsGet}(${this.coerce(target, 'Any?')}, ${kotlinString(name)})`, this.typeOf(e), true);
+		}
 		if (symbol && symbol.flags & ts.SymbolFlags.Method && !called && !this.isFunctionField(symbol)) {
 			// A static method of a class the program declares: its companion's, not the instance method of that name (`ColorBase.equals`).
 			const decl = symbol.valueDeclaration;

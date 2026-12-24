@@ -13,7 +13,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { runtimeKitIndex } from './core-index.ts';
 import { usedBefore } from '../semantics/async.ts';
 import { clashingFunctionObjectTypes, collectNamespaceTypes, collectTopDecls, declarationsNamedWith, keptDeclaration, moduleSuffixedName, recordNamespaceClasses } from '../semantics/top-names.ts';
-import { COLLECTION_OVERRIDE_METHODS, dynamicEmptySubclass, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
+import { COLLECTION_OVERRIDE_METHODS, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { assignsClassFields } from '../semantics/class-plan.ts';
 
@@ -666,12 +666,6 @@ export const overridesMethods = {
 		if (this.renamedTop) return this.renamedTop;
 		const { byName, sameFileTypes } = collectTopDecls(this.sourceFiles, this.checker, () => !!this.library, (sf, add) => {
 			if (!this.library) for (const ds of moduleBlockVars(sf, this.checker)) add((ds[0].name as ts.Identifier).text, ds[0]);
-			// Classes declared inside blocks or functions are hoisted to the top level too.
-			const local = (n: ts.Node): void => {
-				if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !ts.isModuleBlock(n.parent) && !dynamicEmptySubclass(n, this.checker)) add(n.name.text, n);
-				ts.forEachChild(n, local);
-			};
-			ts.forEachChild(sf, local);
 		});
 		this.renamedTop = new Map(this.typeRenames);
 		// Core's functions the program imports (`booleanConverter`), which kit-android declares at its top level: a program's

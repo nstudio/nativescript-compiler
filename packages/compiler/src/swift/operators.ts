@@ -374,6 +374,10 @@ export const operatorsMethods = {
 				if (this.lenient && op === K.BarBarToken && !isUntyped(spelledType(t)) && this.lenientRef(t) !== t && !t.endsWith('!')) {
 					return this.marks.implicitOf(`({ () ${throws}-> ${optionalType(t)} in ${leftDecl}; ${orBody} }())`);
 				}
+				// `a || b` where left's runtime type differs from the narrowed result type (e.g. `(await false) || obj`): box as `Any?`.
+				if (op === K.BarBarToken && leftValue === v && leftType.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '') && !isUntyped(spelledType(t))) {
+					return `({ () ${throws}-> Any? in ${leftDecl}; if ${RT.jsTruthy}(${v}) { return ${v} }; return ${rt}${this.coerce(e.right, 'Any?')} }())`;
+				}
 				return op === K.BarBarToken ? `({ () ${throws}-> ${t} in ${leftDecl}; ${orBody} }())` : `({ () ${throws}-> ${t} in ${leftDecl}; return ${RT.jsTruthy}(${v}) ? ${rt}${right} : ${leftValue} }())`;
 			}
 			case K.InstanceOfKeyword: {

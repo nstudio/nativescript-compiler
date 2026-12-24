@@ -237,7 +237,7 @@ export const operatorsMethods = {
 				let at: ts.Node = e.parent;
 				while (ts.isParenthesizedExpression(at)) at = at.parent;
 				const tested = (ts.isBinaryExpression(at) && [K.AmpersandAmpersandToken, K.BarBarToken].includes(at.operatorToken.kind) && ts.skipOuterExpressions(at.left) === e) || ((ts.isIfStatement(at) || ts.isConditionalExpression(at)) && ts.skipOuterExpressions(ts.isIfStatement(at) ? at.expression : at.condition) === e) || (ts.isPrefixUnaryExpression(at) && at.operator === K.ExclamationToken);
-				if (op === K.AmpersandAmpersandToken && leftValue === v && this.isObjectType(leftType) && leftType.replace(/\?$/, '') !== t.replace(/\?$/, '') && !isUntyped(spelledType(t)) && t !== 'Boolean') {
+				if (op === K.AmpersandAmpersandToken && leftValue === v && (this.isObjectType(leftType) || isFunctionType(leftType.replace(/^\((.*)\)\?$/, '$1'))) && leftType.replace(/\?$/, '') !== t.replace(/\?$/, '') && !isUntyped(spelledType(t)) && t !== 'Boolean') {
 					return isNullable(t) || tested ? `(if (${RT.jsTruthy}(${left})) ${right} else null)` : this.asserted(`(if (${RT.jsTruthy}(${left})) ${right} else null)`);
 				}
 				// `flag && (() => …)` of a flag TypeScript types `true | undefined`: the function, else undefined (the result's type has no `false`).

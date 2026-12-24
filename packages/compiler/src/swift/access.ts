@@ -155,7 +155,7 @@ export const accessMethods = {
 			const cls = this.type(this.checker.getDeclaredTypeOfSymbol(protoSym), e).replace(/<.*$/, '');
 			return `JSPrototypes.of(${cls}.self)`;
 		}
-		if (name === 'prototype' && this.library && this.typeOf(target).endsWith('.Type')) return `JSPrototypes.of(${this.expr(target)})`;
+		if (name === 'prototype' && this.typeOf(target).replace(/[?!]$/, '').endsWith('.Type')) return `JSPrototypes.of(${this.expr(target)})`;
 		// `value.constructor`: its class, which script tests for static members.
 		if (name === 'constructor' && (this.library || this.checker.getSymbolAtLocation(e.name)?.declarations?.every((d) => isLibDeclaration(d))) && !isWriteTarget(e)) return `${RT.jsConstructor}(${this.coerce(target, 'Any?')})`;
 		// `TypeError.name`, `Number.name`: the built-in's own name.
@@ -388,6 +388,13 @@ export const accessMethods = {
 		if (!unwrap && !chainedAnyCast && !chainContinue) {
 			const value = this.methodValueRead(e);
 			if (value) return value;
+			const sym = this.checker.getSymbolAtLocation(e.name);
+			const called = ts.isCallExpression(e.parent) && e.parent.expression === e;
+			if (!called && !isWriteTarget(e) && sym && sym.flags & ts.SymbolFlags.Method && isLibDeclaration(sym.declarations?.[0])) {
+				const baseT = this.typeOf(target).replace(/[?!]$/, '');
+				if (isKit(spelledType(baseT), 'JSArray') && name === 'flat') return `${RT.jsGet}(${this.coerce(target, 'Any?')}, "flat")`;
+				if (/^JSPromise</.test(baseT)) return this.fromAnyCode(this.marks.tryCode(`${RT.jsGet}(${this.coerce(target, 'Any?')}, ${swiftString(name)})`), this.typeOf(e), true);
+			}
 		}
 		const read = this.narrowed(e, this.marks.memberOf(recv ?? this.expr(target), chainContinue || chainedAnyCast ? '?.' : dot, this.readMember(e)));
 		if ((chainContinue || chainedAnyCast || dot === '?.') && !isWriteTarget(e)) {
@@ -543,7 +550,7 @@ export const accessMethods = {
 			return this.convert(lookup, '(Double) throws -> Double', this.typeOf(e));
 		}
 		const t = this.typeOf(e.expression).replace(/\?$/, '');
-		if ((t === 'JSPromiseConstructor' || target === 'JSPromiseConstructor.promise') && !isWriteTarget(e)) return this.symKeyed('get', target, key);
+		if ((t === 'JSPromiseConstructor' || target === 'JSPromiseConstructor.promise') && !isWriteTarget(e)) return `${RT.jsGet}(${target}, ${this.propertyKey(key)})`;
 		const q = e.questionDotToken ? '?' : '';
 		if (t === 'String') {
 			const kt = this.typeOf(key).replace(/[?!]$/, '');

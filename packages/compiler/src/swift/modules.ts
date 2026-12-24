@@ -8,7 +8,7 @@ import { lookupClass, lookupMember } from './native/sdk.ts';
 import type { NativeMethod } from './native/sdk.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import type { StructuralFacts } from '../semantics/conversion.ts';
-import { boundNames, hasModifier, isLibDeclaration, isPureComposite, isWriteTarget, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, isPureComposite, isRealNamespaceSymbol, isWriteTarget, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { enteredGuard, onMainThread } from './native/bridging.ts';
 import { givenBy, onlyNullOrPresent, refusedStatements } from '../semantics/nullish.ts';
 import { intersectionAliasMembers, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
@@ -517,7 +517,7 @@ export const modulesMethods = {
 		const recv = this.resolve(e.expression);
 		const d = recv?.valueDeclaration;
 		const ambient = !!d && ((d.getSourceFile().isDeclarationFile && !d.getSourceFile().fileName.startsWith('/__shims__/')) || !!ts.findAncestor(d, (n) => ts.isModuleDeclaration(n) && hasModifier(n, ts.SyntaxKind.DeclareKeyword)));
-		if (!recv || !(recv.flags & ts.SymbolFlags.ValueModule) || !d || ambient) return null;
+		if (!isRealNamespaceSymbol(recv) || !d || ambient) return null;
 		const member = this.checker.getSymbolAtLocation(e.name);
 		const target = member && member.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(member) : member;
 		const decl = target?.valueDeclaration;

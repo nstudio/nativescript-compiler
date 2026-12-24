@@ -1499,6 +1499,9 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         if key == "length" { return Double(elements.count) }
         if let index = jsArrayIndex(key) { return Int(index) < elements.count ? jsFlat(elements[Int(index)]) : nil }
         return nil
+    case let p as JSPromiseConstructor:
+        if key == JSSymbol.species.key { return p }
+        return try jsSideProperties(p, create: false)?.get(key, receiver: p)
     case let thenable as JSThenable:
         return jsPromiseMember(thenable, key)
     case let big as JSBigInt:

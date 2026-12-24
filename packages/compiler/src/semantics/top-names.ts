@@ -3,6 +3,7 @@
 import ts from 'typescript';
 import { dollarIdent, intersectionAliasMembers } from './lang.ts';
 import { boundNames, hasModifier } from './ast.ts';
+import { dynamicEmptySubclass } from './classes.ts';
 
 /**
  * App mode: a module-level object type the backends declare as a type of its name (an interface, or an alias of a type
@@ -150,6 +151,12 @@ export function collectTopDecls(
 				}
 			}
 		}
+		// Classes declared inside blocks or functions are hoisted to the top level too.
+		const local = (n: ts.Node): void => {
+			if (ts.isClassDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !ts.isModuleBlock(n.parent) && !dynamicEmptySubclass(n, checker)) add(n.name.text, n);
+			ts.forEachChild(n, local);
+		};
+		ts.forEachChild(sf, local);
 		extra?.(sf, add);
 	}
 	return { byName, sameFileTypes };

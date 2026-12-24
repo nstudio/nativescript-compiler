@@ -385,6 +385,110 @@ export function appMember(name: ts.Node, checker: ts.TypeChecker): boolean {
 	return !!decl && !decl.getSourceFile().isDeclarationFile && !(decl.flags & ts.NodeFlags.Ambient);
 }
 
+/** Whether `recv` is an actual namespace or module import (not an expando function whose property assignments gave it `ValueModule`). */
+export function isRealNamespaceSymbol(recv: ts.Symbol | undefined): boolean {
+	return !!recv && !!(recv.flags & ts.SymbolFlags.ValueModule) && !!recv.declarations?.some((x) => ts.isSourceFile(x) || ts.isModuleDeclaration(x));
+}
+
+const heterogeneousCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, Set<ts.Symbol>>>();
+
+/**
+ * In non-strict/JS code, an unannotated mutable variable (`var`/`let`) that receives an assignment of a type
+ * incompatible with its inferred declaration type (e.g. `var x = false; x = "ok"` or `var s = {}; s = Symbol()`).
+ * Widened to `Any?` so both backends accept every assigned value without lossy coercion or compile failure.
+ */
+export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
+	if (!ts.isIdentifier(n) && !ts.isVariableDeclaration(n)) return false;
+	const sf = n.getSourceFile();
+	if (!sf || sf.isDeclarationFile) return false;
+	const isAssignable = (checker as ts.TypeChecker & { isTypeAssignableTo?(a: ts.Type, b: ts.Type): boolean }).isTypeAssignableTo;
+	if (!isAssignable) return false;
+	let byFile = heterogeneousCache.get(checker);
+	if (!byFile) {
+		byFile = new WeakMap();
+		heterogeneousCache.set(checker, byFile);
+	}
+	let wide = byFile.get(sf);
+	if (!wide) {
+		wide = new Set<ts.Symbol>();
+		const F = ts.TypeFlags;
+		const skip = F.Any | F.Unknown | F.Never | F.Undefined | F.Null | F.Void;
+		const declTypes = new Map<ts.Symbol, ts.Type>();
+		const collected = new Map<ts.Symbol, Set<ts.Type>>();
+		const edges: [ts.Symbol, ts.Symbol][] = [];
+		const addType = (sym: ts.Symbol, t: ts.Type) => {
+			if (t.flags & skip) return;
+			let s = collected.get(sym);
+			if (!s) {
+				s = new Set();
+				collected.set(sym, s);
+			}
+			s.add(t);
+		};
+		const visit = (node: ts.Node): void => {
+			if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && !node.type && !(node.parent.flags & ts.NodeFlags.Const)) {
+				const sym = checker.getSymbolAtLocation(node.name);
+				if (sym) {
+					const vt = checker.getTypeAtLocation(node.name);
+					if (!(vt.flags & (F.Any | F.Unknown | F.Never)) && !(node.initializer && ts.isArrayLiteralExpression(node.initializer) && !node.initializer.elements.length)) {
+						declTypes.set(sym, vt);
+					}
+					if (node.initializer) addType(sym, checker.getTypeAtLocation(node.initializer));
+				}
+			} else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
+				const sym = checker.getSymbolAtLocation(node.left);
+				if (sym) {
+					const rhs = ts.skipParentheses(node.right);
+					if (ts.isIdentifier(rhs)) {
+						const rsym = checker.getSymbolAtLocation(rhs);
+						if (rsym && rsym !== sym) edges.push([sym, rsym]);
+					}
+					addType(sym, checker.getTypeAtLocation(rhs));
+				}
+			}
+			ts.forEachChild(node, visit);
+		};
+		visit(sf);
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (const [dst, src] of edges) {
+				const srcSet = collected.get(src);
+				if (!srcSet) continue;
+				let dstSet = collected.get(dst);
+				if (!dstSet) {
+					dstSet = new Set();
+					collected.set(dst, dstSet);
+				}
+				for (const t of srcSet) {
+					if (!dstSet.has(t)) {
+						dstSet.add(t);
+						changed = true;
+					}
+				}
+			}
+		}
+		for (const [sym, vt] of declTypes) {
+			const types = collected.get(sym);
+			if (!types) continue;
+			for (const t of types) {
+				if (!isAssignable.call(checker, t, vt)) {
+					wide.add(sym);
+					break;
+				}
+			}
+		}
+		byFile.set(sf, wide);
+	}
+	if (!wide.size) return false;
+	if (ts.isVariableDeclaration(n)) return ts.isIdentifier(n.name) && wide.has(checker.getSymbolAtLocation(n.name)!);
+	const p = n.parent;
+	if (p && ts.isPropertyAccessExpression(p) && p.name === n) return false;
+	if (p && (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === n) return false;
+	const sym = p && ts.isShorthandPropertyAssignment(p) && p.name === n ? checker.getShorthandAssignmentValueSymbol(p) : checker.getSymbolAtLocation(n);
+	return !!sym && wide.has(sym);
+}
+
 /**
  * Whether a literal is (or is nested in) the value a destructuring declaration or assignment destructures: typed as its
  * own, since the pattern's implied type would drop what a rest element takes (`({ a, ...rest } = { a: 1, b: 2 })`).

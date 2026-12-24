@@ -4,7 +4,7 @@
 // type. Not traced: they read the backend's own spellings (the decision trace records `StateBackend.typeOf`).
 import ts from 'typescript';
 import { isUntypedDestructuringArg } from './shapes.ts';
-import { declaresThis, destructuringSource } from './ast.ts';
+import { declaresThis, destructuringSource, heterogeneousVar } from './ast.ts';
 import { intersectionAliasMembers, iteratedType } from './lang.ts';
 import { literalTypeClassOf, type LiteralClassBackend } from './classes.ts';
 import { contextualLiteralType, isDefinedObjectLiteral, literalOfType } from './shapes.ts';
@@ -16,6 +16,7 @@ import { arrayUnionArms, isKit, isUntyped, nativeType, nativeTypeOf, parseNative
 
 interface TypeHost {
 	readonly checker: ts.TypeChecker;
+	readonly library?: unknown;
 	readonly states: ValueStates;
 	readonly ledger: Ledger;
 	readonly sourceFiles: readonly ts.SourceFile[];
@@ -77,6 +78,7 @@ export const typeMethods = {
 		if (this.untypedThis?.has(n)) return s.spell(untyped(s));
 		const narrowed = this.narrowedHeld(n);
 		if (narrowed) return this.type(narrowed.type, n);
+		if (!this.library && heterogeneousVar(n, this.checker)) return s.spell(untyped(s));
 		if (this.untypedArithmetic(n)) return s.spell(untyped(s));
 		if (ts.isArrayLiteralExpression(n) && isUntypedDestructuringArg(n, this.checker)) return s.spell(nativeType(s, 'array', 'JSArray', [untyped(s)]));
 		// A tuple literal where an array is held (a rest tuple, one on a recursive alias's cycle) is built as that array by `array`.

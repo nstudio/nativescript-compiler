@@ -33,7 +33,7 @@ export const namesMethods = {
 		if (asLibValue && !isPropertyReceiver && BUILTIN_CONSTRUCTOR_CLASSES[e.text]) return `${BUILTIN_CONSTRUCTOR_CLASSES[e.text]}::class.java`;
 		// `Promise`, `Date`, `Array`, `Object`, `Function` as values (`const { isArray } = Array`, `const F = Function`): the runtime's.
 		const builtin = ({ Promise: 'JSPromiseConstructor', Date: 'jsDateBuiltin', Array: 'jsArrayBuiltin', Object: 'jsObjectBuiltin', Function: 'jsFunctionConstructor' } as Record<string, string>)[e.text];
-		if (asLibValue && !isPropertyReceiver && builtin) return builtin;
+		if ((asLibValue || (e.text === 'Function' && isLibDeclaration(builtinDecl))) && !isPropertyReceiver && builtin) return builtin;
 		// A function of the program compared (`cb === fn`), asserted untyped (`fn as any`) or given properties (`fn.tag = …`):
 		// a reference to it. Where a value of another type is wanted, coerce adapts it instead.
 		const outer = ts.walkUpParenthesizedExpressions(p0);

@@ -948,4 +948,13 @@ private func jsThenFunction(_ object: JSDynamic) -> JSMethod? {
 public final class JSPromiseConstructor: Sendable {
     public static let promise = JSPromiseConstructor()
     private init() {}
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            if key == JSSymbol.species.key { return self }
+            return try? jsSideProperties(self, create: false)?.get(key, receiver: self)
+        }
+        set {
+            jsSideProperties(self, create: true)?[key] = newValue
+        }
+    }
 }

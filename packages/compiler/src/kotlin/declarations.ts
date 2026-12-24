@@ -405,14 +405,20 @@ export const declarationsMethods = {
 				}
 				// A Pair or Triple's fields from here on, as the array the rest element makes.
 				if ((tuple === 2 || tuple === 3) && !isUntyped(spelledType(type))) {
-					const restType = this.typeOf(el.name).replace(/\?$/, '');
+					const restType = ts.isIdentifier(el.name) ? this.typeOf(el.name).replace(/\?$/, '') : 'JSArray<Any?>';
 					const args = this.checker.getTypeArguments(source as ts.TypeReference);
 					const field = (j: number) => `${value}.${['first', 'second', 'third'][j]}`;
 					// What remains is a tuple again (a Pair) where two fields do, else an array.
 					const pairLike = /^(Pair|Triple)</.test(restType);
 					const element = restType.replace(/^JSArray<(.*)>$/, '$1');
 					const fields = Array.from({ length: tuple - k }, (_, j) => (pairLike ? field(k + j) : this.convert(field(k + j), this.type(args[k + j], el), element)));
-					lines.push(this.bindTo(el.name, pairLike ? `${restType}(${fields.join(', ')})` : `${RT.jsArrayOf}<${element}>(${fields.join(', ')})`, '', mutable));
+					const restExpr = pairLike ? `${restType}(${fields.join(', ')})` : `${RT.jsArrayOf}<${element}>(${fields.join(', ')})`;
+					if (ts.isIdentifier(el.name)) {
+						lines.push(this.bindTo(el.name, restExpr, '', mutable));
+					} else {
+						const tmp = this.fresh('__d');
+						lines.push(`${i}val ${tmp} = ${restExpr}`, this.bindTo(el.name, tmp, 'JSArray<Any?>', mutable));
+					}
 					return;
 				}
 				const restType = ts.isIdentifier(el.name) ? this.typeOf(el.name) : held;

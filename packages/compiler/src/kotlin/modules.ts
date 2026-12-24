@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { LIB_CONSTANTS } from './library.ts';
 import { ident, isFunctionType, isNullable, isThisParameter, kotlinString, moduleProperty, optionalType, reportedInit, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
-import { boundNames, hasModifier, isLibDeclaration, isPureComposite, implementationOf, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
+import { boundNames, hasModifier, isLibDeclaration, isPureComposite, isRealNamespaceSymbol, implementationOf, moduleBlockVars, redeclaredVar, shorthandOrLocalSymbol } from '../semantics/ast.ts';
 import { intersectionAliasMembers, isRegExpProtocol, protocolMethodName, prototypeAlias } from '../semantics/lang.ts';
 import { refusedStatements } from '../semantics/nullish.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -575,7 +575,7 @@ export const modulesMethods = {
 	namespaceMember(this: Translator, e: ts.PropertyAccessExpression): string | null {
 		const recv = this.resolve(e.expression);
 		const d = recv?.valueDeclaration;
-		if (!recv || !(recv.flags & ts.SymbolFlags.ValueModule) || !d || (d.getSourceFile().isDeclarationFile && !d.getSourceFile().fileName.startsWith('/__shims__/'))) return null;
+		if (!isRealNamespaceSymbol(recv) || !d || (d.getSourceFile().isDeclarationFile && !d.getSourceFile().fileName.startsWith('/__shims__/'))) return null;
 		const member = this.checker.getSymbolAtLocation(e.name);
 		const target = member && member.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(member) : member;
 		const decl = target?.valueDeclaration;

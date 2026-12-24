@@ -30,19 +30,22 @@ export const classAccessorsMethods = {
 		// Over a kit property of the name (`set width(value)` over core's `width`): the kit's type.
 		const kitVar = kitRoot && !(a.get ?? a.set)!.modifiers?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) ? this.core.kitMember(kitRoot, n) : null;
 		const overKit = kitVar?.kind === 'var' && !inherited.has(n);
-		const t = (kitVar?.kind === 'var' ? kitVar.type : null) ?? (a.get && this.narrowedFrom(a.get)) ?? ownType;
 		const errorProp = this.errorBased(cls) && !isStatic((a.get ?? a.set)!) && ['message', 'name', 'stack'].includes(n);
 		const overBaseOpt = !isStatic((a.get ?? a.set)!) && !!this.baseOptionalMember(cls, n);
 		const isStaticAcc = isStatic((a.get ?? a.set)!);
 		let overStaticAcc = false;
+		let baseStaticAccType: string | null = null;
 		if (isStaticAcc) {
 			for (let b = this.sourceBase(cls); b; b = this.sourceBase(b)) {
-				if (b.members.some((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && isStatic(m) && m.name.getText() === n)) {
+				const baseAcc = b.members.find((m) => (ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && isStatic(m) && m.name.getText() === n);
+				if (baseAcc) {
 					overStaticAcc = true;
+					if (!a.get && ts.isGetAccessorDeclaration(baseAcc)) baseStaticAccType = this.returnTypeOf(baseAcc);
 					break;
 				}
 			}
 		}
+		const t = (kitVar?.kind === 'var' ? kitVar.type : null) ?? baseStaticAccType ?? (a.get && this.narrowedFrom(a.get)) ?? ownType;
 		const isOpenClass = this.extended.has(k.name) || this.extendedDecls.has(cls) || this.library;
 		// Static computed accessors on open/extended classes use `class` so subclasses can override and reach them via `super`.
 		const mods = `${isStaticAcc ? (isOpenClass ? 'class ' : 'static ') : ''}${(!isStaticAcc && (inherited.has(n) || overKit || errorProp || overBaseOpt)) || overStaticAcc ? 'override ' : ''}`;
@@ -101,7 +104,7 @@ export const classAccessorsMethods = {
 				parts.push(`        get { ${RT.jsReported} { () throws -> ${got} in${gBody.slice(1)} ?? ${or} }`);
 			} else parts.push(`        get${this.throwsInfo.fn(a.get) ? ' throws' : ''} ${gBody}`);
 		}
-		else parts.push('        get { nil }');
+		else parts.push(overStaticAcc && baseStaticAccType ? `        get { super.${ident(n)} }` : '        get { nil }');
 		const getterOnly = ignoredSet && getterOnlyOverride(a.get!, this.checker);
 		const refused = `throw ${RT.jsGetterOnlyWrite}(${swiftString(cls.name?.text ?? '')}, ${swiftString(n)})`;
 		if (getterOnly) {
@@ -160,7 +163,7 @@ export const classAccessorsMethods = {
 		const own = this.typeOf(p);
 		// A destructured parameter is bound from `__p0`, which the body's prelude takes apart.
 		const bound = ts.isIdentifier(p) ? ident(p.text) : '__p0';
-		const value = ts.isIdentifier(p) && !this.isRead(p) ? '' : this.states.nullishHeld(set.parameters[0]) ? `let ${bound} = newValue` : a.get && own !== t && own.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '') ? `let ${bound}: ${own} = ${this.convert('newValue', declared.replace(/!$/, '?'), own)}` : declared !== t ? `let ${bound}: ${declared} = newValue` : !a.get && this.lenient && ts.isIdentifier(p) ? this.setterOnlyValue(p, t) : `let ${bound} = newValue${a.get ? '' : '!'}`;
+		const value = ts.isIdentifier(p) && !this.isRead(p) ? '' : this.states.nullishHeld(set.parameters[0]) ? `let ${bound} = newValue` : (a.get || !isOptional(declared)) && own !== t && own.replace(/[?!]$/, '') !== t.replace(/[?!]$/, '') ? `let ${bound}: ${own} = ${this.convert('newValue', declared.replace(/!$/, '?'), own)}` : declared !== t ? `let ${bound}: ${declared} = newValue` : !a.get && this.lenient && ts.isIdentifier(p) ? this.setterOnlyValue(p, t) : `let ${bound} = newValue${a.get || !isOptional(declared) ? '' : '!'}`;
 		const binding = value ? `            ${value}\n` : '';
 		// A typed write and a write by name (`jsSet`, as core's Builder sets an attribute) throw what the setter throws; a
 		// write through the property itself (a key path, a base's field), whose Swift setter cannot throw, reports it.

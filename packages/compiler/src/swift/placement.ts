@@ -1050,7 +1050,7 @@ export const placementMethods = {
 		if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return null;
 		const raw = this.resolve(ts.isPropertyAccessExpression(e) ? e.name : e)?.valueDeclaration;
 		const decl = raw && (ts.isFunctionDeclaration(raw) || ts.isMethodDeclaration(raw)) ? (implementationOf(raw) ?? raw) : undefined;
-		if (!decl || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) || !decl.body || decl.getSourceFile().isDeclarationFile) return null;
+		if (!decl || !(ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) || !decl.body || decl.getSourceFile().isDeclarationFile || ts.isObjectLiteralExpression(decl.parent)) return null;
 		if (this.readsArguments(decl)) return null;
 		const ownParams = decl.parameters.filter((param) => !(ts.isIdentifier(param.name) && param.name.text === 'this'));
 		const have = functionParts(source),

@@ -936,12 +936,14 @@ export class Translator implements AsyncTranslator {
 						return `${ts.isIdentifier(q.name) ? ident(q.name.text) : `__p${k}`}: ${bindT}`;
 					})
 					.join(', ');
-		if (!thisNodes(p).length && !superNodes(p).length && !this.readsArguments(p))
+		if (!thisNodes(p).length && !superNodes(p).length && !this.readsArguments(p)) {
+			const bodyCode = ret === 'Any?' && p.body && !p.body.statements.length ? '{ return nil }' : this.functionBody(p, ret, this.indent);
 			return this.boxFunction(
-				`{ (${cparams}) throws -> ${ret} in${this.functionBody(p, ret, this.indent).slice(1)}`,
+				`{ (${cparams}) throws -> ${ret} in${bodyCode.slice(1)}`,
 				type,
 				own.findIndex((q) => q.dotDotDotToken),
 			);
+		}
 		const forwarding = this.forwardingSetter(p);
 		if (forwarding) return forwarding;
 		const fn = functionParts(type)!;

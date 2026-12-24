@@ -333,7 +333,7 @@ export const statementsMethods = {
 					const bind = `${i}    ${mutable ? 'var' : 'let'} ${ident(decl.name.text)}: ${t} = ${isOptional(t) ? this.convert(item, 'Any?', t) : this.presentFromAny(item, t)}`;
 					return `${i}${label}for ${item} in ${seq} {\n${bind}\n${this.block(s.statement).slice(2)}`;
 				}
-				const bind = this.nested(() => this.bindTo(decl.name, item, this.isAny(s.expression) ? 'Any?' : '', mutable));
+				const bind = this.nested(() => this.bindTo(decl.name, item, this.isAny(s.expression) || evolvedUntyped ? 'Any?' : '', mutable));
 				const body = this.block(s.statement);
 				return `${i}${label}for ${item} in ${seq} {\n${bind}\n${body.slice(2)}`;
 			});

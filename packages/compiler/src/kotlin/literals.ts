@@ -169,13 +169,16 @@ export const literalsMethods = {
 				});
 				return `kotlin.run { val ${r} = ${name}(); ${steps.join('; ')}; ${r} }`;
 			}
+			const widenedMethodRecord = e.properties.some(ts.isMethodDeclaration) && (v === 'Nothing' || /-> Nothing$/.test(v));
+			const recName = widenedMethodRecord ? 'JSRecord<Any?>' : name;
+			const recVal = widenedMethodRecord ? 'Any?' : v;
 			const entries = e.properties.map((p) => {
-				if (ts.isPropertyAssignment(p)) return `Pair(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, v)})`;
+				if (ts.isPropertyAssignment(p)) return `Pair(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, recVal)})`;
 				if (ts.isShorthandPropertyAssignment(p)) return `Pair(${kotlinString(p.name.text)}, ${this.shorthandValue(p.name)})`;
 				if (ts.isMethodDeclaration(p)) return `Pair(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : kotlinString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.untypedMethod(p)})`;
 				throw this.error(p, 'this member in a dictionary literal');
 			});
-			return this.construction(entries.length ? `${name}(listOf(${entries.join(', ')}))` : `${name}()`, name);
+			return this.construction(entries.length ? `${recName}(listOf(${entries.join(', ')}))` : `${recName}()`, recName);
 		}
 		// Library mode and generated kit: core's own EventData, holding what the literal adds beyond its fields (only when it carries `eventName` or a spread, not an unrelated `{ value }` payload).
 		if (name === 'EventData' && (this.library || this.generatedKit)) {

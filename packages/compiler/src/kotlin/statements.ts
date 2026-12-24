@@ -255,21 +255,24 @@ export const statementsMethods = {
 					const body = this.block(s.statement);
 					const simple = ts.isIdentifier(decl.name) && !mutable;
 					const item = simple ? '' : this.fresh('__item');
-					const bind = simple ? `${i}    val ${ident((decl.name as ts.Identifier).text)} = ${read}` : `${i}    val ${item} = ${read}\n${this.nested(() => this.bindTo(decl.name, item, '', mutable))}`;
+					const seqDecl = this.declaredTypeOf(s.expression) ?? indexed;
+					const evolvedUntyped = seqDecl === 'Any?' || /^JS(?:Array|Set|Iterable)<Any\?>\??$/.test(seqDecl);
+					const bind = simple ? `${i}    val ${ident((decl.name as ts.Identifier).text)} = ${read}` : `${i}    val ${item} = ${read}\n${this.nested(() => this.bindTo(decl.name, item, evolvedUntyped ? 'Any?' : '', mutable))}`;
 					return `${i}val ${array} = ${seq}\n${i}var ${k} = 0\n${i}${label}while (${k} < ${array}.jsLength) {\n${bind}\n${body.slice(2)}`;
 				});
 			}
 			return this.loopBody(() => {
 				const label = this.takeLabel();
 				const seqDecl = this.declaredTypeOf(s.expression) ?? indexed;
-				if (!this.library && ts.isIdentifier(decl.name) && !mutable && (seqDecl === 'Any?' || /^JS(?:Array|Set|Iterable)<Any\?>\??$/.test(seqDecl))) {
+				const evolvedUntyped = seqDecl === 'Any?' || /^JS(?:Array|Set|Iterable)<Any\?>\??$/.test(seqDecl);
+				if (!this.library && ts.isIdentifier(decl.name) && !mutable && evolvedUntyped) {
 					const sym = this.checker.getSymbolAtLocation(decl.name);
 					if (sym) this.untypedDecls.add(sym);
 				}
 				if (ts.isIdentifier(decl.name) && !mutable) return `${i}${label}for (${ident(decl.name.text)} in ${seq}) ${this.block(s.statement)}`;
 				const item = this.fresh('__item');
 				const body = this.block(s.statement);
-				return `${i}${label}for (${item} in ${seq}) {\n${this.nested(() => this.bindTo(decl.name, item, '', mutable))}\n${body.slice(2)}`;
+				return `${i}${label}for (${item} in ${seq}) {\n${this.nested(() => this.bindTo(decl.name, item, evolvedUntyped ? 'Any?' : '', mutable))}\n${body.slice(2)}`;
 			});
 		}
 		if (ts.isForInStatement(s)) {

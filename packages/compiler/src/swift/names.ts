@@ -262,6 +262,7 @@ export const namesMethods = {
 			for (const x of list) {
 				if (x === keep) continue;
 				const renamed = this.uniqueTopName(name, x.file.fileName);
+				this.renamedTop.set(x.decl, renamed);
 				for (const d of declarationsNamedWith(x.decl, x.file, x.rawName ?? name, this.checker)) this.renamedTop.set(d, renamed);
 			}
 		}

@@ -56,8 +56,8 @@ export const declarationsMethods = {
 			if (this.lenientApp && !lowered && !constant && this.isAny(d.initializer) && /^[A-Z][\w.]*(<.*>)?$/.test(t) && !isUntyped(spelledType(t)) && this.zero(t) === null && !this.native.isStructType(t)) {
 				return `${i}var ${name}: ${t}! = ${this.marks.tryBefore(this.tryPrefix(d.initializer), this.fromAny(this.expr(d.initializer), `${t}?`))}`;
 			}
-			// An object whose functions read the variable itself (`const sub = { done: () => off(sub) }`): declared, then assigned.
-			if ((ts.isObjectLiteralExpression(initBare) || ts.isNewExpression(initBare) || ts.isCallExpression(initBare)) && !lowered && functionsReferTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
+			// An object or array whose functions read the variable itself (`const sub = { done: () => off(sub) }`): declared, then assigned.
+			if ((ts.isObjectLiteralExpression(initBare) || ts.isArrayLiteralExpression(initBare) || ts.isNewExpression(initBare) || ts.isCallExpression(initBare)) && !lowered && functionsReferTo(initBare, this.checker.getSymbolAtLocation(d.name), this.checker)) {
 				return `${i}var ${name}: ${this.deferred(t)}\n${i}${name} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), this.stored(d.initializer, d, t))}`;
 			}
 			const holes = this.holeyArray(d, t);

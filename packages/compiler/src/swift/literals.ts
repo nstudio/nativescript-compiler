@@ -195,9 +195,9 @@ export const literalsMethods = {
 				return throws && !this.throwsInfo.expr(e) ? this.marks.tryCode(iife) : iife;
 			}
 			const entries = e.properties.map((p) => {
-				if (ts.isPropertyAssignment(p)) return `(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, v)})`;
+				if (ts.isPropertyAssignment(p)) return `(${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, v)})`;
 				if (ts.isShorthandPropertyAssignment(p)) return `(${swiftString(p.name.text)}, ${this.shorthandEntry(p, v)})`;
-				if (ts.isMethodDeclaration(p)) return `(${ts.isComputedPropertyName(p.name) ? this.propertyKey(p.name.expression) : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.untypedMethod(p)})`;
+				if (ts.isMethodDeclaration(p)) return `(${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.untypedMethod(p)})`;
 				throw this.error(p, 'this member in a dictionary literal');
 			});
 			return entries.length ? `${name}([${entries.join(', ')}])` : `${name}()`;
