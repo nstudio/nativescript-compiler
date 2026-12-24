@@ -726,3 +726,22 @@ export function checkWave9(): any {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('deeply chained string method calls translate in linear time on Swift and Kotlin (strict mode)', () => {
+	const root = mkdtempSync(join(tmpdir(), 'ns-deep-chain-'));
+	try {
+		const f = join(root, 'index.ts');
+		const chain = Array.from({ length: 25 }, (_, i) => `\n\t\t.replace(/e${i}/g, '${i}')`).join('');
+		write(f, `export function decode(text: string): string {\n\treturn text${chain};\n}\n`);
+		const program = ts.createProgram([f], { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+		const sf = program.getSourceFile(f)!;
+		const t0 = Date.now();
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf]).module(sf).code;
+		const elapsed = Date.now() - t0;
+		assert.ok(elapsed < 5000, `expected 25-deep string chain to translate in linear time, took ${elapsed}ms`);
+		assert.ok(swOut.includes('e24') && ktOut.includes('e24'));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

@@ -342,12 +342,16 @@ export const callsMethods = {
 			// A call of a function an untrusted value may be returned from, too: its member read is JavaScript's TypeError where it gives undefined.
 			const looseCall = ts.isCallExpression(target) && !this.library && this.unwrapsResult(target);
 			const assertedArray = isKit(spelledType(t), 'JSArray') && q !== '?' && !this.subst.has(target) ? assertedReceiverCell(this.receivers, target, method) : null;
-			const missing = (t === 'String' || t === 'Double' || t === 'Boolean') && q !== '?' && !this.subst.has(target) ? this.receiver(target, method) : assertedArray?.cell === 'present' ? this.receiverCode(assertedArray, method) : null;
+			const cachedRecv: { code?: string } = {};
+			const missing = (t === 'String' || t === 'Double' || t === 'Boolean') && q !== '?' && !this.subst.has(target) ? this.receiver(target, method, cachedRecv) : assertedArray?.cell === 'present' ? this.receiverCode(assertedArray, method) : null;
 			if (missing) {
 				this.subst.set(target, missing);
 				this.checkedReceivers.push(target);
 				this.checkedSubst.add(target);
 				q = '';
+			} else if (cachedRecv.code !== undefined) {
+				this.subst.set(target, cachedRecv.code);
+				this.checkedReceivers.push(target);
 			}
 			if (!this.subst.has(target) && !t.startsWith('JSMatch') && (q === '!!' || (q === '' && (ts.isIdentifier(target) || ts.isPropertyAccessExpression(target) || ts.isNonNullExpression(target) || looseCall)))) {
 				const code = this.expr(target);
@@ -362,7 +366,7 @@ export const callsMethods = {
 				return el === 'Double' ? `JSArray.doublesFilled(${this.toNumber(target.arguments[0])}, ${this.coerce(e.arguments[0], 'Double')})` : `${RT.jsArrayFilled}<${el}>(${this.toNumber(target.arguments[0])}, ${this.coerce(e.arguments[0], el)})`;
 			}
 			const rawTyped = t.replace(/\?$/, '');
-			const bufCall = bufferMethodCall(this, `${this.expr(target)}${q}`, rawTyped, method, e, KOTLIN_BUFFER_SYNTAX);
+			const bufCall = bufferMethodCall(this, () => `${this.expr(target)}${q}`, rawTyped, method, e, KOTLIN_BUFFER_SYNTAX);
 			if (bufCall) return bufCall;
 			if (method === 'join' && KOTLIN_BUFFER_SYNTAX.isTypedArray(rawTyped) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
 			if (TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, '')) && e.arguments[0] && isTypedArrayAnySearch(rawTyped, method, e.arguments, this.typeOf(e.arguments[0]))) {

@@ -393,7 +393,7 @@ export const callsMethods = {
 			if (reCall) return reCall;
 			const typedThisArg = isTypedArrayType(t) ? this.typedArrayThisArgCall(e) : null;
 			if (typedThisArg) return this.ignoringThisArg(e, target, () => this.call(typedThisArg));
-			const bufCall = bufferMethodCall(this, `${this.expr(target)}${q}`, t, method, e, { ...SWIFT_BUFFER_SYNTAX, wrapCall: (c) => this.marks.tryCode(c) });
+			const bufCall = bufferMethodCall(this, () => `${this.expr(target)}${q}`, t, method, e, { ...SWIFT_BUFFER_SYNTAX, wrapCall: (c) => this.marks.tryCode(c) });
 			if (bufCall) return bufCall;
 			if (isTypedArrayType(t) && (method === 'reduce' || method === 'reduceRight') && e.arguments.length >= 1) {
 				const callback = e.arguments[0];

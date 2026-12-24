@@ -295,9 +295,10 @@ export const accessMethods = {
 		const inChain = !!(e.flags & ts.NodeFlags.OptionalChain) && base.endsWith('?');
 		const dot = e.questionDotToken || inChain ? '?.' : '.';
 		const recv = () => {
-			const checked = this.receiver(target, name);
+			const cached: { code?: string } = {};
+			const checked = this.receiver(target, name, cached);
 			if (checked) return checked;
-			const code = this.expr(target);
+			const code = cached.code ?? this.expr(target);
 			// A non-strict app's name Kotlin declares nullable though its type says present (an object-typed parameter).
 			const held = this.lenientApp && !this.library && ts.isIdentifier(target) && code === ident(target.text) && this.states.heldOptional(target);
 			const declNullable = !this.library && (this.declaredTypeOf(target)?.endsWith('?') ?? false);
@@ -447,7 +448,7 @@ export const accessMethods = {
 	},
 
 	/** A receiver that can be missing though its type says not (`x!`, `items[i]`): JavaScript's TypeError when it is. */
-	receiver(this: Translator, target: ts.Expression, key: string): string | null {
+	receiver(this: Translator, target: ts.Expression, key: string, precomputed?: { code?: string }): string | null {
 		const x = ts.skipOuterExpressions(target, ts.OuterExpressionKinds.Parentheses);
 		// A call's receiver it already substituted checked reads as that substitute; `x!` reads its operand, never substituted.
 		if (!ts.isNonNullExpression(x) && (this.checkedSubst.has(target) || this.checkedSubst.has(x))) return null;
@@ -459,7 +460,12 @@ export const accessMethods = {
 		// A chain's link `continuedChain` holds by a local, which it has checked.
 		if (cell.cell === 'chained' && this.subst.has(x)) return null;
 		// A read converting undefined to its text, NaN or false: a member of undefined is JavaScript's TypeError.
-		const converted = cell.cell === 'asIs' && !slot.chained && !this.subst.has(x) && !this.lenient && this.states.appCode(target) ? this.undefinedConverted(this.expr(target)) : null;
+		let converted: string | null = null;
+		if (cell.cell === 'asIs' && !slot.chained && !this.subst.has(x) && !this.lenient && this.states.appCode(target) && ['String', 'Double', 'Boolean'].includes(this.typeOf(target))) {
+			const code = precomputed?.code ?? this.expr(target);
+			if (precomputed) precomputed.code = code;
+			converted = this.undefinedConverted(code);
+		}
 		return this.receiverCode(converted ? { cell: 'present', code: converted, isNull: false } : cell, key);
 	},
 
@@ -587,7 +593,7 @@ export const accessMethods = {
 		if (t === 'String' && !isWriteTarget(e) && !ts.isStringLiteral(key)) {
 			// A string Kotlin holds nullable (a pattern's unset group) though its type says not: JavaScript's TypeError where it is missing.
 			const present = this.typeOf(e.expression) === 'String?' && !q && !(e.flags & ts.NodeFlags.OptionalChain) && ts.isIdentifier(e.expression) && this.unset.element(e.expression);
-			const checked = !present && !q ? this.receiver(e.expression, ts.isNumericLiteral(key) || ts.isStringLiteral(key) ? key.text : key.getText()) : null;
+			const checked = !present && !q ? this.receiver(e.expression, ts.isNumericLiteral(key) || ts.isStringLiteral(key) ? key.text : key.getText(), { code: read }) : null;
 			return this.undefinedAs(`${RT.jsCharAtOrUndefined}(${present ? this.present(target, key, e.expression) : (checked ?? target)}, ${this.toNumber(key)})`, this.typeOf(e));
 		}
 		if (t === 'String') return `${RT.jsCharAt}(${target}, ${this.toNumber(key)})`;

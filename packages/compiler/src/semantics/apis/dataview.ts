@@ -107,12 +107,13 @@ export function bufferMethodCall(
 		returnTypeOf(fn: ts.FunctionLikeDeclaration): string;
 		fromAnyCode(code: string, target: string, unchecked?: boolean): string;
 	},
-	receiver: string,
+	receiver: () => string,
 	receiverType: string,
 	method: string,
 	callExpr: ts.CallExpression,
 	syntax: BufferSyntax,
 ): string | null {
+	if (receiverType !== 'JSDataView' && !syntax.isTypedArray(receiverType)) return null;
 	const args = callExpr.arguments;
 	const ops: DataViewOps & { isTypedArray: (t: string) => boolean } = {
 		toNumber: (x) => syntax.wrapCall(`${syntax.jsToNumberThrowing}(${b.coerce(x, 'Any?')})`),
@@ -125,11 +126,10 @@ export function bufferMethodCall(
 		boolType: syntax.boolType,
 		isTypedArray: syntax.isTypedArray,
 	};
-	if (receiverType === 'JSDataView') return dataViewMethodCall(receiver, method, args, ops);
-	if (!syntax.isTypedArray(receiverType)) return null;
-	if (method === 'set') return typedArraySetCall(receiver, receiverType, args, ops);
+	if (receiverType === 'JSDataView') return dataViewMethodCall(receiver(), method, args, ops);
+	if (method === 'set') return typedArraySetCall(receiver(), receiverType, args, ops);
 	if (typedArrayMismatchedReduce(receiverType, method, args, (fn) => b.returnTypeOf(fn), syntax.voidType, syntax.neverType)) {
-		const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver}, ${syntax.stringLit(method)}, ${b.coerce(args[0], 'Any?')})`);
+		const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver()}, ${syntax.stringLit(method)}, ${b.coerce(args[0], 'Any?')})`);
 		const resT = b.typeOf(callExpr);
 		const el = receiverType.startsWith('JSBig') ? 'JSBigInt' : 'Double';
 		return isUntyped(spelledType(resT)) || resT.replace(/[?!]$/, '') === el ? call : b.fromAnyCode(call, resT, true);
