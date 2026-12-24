@@ -745,3 +745,47 @@ test('deeply chained string method calls translate in linear time on Swift and K
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('Frame.navigate({ create }) boxes create via coerce so 1-arg ViewEntry.create(host?) compiles on Swift and Kotlin', () => {
+	const root = mkdtempSync(join(tmpdir(), 'ns-frame-nav-create-'));
+	try {
+		const coreDts = join(root, 'node_modules', '@nativescript', 'core', 'index.d.ts');
+		write(
+			coreDts,
+			`export class ViewBase {}
+export class View extends ViewBase {}
+export class Page extends View {}
+export interface ViewEntry { moduleName?: string; create?: (host?: ViewBase) => View; }
+export interface NavigationEntry extends ViewEntry { clearHistory?: boolean; }
+export class Frame extends View { navigate(entry: string | NavigationEntry | (() => Page)): void; }
+`,
+		);
+		const f = join(root, 'index.ts');
+		write(
+			f,
+			`import { Frame, Page } from '@nativescript/core';
+export function start(): Frame {
+	const frame = new Frame();
+	frame.navigate({ create: () => new Page() });
+	frame.navigate({ create: (host) => new Page(), clearHistory: true });
+	return frame;
+}
+`,
+		);
+		const program = ts.createProgram([f], {
+			strict: false,
+			target: ts.ScriptTarget.ES2022,
+			module: ts.ModuleKind.ESNext,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			baseUrl: root,
+			paths: { '@nativescript/core': [coreDts] },
+		});
+		const sf = program.getSourceFile(f)!;
+		const swOut = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true }).module(sf).code;
+		const ktOut = new KotlinTranslator(program.getTypeChecker(), new Map(), [sf], { lenientApp: true }).module(sf).code;
+		assert.doesNotMatch(swOut, /\)\(\)\s*\}\s*as\s+JSFunction/, `Swift Frame.navigate must box create via coerce instead of calling 0-arg ():\n${swOut}`);
+		assert.doesNotMatch(ktOut, /\)\(\)\s*\}\)/, `Kotlin Frame.navigate must box create via coerce instead of calling 0-arg ():\n${ktOut}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

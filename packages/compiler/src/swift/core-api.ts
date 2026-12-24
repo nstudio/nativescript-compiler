@@ -1008,18 +1008,17 @@ export class CoreAPI extends KitTypes {
 	private navigate(recv: string, e: ts.CallExpression): string {
 		const entry = e.arguments[0];
 		if (!entry) throw this.t.error(e, 'frame.navigate without an entry');
-		// A function making the page, which core calls for it: its result is the page.
-		const factory = (code: string) => `({ (_: [Any?]) throws -> Any? in try (${code})() } as JSFunction)`;
-		if (ts.isArrowFunction(entry) || ts.isFunctionExpression(entry)) return `${recv}.navigate(${factory(this.t.expr(entry))})`;
+		// A function making the page, which core calls for it (optionally passing the host view): boxed as script calls it.
+		if (ts.isArrowFunction(entry) || ts.isFunctionExpression(entry)) return `${recv}.navigate(${this.t.coerce(entry, 'Any?')})`;
 		// A module name, or an entry held in a variable: as script gives it, its `create` boxed as script calls it.
 		if (!ts.isObjectLiteralExpression(entry)) return `${recv}.navigate(${this.t.coerce(entry, 'Any?')})`;
 		// Core reads the entry as script gives it: `create` a function it calls for the page, the rest plain values.
 		const fields = entry.properties.map((p) => {
-			if (ts.isShorthandPropertyAssignment(p)) return p.name.text === 'create' ? `("create", ${factory(this.t.expr(p.name))})` : `(${JSON.stringify(p.name.text)}, ${this.t.coerce(p.name, 'Any?')})`;
+			if (ts.isShorthandPropertyAssignment(p)) return `(${JSON.stringify(p.name.text)}, ${this.t.coerce(p.name, 'Any?')})`;
 			if (!ts.isPropertyAssignment(p)) throw this.t.error(p, `the navigation entry's ${p.name?.getText()}`);
 			const name = p.name.getText().replace(/^['"]|['"]$/g, '');
 			if (name !== 'create') return `(${JSON.stringify(name)}, ${this.scriptValue(p.initializer)})`;
-			return `("create", ${factory(this.t.expr(p.initializer))})`;
+			return `("create", ${this.t.coerce(p.initializer, 'Any?')})`;
 		});
 		return `${recv}.navigate(JSObject([${fields.join(', ')}]))`;
 	}

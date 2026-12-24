@@ -730,7 +730,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		for (const p of entry.properties) if (p.name?.getText() !== 'create') throw this.t.error(p, `the navigation entry's ${p.name?.getText()}`);
 		const create = entry.properties[0];
 		if (!create || !ts.isPropertyAssignment(create)) throw this.t.error(entry, 'a navigation entry without create');
-		return `${recv}.navigate(JSObject("create" to ${RT.jsFunction} { (${this.t.expr(create.initializer)})() }))`;
+		return `${recv}.navigate(JSObject("create" to ${this.t.coerce(create.initializer, 'Any?')}))`;
 	}
 
 	/**

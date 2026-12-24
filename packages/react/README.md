@@ -21,7 +21,7 @@ ns compile android
 ## Supported Versions
 
 - `react-nativescript`: `>=5.0.0 <6.0.0`
-- `react`: `>=18.2.0 <19.0.0`
+- `react`: `>=18.2.0 <20.0.0`
 
 ## License
 
