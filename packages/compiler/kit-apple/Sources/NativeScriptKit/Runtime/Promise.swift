@@ -115,6 +115,8 @@ public enum JSPromiseState {
 public protocol JSThenable: AnyObject {
     /// PerformPromiseThen with no derived promise; the result arrives boxed as a JavaScript value.
     func jsSubscribe(_ onFulfilled: @escaping (Any?) -> Void, _ onRejected: @escaping (Any?) -> Void)
+    /// PerformPromiseThen directly on the underlying promise, bypassing any overridden own `then` property.
+    func jsSubscribeDirect(_ onFulfilled: @escaping (Any?) -> Void, _ onRejected: @escaping (Any?) -> Void)
     var jsPromiseState: (state: JSPromiseState, value: Any?) { get }
 }
 
@@ -574,6 +576,10 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
 
     // MARK: JSThenable
 
+    public func jsSubscribeDirect(_ onFulfilled: @escaping (Any?) -> Void, _ onRejected: @escaping (Any?) -> Void) {
+        performThen({ onFulfilled(jsBox($0)) }, onRejected)
+    }
+
     public func jsSubscribe(_ onFulfilled: @escaping (Any?) -> Void, _ onRejected: @escaping (Any?) -> Void) {
         if let side = jsSideProperties(self, create: false), side.has("then") {
             do {
@@ -904,8 +910,8 @@ func jsPromiseMember(_ thenable: JSThenable, _ key: String) -> Any? {
             let onFulfilled = key == "then" ? (args.first ?? nil) : nil
             let onRejected = key == "then" ? (args.count > 1 ? args[1] : nil) : (args.first ?? nil)
             let (promise, resolve, reject) = JSPromise<Any?>.withResolvers()
-            thenable.jsSubscribe({ v in react(onFulfilled, v, resolve, reject, passThrough: resolve) },
-                                 { r in react(onRejected, r, resolve, reject, passThrough: reject) })
+            thenable.jsSubscribeDirect({ v in react(onFulfilled, v, resolve, reject, passThrough: resolve) },
+                                       { r in react(onRejected, r, resolve, reject, passThrough: reject) })
             return promise
         } as JSFunction
     case "finally":
@@ -915,7 +921,7 @@ func jsPromiseMember(_ thenable: JSThenable, _ key: String) -> Any? {
             let settle = { (outcome: Any?, pass: @escaping (Any?) -> Void) in
                 do { if !jsIsNullish(onFinally) { _ = try jsCall(onFinally) }; pass(outcome) } catch { reject(jsCaught(error)) }
             }
-            thenable.jsSubscribe({ v in settle(v, resolve) }, { r in settle(r, reject) })
+            thenable.jsSubscribeDirect({ v in settle(v, resolve) }, { r in settle(r, reject) })
             return promise
         } as JSFunction
     case "cancel":

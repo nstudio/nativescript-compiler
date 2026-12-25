@@ -263,3 +263,30 @@ test('mergePodsXcconfig propagates build.xcconfig arch overrides onto nested NSP
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test('lenientApp keeps non-optional object slot optional when initialized from nullable @nativescript/types 9.2 native property', { skip: process.platform !== 'darwin' ? 'requires Apple SDK tables' : false }, () => {
+	const { checker, sfs } = compileMulti(
+		{
+			'/virtual/ns-native/ns!UIKit.d.ts': `
+				declare class UIWindow {}
+				declare class UIApplication {
+					static readonly sharedApplication: UIApplication;
+					readonly keyWindow: UIWindow | null;
+				}
+			`,
+			'/app/key_window.ts': `
+				export function hasKeyWindow(): boolean {
+					const app = UIApplication.sharedApplication;
+					// @ts-expect-error lenientApp suppresses strictNullChecks errors on non-strict app code
+					const win: UIWindow = app.keyWindow;
+					return !win;
+				}
+			`,
+		},
+		true,
+	);
+	const appSf = sfs.find((f) => f.fileName === '/app/key_window.ts')!;
+	const sw = new SwiftTranslator(checker, new Map(), [appSf], { lenientApp: true }).module(appSf).code;
+	assert.doesNotMatch(sw, /let win: UIWindow = app\.keyWindow!/, `lenientApp must not force-unwrap nullable UIKit property into non-optional local:\n${sw}`);
+	assert.match(sw, /let win: UIWindow\? = app\.keyWindow\b/, `lenientApp must keep win optional:\n${sw}`);
+});

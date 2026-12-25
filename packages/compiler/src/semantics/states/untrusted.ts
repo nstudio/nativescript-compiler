@@ -1,7 +1,7 @@
 // Values the program can't vouch for: untrusted and nil values, loose holders and a library's results that may be missing.
 import ts from 'typescript';
 import { assertsNullable, onlyTested, sameObjectType } from './predicates.ts';
-import { isUntyped } from '../types.ts';
+import { isUntyped, nonOptionalSpelling } from '../types.ts';
 import { originOf, ownSlot, slotOf } from '../trust.ts';
 import { implementedInterfaceDeclarations, slotType } from '../lang.ts';
 import { rethrowUnlessRefused } from '../refusals.ts';
@@ -40,7 +40,12 @@ export const untrustedMethods = {
 			const d = ts.isCallExpression(x) ? this.checker.getResolvedSignature(x)?.getDeclaration() : ts.isPropertyAccessExpression(x) ? this.checker.getSymbolAtLocation(x.name)?.valueDeclaration : undefined;
 			if (!d || ts.isJSDocSignature(d)) return false;
 			const nil = b.trust.nativeDeclaration(d) ? !!b.native?.holdsNil?.(d) : !!b.kitNil?.(x);
-			return nil && b.looseObjectType(b.typeOf(x));
+			const t = b.typeOf(x);
+			// In a non-strict app (`lenientApp`), modular `@nativescript/types@9.2+` typings declare nullable native members as
+			// `T | null` (e.g. `UIApplication.keyWindow: UIWindow | null`) while app code still writes `let w: UIWindow = app.keyWindow`:
+			// strip the optional mark when checking `looseObjectType` so `nilSlots` keeps the receiving slot optional instead of force-unwrapping.
+			const baseT = b.lenientApp && b.optional(t) ? { ...t, optional: false, implicit: false, text: t.text ? nonOptionalSpelling(t.text) : undefined } : t;
+			return nil && b.looseObjectType(baseT);
 		} catch (e) {
 			rethrowUnlessRefused(e);
 			return false;

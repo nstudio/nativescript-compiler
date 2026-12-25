@@ -1503,6 +1503,9 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         if key == JSSymbol.species.key { return p }
         return try jsSideProperties(p, create: false)?.get(key, receiver: p)
     case let thenable as JSThenable:
+        if let side = jsSideProperties(thenable, create: false), side.has(key) {
+            return try side.get(key, receiver: thenable)
+        }
         return jsPromiseMember(thenable, key)
     case let big as JSBigInt:
         return jsBigIntMethod(big, key)
