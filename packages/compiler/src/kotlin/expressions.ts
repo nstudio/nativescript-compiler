@@ -498,6 +498,7 @@ export const expressionsMethods = {
 
 	/** A value as JavaScript converts it to a string (`String(x)`, `${x}`, `'' + x`). */
 	str(this: Translator, e: ts.Expression): string {
+		if (ts.skipOuterExpressions(e).kind === ts.SyntaxKind.NullKeyword) return '"null"';
 		if (notedField(this.states, e) || this.states.nullDistinct(e)) return `${RT.jsToString}(${this.coerce(e, 'Any?')})`;
 		const erased = this.erasedString(e);
 		if (erased) return erased;

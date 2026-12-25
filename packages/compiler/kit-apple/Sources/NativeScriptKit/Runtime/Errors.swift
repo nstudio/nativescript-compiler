@@ -134,6 +134,15 @@ open class JSError: JSDynamic, CustomStringConvertible {
     open var jsKeys: [String] { properties?.keys ?? [] }
     open var jsClassName: String? { name }
     public var description: String { jsErrorString }
+
+    /// InstallErrorCause (ECMA-262 §20.5.8.1): sets `cause` (even when `undefined`) whenever `options` has `"cause"`.
+    @discardableResult
+    public func applyOptions(_ options: Any?) -> Self {
+        if let flat = jsFlat(options), !(flat is JSNull), jsIsObject(flat), jsIn("cause", flat) {
+            self.cause = jsField(flat, "cause")
+        }
+        return self
+    }
 }
 
 /// A write to an accessor that has only a getter, as strict code makes it: V8's TypeError naming the class declaring it.

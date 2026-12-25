@@ -800,11 +800,34 @@ export function constClassExpr(e: ts.Expression, checker: ts.TypeChecker): ts.Cl
 	return null;
 }
 
-/** Script-visible class name of a class expression: its own name, else its `const` binding's name, else `""`. */
-export function classExprScriptName(cls: ts.ClassExpression): string {
+/** Script-visible class name of a class expression: its own name, else its binding/property/assignment target's name, else `""`. */
+export function classExprScriptName(cls: ts.ClassExpression, checker?: ts.TypeChecker): string {
 	if (cls.name) return cls.name.text;
-	if (ts.isVariableDeclaration(cls.parent) && ts.isIdentifier(cls.parent.name)) return cls.parent.name.text;
+	let node: ts.Node = cls;
+	while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+	const p = node.parent;
+	if (ts.isVariableDeclaration(p) && p.initializer === node && ts.isIdentifier(p.name)) return p.name.text;
+	if (ts.isBindingElement(p) && p.initializer === node && ts.isIdentifier(p.name)) return p.name.text;
+	if (ts.isShorthandPropertyAssignment(p) && p.objectAssignmentInitializer === node) return p.name.text;
+	if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === node && ts.isIdentifier(p.left)) return p.left.text;
+	if (ts.isPropertyAssignment(p) && p.initializer === node) {
+		if (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNumericLiteral(p.name)) return p.name.text;
+		if (ts.isComputedPropertyName(p.name) && checker && ts.isIdentifier(p.name.expression)) {
+			const decl = checker.getSymbolAtLocation(p.name.expression)?.valueDeclaration;
+			if (decl && ts.isVariableDeclaration(decl) && decl.initializer && ts.isCallExpression(decl.initializer) && ts.isIdentifier(decl.initializer.expression) && decl.initializer.expression.text === 'Symbol') {
+				const arg0 = decl.initializer.arguments[0];
+				if (arg0 && ts.isStringLiteral(arg0)) return `[${arg0.text}]`;
+				return '';
+			}
+		}
+	}
 	return '';
+}
+
+/** Inferred runtime `name` for a `ClassExpression` that declares no static `name` member; `null` when static `name` overrides it. */
+export function classExprRuntimeName(cls: ts.ClassExpression, checker?: ts.TypeChecker): string | null {
+	if (cls.members.some((m) => isStatic(m) && m.name && ((ts.isIdentifier(m.name) && m.name.text === 'name') || (ts.isStringLiteral(m.name) && m.name.text === 'name')))) return null;
+	return classExprScriptName(cls, checker);
 }
 
 /** Registry of generated names and emission state for class expressions in a translation pass. */

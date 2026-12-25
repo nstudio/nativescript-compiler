@@ -78,11 +78,13 @@ public func jsMapGroupBy<S: Sequence, K>(_ items: S, _ key: () throws -> K) reth
 
 /// `Promise.withResolvers()`'s object. `resolve` takes what TypeScript types it to (`T | PromiseLike<T>`): a value, or
 /// a promise or thenable whose state the promise then follows.
-public final class JSPromiseWithResolvers<T> {
+public final class JSPromiseWithResolvers<T>: JSDynamic, JSDeletable {
     nonisolated deinit {}
     public let promise: JSPromise<T>
     public let resolve: (Any?) throws -> Void
     public let reject: (Any?) throws -> Void
+    private var overrides: [String: Any?]? = nil
+    private var deleted: Set<String>? = nil
 
     public init() {
         let (promise, resolvers) = JSPromise<T>.pending()
@@ -101,5 +103,33 @@ public final class JSPromiseWithResolvers<T> {
             }
         }
         reject = { resolvers.reject($0) }
+    }
+
+    public var jsKeys: [String] {
+        ["promise", "resolve", "reject"].filter { deleted?.contains($0) != true }
+    }
+    public var jsClassName: String? { nil }
+    public func jsDeleteOwn(_ key: String) -> Bool {
+        if deleted == nil { deleted = [] }
+        deleted!.insert(key)
+        overrides?.removeValue(forKey: key)
+        return true
+    }
+    public subscript(jsKey key: String) -> Any? {
+        get {
+            if deleted?.contains(key) == true { return nil }
+            if let ov = overrides, ov.keys.contains(key) { return ov[key] ?? nil }
+            switch key {
+            case "promise": return promise
+            case "resolve": return resolve
+            case "reject": return reject
+            default: return nil
+            }
+        }
+        set {
+            deleted?.remove(key)
+            if overrides == nil { overrides = [:] }
+            overrides![key] = newValue
+        }
     }
 }

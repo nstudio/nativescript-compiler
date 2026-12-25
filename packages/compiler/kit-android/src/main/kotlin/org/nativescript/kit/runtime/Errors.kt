@@ -113,6 +113,14 @@ open class JSError(message: String = "", cause: Any? = null) : JSDynamic {
     override val jsClassName: String? get() = name
 
     override fun toString(): String = jsErrorString
+
+    /** InstallErrorCause (ECMA-262 §20.5.8.1): sets `cause` (even when `undefined`) whenever `options` has `"cause"`. */
+    fun applyOptions(options: Any?) {
+        val flat = jsBox(options)
+        if (flat != null && flat !== JSNull && jsTypeof(flat) == "object" && jsHasKey(flat, "cause")) {
+            this.cause = jsGet(flat, "cause")
+        }
+    }
 }
 
 /** A write to an accessor that has only a getter, as strict code makes it: V8's TypeError naming the class declaring it. */

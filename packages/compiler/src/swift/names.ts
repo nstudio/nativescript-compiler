@@ -89,8 +89,8 @@ export const namesMethods = {
 			const pt = uriValueParamType(this, e);
 			return pt === 'String' ? uriFn : `{ (__u0: ${pt}) throws -> String in try ${uriFn}(${RT.jsToString}(__u0)) }`;
 		}
-		if (name === 'isNaN' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) -> Bool in ${RT.jsToNumber}(__v).isNaN }`;
-		if (name === 'isFinite' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) -> Bool in ${RT.jsToNumber}(__v).isFinite }`;
+		if (name === 'isNaN' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) throws -> Bool in try ${RT.jsToNumberThrowing}(__v).isNaN }`;
+		if (name === 'isFinite' && isLibDeclaration(libDecl) && !(ts.isCallExpression(e.parent) && e.parent.expression === e)) return `{ (__v: Any?) throws -> Bool in try ${RT.jsToNumberThrowing}(__v).isFinite }`;
 		const builtinValue = this.builtinConstructorValue(e, libDecl);
 		if (builtinValue) return builtinValue;
 		// `if (!console)`: a compiled program always has its console.

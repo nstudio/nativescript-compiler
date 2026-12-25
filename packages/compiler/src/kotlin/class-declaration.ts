@@ -10,7 +10,7 @@ import { droppedProtocolMemberNames, implementedInterfaces, initializedNull, lit
 import { hasModifier } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprScriptName, cssTypeOf, isUnboundPrototypeMethod, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
+import { classExprRuntimeName, classExprScriptName, cssTypeOf, isUnboundPrototypeMethod, programBase, prototypeMethodList, sourceParamDecorators, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
@@ -301,6 +301,10 @@ export const classDeclMethods = {
 				if (this.staticInits && !ts.isClassExpression(cls)) this.staticInits.push(`    ${reg}`);
 				else k.statics.push(`        init { ${reg} }`);
 			}
+		}
+		if (!this.library && ts.isClassExpression(cls)) {
+			const exprName = classExprRuntimeName(cls, this.checker);
+			if (exprName !== null) k.statics.push(`        init { JSPrototypes.declareName(${name.replace(/<.*$/, '')}::class.java, ${kotlinString(exprName)}) }`);
 		}
 	},
 

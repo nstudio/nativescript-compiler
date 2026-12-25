@@ -1,7 +1,7 @@
 // `new` as Swift: constructions, typed arrays, arrays and errors.
 import ts from 'typescript';
 import { isTypedArrayType } from './library.ts';
-import { ERRORS, TYPED_ARRAYS, constructedGlobalName, errorArguments, isWebClass, isLibGlobal } from '../semantics/globals.ts';
+import { ERRORS, TYPED_ARRAYS, constructedGlobalName, errorArguments, wrapErrorOptions, isWebClass, isLibGlobal } from '../semantics/globals.ts';
 import { ident, isOptional, splitTopLevel, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { intlConstructor, optionalBufferArgKind } from '../semantics/lang.ts';
@@ -36,9 +36,9 @@ export const constructionMethods = {
 			case 'double':
 				return this.expr(x);
 			case 'untyped':
-				return `(${this.coerce(x, 'Any?')}.map { ${RT.jsToNumber}($0) })`;
+				return this.marks.tryCode(`(${this.coerce(x, 'Any?')}.map { try ${RT.jsToNumberThrowing}($0) })`);
 			default:
-				return this.toNumber(x);
+				return /^(Double|Bool|String)$/.test(this.typeOf(x).replace(/[?!]$/, '')) ? this.toNumber(x) : this.marks.tryCode(`${RT.jsToNumberThrowing}(${this.coerce(x, 'Any?')})`);
 		}
 	},
 
@@ -182,7 +182,7 @@ export const constructionMethods = {
 		}
 		if (ERRORS[name] && !isGlobalBuiltin && ERRORS[name] === t) {
 			const { message } = errorArguments(name, args);
-			return this.errorCall(t, name, args, message ? this.coerce(message, 'String') : undefined);
+			return wrapErrorOptions(name, args, (wc) => this.errorCall(t, name, args, message ? this.coerce(message, 'String') : undefined, wc), (built, o) => `${built}.applyOptions(${this.coerce(o, 'Any?')})`);
 		}
 		if (ERRORS[name]) return this.errorValue(name, args);
 		// A program's error class declaring no constructor (`class GPUValidationError extends GPUError {}`): Error's, taking the message as a string.
@@ -296,17 +296,17 @@ export const constructionMethods = {
 
 	/** One of the library's error classes, constructed. */
 	errorValue(this: Translator, name: string, args: readonly ts.Expression[]): string {
-		return this.errorCall(ERRORS[name], name, args);
+		return wrapErrorOptions(name, args, (wc) => this.errorCall(ERRORS[name], name, args, undefined, wc), (built, o) => `${built}.applyOptions(${this.coerce(o, 'Any?')})`);
 	},
 
 	/**
 	 * `initializer(…)` given a library error class's arguments (`new Error(…)`, `super(…)`) as the runtime error class's
 	 * initializer takes them; `spelled` the message's.
 	 */
-	errorCall(this: Translator, initializer: string, name: string, args: readonly ts.Expression[], spelled?: string): string {
+	errorCall(this: Translator, initializer: string, name: string, args: readonly ts.Expression[], spelled?: string, withCause = true): string {
 		const { errors: list, message, options } = errorArguments(name, args);
 		const errors = name === 'AggregateError' ? [`errors: ${list ? this.coerce(list, 'JSArray<Any?>') : 'JSArray<Any?>()'}`] : [];
-		const cause = options ? [`cause: ${RT.jsField}(${this.coerce(options, 'Any?')}, "cause")`] : [];
+		const cause = withCause && options ? [`cause: ${RT.jsField}(${this.coerce(options, 'Any?')}, "cause")`] : [];
 		const text = spelled ?? (message ? this.str(message) : undefined);
 		return `${initializer}(${[...errors, ...(text ? [text] : cause.length ? ['""'] : []), ...cause].join(', ')})`;
 	},

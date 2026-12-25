@@ -227,8 +227,8 @@ export function contextualLiteralType(e: ts.ObjectLiteralExpression, checker: ts
 	return found;
 }
 
-/** Whether an array literal is passed into an unannotated array-destructuring parameter whose element type is erased to untyped (`f([[]])` for `function*([[,] = g()])`). */
-export function isUntypedDestructuringArg(e: ts.ArrayLiteralExpression, checker: ts.TypeChecker): boolean {
+/** Whether an array or object literal is passed into an unannotated destructuring parameter whose type is erased to untyped (`f([[]])` for `function*([[,] = g()])` or `f({ x: 1, a: 2 })` for `function*({ a, ...rest })`). */
+export function isUntypedDestructuringArg(e: ts.ArrayLiteralExpression | ts.ObjectLiteralExpression, checker: ts.TypeChecker): boolean {
 	let up: ts.Node = e;
 	while (ts.isParenthesizedExpression(up.parent) || ts.isArrayLiteralExpression(up.parent)) up = up.parent;
 	if (!ts.isCallExpression(up.parent)) return false;

@@ -8,7 +8,7 @@ import { isCoreDeclaration } from '../program/core-facts.ts';
 import { mathFunctionValue } from '../semantics/apis/math.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { libFunctionValueKind } from '../semantics/apis/statics.ts';
-import { ERRORS, isLibGlobal } from '../semantics/globals.ts';
+import { ERRORS, TYPED_ARRAYS, isLibGlobal } from '../semantics/globals.ts';
 import { functionTypeParts, ident, isCompared, isFunctionType, isNullable, isThisParameter, kotlinString, numberLiteral, optionalType, testsMissing, scriptPrimitive, RT, assertedReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
@@ -174,7 +174,7 @@ export const accessMethods = {
 			const primCtor = ({ String: 'jsStringConstructor', Double: 'jsNumberConstructor', Boolean: 'jsBooleanConstructor' } as Record<string, string>)[baseT];
 			if (primCtor) return e.questionDotToken ? `(${this.expr(target)})?.let { ${primCtor} }` : primCtor;
 			const code = this.expr(target);
-			if (baseT.startsWith('JSArray<') || baseT.startsWith('JSRecord<') || baseT === 'JSObject' || !!this.shapes.named(baseT)) {
+			if (baseT.startsWith('JSArray<') || baseT.startsWith('JSRecord<') || baseT === 'JSObject' || TYPED_ARRAYS.includes(baseT.replace(/^JS/, '')) || !!this.shapes.named(baseT)) {
 				const rawTarget = ts.skipOuterExpressions(target, ts.OuterExpressionKinds.Parentheses);
 				const unwrapped = ts.isAsExpression(rawTarget) || ts.isTypeAssertionExpression(rawTarget) ? rawTarget.expression : target;
 				const rawCode = this.expr(unwrapped);
@@ -617,7 +617,7 @@ export const accessMethods = {
 			return this.native!.fromJava(`${target}[${idx}]`, heldArr.desc.slice(1));
 		}
 		// A typed array's element by index: a number, read and written in place.
-		if (/^JS(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64)Array$/.test(t) && !ts.isStringLiteral(key)) return `${this.elementReceiver(e, read, target)}${q}[${this.toNumber(key)}]`;
+		if (/^JS(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64)Array$/.test(t) && !ts.isStringLiteral(key) && this.typeOf(key).replace(/\?$/, '') === 'Double') return `${this.elementReceiver(e, read, target)}${q}[${this.toNumber(key)}]`;
 		if (isKit(spelledType(t), 'JSArray')) {
 			if (isWriteTarget(e)) return `${this.elementReceiver(e, read, target)}${q}[${this.toNumber(key)}]`;
 			// An untyped element the checker narrows (`Array.isArray(xs[0])`): read as the narrowed type.

@@ -4,7 +4,7 @@ import { functionParts, ident, identPath, implicitType, initOrder, isNullish, is
 import type { ShapeField, Translator } from './translator.ts';
 import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, literalNotes, objectLiteralNeedsSelf, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
+import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, isUntypedDestructuringArg, literalNotes, objectLiteralNeedsSelf, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { declaresThis, hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
@@ -148,7 +148,7 @@ export const literalsMethods = {
 
 	object(this: Translator, e: ts.ObjectLiteralExpression, want?: string): string {
 		// A destructuring pattern's contextual type is the pattern's (`{ m: any }`), not the value's.
-		const destructured = (ts.isVariableDeclaration(e.parent) || ts.isParameter(e.parent) || ts.isBindingElement(e.parent)) && e.parent.initializer === e && !ts.isIdentifier(e.parent.name);
+		const destructured = ((ts.isVariableDeclaration(e.parent) || ts.isParameter(e.parent) || ts.isBindingElement(e.parent)) && e.parent.initializer === e && !ts.isIdentifier(e.parent.name)) || isUntypedDestructuringArg(e, this.checker);
 		// `{ … } satisfies T` keeps its own type, and so do the literals in it: the satisfied type only checks them.
 		let up: ts.Node = e;
 		while (

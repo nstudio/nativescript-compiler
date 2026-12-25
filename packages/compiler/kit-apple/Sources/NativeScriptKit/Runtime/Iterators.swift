@@ -81,6 +81,12 @@ open class JSIterator<Element>: JSIterable<Element>, JSIteratorProtocol, Sequenc
         super.init()
     }
 
+    public init(tag: String, _ step: @escaping () -> Element?) {
+        self.step = step
+        self.tag = tag
+        super.init()
+    }
+
     init(tag: String) {
         step = nil
         self.tag = tag
@@ -231,7 +237,7 @@ public final class JSIteratorAdapter<Element>: JSIterator<Element> {
 
     public init(_ inner: JSIteratorProtocol) {
         self.inner = inner
-        super.init(tag: "Object")
+        super.init(tag: (inner as? JSToStringTag)?.jsToStringTag ?? "Object")
     }
 
     public override func jsNext(_ value: Any?) throws -> JSStep { try inner.jsNext(value) }
@@ -276,7 +282,7 @@ public func jsIteratorOf(_ value: Any?, _ message: String? = nil) throws -> JSIt
     case let array as JSArrayProtocol:
         let elements = array
         var i = 0
-        return JSIterator { i < elements.jsLength ? { defer { i += 1 }; return Optional(elements.jsElement(at: i)) }() : nil }
+        return JSIterator(tag: "Array Iterator") { i < elements.jsLength ? { defer { i += 1 }; return Optional(elements.jsElement(at: i)) }() : nil }
     case let s as String: return JSIteratorAdapter(jsIterator(s))
     case let match as JSMatch: return try jsIteratorOf(match.values)
     case let set as JSSetProtocol:

@@ -14,7 +14,10 @@ public enum JSPrototypes {
     private static var builtins: [String: JSObject] = [:]
     /// A class's static members by name, each read when script reads it (`Handler.initWithOwner`).
     private static var statics: [ObjectIdentifier: [String: () -> Any?]] = [:]
-    /// Guards `table`, `owners`, `declared`, `builtins` and `statics`; never nested with `holdersLock`.
+    /// Per-class own property descriptors materialized on demand (for `Object.defineProperty`, `delete`, etc.).
+    private static var classOwn: [ObjectIdentifier: JSObject] = [:]
+    private static var classDeleted: [ObjectIdentifier: Set<String>] = [:]
+    /// Guards `table`, `owners`, `declared`, `builtins`, `statics`, `classOwn` and `classDeleted`; never nested with `holdersLock`.
     private static let tableLock = JSUnfairLock()
 
     /// The static methods and properties a class declares, for script that holds the class as a value.
@@ -114,9 +117,175 @@ public enum JSPrototypes {
             return p
         }
         let p = JSObject()
+        if name == "ArrayIterator" {
+            let nextFn = JSFunctionObject("next", 0) { thisArg, _ in
+                guard let iter = jsFlat(thisArg) as? JSIteratorProtocol else {
+                    throw JSException(JSTypeError("Method %ArrayIteratorPrototype%.next called on incompatible receiver"))
+                }
+                return jsIterResultObject(try iter.jsNext(nil))
+            }
+            try? p.defineProperty("next", JSPropertyDescriptor(value: nextFn, enumerable: false, writable: true, configurable: true))
+            try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "Array Iterator", enumerable: false, writable: false, configurable: true))
+        } else if name == "AsyncGenerator" {
+            try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "AsyncGenerator", enumerable: false, writable: false, configurable: true))
+        } else if name == "AsyncGeneratorInstance" {
+            builtins[name] = p
+            tableLock.unlock()
+            let proto = builtin("AsyncGenerator")
+            p.jsPrototype = proto
+            setPrototype(object: p, to: proto)
+            return p
+        }
         builtins[name] = p
         tableLock.unlock()
         return p
+    }
+
+    private static func wellKnownSymbol(_ key: String) -> JSSymbol? {
+        switch key {
+        case "species": return JSSymbol.species
+        case "iterator": return JSSymbol.iterator
+        case "asyncIterator": return JSSymbol.asyncIterator
+        case "toPrimitive": return JSSymbol.toPrimitive
+        case "toStringTag": return JSSymbol.toStringTag
+        case "hasInstance": return JSSymbol.hasInstance
+        case "dispose": return JSSymbol.dispose
+        case "asyncDispose": return JSSymbol.asyncDispose
+        default: return nil
+        }
+    }
+
+    private static func classDefaultDescriptor(_ cls: AnyClass, _ key: String) -> (value: Any?, writable: Bool, enumerable: Bool, configurable: Bool)? {
+        if key == "BYTES_PER_ELEMENT", let bpe = jsTypedArrayClassBytesPerElement(cls) {
+            return (bpe, false, false, false)
+        }
+        if key == "prototype" {
+            if let proto = jsTypedArrayClassPrototype(cls) { return (proto, false, false, false) }
+            if cls === JSArrayBuffer.self { return (JSArrayBuffer.jsPrototype, false, false, false) }
+            return (of(cls), false, false, false)
+        }
+        if key == "name" {
+            if let stat = staticMember(cls, "name") { return (stat, true, false, true) }
+            return (jsClassValueName(cls), false, false, true)
+        }
+        if cls === JSSymbol.self, let sym = wellKnownSymbol(key) {
+            return (sym, false, false, false)
+        }
+        return nil
+    }
+
+    static let bigIntOwn: JSObject = {
+        let o = JSObject()
+        let asIntN = JSFunctionObject("asIntN", 2) { _, a in try JSBigInt.asIntN(jsArg(a, 0), jsArg(a, 1)) }
+        let asUintN = JSFunctionObject("asUintN", 2) { _, a in try JSBigInt.asUintN(jsArg(a, 0), jsArg(a, 1)) }
+        try? o.defineProperty("asIntN", JSPropertyDescriptor(value: asIntN, enumerable: false, writable: true, configurable: true))
+        try? o.defineProperty("asUintN", JSPropertyDescriptor(value: asUintN, enumerable: false, writable: true, configurable: true))
+        try? o.defineProperty("name", JSPropertyDescriptor(value: "BigInt", enumerable: false, writable: false, configurable: true))
+        try? o.defineProperty("length", JSPropertyDescriptor(value: 1.0, enumerable: false, writable: false, configurable: true))
+        return o
+    }()
+
+    static func classOwnDescriptor(_ cls: AnyClass, _ key: String) -> JSObject? {
+        let id = ObjectIdentifier(cls)
+        tableLock.lock()
+        let existing = classOwn[id]
+        let deleted = classDeleted[id]?.contains(key) == true
+        tableLock.unlock()
+        if let existing, existing.has(key) { return existing.descriptor(key) }
+        if deleted { return nil }
+        guard let d = classDefaultDescriptor(cls, key) else { return nil }
+        return JSObject([("value", d.value), ("writable", d.writable), ("enumerable", d.enumerable), ("configurable", d.configurable)])
+    }
+
+    static func classHasOwn(_ cls: AnyClass, _ key: String) -> Bool {
+        classOwnDescriptor(cls, key) != nil
+    }
+
+    static func classOwnGet(_ cls: AnyClass, _ key: String) -> Any?? {
+        let id = ObjectIdentifier(cls)
+        tableLock.lock()
+        let existing = classOwn[id]
+        let deleted = classDeleted[id]?.contains(key) == true
+        tableLock.unlock()
+        if let existing, existing.has(key) { return .some(try? existing.get(key, receiver: cls)) }
+        if deleted { return .some(nil) }
+        if cls === JSSymbol.self, let sym = wellKnownSymbol(key) { return .some(sym) }
+        return nil
+    }
+
+    private static func ensureClassOwn(_ cls: AnyClass) -> JSObject {
+        let id = ObjectIdentifier(cls)
+        tableLock.lock()
+        defer { tableLock.unlock() }
+        if let existing = classOwn[id] { return existing }
+        let made = JSObject()
+        classOwn[id] = made
+        return made
+    }
+
+    static func classOwnSet(_ cls: AnyClass, _ key: String, _ value: Any?) throws {
+        let id = ObjectIdentifier(cls)
+        tableLock.lock()
+        let existing = classOwn[id]
+        let deleted = classDeleted[id]?.contains(key) == true
+        tableLock.unlock()
+        if let existing, existing.has(key) {
+            try existing.put(key, value)
+            return
+        }
+        if !deleted, let d = classDefaultDescriptor(cls, key) {
+            if !d.writable {
+                throw JSException(JSTypeError("Cannot assign to read only property '\(key)'"))
+            }
+            let own = ensureClassOwn(cls)
+            try own.defineProperty(key, JSPropertyDescriptor(value: .some(value), enumerable: d.enumerable, writable: d.writable, configurable: d.configurable))
+            return
+        }
+        tableLock.lock()
+        classDeleted[id]?.remove(key)
+        tableLock.unlock()
+        let own = ensureClassOwn(cls)
+        try own.put(key, value)
+        declareStatics(cls, [(key, { value })])
+    }
+
+    static func classOwnDelete(_ cls: AnyClass, _ key: String) throws -> Bool {
+        let id = ObjectIdentifier(cls)
+        tableLock.lock()
+        let existing = classOwn[id]
+        let deleted = classDeleted[id]?.contains(key) == true
+        tableLock.unlock()
+        if let existing, existing.has(key) {
+            if !existing.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)'")) }
+            tableLock.lock()
+            classDeleted[id, default: []].insert(key)
+            tableLock.unlock()
+            return true
+        }
+        if !deleted, let d = classDefaultDescriptor(cls, key) {
+            if !d.configurable { throw JSException(JSTypeError("Cannot delete property '\(key)'")) }
+            tableLock.lock()
+            classDeleted[id, default: []].insert(key)
+            tableLock.unlock()
+            return true
+        }
+        return true
+    }
+
+    static func classOwnDefine(_ cls: AnyClass, _ key: String, _ d: JSPropertyDescriptor) throws {
+        let id = ObjectIdentifier(cls)
+        tableLock.lock()
+        let deleted = classDeleted[id]?.contains(key) == true
+        tableLock.unlock()
+        let own = ensureClassOwn(cls)
+        if !own.has(key), !deleted, let def = classDefaultDescriptor(cls, key) {
+            try own.defineProperty(key, JSPropertyDescriptor(value: .some(def.value), enumerable: def.enumerable, writable: def.writable, configurable: def.configurable))
+        }
+        tableLock.lock()
+        classDeleted[id]?.remove(key)
+        tableLock.unlock()
+        try own.defineProperty(key, d)
+        if case .some(let v) = d.value { declareStatics(cls, [(key, { v })]) }
     }
 
     private struct CustomPrototypeEntry {
@@ -470,6 +639,8 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
     default:
         if let obj = v as AnyObject?, obj === jsFunctionPrototype { return JSPrototypes.objectPrototype }
         if let obj = v as AnyObject?, let custom = JSPrototypes.customPrototype(of: obj) { return custom }
+        if v is JSIteratorProtocol, (v as? JSToStringTag)?.jsToStringTag == "Array Iterator" { return JSPrototypes.builtin("ArrayIterator") }
+        if v is JSAsyncIteratorProtocol, (v as? JSToStringTag)?.jsToStringTag == "AsyncGenerator" { return JSPrototypes.builtin("AsyncGeneratorInstance") }
         if jsIsFunction(v) { return jsFunctionPrototype }
         // An object literal's (or interface value's / JSRecord's) class: a plain object.
         if v is JSObjectConvertible { return JSPrototypes.objectPrototype }
@@ -482,7 +653,10 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
 /// `Object.prototype.hasOwnProperty.call(object, key)`.
 public func jsHasOwn(_ object: Any?, _ key: String) -> Bool {
     let flat = jsFlat(object)
-    if let cls = flat as? AnyClass { return (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(cls) != nil }
+    if let cls = flat as? AnyClass { return JSPrototypes.classHasOwn(cls, key) }
+    if flat is JSBigInt.Type { return JSPrototypes.bigIntOwn.has(key) }
+    if let buf = flat as? JSArrayBuffer, buf === JSArrayBuffer.jsPrototype { return JSArrayBuffer.jsPrototypeProps.has(key) }
+    if flat is JSRegExp && key == "lastIndex" { return true }
     if let view = flat as? JSArrayBufferView, view.jsElementKind != nil, jsIsTypedArrayPrototype(view as AnyObject) {
         if let side = jsSideProperties(view as AnyObject, create: false), side.has(key) { return true }
         if key == "BYTES_PER_ELEMENT" { return true }

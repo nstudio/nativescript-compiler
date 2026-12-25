@@ -84,12 +84,15 @@ class JSArrayBuffer private constructor(val nativeObject: ByteBuffer, @Suppress(
     override val jsToStringTag: String get() = "ArrayBuffer"
     override val jsKeys: List<String> get() = emptyList()
     override val jsClassName: String? get() = "ArrayBuffer"
-    override fun jsGet(key: String): Any? = when (key) {
-        "byteLength" -> byteLength
-        "slice" -> JSMethod { _, a -> slice(optionalNumber(a, 0), optionalNumber(a, 1)) }
+    override fun jsGet(key: String): Any? = when {
+        this === jsPrototype -> jsPrototypeProps.get(key, this)
+        key == "byteLength" -> byteLength
+        key == "slice" -> JSMethod { _, a -> slice(optionalNumber(a, 0), optionalNumber(a, 1)) }
         else -> null
     }
-    override fun jsSet(key: String, value: Any?) {}
+    override fun jsSet(key: String, value: Any?) {
+        if (this === jsPrototype) jsPrototypeProps.put(key, value)
+    }
 
     companion object {
         internal fun allocate(byteCount: Int): JSArrayBuffer = JSArrayBuffer(ByteBuffer.allocate(byteCount), Unit)
@@ -102,6 +105,20 @@ class JSArrayBuffer private constructor(val nativeObject: ByteBuffer, @Suppress(
 
         /** `ArrayBuffer.prototype`, as far as a program reads it: its tag. */
         val jsPrototype: JSArrayBuffer by lazy { allocate(0) }
+
+        /** Own properties of `ArrayBuffer.prototype` (`constructor`, `slice`, `[Symbol.toStringTag]`). */
+        internal val jsPrototypeProps: JSObject by lazy {
+            JSObject().also { p ->
+                val sliceFn = JSMethod("slice", 2) { self, a ->
+                    val buf = jsBox(self) as? JSArrayBuffer
+                        ?: throw JSException(JSTypeError("Method ArrayBuffer.prototype.slice called on incompatible receiver"))
+                    buf.slice(optionalNumber(a, 0), optionalNumber(a, 1))
+                }
+                p.defineProperty("constructor", JSPropertyDescriptor(value = JSArrayBuffer::class.java, hasValue = true, writable = true, enumerable = false, configurable = true))
+                p.defineProperty("slice", JSPropertyDescriptor(value = sliceFn, hasValue = true, writable = true, enumerable = false, configurable = true))
+                p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value = "ArrayBuffer", hasValue = true, writable = false, enumerable = false, configurable = true))
+            }
+        }
     }
 }
 
@@ -532,20 +549,28 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         return -1
     }
 
-    private fun found(k: Int): V? = if (k < 0) null else value(k)
+    private inline fun findEntry(reversed: Boolean = false, test: (V, Int) -> Boolean): V? {
+        val n = count
+        for (i in 0 until n) {
+            val k = if (reversed) n - 1 - i else i
+            val v = value(k)
+            if (test(v, k)) return v
+        }
+        return null
+    }
 
-    fun find(p: () -> Any?): V? = found(first { _, _ -> jsTruthy(p()) })
-    fun find(p: (V) -> Any?): V? = found(first { v, _ -> jsTruthy(p(v)) })
-    fun find(p: (V, Double) -> Any?): V? = found(first { v, k -> jsTruthy(p(v, k.toDouble())) })
-    fun find(p: (V, Double, A) -> Any?): V? = found(first { v, k -> jsTruthy(p(v, k.toDouble(), self)) })
+    fun find(p: () -> Any?): V? = findEntry { _, _ -> jsTruthy(p()) }
+    fun find(p: (V) -> Any?): V? = findEntry { v, _ -> jsTruthy(p(v)) }
+    fun find(p: (V, Double) -> Any?): V? = findEntry { v, k -> jsTruthy(p(v, k.toDouble())) }
+    fun find(p: (V, Double, A) -> Any?): V? = findEntry { v, k -> jsTruthy(p(v, k.toDouble(), self)) }
     fun findIndex(p: () -> Any?): Double = first { _, _ -> jsTruthy(p()) }.toDouble()
     fun findIndex(p: (V) -> Any?): Double = first { v, _ -> jsTruthy(p(v)) }.toDouble()
     fun findIndex(p: (V, Double) -> Any?): Double = first { v, k -> jsTruthy(p(v, k.toDouble())) }.toDouble()
     fun findIndex(p: (V, Double, A) -> Any?): Double = first { v, k -> jsTruthy(p(v, k.toDouble(), self)) }.toDouble()
-    fun findLast(p: () -> Any?): V? = found(first(true) { _, _ -> jsTruthy(p()) })
-    fun findLast(p: (V) -> Any?): V? = found(first(true) { v, _ -> jsTruthy(p(v)) })
-    fun findLast(p: (V, Double) -> Any?): V? = found(first(true) { v, k -> jsTruthy(p(v, k.toDouble())) })
-    fun findLast(p: (V, Double, A) -> Any?): V? = found(first(true) { v, k -> jsTruthy(p(v, k.toDouble(), self)) })
+    fun findLast(p: () -> Any?): V? = findEntry(true) { _, _ -> jsTruthy(p()) }
+    fun findLast(p: (V) -> Any?): V? = findEntry(true) { v, _ -> jsTruthy(p(v)) }
+    fun findLast(p: (V, Double) -> Any?): V? = findEntry(true) { v, k -> jsTruthy(p(v, k.toDouble())) }
+    fun findLast(p: (V, Double, A) -> Any?): V? = findEntry(true) { v, k -> jsTruthy(p(v, k.toDouble(), self)) }
     fun findLastIndex(p: () -> Any?): Double = first(true) { _, _ -> jsTruthy(p()) }.toDouble()
     fun findLastIndex(p: (V) -> Any?): Double = first(true) { v, _ -> jsTruthy(p(v)) }.toDouble()
     fun findLastIndex(p: (V, Double) -> Any?): Double = first(true) { v, k -> jsTruthy(p(v, k.toDouble())) }.toDouble()
@@ -639,19 +664,19 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     /** `array.keys()`. */
     fun keys(): JSIterator<Double> {
         var i = 0
-        return JSIterator { if (i < count) (i++).toDouble() else JSIterator.END }
+        return JSIterator({ if (i < count) (i++).toDouble() else JSIterator.END }, "Array Iterator")
     }
 
     /** `array.values()`. */
     fun values(): JSIterator<V> {
         var i = 0
-        return JSIterator { if (i < count) value(i++) else JSIterator.END }
+        return JSIterator({ if (i < count) value(i++) else JSIterator.END }, "Array Iterator")
     }
 
     /** `array.entries()`, each entry an `(index, value)` pair. */
     fun entries(): JSIterator<Pair<Double, V>> {
         var i = 0
-        return JSIterator { if (i < count) Pair(i.toDouble(), value(i++)) else JSIterator.END }
+        return JSIterator({ if (i < count) Pair(i.toDouble(), value(i++)) else JSIterator.END }, "Array Iterator")
     }
 
     override fun jsAnyIterator(): JSIteratorProtocol = values()
@@ -717,7 +742,12 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         }
         val k = jsArrayIndex(key)
         // A numeric key converts the value, and what the conversion throws reaches the writer, even where no element is written.
-        if (k == null) { if (key == "-0" || jsNumberToString(jsToNumber(key)) == key) element.convert(value); return }
+        // Non-numeric keys are ordinary expando properties on the typed array object.
+        if (k == null) {
+            if (key == "-0" || jsNumberToString(jsToNumber(key)) == key) element.convert(value)
+            else (protoProps ?: JSObject().also { protoProps = it }).put(key, value)
+            return
+        }
         set(k.toDouble(), element.convert(value))
     }
 
@@ -772,9 +802,9 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
             "forEach" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); val t = test(cb); first { v, k -> t(v, k); false }; null }
             "map" -> JSMethod { _, a -> val callback = arg(a, 0); jsCheckCallable(callback); mapped { v, k -> element.convert(jsCall(callback, v, k.toDouble(), this)) } }
             "filter" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); filtered(test(cb)) }
-            "find" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); found(first(false, test(cb))) }
+            "find" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); findEntry(false, test(cb)) }
             "findIndex" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); first(false, test(cb)).toDouble() }
-            "findLast" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); found(first(true, test(cb))) }
+            "findLast" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); findEntry(true, test(cb)) }
             "findLastIndex" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); first(true, test(cb)).toDouble() }
             "some" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); first(false, test(cb)) >= 0 }
             "every" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); val t = test(cb); first { v, k -> !t(v, k) } < 0 }
@@ -789,7 +819,7 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
             "values" -> JSMethod { _, _ -> values() }
             "entries" -> JSMethod { _, _ ->
                 var i = 0
-                JSIterator<Any?> { if (i < count) JSArray(arrayListOf<Any?>(i.toDouble(), value(i++))) else JSIterator.END }
+                JSIterator<Any?>({ if (i < count) JSArray(arrayListOf<Any?>(i.toDouble(), value(i++))) else JSIterator.END }, "Array Iterator")
             }
             else -> null
         }

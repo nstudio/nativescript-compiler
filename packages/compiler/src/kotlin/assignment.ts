@@ -248,7 +248,7 @@ export const assignmentMethods = {
 			const heldArr = this.createdArrays.get(this.resolve(left.expression)!);
 			if (heldArr) return `${this.expr(left.expression)}[(${this.toNumber(left.argumentExpression)}).toInt()] = ${this.native!.toJava(right, heldArr.desc.slice(1))}`;
 		}
-		if (ts.isElementAccessExpression(left) && !typedElement && !staticSymbol && !symbolMember && (this.isAny(left.expression) || isIndexableTypeParameter(left.expression, this.checker) || undeclared || (!ts.isStringLiteral(left.argumentExpression) && this.isObjectRef(left.expression) && !/^(JSArray|JSRecord|JSMatch|Pair|Triple)\b/.test(this.typeOf(left.expression).replace(/\?$/, ''))))) {
+		if (ts.isElementAccessExpression(left) && !typedElement && !staticSymbol && !symbolMember && (this.isAny(left.expression) || isIndexableTypeParameter(left.expression, this.checker) || undeclared || TYPED_ARRAYS.includes(this.typeOf(left.expression).replace(/\?$/, '').replace(/^JS/, '')) || (!ts.isStringLiteral(left.argumentExpression) && this.isObjectRef(left.expression) && !/^(JSArray|JSRecord|JSMatch|Pair|Triple)\b/.test(this.typeOf(left.expression).replace(/\?$/, ''))))) {
 			return this.keyed('set', this.coerce(left.expression, 'Any?'), left.argumentExpression, this.stored(right, left, 'Any?', checks));
 		}
 		const element = ts.isElementAccessExpression(left) && this.states.nullishElements(left.expression) ? this.elementTypeOf(left.expression) : null;

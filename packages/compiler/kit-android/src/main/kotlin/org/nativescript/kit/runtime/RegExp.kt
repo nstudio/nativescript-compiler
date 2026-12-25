@@ -90,8 +90,11 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
         return obj
     }
 
+    private var rawLastIndex: Any? = null
+    internal fun jsLastIndexValue(): Any? = rawLastIndex ?: lastIndex
+
     override fun jsGet(key: String): Any? = when (key) {
-        "lastIndex" -> lastIndex
+        "lastIndex" -> rawLastIndex ?: lastIndex
         "source" -> source
         "flags" -> flags
         "global" -> global
@@ -109,7 +112,16 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
     }
 
     override fun jsSet(key: String, value: Any?) {
-        if (key == "lastIndex") lastIndex = jsToNumber(value)
+        if (key == "lastIndex") {
+            val v = jsBox(value)
+            if (v is Double) {
+                rawLastIndex = null
+                lastIndex = v
+            } else {
+                rawLastIndex = v
+                lastIndex = jsToNumber(v)
+            }
+        }
     }
 
     override val jsKeys: List<String> get() = emptyList()

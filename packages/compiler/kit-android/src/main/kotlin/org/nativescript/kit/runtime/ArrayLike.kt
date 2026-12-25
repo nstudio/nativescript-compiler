@@ -610,7 +610,7 @@ private class ArrayLikeCall(val o: Any, val args: Array<out Any?>) {
 }
 
 /** An array iterator script may hold untyped: its `next` is readable by name. */
-private class ArrayLikeIterator(step: () -> Any?) : JSIterator<Any?>(step) {
+private class ArrayLikeIterator(step: () -> Any?) : JSIterator<Any?>(step, "Array Iterator") {
     override fun jsGet(key: String): Any? = if (key == "next") JSMethod { _, a -> jsNextResult(a.getOrNull(0)) } else null
 }
 

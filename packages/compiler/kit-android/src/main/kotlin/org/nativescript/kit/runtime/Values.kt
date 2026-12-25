@@ -577,12 +577,12 @@ fun jsObjectCreate(proto: Any?, props: Any?): JSObject {
     return obj
 }
 
-fun jsGet(target: Any?, key: String): Any? = if (key == "constructor" && target != null && target !== JSNull && target !is JSObject && target !is Class<*> && !(target is JSTypedArray<*, *> && target.isPrototype)) jsConstructorOf(target) else when (target) {
+fun jsGet(target: Any?, key: String): Any? = if (key == "constructor" && target != null && target !== JSNull && target !is JSObject && target !is Class<*> && target !is JSTypedArray<*, *>) jsConstructorOf(target) else when (target) {
     null -> throw JSException(JSTypeError("Cannot read properties of undefined (reading '$key')"))
     JSNull -> throw JSException(JSTypeError("Cannot read properties of null (reading '$key')"))
     // What every object inherits (`{}.toString`), where the object has nothing of that name.
     is JSObject -> target.jsGet(key) ?: if (!target.has(key) && !target.jsNullPrototype) (if (JSPrototypes.objectPrototype.has(key)) JSPrototypes.objectPrototype.get(key, target) else if (key == "constructor") jsObjectBuiltin else null) else null
-    is JSDynamic -> target.jsGet(key) ?: if (key == "toString" && target is JSStringConvertible) JSMethod { r, _ -> (r as? JSStringConvertible)?.toString() ?: jsToString(r) } else if (target !is JSExpando && !target.jsHasMember(key) && key !in target.jsKeys) JSPrototypes.value(target.javaClass, key, target) else null
+    is JSDynamic -> target.jsGet(key) ?: if (key == "toString" && target is JSStringConvertible) JSMethod { r, _ -> (r as? JSStringConvertible)?.toString() ?: jsToString(r) } else if (target !is JSExpando && target !is JSTypedArray<*, *> && !target.jsHasMember(key) && key !in target.jsKeys) JSPrototypes.value(target.javaClass, key, target) else null
     is JSArray<*> -> when {
         key == "length" -> target.size.toDouble()
         key == "raw" -> jsTemplateRawIfPresent(target) ?: target.jsProperties?.takeIf { it.has(key) }?.get(key, target)
@@ -646,7 +646,7 @@ fun jsSet(target: Any?, key: String, value: Any?) {
         is Function<*>, is JSFunction -> if ((key == "length" || key == "name") && jsFunctionProperties(target, false)?.has(key) != true)
             throw JSException(JSTypeError("Cannot assign to read only property '$key' of function '${jsToString(target)}'"))
         else jsEnsureFunctionProperties(target).put(key, value)
-        is Class<*> -> if ((key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(target) != null) throw JSException(JSTypeError("Cannot assign to read only property '$key'")) else JSPrototypes.declareStatics(target, listOf(key to { value }))
+        is Class<*> -> JSPrototypes.classOwnSet(target, key, value)
         is JSPromiseConstructor -> jsEnsureFunctionProperties(target).put(key, value)
         is String, is Double, is Boolean, is JSSymbol, is JSBigInt, Unit -> {}
         else -> jsJavaSet(target, key, value)
@@ -1407,12 +1407,39 @@ val jsDateBuiltin: JSObject = JSObject().also { it["now"] = jsFunction(0) { JSDa
 
 val jsStringConstructor: JSFunction by lazy {
     jsFunction(1) { a -> if (a.isEmpty()) "" else jsToString(a[0]) }.also {
-        jsEnsureFunctionProperties(it).put("name", "String")
+        val props = jsEnsureFunctionProperties(it)
+        props.put("name", "String")
+        val fromCodePoint = JSMethod("fromCodePoint", 1) { _, a -> jsFromCodePoint(*DoubleArray(a.size) { i -> jsToNumber(a[i]) }) }
+        val rawFn = JSMethod("raw", 1) { _, a ->
+            val template = jsBox(a.getOrNull(0))
+            if (template == null || template === JSNull) throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+            val raw = jsBox(jsGet(template, "raw"))
+            if (raw == null || raw === JSNull) throw JSException(JSTypeError("Cannot convert undefined or null to object"))
+            val len = maxOf(0.0, minOf(Int.MAX_VALUE.toDouble(), jsToIntegerOrInfinity(jsToNumber(jsGet(raw, "length"))))).toInt()
+            if (len <= 0) "" else buildString {
+                for (k in 0 until len) {
+                    append(jsToStringThrowing(jsGet(raw, k.toString())))
+                    if (k + 1 < len && k + 1 < a.size) append(jsToStringThrowing(a[k + 1]))
+                }
+            }
+        }
+        props.defineProperty("fromCodePoint", JSPropertyDescriptor(value = fromCodePoint, hasValue = true, writable = true, enumerable = false, configurable = true))
+        props.defineProperty("raw", JSPropertyDescriptor(value = rawFn, hasValue = true, writable = true, enumerable = false, configurable = true))
     }
 }
 val jsNumberConstructor: JSFunction by lazy {
     jsFunction(1) { a -> if (a.isEmpty()) 0.0 else jsToNumber(a[0]) }.also {
-        jsEnsureFunctionProperties(it).put("name", "Number")
+        val props = jsEnsureFunctionProperties(it)
+        props.put("name", "Number")
+        val constants = listOf(
+            "EPSILON" to 2.220446049250313e-16, "NaN" to Double.NaN,
+            "MAX_VALUE" to Double.MAX_VALUE, "MIN_VALUE" to Double.MIN_VALUE,
+            "MAX_SAFE_INTEGER" to 9007199254740991.0, "MIN_SAFE_INTEGER" to -9007199254740991.0,
+            "POSITIVE_INFINITY" to Double.POSITIVE_INFINITY, "NEGATIVE_INFINITY" to Double.NEGATIVE_INFINITY,
+        )
+        for ((k, v) in constants) {
+            props.defineProperty(k, JSPropertyDescriptor(value = v, hasValue = true, writable = false, enumerable = false, configurable = false))
+        }
     }
 }
 val jsBooleanConstructor: JSFunction by lazy {

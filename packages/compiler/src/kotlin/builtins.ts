@@ -450,7 +450,7 @@ export const builtinMethods = {
 		};
 		const untyped = !first ? undefined : asserted ? this.assertedPatternValue(first) : this.isAny(first) ? this.expr(first) : undefined;
 		const n = (k: number) => this.toNumber(e.arguments[k]);
-		const opt = (k: number) => (e.arguments[k] ? `, ${n(k)}` : '');
+		const opt = (k: number) => (!e.arguments[k] || undefinedLiteral(e.arguments[k]) ? '' : this.typeOf(e.arguments[k]) === 'Unit' ? ((b) => (b === 'Unit' || b === 'null' ? '' : `, kotlin.run { ${b}; null }`))(this.expr(e.arguments[k])) : `, ${n(k)}`);
 		switch (stringMember(name)?.op) {
 			case 'toLowerCase':
 			case 'toLocaleLowerCase':
@@ -471,7 +471,7 @@ export const builtinMethods = {
 			case 'trimEnd':
 				return `${RT.jsTrimEnd}(${t})`;
 			case 'split': {
-				const call = untyped ? `${RT.jsSplitUntyped}(${t}, ${untyped}${opt(1)})` : `${RT.jsSplit}(${t}, ${first ? s(0) : 'null'}${opt(1)})`;
+				const call = untyped ? `${RT.jsSplitUntyped}(${t}, ${untyped}${opt(1)})` : `${RT.jsSplit}(${t}, ${first && !undefinedLiteral(first) ? s(0) : 'null'}${opt(1)})`;
 				return this.unsetGroups(e) ? this.unchecked('JSArray<String?>', call) : call;
 			}
 			case 'indexOf':
@@ -479,7 +479,7 @@ export const builtinMethods = {
 			case 'lastIndexOf':
 				return `${RT.jsLastIndexOf}(${t}, ${s(0)}${opt(1)})`;
 			case 'slice':
-				return `${RT.jsSlice}(${t}${e.arguments.map((_, k) => `, ${n(k)}`).join('')})`;
+				return `${RT.jsSlice}(${t}, ${first ? n(0) : '0.0'}${opt(1)})`;
 			case 'substring':
 				return `${RT.jsSubstring}(${t}, ${first ? n(0) : '0.0'}${opt(1)})`;
 			case 'substr':

@@ -21,6 +21,7 @@ public protocol JSArrayProtocol: AnyObject {
     func jsView<U>(as type: U.Type) -> JSArray<U>
     /// The typed array a view stands for, nil where the array is not a view.
     var jsViewSource: JSArrayProtocol? { get }
+    var jsLengthNonWritable: Bool { get set }
 }
 
 /// An empty slot of a `JSArray<Double>`: a signaling NaN, which arithmetic never produces (it gives a quiet NaN).
@@ -53,6 +54,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     /// Logical length and out-of-line elements when `length` or an index jumps far past `held.count` (sparse array tail).
     @usableFromInline final var sparseLength: Int?
     @usableFromInline final var sparseElements: [Int: Element]?
+    public var jsLengthNonWritable = false
     public final var jsTracker: JSTracker?
 
     public init() { held = [] }
@@ -602,7 +604,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     /// `array.keys()`.
     public final func keys() -> JSIterator<Double> {
         var i = 0
-        return JSIterator { [self] in
+        return JSIterator(tag: "Array Iterator") { [self] in
             self.track()
             guard i < self.heldCount else { return nil }
             defer { i += 1 }
@@ -613,7 +615,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     /// `array.values()`.
     public final func values() -> JSIterator<Element> {
         var i = 0
-        return JSIterator { [self] in
+        return JSIterator(tag: "Array Iterator") { [self] in
             self.track()
             guard i < self.heldCount else { return nil }
             defer { i += 1 }
@@ -624,7 +626,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     /// `array.entries()`, each entry an `(index, value)` tuple.
     public final func entries() -> JSIterator<(Double, Element)> {
         var i = 0
-        return JSIterator { [self] in
+        return JSIterator(tag: "Array Iterator") { [self] in
             self.track()
             guard i < self.heldCount else { return nil }
             defer { i += 1 }
@@ -1985,7 +1987,7 @@ func jsArrayMethod(_ array: JSArrayProtocol, _ key: String) -> JSMethod? {
         // Live, as JavaScript's: an element pushed while iterating is reached.
         return { _, _ in
             var i = 0
-            return JSIterator<Any?> {
+            return JSIterator<Any?>(tag: "Array Iterator") {
                 guard i < array.jsLength else { return nil }
                 defer { i += 1 }
                 return key == "keys" ? Double(i) : key == "values" ? array.jsElement(at: i) : JSArray<Any?>([Double(i), array.jsElement(at: i)])

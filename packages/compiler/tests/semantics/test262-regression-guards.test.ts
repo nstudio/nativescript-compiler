@@ -362,3 +362,24 @@ test('Lenient closures returning a T | null call preserve nil instead of throwin
 	assert.doesNotMatch(sw, /\bjsObjectRequired\(/, `Swift lenient closure returning T | null call must not wrap in jsObjectRequired:\n${sw}`);
 	assert.match(sw, /-> JSArray<[^>]+>\? in/, `Swift lenient closure returning T | null call must have optional return type:\n${sw}`);
 });
+
+test('Wave 15: class expressions record inferred runtime name, Error options use jsErrorOptions, and generator object-rest params stay untyped', () => {
+	const { checker, sfs } = compileMulti({
+		'/app/w15.ts': `
+			export const cls = class {};
+			export const withStaticName = class { static name() { return 1; } };
+			export function makeErr() { return new Error('msg', { cause: undefined }); }
+			export function* gen({ a, ...rest }) { return rest; }
+			export function callGen() { return gen({ x: 1, a: 2 }).next(); }
+		`,
+	});
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	const kt = new KotlinTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	assert.match(sw, /JSNamedClass/, `Swift anonymous class expression should conform to JSNamedClass:\n${sw}`);
+	assert.match(sw, /class var jsName: String \{ "cls" \}/, `Swift anonymous class expression should carry inferred jsName:\n${sw}`);
+	assert.match(kt, /JSPrototypes\.declareName\([^,]+,\s*"cls"\)/, `Kotlin anonymous class expression should declare inferred name:\n${kt}`);
+	assert.match(sw, /JSError\([^)]*\)\.applyOptions\(/, `Swift new Error(..., { cause }) should call .applyOptions:\n${sw}`);
+	assert.match(kt, /JSError\([^)]*\)\.also \{ it\.applyOptions\(/, `Kotlin new Error(..., { cause }) should call .applyOptions:\n${kt}`);
+	assert.match(sw, /func gen\(_ __p0: Any\?\)/, `Swift generator object-rest param should be Any?:\n${sw}`);
+	assert.match(kt, /fun gen\(__p0: Any\?\)/, `Kotlin generator object-rest param should be Any?:\n${kt}`);
+});

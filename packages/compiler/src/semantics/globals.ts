@@ -123,3 +123,9 @@ export function libGlobalName(b: Pick<StateBackend, 'resolve' | 'checker'>, e: t
 	if (sym && (sym.name === 'Math' || sym.name === 'JSON') && sym.declarations?.every(isLibDeclaration)) return sym.name;
 	return null;
 }
+
+/** Wraps an Error construction with options handling when an options argument is present. */
+export function wrapErrorOptions(name: string, args: readonly ts.Expression[], build: (withCause: boolean) => string, apply: (built: string, options: ts.Expression) => string): string {
+	const { options } = errorArguments(name, args);
+	return options ? apply(build(false), options) : build(true);
+}

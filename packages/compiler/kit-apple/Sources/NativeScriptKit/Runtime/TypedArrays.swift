@@ -147,6 +147,23 @@ public final class JSArrayBuffer: JSDynamic, JSToStringTag, JSBufferSource, JSHo
     /// `ArrayBuffer.prototype`, as far as a program reads it: its tag.
     public static let jsPrototype: JSArrayBuffer = JSArrayBuffer(byteCount: 0)
 
+    /// Own properties of `ArrayBuffer.prototype` (`constructor`, `slice`, `[Symbol.toStringTag]`).
+    static let jsPrototypeProps: JSObject = {
+        let p = JSObject()
+        let sliceFn = JSFunctionObject("slice", 2) { thisArg, args in
+            guard let buf = jsFlat(thisArg) as? JSArrayBuffer else {
+                throw JSException(JSTypeError("Method ArrayBuffer.prototype.slice called on incompatible receiver"))
+            }
+            let begin = jsIsNullish(jsArg(args, 0)) ? nil : try jsToNumberThrowing(jsArg(args, 0))
+            let end = jsIsNullish(jsArg(args, 1)) ? nil : try jsToNumberThrowing(jsArg(args, 1))
+            return buf.slice(begin, end)
+        }
+        try? p.defineProperty("constructor", JSPropertyDescriptor(value: JSArrayBuffer.self as AnyClass, enumerable: false, writable: true, configurable: true))
+        try? p.defineProperty("slice", JSPropertyDescriptor(value: sliceFn, enumerable: false, writable: true, configurable: true))
+        try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "ArrayBuffer", enumerable: false, writable: false, configurable: true))
+        return p
+    }()
+
     /// `ArrayBuffer.isView(value)`.
     public static func isView(_ value: Any?) -> Bool { jsFlat(value) is JSArrayBufferView }
 
@@ -169,8 +186,15 @@ public final class JSArrayBuffer: JSDynamic, JSToStringTag, JSBufferSource, JSHo
         }
     }
     public subscript(jsKey key: String) -> Any? {
-        get { key == "byteLength" ? byteLength : nil }
-        set {}
+        get {
+            if self === JSArrayBuffer.jsPrototype { return try? JSArrayBuffer.jsPrototypeProps.get(key, receiver: self) }
+            return key == "byteLength" ? byteLength : nil
+        }
+        set {
+            if self === JSArrayBuffer.jsPrototype {
+                do { try JSArrayBuffer.jsPrototypeProps.put(key, newValue) } catch { jsRefusedWrite = JSException(jsCaught(error)) }
+            }
+        }
     }
 }
 
@@ -805,7 +829,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     /// `array.keys()`.
     public func keys() -> JSIterator<Double> {
         var i = 0
-        return JSIterator { [self] in
+        return JSIterator(tag: "Array Iterator") { [self] in
             guard i < count else { return nil }
             defer { i += 1 }
             return Double(i)
@@ -815,7 +839,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     /// `array.values()`.
     public func values() -> JSIterator<Kind.Value> {
         var i = 0
-        return JSIterator { [self] in
+        return JSIterator(tag: "Array Iterator") { [self] in
             guard i < count else { return nil }
             defer { i += 1 }
             return value(i)
@@ -828,7 +852,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     /// `array.entries()`, each entry an `(index, value)` tuple.
     public func entries() -> JSIterator<(Double, Kind.Value)> {
         var i = 0
-        return JSIterator { [self] in
+        return JSIterator(tag: "Array Iterator") { [self] in
             guard i < count else { return nil }
             defer { i += 1 }
             return (Double(i), value(i))
@@ -837,7 +861,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
 
     public func jsAnyIterator() throws -> JSIteratorProtocol {
         var i = 0
-        return JSIterator<Any?> { [self] in
+        return JSIterator<Any?>(tag: "Array Iterator") { [self] in
             guard i < count else { return nil }
             defer { i += 1 }
             return value(i)
@@ -896,9 +920,14 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
                 return
             }
             // A numeric key converts the value, and what the conversion throws reaches the writer, even where no
-            // element is written.
+            // element is written. Non-numeric keys are ordinary expando properties on the typed array object.
             guard let k = jsArrayIndex(key) else {
-                if key == "-0" || jsNumberToString(jsToNumber(key)) == key { jsWriting { _ = try Kind.convert(newValue) } }
+                if key == "-0" || jsNumberToString(jsToNumber(key)) == key {
+                    jsWriting { _ = try Kind.convert(newValue) }
+                } else {
+                    let side = jsSideProperties(self, create: true)!
+                    do { try side.put(key, newValue) } catch { jsRefusedWrite = JSException(jsCaught(error)) }
+                }
                 return
             }
             jsWriting { self[jsIndex: Double(k)] = try Kind.convert(newValue) }
@@ -918,7 +947,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         }
         guard hasOverride else { return }
         guard let flat = jsFlat(ctor) else { return }
-        if flat is JSNull || !(flat is AnyClass || jsIsObject(flat) || jsIsFunction(flat)) {
+        if flat is JSNull || flat is JSSymbol || flat is JSBigInt || !(flat is AnyClass || jsIsObject(flat) || jsIsFunction(flat)) {
             throw JSException(JSTypeError("\(jsInspect(flat)) is not a constructor"))
         }
         if let dyn = flat as? JSDynamic {
@@ -989,7 +1018,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         case "values": return try jsAnyIterator()
         case "entries":
             var i = 0
-            return JSIterator<Any?> { [self] in
+            return JSIterator<Any?>(tag: "Array Iterator") { [self] in
                 guard i < count else { return nil }
                 defer { i += 1 }
                 return JSArray<Any?>([Double(i), value(i)])

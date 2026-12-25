@@ -286,6 +286,7 @@ export function derivedConstructorPrimitiveReturn(s: ts.ReturnStatement, checker
 
 /** An unannotated array destructuring parameter whose elements are omitted, untyped, or defaulted/nested in a way callers may pass any iterable or empty/mismatched array to (`function* f([,]) {}`, `function* f([, , ...x] = [1, 2])`). */
 export function untypedArrayDestructuringParam(p: ts.ParameterDeclaration, checker: ts.TypeChecker): boolean {
+	if (!p.type && ts.isObjectBindingPattern(p.name) && p.name.elements.some((el) => !!el.dotDotDotToken)) return true;
 	if (p.type || !ts.isArrayBindingPattern(p.name)) return false;
 	const fn = p.parent;
 	const isGen = 'asteriskToken' in fn && !!fn.asteriskToken;
@@ -337,6 +338,29 @@ export function implementationOf(d: ts.SignatureDeclaration | ts.JSDocSignature)
 		return (siblings as ts.NodeArray<ts.Node>).find((m): m is ts.FunctionLikeDeclaration => (ts.isMethodDeclaration(m) || ts.isFunctionDeclaration(m)) && !!m.body && m.name?.getText() === d.name!.getText()) ?? null;
 	}
 	return null;
+}
+
+/** The source implementation of a call whose resolved overload returns `void` (so the real return type comes from the implementation). */
+export function callImplementationOf(
+	call: ts.CallExpression,
+	checker: ts.TypeChecker,
+	counterpart?: (sym: ts.Symbol | undefined) => ts.Symbol | null | undefined,
+): ts.FunctionLikeDeclaration | null {
+	const decl = checker.getResolvedSignature(call)?.getDeclaration();
+	let impl =
+		decl && !ts.isJSDocSignature(decl)
+			? (ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) && decl.body && !decl.getSourceFile().isDeclarationFile
+				? decl
+				: implementationOf(decl)
+			: null;
+	if (!impl && ts.isPropertyAccessExpression(call.expression)) {
+		const propName = call.expression.name.text;
+		const recvSym = checker.getNonNullableType(checker.getTypeAtLocation(call.expression.expression)).getSymbol();
+		const cc = counterpart?.(recvSym) ?? recvSym;
+		const clsDecl = cc?.declarations?.find((d): d is ts.ClassDeclaration => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+		impl = clsDecl?.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body && m.name.getText() === propName) ?? null;
+	}
+	return impl;
 }
 
 /** What a `var` named `name` at `n` belongs to: its function, static block, namespace or module, or a catch clause whose parameter it names (`catch (e) { var e = 3 }`). */

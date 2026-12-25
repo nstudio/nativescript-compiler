@@ -7,7 +7,7 @@ import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingElementType, specialArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
-import { enumMemberConstant, hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
+import { callImplementationOf, enumMemberConstant, hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
@@ -582,23 +582,8 @@ export const typesMethods = {
 		if (isUntyped(spelledType(t)) && ts.isIdentifier(n) && parameterDeclOf(n, this.checker)?.dotDotDotToken) return 'JSArray<Any?>';
 		if (!isUntyped(spelledType(t)) && isUntyped(spelledType(heldType(t))) && this.heldRead(n)) return 'Any?';
 		if (t === 'Void' && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.isAny(n.left)) return 'Any?';
-		if (t === 'Void' && ts.isCallExpression(n)) {
-			const decl = this.checker.getResolvedSignature(n)?.getDeclaration();
-			let impl =
-				decl && !ts.isJSDocSignature(decl)
-					? (ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) && decl.body && !decl.getSourceFile().isDeclarationFile
-						? decl
-						: implementationOf(decl)
-					: null;
-			if (!impl && ts.isPropertyAccessExpression(n.expression)) {
-				const propName = n.expression.name.text;
-				const recvSym = this.checker.getNonNullableType(this.checker.getTypeAtLocation(n.expression.expression)).getSymbol();
-				const cc = this.compiledCounterpart(recvSym) ?? recvSym;
-				const clsDecl = cc?.declarations?.find((d): d is ts.ClassDeclaration => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
-				impl = clsDecl?.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body && m.name.getText() === propName) ?? null;
-			}
-			if (impl) return this.returnTypeOf(impl);
-		}
+		const voidImpl = t === 'Void' && ts.isCallExpression(n) ? callImplementationOf(n, this.checker, (sym) => this.compiledCounterpart(sym)) : null;
+		if (voidImpl) return this.returnTypeOf(voidImpl);
 		// `var loaded;` assigned only in a callback: TypeScript reads it as undefined where the code reads it; Swift holds any value.
 		if (t === 'Void' && (ts.isVariableDeclaration(n) || (ts.isIdentifier(n) && !isWriteTarget(n)))) {
 			const d = ts.isVariableDeclaration(n) ? n : ts.isVariableDeclaration(n.parent) && n.parent.name === n ? n.parent : this.resolve(n)?.valueDeclaration;

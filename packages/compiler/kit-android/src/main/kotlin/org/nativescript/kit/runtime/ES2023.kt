@@ -71,9 +71,11 @@ fun <T, K> jsMapGroupBy(items: Iterable<T>, key: (T) -> K): JSMap<K, JSArray<T>>
  * promise or thenable whose state the promise then follows.
  */
 @Suppress("UNCHECKED_CAST")
-class JSPromiseWithResolvers<T> {
+class JSPromiseWithResolvers<T> : JSDynamic, JSDeletable {
     private val resolvers: JSResolvers<T>
     val promise: JSPromise<T>
+    private var overrides: HashMap<String, Any?>? = null
+    private var deleted: HashSet<String>? = null
 
     init {
         val (p, r) = JSPromise.pending<T>()
@@ -90,4 +92,29 @@ class JSPromiseWithResolvers<T> {
     }
 
     val reject: (Any?) -> Unit = { reason -> resolvers.reject(reason) }
+
+    override val jsKeys: List<String> get() = listOf("promise", "resolve", "reject").filter { deleted?.contains(it) != true }
+    override val jsClassName: String? get() = null
+
+    override fun jsDelete(key: String): Boolean {
+        (deleted ?: HashSet<String>().also { deleted = it }).add(key)
+        overrides?.remove(key)
+        return true
+    }
+
+    override fun jsGet(key: String): Any? {
+        if (deleted?.contains(key) == true) return null
+        overrides?.let { if (it.containsKey(key)) return it[key] }
+        return when (key) {
+            "promise" -> promise
+            "resolve" -> resolve
+            "reject" -> reject
+            else -> null
+        }
+    }
+
+    override fun jsSet(key: String, value: Any?) {
+        deleted?.remove(key)
+        (overrides ?: HashMap<String, Any?>().also { overrides = it })[key] = value
+    }
 }

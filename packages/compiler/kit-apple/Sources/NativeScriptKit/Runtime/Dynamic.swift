@@ -15,10 +15,15 @@ public func jsArg(_ arguments: [Any?], _ index: Int) -> Any? {
 public func jsDelete(_ object: Any?, _ key: String) throws -> Bool {
     switch jsIdentity(jsFlat(object)) {
     case let cls as AnyClass:
-        if (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(cls) != nil {
-            throw JSException(JSTypeError("Cannot delete property '\(key)'"))
-        }
+        return try JSPrototypes.classOwnDelete(cls, key)
+    case is JSBigInt.Type:
+        if !JSPrototypes.bigIntOwn.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of BigInt")) }
         return true
+    case let buf as JSArrayBuffer where buf === JSArrayBuffer.jsPrototype:
+        if !JSArrayBuffer.jsPrototypeProps.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of #<ArrayBuffer>")) }
+        return true
+    case is JSRegExp where key == "lastIndex":
+        throw JSException(JSTypeError("Cannot delete property 'lastIndex' of #<RegExp>"))
     case let error as JSError:
         if !error.deleteOwn(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of #<Error>")) }
         return true
@@ -266,7 +271,11 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
     let d = try JSPropertyDescriptor(descriptor)
     switch jsFlat(object) {
     case let cls as AnyClass:
-        if case .some(let v) = d.value { JSPrototypes.declareStatics(cls, [(key, { v })]) }
+        try JSPrototypes.classOwnDefine(cls, key, d)
+    case is JSBigInt.Type:
+        try JSPrototypes.bigIntOwn.defineProperty(key, d)
+    case let buf as JSArrayBuffer where buf === JSArrayBuffer.jsPrototype:
+        try JSArrayBuffer.jsPrototypeProps.defineProperty(key, d)
     case let o as JSObject: try o.defineProperty(key, d)
     case let r as JSRecordWrapper: try r.jsRecordObject.defineProperty(key, d)
     case let definable as JSDefinable where definable.jsDefinable(key):
@@ -284,8 +293,10 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
     case let error as JSError: try error.defineOwn(key, d)
     case let array as JSArrayProtocol:
         if key == "length" {
-            if d.get != nil || d.set != nil { throw JSException(JSTypeError("Cannot redefine property: length")) }
+            if d.get != nil || d.set != nil || d.configurable == true || d.enumerable == true { throw JSException(JSTypeError("Cannot redefine property: length")) }
+            if array.jsLengthNonWritable && d.writable == true { throw JSException(JSTypeError("Cannot redefine property: length")) }
             if case .some(let v) = d.value { try jsSet(array, key, v) }
+            if d.writable == false { array.jsLengthNonWritable = true }
         } else if let idx = jsArrayIndex(key) {
             let existingSide = jsSideProperties(array, create: false)?.has(key) == true
             if existingSide || d.get != nil || d.set != nil || d.writable == false || d.enumerable == false || d.configurable == false {
@@ -368,13 +379,13 @@ func jsSideProperties(_ object: AnyObject, create: Bool) -> JSObject? {
 public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
     switch jsFlat(object) {
     case let cls as AnyClass:
-        if key == "BYTES_PER_ELEMENT", let bpe = jsTypedArrayClassBytesPerElement(cls) {
-            return JSObject([("value", bpe), ("writable", false), ("enumerable", false), ("configurable", false)])
-        }
-        if key == "prototype", let proto = jsTypedArrayClassPrototype(cls) {
-            return JSObject([("value", proto), ("writable", false), ("enumerable", false), ("configurable", false)])
-        }
-        return nil
+        return JSPrototypes.classOwnDescriptor(cls, key)
+    case is JSBigInt.Type:
+        return JSPrototypes.bigIntOwn.descriptor(key)
+    case let buf as JSArrayBuffer where buf === JSArrayBuffer.jsPrototype:
+        return JSArrayBuffer.jsPrototypeProps.descriptor(key)
+    case let re as JSRegExp where key == "lastIndex":
+        return JSObject([("value", re.jsLastIndexValue()), ("writable", true), ("enumerable", false), ("configurable", false)])
     case let o as JSObject: return o.descriptor(key)
     case let r as JSRecordWrapper: return r.jsRecordObject.descriptor(key)
     case let error as JSError where error.hasOwnProp(key) || jsErrorOwns(error, key): return error.ownDescriptor(key)
@@ -397,7 +408,7 @@ public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
         }
         return nil
     case let array as JSArrayProtocol:
-        if key == "length" { return JSObject([("value", Double(array.jsLength)), ("writable", jsRestriction(array) < 3), ("enumerable", false), ("configurable", false)]) }
+        if key == "length" { return JSObject([("value", Double(array.jsLength)), ("writable", !array.jsLengthNonWritable && jsRestriction(array) < 3), ("enumerable", false), ("configurable", false)]) }
         if let side = jsSideProperties(array, create: false), side.has(key) { return side.descriptor(key) }
         if let rawIdx = jsArrayIndex(key), let idx = Int(exactly: rawIdx), idx < array.jsLength, array.jsHasElement(at: idx) {
             let level = jsRestriction(array)

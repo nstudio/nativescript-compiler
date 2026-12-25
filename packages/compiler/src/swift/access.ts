@@ -576,6 +576,10 @@ export const accessMethods = {
 			return `${target}${q}[Int(${this.expr(key)})]`;
 		}
 		if (isTypedArrayType(t)) {
+			if (!isWriteTarget(e) && this.typeOf(key).replace(/[?!]$/, '') !== 'Double') {
+				const code = this.symKeyed('get', target, key, q ? 'optional' : 'plain');
+				return isUntyped(spelledType(this.typeOf(e))) ? code : this.fromAny(code, this.typeOf(e));
+			}
 			const assigned = ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
 			const code = `${this.elementReceiver(e, target)}${q}[${isWriteTarget(e) && !assigned ? 'jsElement' : 'jsIndex'}: ${this.toNumber(key)}]`;
 			return isWriteTarget(e) ? code : this.undefinedAs(code, this.typeOf(e));

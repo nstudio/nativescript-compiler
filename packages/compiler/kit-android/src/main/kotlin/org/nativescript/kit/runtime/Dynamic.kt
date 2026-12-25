@@ -359,6 +359,7 @@ private fun jsWrapped(f: Any?): Any? = (f as? JSFunction)?.takeUnless { it.packs
 @PublishedApi internal interface JSNonCallable { val original: Any? }
 fun jsCheckCallable(f: Any?) {
     if (f is JSNonCallable) throw JSException(JSTypeError("${jsInspect(f.original)} is not a function"))
+    if (!jsIsFunction(f) && f !is Class<*> && f !is JSMethod) throw JSException(JSTypeError("${jsInspect(f)} is not a function"))
 }
 inline fun <R> jsWithCallable(f: Any?, body: (Any?) -> R): R {
     if (!jsIsFunction(f) && f !is Class<*> && f !is JSMethod) throw JSException(JSTypeError("${jsInspect(f)} is not a function"))

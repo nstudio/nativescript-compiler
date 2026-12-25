@@ -126,7 +126,7 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
                 do { try setter(self, newValue) } catch { jsReportUncaught(jsCaught(error)) }
                 return
             }
-            own[key] = newValue
+            do { try own.put(key, newValue) } catch { jsRefusedWrite = JSException(jsCaught(error)) }
         }
     }
 

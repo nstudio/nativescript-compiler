@@ -917,10 +917,26 @@ public final class JSLocale: JSDynamic {
 }
 
 /// `Intl` read as a value (`typeof Intl.DateTimeFormat`, `(Intl as any).NumberFormat`): its constructors by name.
-public let jsIntl = JSObject([
-    ("Collator", { (args: [Any?]) throws -> Any? in try JSCollator(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
-    ("DateTimeFormat", { (args: [Any?]) throws -> Any? in try JSDateTimeFormat(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
-    ("NumberFormat", { (args: [Any?]) throws -> Any? in try JSNumberFormat(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
-    ("Segmenter", { (args: [Any?]) throws -> Any? in try JSSegmenter(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
-    ("Locale", { (args: [Any?]) throws -> Any? in try JSLocale(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
-])
+public let jsIntl: JSObject = {
+    let o = JSObject([
+        ("Collator", { (args: [Any?]) throws -> Any? in try JSCollator(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+        ("DateTimeFormat", { (args: [Any?]) throws -> Any? in try JSDateTimeFormat(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+        ("NumberFormat", { (args: [Any?]) throws -> Any? in try JSNumberFormat(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+        ("Segmenter", { (args: [Any?]) throws -> Any? in try JSSegmenter(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+        ("Locale", { (args: [Any?]) throws -> Any? in try JSLocale(jsArg(args, 0), jsArg(args, 1)) } as JSFunction),
+    ])
+    let getCanonicalLocales = JSFunctionObject("getCanonicalLocales", 1) { _, args in
+        guard let raw = jsFlat(jsArg(args, 0)) else { return JSArray<String>([]) }
+        if raw is JSNull { throw JSException(JSTypeError("Cannot convert null to object")) }
+        let items: [Any?] = (raw as? String).map { [$0] } ?? (raw as? JSArrayProtocol)?.jsAnyElements ?? []
+        var seen: [String] = []
+        for item in items {
+            let tag = try JSLocale(item).toString()
+            if !seen.contains(tag) { seen.append(tag) }
+        }
+        return JSArray<String>(seen)
+    }
+    try? o.defineProperty("getCanonicalLocales", JSPropertyDescriptor(value: getCanonicalLocales, enumerable: false, writable: true, configurable: true))
+    try? o.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "Intl", enumerable: false, writable: false, configurable: true))
+    return o
+}()

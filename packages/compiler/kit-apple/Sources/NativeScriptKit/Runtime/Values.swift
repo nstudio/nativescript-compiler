@@ -1335,14 +1335,14 @@ public final class JSObject: JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReacti
 /// `toString` (a literal's methods).
 extension JSObject: JSToPrimitive {
     public func jsToPrimitive(_ hint: String) throws -> Any? {
-        if let exotic = jsFlat(self[JSSymbol.toPrimitive.key]), !(exotic is JSNull) {
+        if let exotic = jsFlat(try self.get(JSSymbol.toPrimitive.key)), !(exotic is JSNull) {
             guard jsIsFunction(exotic) else { throw JSException(JSTypeError("\(jsInspect(exotic)) is not a function")) }
             let result = jsFlat(try jsInvoke(exotic, self, [hint]))
             if result == nil || !jsIsObject(result!) || result is JSNull || result is JSSymbol || result is JSBigInt { return result }
             throw JSException(JSTypeError("Cannot convert object to primitive value"))
         }
         for name in hint == "string" ? ["toString", "valueOf"] : ["valueOf", "toString"] {
-            guard let method = self[name], jsIsFunction(method) else {
+            guard let method = try self.get(name), jsIsFunction(method) else {
                 // Object.prototype's toString gives a primitive; its valueOf gives the object, so the next method runs.
                 if name == "toString" { return jsStringTag(self).map { "[object \($0)]" } ?? "[object Object]" }
                 continue
@@ -1450,7 +1450,11 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         }
     }
     // A class itself (`cls.prototype`), before any cast a class object could wrongly pass as an instance.
-    if shape == nil, let cls = object as? AnyClass { return key == "prototype" ? (jsTypedArrayClassPrototype(cls) ?? JSPrototypes.of(cls)) : jsTypedArrayStaticMember(cls, key) ?? JSPrototypes.staticMember(cls, key) ?? (cls as? JSStaticKeyed.Type)?.jsStaticGet(key) ?? (key == "name" ? jsClassValueName(cls) : nil) }
+    if shape == nil, let cls = object as? AnyClass {
+        if let own = JSPrototypes.classOwnGet(cls, key) { return own }
+        return key == "prototype" ? (jsTypedArrayClassPrototype(cls) ?? (cls === JSArrayBuffer.self ? JSArrayBuffer.jsPrototype : JSPrototypes.of(cls))) : jsTypedArrayStaticMember(cls, key) ?? JSPrototypes.staticMember(cls, key) ?? (cls as? JSStaticKeyed.Type)?.jsStaticGet(key) ?? (key == "name" ? jsClassValueName(cls) : nil)
+    }
+    if shape == nil, object is JSBigInt.Type { return try JSPrototypes.bigIntOwn.get(key, receiver: object) }
     switch object {
     case nil:
         throw JSException(JSTypeError("Cannot read properties of undefined (reading '\(key)')"))
@@ -1751,10 +1755,11 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
     case is JSNull:
         throw JSException(JSTypeError("Cannot set properties of null (setting '\(key)')"))
     case let cls as AnyClass:
-        if (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(cls) != nil {
-            throw JSException(JSTypeError("Cannot assign to read only property '\(key)'"))
-        }
-        JSPrototypes.declareStatics(cls, [(key, { value })])
+        try JSPrototypes.classOwnSet(cls, key, value)
+    case is JSBigInt.Type:
+        try JSPrototypes.bigIntOwn.put(key, value)
+    case let buf as JSArrayBuffer where buf === JSArrayBuffer.jsPrototype:
+        try JSArrayBuffer.jsPrototypeProps.put(key, value)
     case let function? where (key == "name" || key == "length") && jsIsFunction(function):
         throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of function '\(jsToString(function))'"))
     case let plain as JSObject:
@@ -2123,6 +2128,7 @@ public func jsIsTruthy(_ value: Any?) -> Bool {
     }
     switch value {
     case nil: return false
+    case is Void: return false
     case let b as Bool: return b
     case let d as Double: return d != 0 && !d.isNaN
     case let s as String: return !s.isEmpty
@@ -2675,8 +2681,40 @@ public func jsCallOptional(_ function: Any?, spread arguments: [Any?]) throws ->
     return try jsCall(function, spread: arguments)
 }
 
-public let jsStringConstructor = jsBuiltinFunction("String", 1, { a in a.isEmpty ? "" : jsToString(a[0]) }, [])
-public let jsNumberConstructor = jsBuiltinFunction("Number", 1, { a in a.isEmpty ? 0.0 : jsToNumber(a[0]) }, [])
+public let jsStringConstructor: JSFunctionObject = {
+    let fn = jsBuiltinFunction("String", 1, { a in a.isEmpty ? "" : jsToString(a[0]) }, [])
+    let fromCodePoint = JSFunctionObject("fromCodePoint", 1) { _, a in try jsFromCodePoint(codes: a.map { try jsToNumberThrowing($0) }) }
+    let rawFn = JSFunctionObject("raw", 1) { _, a in
+        let template = jsArg(a, 0)
+        guard let flat = jsFlat(template), !(flat is JSNull) else { throw JSException(JSTypeError("Cannot convert undefined or null to object")) }
+        let raw = try jsGet(flat, "raw")
+        guard let rawFlat = jsFlat(raw), !(rawFlat is JSNull) else { throw JSException(JSTypeError("Cannot convert undefined or null to object")) }
+        let len = Int(max(0, min(Double(Int.max), jsToIntegerOrInfinity(try jsToNumberThrowing(try jsGet(rawFlat, "length"))))))
+        if len <= 0 { return "" }
+        var out = ""
+        for k in 0..<len {
+            out += try jsToStringThrowing(try jsGet(rawFlat, String(k)))
+            if k + 1 < len && k + 1 < a.count { out += try jsToStringThrowing(a[k + 1]) }
+        }
+        return out
+    }
+    try? fn.defineOwn("fromCodePoint", JSPropertyDescriptor(value: fromCodePoint, enumerable: false, writable: true, configurable: true))
+    try? fn.defineOwn("raw", JSPropertyDescriptor(value: rawFn, enumerable: false, writable: true, configurable: true))
+    return fn
+}()
+public let jsNumberConstructor: JSFunctionObject = {
+    let fn = jsBuiltinFunction("Number", 1, { a in a.isEmpty ? 0.0 : jsToNumber(a[0]) }, [])
+    let constants: [(String, Double)] = [
+        ("EPSILON", 2.220446049250313e-16), ("NaN", Double.nan),
+        ("MAX_VALUE", Double.greatestFiniteMagnitude), ("MIN_VALUE", Double.leastNonzeroMagnitude),
+        ("MAX_SAFE_INTEGER", 9007199254740991.0), ("MIN_SAFE_INTEGER", -9007199254740991.0),
+        ("POSITIVE_INFINITY", Double.infinity), ("NEGATIVE_INFINITY", -Double.infinity),
+    ]
+    for (k, v) in constants {
+        try? fn.defineOwn(k, JSPropertyDescriptor(value: v, enumerable: false, writable: false, configurable: false))
+    }
+    return fn
+}()
 public let jsBooleanConstructor = jsBuiltinFunction("Boolean", 1, { a in jsTruthy(jsArg(a, 0)) }, [])
 
 public let jsDateBuiltin = JSObject([

@@ -142,10 +142,12 @@ public final class JSRegExp: JSDynamic, JSStringConvertible {
 
     public var jsKeys: [String] { [] }
     public var jsClassName: String? { "RegExp" }
+    private var rawLastIndex: Any? = nil
+    func jsLastIndexValue() -> Any? { rawLastIndex ?? lastIndex }
     public subscript(jsKey key: String) -> Any? {
         get {
             switch key {
-            case "lastIndex": return lastIndex
+            case "lastIndex": return rawLastIndex ?? lastIndex
             case "source": return source
             case "flags": return flags
             case "global": return global
@@ -159,7 +161,17 @@ public final class JSRegExp: JSDynamic, JSStringConvertible {
             default: return nil
             }
         }
-        set { if key == "lastIndex" { lastIndex = jsToNumber(newValue) } }
+        set {
+            if key == "lastIndex" {
+                if let d = jsFlat(newValue) as? Double {
+                    rawLastIndex = nil
+                    lastIndex = d
+                } else {
+                    rawLastIndex = newValue
+                    lastIndex = jsToNumber(newValue)
+                }
+            }
+        }
     }
 
     public func toString() -> String { "/\(source)/\(flags)" }

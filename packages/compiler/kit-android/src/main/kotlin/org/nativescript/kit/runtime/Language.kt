@@ -283,7 +283,12 @@ class JSWeakSet<T>() : JSWeakCollection {
 
 /** `delete object[key]`. */
 fun jsDelete(target: Any?, key: String): Boolean = when (val v = jsIdentity(jsBox(target))) {
-    is Class<*> -> if ((key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(v) != null) throw JSException(JSTypeError("Cannot delete property '$key'")) else true
+    is Class<*> -> JSPrototypes.classOwnDelete(v, key)
+    is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) {
+        if (!JSArrayBuffer.jsPrototypeProps.delete(key)) throw JSException(JSTypeError("Cannot delete property '$key' of #<ArrayBuffer>"))
+        true
+    } else true
+    is JSRegExp -> if (key == "lastIndex") throw JSException(JSTypeError("Cannot delete property 'lastIndex' of #<RegExp>")) else true
     is JSObject -> if (v.delete(key)) true else throw JSException(JSTypeError("Cannot delete property '$key' of #<Object>"))
     is JSRecord<*> -> jsDelete(v.obj, key)
     is JSError -> if (v.deleteOwn(key)) true else throw JSException(JSTypeError("Cannot delete property '$key' of #<Error>"))
@@ -525,6 +530,8 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
         return target
     }
     when (val v = jsBox(target)) {
+        is Class<*> -> JSPrototypes.classOwnDefine(v, key, d)
+        is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSArrayBuffer.jsPrototypeProps.defineProperty(key, d) else jsDefineDeclared(v, key, d)
         is JSObject -> v.defineProperty(key, d)
         is JSRecord<*> -> v.obj.defineProperty(key, d)
         // A field the class declares is the field, as a typed read finds it.
@@ -539,8 +546,10 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
         is JSError -> v.defineOwn(key, d)
         is JSArray<*> -> when {
             key == "length" -> {
-                if (d.get != null || d.set != null) throw JSException(JSTypeError("Cannot redefine property: length"))
+                if (d.get != null || d.set != null || d.configurable == true || d.enumerable == true) throw JSException(JSTypeError("Cannot redefine property: length"))
+                if (v.jsLengthNonWritable && d.writable == true) throw JSException(JSTypeError("Cannot redefine property: length"))
                 if (d.hasValue) jsSet(v, key, d.value)
+                if (d.writable == false) v.jsLengthNonWritable = true
             }
             jsArrayIndex(key) != null -> {
                 val idx = jsArrayIndex(key)?.toInt() ?: 0
@@ -590,16 +599,14 @@ fun jsDefineProperties(target: Any?, descriptors: Any?): Any? {
 
 /** `Object.getOwnPropertyDescriptor(object, key)`. */
 fun jsOwnPropertyDescriptor(target: Any?, key: String): Any? = when (val v = jsBox(target)) {
-    is Class<*> -> when (key) {
-        "BYTES_PER_ELEMENT" -> jsTypedArrayClassBytesPerElement(v)?.let { JSObject(listOf(Pair("value", it), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false))) }
-        "prototype" -> jsTypedArrayClassPrototype(v)?.let { JSObject(listOf(Pair("value", it), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false))) }
-        else -> null
-    }
+    is Class<*> -> JSPrototypes.classOwnDescriptor(v, key)
+    is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSArrayBuffer.jsPrototypeProps.descriptor(key) else jsDeclaredDescriptor(v, key)
+    is JSRegExp -> if (key == "lastIndex") JSObject(listOf(Pair("value", v.jsLastIndexValue()), Pair("writable", true), Pair("enumerable", false), Pair("configurable", false))) else jsDeclaredDescriptor(v, key)
     is JSObject -> v.descriptor(key)
     is JSRecord<*> -> v.obj.descriptor(key)
     is JSError -> v.ownDescriptor(key) ?: (v as? JSExpando)?.jsExpando?.descriptor(key) ?: jsDeclaredDescriptor(v, key)
     is JSTypedArray<*, *> -> when {
-        v.isPrototype && v.protoProps?.has(key) == true -> v.protoProps?.descriptor(key)
+        v.protoProps?.has(key) == true -> v.protoProps?.descriptor(key)
         v.isPrototype && key == "BYTES_PER_ELEMENT" -> JSObject(listOf(Pair("value", v.BYTES_PER_ELEMENT), Pair("writable", false), Pair("enumerable", false), Pair("configurable", false)))
         v.isPrototype && key == "constructor" && !v.deletedConstructor -> JSObject(listOf(Pair("value", v.javaClass), Pair("writable", true), Pair("enumerable", false), Pair("configurable", true)))
         else -> jsDeclaredDescriptor(v, key)
@@ -607,7 +614,7 @@ fun jsOwnPropertyDescriptor(target: Any?, key: String): Any? = when (val v = jsB
     is JSDefinable -> v.jsDefined?.descriptor(key) ?: (if (v is JSExpando) v.jsExpando?.descriptor(key) else null) ?: jsDeclaredDescriptor(v, key)
     is JSExpando -> v.jsExpando?.descriptor(key) ?: jsDeclaredDescriptor(v, key)
     is JSArray<*> -> when {
-        key == "length" -> JSObject(listOf(Pair("value", v.length), Pair("writable", jsRestriction(v) < 3), Pair("enumerable", false), Pair("configurable", false)))
+        key == "length" -> JSObject(listOf(Pair("value", v.length), Pair("writable", !v.jsLengthNonWritable && jsRestriction(v) < 3), Pair("enumerable", false), Pair("configurable", false)))
         v.jsProperties?.has(key) == true -> v.jsProperties?.descriptor(key)
         else -> {
             val idx = jsArrayIndex(key)

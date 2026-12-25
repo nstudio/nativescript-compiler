@@ -90,11 +90,19 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
 
     internal var sparseLength: Long? = null
     internal var sparseElements: MutableMap<Long, T>? = null
+    internal var jsLengthNonWritable: Boolean = false
+
+    private fun checkLengthWritable() {
+        if (jsLengthNonWritable || jsRestriction(this) >= 3) {
+            throw JSException(JSTypeError("Cannot assign to read only property 'length' of object '[object Array]'"))
+        }
+    }
 
     internal fun setLength(n: Int) = setLengthLong(n.toLong())
 
     @Suppress("UNCHECKED_CAST")
     internal fun setLengthLong(n: Long) {
+        checkLengthWritable()
         if (doubles != null && sparseLength == null) {
             if (n < dSize) { dSize = n.toInt(); return }
             if (n == dSize.toLong()) return
@@ -279,22 +287,23 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
 
     fun keys(): JSIterator<Double> {
         var i = 0
-        return JSIterator { if (i < size) (i++).toDouble() else JSIterator.END }
+        return JSIterator({ if (i < size) (i++).toDouble() else JSIterator.END }, "Array Iterator")
     }
 
     fun values(): JSIterator<T> {
         var i = 0
-        return JSIterator { if (i < size) read(i++) else JSIterator.END }
+        return JSIterator({ if (i < size) read(i++) else JSIterator.END }, "Array Iterator")
     }
 
     fun entries(): JSIterator<Pair<Double, T>> {
         var i = 0
-        return JSIterator { if (i < size) Pair(i.toDouble(), read(i++)) else JSIterator.END }
+        return JSIterator({ if (i < size) Pair(i.toDouble(), read(i++)) else JSIterator.END }, "Array Iterator")
     }
 
     // Mutation
 
     fun push(item: T): Double {
+        checkLengthWritable()
         val d = doubles
         if (d != null && item is Double) {
             appendDouble(item)
@@ -307,6 +316,7 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
     }
 
     fun push(vararg items: T): Double {
+        checkLengthWritable()
         val d = doubles
         if (d != null && items.all { it is Double }) {
             for (item in items) appendDouble(item as Double)
@@ -321,6 +331,7 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
 
     /** `a.push(...items)`. */
     fun pushAll(items: Iterable<T>): Double {
+        checkLengthWritable()
         for (item in items.toList()) storage.add(item)
         trigger()
         return storage.size.toDouble()
@@ -328,6 +339,7 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
 
     @Suppress("UNCHECKED_CAST")
     fun pop(): T? {
+        checkLengthWritable()
         val d = doubles
         if (d != null) {
             if (dSize == 0) return null
@@ -341,6 +353,7 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
     }
 
     fun shift(): T? {
+        checkLengthWritable()
         if (storage.isEmpty()) return null
         val v = storage.removeAt(0)
         trigger()
@@ -348,12 +361,14 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
     }
 
     fun unshift(vararg items: T): Double {
+        checkLengthWritable()
         storage.addAll(0, items.toList())
         trigger()
         return storage.size.toDouble()
     }
 
     fun unshiftAll(items: Iterable<T>): Double {
+        checkLengthWritable()
         storage.addAll(0, items.toList())
         trigger()
         return storage.size.toDouble()

@@ -252,9 +252,11 @@ export function conversionCall(e: ts.CallExpression, checker: ts.TypeChecker): C
 	if (decl && !decl.getSourceFile().isDeclarationFile) return null;
 	const arg = e.arguments[0];
 	const symbol = (t: ts.Type) => !!(t.flags & ts.TypeFlags.ESSymbolLike);
+	const objectLike = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Object | ts.TypeFlags.NonPrimitive));
 	if (name !== 'String' && arg) {
 		const t = checker.getTypeAtLocation(arg);
-		if (t.isUnion() ? t.types.some(symbol) : symbol(t)) return 'throws';
+		const parts = t.isUnion() ? t.types : [t];
+		if (parts.some(symbol) || ((name === 'isFinite' || name === 'isNaN') && parts.some(objectLike))) return 'throws';
 	}
 	return 'converts';
 }

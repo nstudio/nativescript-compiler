@@ -108,7 +108,157 @@ object JSPrototypes {
     }
 
     /** The prototype a built-in kind of value has (`Array.prototype`), its own object. */
-    fun builtin(name: String): JSObject = builtins[name] ?: builtins.computeIfAbsent(name) { JSObject().also { it.isPrototype = true } }
+    fun builtin(name: String): JSObject = builtins[name] ?: builtins.computeIfAbsent(name) {
+        JSObject().also { p ->
+            p.isPrototype = true
+            if (name == "ArrayIterator") {
+                val nextFn = JSMethod(length = 0, name = "next") { self, _ ->
+                    val iter = jsBox(self) as? JSIteratorProtocol
+                        ?: throw JSException(JSTypeError("Method %ArrayIteratorPrototype%.next called on incompatible receiver"))
+                    jsIterResultObject(iter.jsNext(null))
+                }
+                p.defineProperty("next", JSPropertyDescriptor(hasValue = true, value = nextFn, writable = true, enumerable = false, configurable = true))
+                p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(hasValue = true, value = "Array Iterator", writable = false, enumerable = false, configurable = true))
+            } else if (name == "AsyncGenerator") {
+                p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(hasValue = true, value = "AsyncGenerator", writable = false, enumerable = false, configurable = true))
+            } else if (name == "AsyncGeneratorInstance") {
+                val proto = builtin("AsyncGenerator")
+                p.jsPrototype = proto
+                setPrototype(p, proto)
+            }
+        }
+    }
+
+    private val declaredNames = ConcurrentHashMap<Class<*>, String>()
+    private val classOwn = ConcurrentHashMap<Class<*>, JSObject>()
+    private val classDeleted = ConcurrentHashMap<Class<*>, MutableSet<String>>()
+
+    /** Registers the JavaScript `name` of an anonymous class expression. */
+    fun declareName(cls: Class<*>, name: String) {
+        declaredNames[cls] = name
+    }
+
+    internal fun scriptClassName(cls: Class<*>): String = declaredNames[cls] ?: jsClassName(cls)
+
+    private fun wellKnownSymbol(key: String): JSSymbol? = when (key) {
+        "species" -> JSSymbol.species
+        "iterator" -> JSSymbol.iterator
+        "asyncIterator" -> JSSymbol.asyncIterator
+        "toPrimitive" -> JSSymbol.toPrimitive
+        "toStringTag" -> JSSymbol.toStringTag
+        "hasInstance" -> JSSymbol.hasInstance
+        "dispose" -> JSSymbol.dispose
+        "asyncDispose" -> JSSymbol.asyncDispose
+        else -> null
+    }
+
+    private data class ClassDefaultDesc(val value: Any?, val writable: Boolean, val enumerable: Boolean, val configurable: Boolean)
+
+    private fun ensureCompanionInit(cls: Class<*>) {
+        if (!declaredNames.containsKey(cls)) {
+            runCatching { cls.getDeclaredField("Companion").get(null) }
+        }
+    }
+
+    private fun classDefaultDescriptor(cls: Class<*>, key: String): ClassDefaultDesc? {
+        if (key == "BYTES_PER_ELEMENT") {
+            jsTypedArrayClassBytesPerElement(cls)?.let { return ClassDefaultDesc(it, false, false, false) }
+        }
+        if (key == "prototype") {
+            jsTypedArrayClassPrototype(cls)?.let { return ClassDefaultDesc(it, false, false, false) }
+            if (cls == JSArrayBuffer::class.java) return ClassDefaultDesc(JSArrayBuffer.jsPrototype, false, false, false)
+            return ClassDefaultDesc(of(cls), false, false, false)
+        }
+        if (key == "name") {
+            ensureCompanionInit(cls)
+            staticMember(cls, "name")?.let { return ClassDefaultDesc(it.value, true, false, true) }
+            return ClassDefaultDesc(scriptClassName(cls), false, false, true)
+        }
+        if (cls == JSBigInt::class.java) {
+            if (key == "asIntN") return ClassDefaultDesc(JSMethod("asIntN", 2) { _, a -> JSBigInt.asIntN(a.getOrNull(0), a.getOrNull(1)) }, true, false, true)
+            if (key == "asUintN") return ClassDefaultDesc(JSMethod("asUintN", 2) { _, a -> JSBigInt.asUintN(a.getOrNull(0), a.getOrNull(1)) }, true, false, true)
+        }
+        if (cls == JSSymbol::class.java) {
+            wellKnownSymbol(key)?.let { return ClassDefaultDesc(it, false, false, false) }
+        }
+        return null
+    }
+
+    internal fun classOwnDescriptor(cls: Class<*>, key: String): JSObject? {
+        classOwn[cls]?.let { if (it.has(key)) return it.descriptor(key) }
+        if (classDeleted[cls]?.contains(key) == true) return null
+        val d = classDefaultDescriptor(cls, key) ?: return null
+        return JSObject(listOf(Pair("value", d.value), Pair("writable", d.writable), Pair("enumerable", d.enumerable), Pair("configurable", d.configurable)))
+    }
+
+    internal fun classHasOwn(cls: Class<*>, key: String): Boolean = classOwnDescriptor(cls, key) != null
+
+    internal class ClassOwnValue(val value: Any?)
+
+    internal fun classOwnGet(cls: Class<*>, key: String): ClassOwnValue? {
+        classOwn[cls]?.let { if (it.has(key)) return ClassOwnValue(it.get(key, cls)) }
+        if (classDeleted[cls]?.contains(key) == true) return ClassOwnValue(null)
+        if (cls == JSBigInt::class.java && (key == "asIntN" || key == "asUintN")) {
+            val d = classDefaultDescriptor(cls, key) ?: return null
+            val own = classOwn.computeIfAbsent(cls) { JSObject() }
+            own.defineProperty(key, JSPropertyDescriptor(value = d.value, hasValue = true, writable = d.writable, enumerable = d.enumerable, configurable = d.configurable))
+            return ClassOwnValue(d.value)
+        }
+        if (cls == JSSymbol::class.java) {
+            wellKnownSymbol(key)?.let { return ClassOwnValue(it) }
+        }
+        return null
+    }
+
+    internal fun classOwnSet(cls: Class<*>, key: String, value: Any?) {
+        classOwn[cls]?.let { if (it.has(key)) { it.put(key, value); return } }
+        val deleted = classDeleted[cls]?.contains(key) == true
+        if (!deleted) {
+            val d = classDefaultDescriptor(cls, key)
+            if (d != null) {
+                if (!d.writable) throw JSException(JSTypeError("Cannot assign to read only property '$key'"))
+                val own = classOwn.computeIfAbsent(cls) { JSObject() }
+                own.defineProperty(key, JSPropertyDescriptor(value = value, hasValue = true, writable = d.writable, enumerable = d.enumerable, configurable = d.configurable))
+                return
+            }
+        }
+        classDeleted[cls]?.remove(key)
+        val own = classOwn.computeIfAbsent(cls) { JSObject() }
+        own.put(key, value)
+        declareStatics(cls, listOf(key to { value }))
+    }
+
+    internal fun classOwnDelete(cls: Class<*>, key: String): Boolean {
+        classOwn[cls]?.let { own ->
+            if (own.has(key)) {
+                if (!own.delete(key)) throw JSException(JSTypeError("Cannot delete property '$key'"))
+                classDeleted.computeIfAbsent(cls) { java.util.Collections.synchronizedSet(HashSet()) }.add(key)
+                return true
+            }
+        }
+        if (classDeleted[cls]?.contains(key) != true) {
+            val d = classDefaultDescriptor(cls, key)
+            if (d != null) {
+                if (!d.configurable) throw JSException(JSTypeError("Cannot delete property '$key'"))
+                classDeleted.computeIfAbsent(cls) { java.util.Collections.synchronizedSet(HashSet()) }.add(key)
+                return true
+            }
+        }
+        return true
+    }
+
+    internal fun classOwnDefine(cls: Class<*>, key: String, d: JSPropertyDescriptor) {
+        val deleted = classDeleted[cls]?.contains(key) == true
+        val own = classOwn.computeIfAbsent(cls) { JSObject() }
+        if (!own.has(key) && !deleted) {
+            classDefaultDescriptor(cls, key)?.let { def ->
+                own.defineProperty(key, JSPropertyDescriptor(value = def.value, hasValue = true, writable = def.writable, enumerable = def.enumerable, configurable = def.configurable))
+            }
+        }
+        classDeleted[cls]?.remove(key)
+        own.defineProperty(key, d)
+        if (d.hasValue) declareStatics(cls, listOf(key to { d.value }))
+    }
 
     private val customPrototypes = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, Any?>())
 
@@ -256,13 +406,16 @@ internal fun jsClassName(cls: Class<*>): String = simpleNames.computeIfAbsent(cl
 
 /** `Cls.prototype` and `Cls.member` of a class held as a value; else the Java class's own statics. */
 internal fun jsClassGet(cls: Class<*>, key: String): Any? {
-    if (key == "prototype") return jsTypedArrayClassPrototype(cls) ?: JSPrototypes.of(cls)
-    if (key == "name" && !JSPrototypes.hasStaticName) return jsClassName(cls)
+    JSPrototypes.classOwnGet(cls, key)?.let { return it.value }
+    if (key == "prototype") return jsTypedArrayClassPrototype(cls) ?: if (cls == JSArrayBuffer::class.java) JSArrayBuffer.jsPrototype else JSPrototypes.of(cls)
+    if (key == "name") {
+        runCatching { cls.getDeclaredField("Companion").get(null) }
+        JSPrototypes.staticMember(cls, key)?.let { return it.value }
+        return JSPrototypes.scriptClassName(cls)
+    }
     JSPrototypes.staticMember(cls, key)?.let { return it.value }
     runCatching { cls.getDeclaredField("Companion").get(null) }
     JSPrototypes.staticMember(cls, key)?.let { return it.value }
-    // A class's `name` is its own, as script declared it, before any static Java member.
-    if (key == "name") return jsClassName(cls)
     // Function.prototype.toString: a class of the runtime's (`JSWeakRef`) is built in, as the platform's are.
     if (key == "toString") return classToString.computeIfAbsent(cls) { c ->
         val text = if (c.name.startsWith("org.nativescript.kit.JS")) "function ${jsClassName(c).removePrefix("JS")}() { [native code] }" else "class ${jsClassName(c)} {}"
@@ -314,6 +467,8 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
         v === jsFunctionPrototype -> JSPrototypes.objectPrototype
         jsNumeric(v) != null -> JSPrototypes.builtin("Number")
         JSPrototypes.customPrototypeOf(v) != null -> JSPrototypes.customPrototypeOf(v)
+        v is JSIteratorProtocol && (v as? JSToStringTag)?.jsToStringTag == "Array Iterator" -> JSPrototypes.builtin("ArrayIterator")
+        v is JSAsyncIteratorProtocol && (v as? JSToStringTag)?.jsToStringTag == "AsyncGenerator" -> JSPrototypes.builtin("AsyncGeneratorInstance")
         jsIsFunction(v) -> jsFunctionPrototype
         // An object literal's shape: a plain object.
         v is JSDynamic && v.jsClassName == null -> JSPrototypes.objectPrototype
@@ -326,9 +481,11 @@ val jsFunctionPrototype: JSMethod = JSMethod(length = 0, name = "") { _, _ -> nu
 
 /** `Object.prototype.hasOwnProperty.call(object, key)`. */
 fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) {
-    is Class<*> -> (key == "BYTES_PER_ELEMENT" || key == "prototype") && jsTypedArrayClassBytesPerElement(v) != null
+    is Class<*> -> JSPrototypes.classHasOwn(v, key)
+    is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSArrayBuffer.jsPrototypeProps.has(key) else key in v.jsKeys
+    is JSRegExp -> key == "lastIndex" || key in v.jsKeys
     is JSError -> jsErrorOwns(v, key) || v.hasOwnProp(key) || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys
-    is JSTypedArray<*, *> -> (v.isPrototype && (v.protoProps?.has(key) == true || key == "BYTES_PER_ELEMENT" || (key == "constructor" && !v.deletedConstructor))) || key in v.jsKeys
+    is JSTypedArray<*, *> -> v.protoProps?.has(key) == true || (v.isPrototype && (key == "BYTES_PER_ELEMENT" || (key == "constructor" && !v.deletedConstructor))) || key in v.jsKeys
     is JSObject -> v.has(key)
     is JSRecord<*> -> v.obj.has(key) || (v.backing?.let { jsHasOwn(it, key) } == true)
     is JSDefinable -> v.jsDefined?.has(key) == true || (v as? JSExpando)?.jsExpando?.has(key) == true || key in v.jsKeys

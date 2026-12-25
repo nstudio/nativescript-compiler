@@ -10,7 +10,7 @@ import { UNKEYED, memberPlanOf, notesNull, nullNames, definedNamesOf } from '../
 import { droppedProtocolMemberNames, initializedNull, literalKey, membersReadThroughInterfaces } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
-import { classExprScriptName, cssTypeOf, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
+import { classExprRuntimeName, classExprScriptName, cssTypeOf, programBase, rootErrorBase, withClassExprCaptures } from '../semantics/classes.ts';
 import type { ClassPlan } from '../semantics/class-plan.ts';
 
 /** What a class declaration's steps share: its facts, computed once, and the parts each step adds to. */
@@ -324,6 +324,13 @@ export const classDeclMethods = {
 		if (this.library && !this.errorBased(cls)) {
 			lines.push(`    ${appBase ? 'override ' : ''}class var jsName: String { ${swiftString(cls.name ? cls.name.text : classExprScriptName(cls as ts.ClassExpression))} }`);
 			this.declare('jsName', { kind: 'var', mods: `${appBase ? 'override ' : ''}class `, type: 'String' });
+		} else if (!this.library && ts.isClassExpression(cls) && !appBase) {
+			const runtimeName = classExprRuntimeName(cls, this.checker);
+			if (runtimeName !== null) {
+				k.conformances.push('JSNamedClass');
+				lines.push(`    class var jsName: String { ${swiftString(runtimeName)} }`);
+				this.declare('jsName', { kind: 'var', mods: 'class ', type: 'String' });
+			}
 		}
 		// Library mode: the static members script can test for by name (`'tapEvent' in view.constructor`).
 		if (this.library && !this.inNativeClass(cls.members[0] ?? cls)) {

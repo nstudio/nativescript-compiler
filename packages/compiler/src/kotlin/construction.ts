@@ -1,6 +1,6 @@
 // `new` as Kotlin: constructions, arrays, errors and RegExp.
 import ts from 'typescript';
-import { BUFFER_TYPES, ERRORS, constructedGlobalName, errorArguments, isLibGlobal } from '../semantics/globals.ts';
+import { BUFFER_TYPES, ERRORS, constructedGlobalName, errorArguments, wrapErrorOptions, isLibGlobal } from '../semantics/globals.ts';
 import { ident, isNullable, kotlinString, mentions, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { intlConstructor } from '../semantics/lang.ts';
@@ -226,17 +226,17 @@ export const constructionMethods = {
 
 	/** One of the library's error classes, constructed: an AggregateError takes its errors first. */
 	errorValue(this: Translator, name: string, args: readonly ts.Expression[]): string {
-		return `${ERRORS[name]}(${this.errorArgs(name, args).join(', ')})`;
+		return wrapErrorOptions(name, args, (wc) => `${ERRORS[name]}(${this.errorArgs(name, args, wc).join(', ')})`, (built, o) => `${built}.also { it.applyOptions(${this.coerce(o, 'Any?')}) }`);
 	},
 
 	/** The runtime error class's constructor arguments for a library error class's (`new Error(…)`, `super(…)`). */
-	errorArgs(this: Translator, name: string, args: readonly ts.Expression[]): string[] {
+	errorArgs(this: Translator, name: string, args: readonly ts.Expression[], withCause = true): string[] {
 		const { errors: list, message: first, options } = errorArguments(name, args);
 		const errors = name === 'AggregateError' ? [list ? `JSArray<Any?>((${this.iterable(list)}).toList())` : 'JSArray<Any?>()'] : [];
 		// An optional string parameter left out (`new Error(message)` of `message?: string`): no message, as undefined gives none.
 		const param = first && ts.isIdentifier(first) ? this.resolve(first)?.valueDeclaration : undefined;
 		const message = first && (this.typeOf(first) === 'String?' || (param && ts.isParameter(param) && /^String\??$/.test(this.typeOf(first)) && isNullable(this.paramType(param)))) ? `(${this.expr(first)} ?: "")` : first ? this.str(first) : null;
-		const cause = options ? [`${RT.jsGetIfPresent}(${this.coerce(options, 'Any?')}, "cause")`] : [];
+		const cause = withCause && options ? [`${RT.jsGetIfPresent}(${this.coerce(options, 'Any?')}, "cause")`] : [];
 		return [...errors, ...(message ? [message] : cause.length ? ['""'] : []), ...cause];
 	},
 };

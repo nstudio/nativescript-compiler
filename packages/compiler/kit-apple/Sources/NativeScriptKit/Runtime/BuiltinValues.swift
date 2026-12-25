@@ -51,9 +51,15 @@ private let jsErrorClassNames: [ObjectIdentifier: String] = [
     ObjectIdentifier(JSSyntaxError.self): "SyntaxError", ObjectIdentifier(JSReferenceError.self): "ReferenceError", ObjectIdentifier(JSEvalError.self): "EvalError", ObjectIdentifier(JSURIError.self): "URIError", ObjectIdentifier(JSAggregateError.self): "AggregateError",
 ]
 
+/// A class expression carrying its JavaScript `name` (inferred from its binding, property, or assignment).
+public protocol JSNamedClass: AnyObject {
+    static var jsName: String { get }
+}
+
 /// `C.name` of a class held as a value: a runtime error class by its JavaScript name, a program's class by its own
 /// (without the `__file` suffix that tells apart classes several modules name alike).
 public func jsClassValueName(_ cls: Any.Type) -> String {
+    if let named = cls as? JSNamedClass.Type { return named.jsName }
     if let name = jsErrorClassNames[ObjectIdentifier(cls)] { return name }
     let name = String(describing: cls).components(separatedBy: "<")[0]
     return name.components(separatedBy: "__")[0]

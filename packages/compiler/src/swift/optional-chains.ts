@@ -167,7 +167,7 @@ export const optionalChainsMethods = {
 				return this.isAny(r) ? code : this.fromAny(code, optionalType(this.typeOf(r)));
 			};
 		}
-		if (ts.isElementAccessExpression(e) && !isWriteTarget(e) && isTypedArrayType(this.typeOf(e.expression).replace(/[?!]$/, ''))) {
+		if (ts.isElementAccessExpression(e) && !isWriteTarget(e) && isTypedArrayType(this.typeOf(e.expression).replace(/[?!]$/, '')) && this.typeOf(e.argumentExpression).replace(/[?!]$/, '') === 'Double') {
 			const r = e;
 			return () => {
 				const target = this.expr(r.expression);

@@ -802,5 +802,26 @@ val jsIntl: JSObject by lazy {
         "NumberFormat" to jsFunction { args -> JSNumberFormat(args.getOrNull(0), args.getOrNull(1)) },
         "Segmenter" to jsFunction { args -> JSSegmenter(args.getOrNull(0), args.getOrNull(1)) },
         "Locale" to jsFunction { args -> JSLocale(args.getOrNull(0), args.getOrNull(1)) },
-    )
+    ).also { o ->
+        val getCanonicalLocales = JSMethod("getCanonicalLocales", 1) { _, args ->
+            val raw = jsBox(args.getOrNull(0))
+            if (raw == null) JSArray<String>()
+            else if (raw === JSNull) throw JSException(JSTypeError("Cannot convert null to object"))
+            else {
+                val items: List<Any?> = when (raw) {
+                    is String -> listOf(raw)
+                    is JSArray<*> -> raw.storage
+                    else -> emptyList()
+                }
+                val seen = ArrayList<String>()
+                for (item in items) {
+                    val tag = JSLocale(item).toString()
+                    if (tag !in seen) seen.add(tag)
+                }
+                JSArray(seen)
+            }
+        }
+        o.defineProperty("getCanonicalLocales", JSPropertyDescriptor(value = getCanonicalLocales, hasValue = true, writable = true, enumerable = false, configurable = true))
+        o.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value = "Intl", hasValue = true, writable = false, enumerable = false, configurable = true))
+    }
 }
