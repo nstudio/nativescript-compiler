@@ -626,9 +626,10 @@ export const conversionMethods = {
 			}
 		}
 		// An array or set of an app class's objects where one of what it implements or extends is wanted: a new collection of them as that.
-		const colFrom = /^JS(Array|Set)<(?:any )?(\w+)>[?!]?$/.exec(from),
+		const colFrom = /^JS(Array|Set)<(?:any )?(\w+)(\??)>[?!]?$/.exec(from),
 			colTo = /^JS(Array|Set)<((?:any )?\w+)(\??)>[?!]?$/.exec(to);
 		const fe = colFrom?.[2],
+			feOpt = colFrom?.[3] ?? '',
 			teFull = colTo?.[2],
 			teOpt = colTo?.[3] ?? '',
 			te = teFull?.replace(/^any /, '');
@@ -636,14 +637,16 @@ export const conversionMethods = {
 			observers.keep?.('swift', 'upcast', from, to, this.currentFile, !!this.library);
 			const kind = `JS${colFrom[1]}`;
 			const targetEl = `${teFull}${teOpt}`;
-			const mapped = colFrom[1] === 'Set' ? `${kind}<${targetEl}>(${code}.map { $0 as ${targetEl} })` : `${kind}<${targetEl}>(${code}.storage.map { $0 as ${targetEl} })`;
-			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${targetEl}>($0.map { $0 as ${targetEl} }) }` : `(${code}).map { ${kind}<${targetEl}>($0.storage.map { $0 as ${targetEl} }) }`;
+			const castEl = feOpt && !teOpt ? `$0! as ${targetEl}` : `$0 as ${targetEl}`;
+			const mapped = colFrom[1] === 'Set' ? `${kind}<${targetEl}>(${code}.map { ${castEl} })` : `${kind}<${targetEl}>(${code}.storage.map { ${castEl} })`;
+			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${targetEl}>($0.map { ${castEl} }) }` : `(${code}).map { ${kind}<${targetEl}>($0.storage.map { ${castEl} }) }`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;
 		}
 		if (!this.library && colFrom && colTo && colFrom[1] === colTo[1] && fe && te && fe !== te && (this.protocols.has(te) || this.isObjectShape(te))) {
 			const kind = `JS${colFrom[1]}`;
 			const targetEl = `${teFull}${teOpt}`;
-			const view = this.protocols.has(te) ? `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)` : this.viewOf(te, '$0');
+			const rawView = this.protocols.has(te) ? `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)` : this.viewOf(te, '$0');
+			const view = feOpt && teOpt ? `$0.map { ${this.protocols.has(te) ? `($0 as? ${teFull}) ?? ${te}Object(jsObject: $0)` : this.viewOf(te, '$0')} }` : rawView;
 			const mapped = colFrom[1] === 'Set' ? `${kind}<${targetEl}>(${code}.map { ${view} })` : `${kind}<${targetEl}>(${code}.storage.map { ${view} })`;
 			const mappedOpt = colFrom[1] === 'Set' ? `(${code}).map { ${kind}<${targetEl}>($0.map { ${view} }) }` : `(${code}).map { ${kind}<${targetEl}>($0.storage.map { ${view} }) }`;
 			return isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(mappedOpt, !(isOptional(to) || to.endsWith('!'))) : mapped;

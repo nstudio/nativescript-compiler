@@ -312,3 +312,30 @@ test('Kotlin lowers iOS-only interop.Reference and interop.Pointer to Any? inste
 	assert.doesNotMatch(kt, /\bInteropReference\b|\bInteropPointer\b/, `Kotlin must not emit unresolved iOS InteropReference/InteropPointer:\n${kt}`);
 	assert.match(kt, /val ref: Any\?/, `Kotlin should type interop.Reference as Any?:\n${kt}`);
 });
+
+test('Swift converts JSArray<Sub?> to JSArray<Base> and avoids Optional.map on already-unwrapped JSArray<T?>!', () => {
+	const { checker, sfs } = compileMulti(
+		{
+			'/app/cards.ts': `
+				export interface ResourceCard { id: string; title: string; }
+				export interface TodayCard extends ResourceCard { todayType: string; }
+				export interface Msg { resources?: (ResourceCard | undefined)[]; }
+				export function accept(cards: ResourceCard[]): number { return cards.length; }
+				export function forwardMsg(msg: Msg): number {
+					if (msg.resources && msg.resources.length) {
+						return accept(msg.resources as any);
+					}
+					return 0;
+				}
+				export function forwardToday(list: (TodayCard | undefined)[]): number {
+					// @ts-expect-error exercises Swift convert(JSArray<TodayCard?> -> JSArray<ResourceCard>)
+					return accept(list);
+				}
+			`,
+		},
+		true,
+	);
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	assert.doesNotMatch(sw, /!\)\.map\s*\{\s*JSArray</, `Swift must not call Optional.map on already-unwrapped JSArray!:\n${sw}`);
+	assert.match(sw, /JSArray<ResourceCard>\([^)]*\.storage\.map/, `Swift should convert JSArray<TodayCard?> to JSArray<ResourceCard> via .storage.map:\n${sw}`);
+});

@@ -783,10 +783,14 @@ export const placementMethods = {
 				const kind = targetBase.startsWith('JSSet<') ? 'JSSet' : 'JSArray';
 				const code = this.expr(e);
 				if (code.startsWith(`${kind}<${el}>(`)) return code;
-				const optSrc = source.endsWith('?') || ts.isOptionalChain(bare) || (ts.isPropertyAccessExpression(bare) && isOptional(this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) ?? ''));
-				if (optSrc && target.endsWith('?')) return `(${code}).map { ${kind}<${el}>($0.map { ${this.undefinedAs('$0', el, optionalType(el))} }) }`;
-				if (optSrc) return `${kind}<${el}>((${code} ?? ${sourceBase}()).map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
-				return `${kind}<${el}>(${code}.map { ${this.undefinedAs('$0', el, optionalType(el))} })`;
+				const optSrc =
+					!this.marks.isUnwrap(code) &&
+					!code.endsWith('!') &&
+					(source.endsWith('?') || ts.isOptionalChain(bare) || (ts.isPropertyAccessExpression(bare) && isOptional(this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) ?? '')));
+				const mapRecv = kind === 'JSArray' ? '.storage.map' : '.map';
+				if (optSrc && target.endsWith('?')) return `(${code}).map { ${kind}<${el}>($0${mapRecv} { ${this.undefinedAs('$0', el, optionalType(el))} }) }`;
+				if (optSrc) return `${kind}<${el}>((${code} ?? ${sourceBase}())${mapRecv} { ${this.undefinedAs('$0', el, optionalType(el))} })`;
+				return `${kind}<${el}>(${code}${mapRecv} { ${this.undefinedAs('$0', el, optionalType(el))} })`;
 			}
 		}
 		// An Array or Record whose elements are non-optional placed where optional elements are declared (`JSArray<T>` -> `JSArray<T?>`, `JSRecord<T>` -> `JSRecord<T?>`).
