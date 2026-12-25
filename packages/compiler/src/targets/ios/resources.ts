@@ -160,16 +160,30 @@ export function iosProjectResources(o: { app: string; appDir: string; out: strin
 	};
 }
 
+const NESTED_ARCH_KEYS = new Set(['ARCHS', 'EXCLUDED_ARCHS', 'VALID_ARCHS', 'ONLY_ACTIVE_ARCH']);
+
 /**
  * `mergePodXcconfigFile`: each configuration's pods xcconfig, with
  * build.xcconfig merged into it, as the app target's configuration file.
+ * Also applies architecture overrides from `build.xcconfig` onto nested plugin static-library targets' Pods xcconfigs
+ * so a pod's `EXCLUDED_ARCHS` (e.g. Google MLKit's `EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64`) cannot make a
+ * nested `NSPlugin_*` target compile for a different slice than the app target.
  */
-export function mergePodsXcconfig(out: string, name: string) {
+export function mergePodsXcconfig(out: string, name: string, nested: readonly string[] = []) {
 	const own = existsSync(join(out, 'build.xcconfig')) ? parseXcconfig(join(out, 'build.xcconfig')) : [];
+	const archOwn = own.filter((e) => e.kind === 'setting' && NESTED_ARCH_KEYS.has(e.key.replace(/\[.*$/, '')));
 	for (const c of ['debug', 'release']) {
 		const pods = join(out, 'Pods', 'Target Support Files', `Pods-${name}`, `Pods-${name}.${c}.xcconfig`);
 		// App's build.xcconfig wins over CocoaPods defaults (while `$(inherited)` entries still merge both).
 		writeIfChanged(join(out, `build.${c}.xcconfig`), writeXcconfig(mergeXcconfig(own, existsSync(pods) ? parseXcconfig(pods) : [])));
+		if (archOwn.length) {
+			for (const target of nested) {
+				const nestedPods = join(out, 'Pods', 'Target Support Files', `Pods-${name}-${target}`, `Pods-${name}-${target}.${c}.xcconfig`);
+				if (existsSync(nestedPods)) {
+					writeIfChanged(nestedPods, writeXcconfig(mergeXcconfig(archOwn, parseXcconfig(nestedPods))));
+				}
+			}
+		}
 	}
 }
 

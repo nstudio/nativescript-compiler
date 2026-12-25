@@ -692,7 +692,7 @@ ${Object.entries(appSettings)
 
 		// The Xcode project is generated here (and integrated with CocoaPods where the app has pods), so a build of it
 		// (the NativeScript CLI's) only runs xcodebuild on what the marker names.
-		const project = generateProject({ out, name, pods, mergeXcconfig: () => mergePodsXcconfig(out, name), say });
+		const project = generateProject({ out, name, pods, mergeXcconfig: () => mergePodsXcconfig(out, name, native.swift.map((t) => t.name)), say });
 		writeIfChanged(join(out, PROJECT_MARKER), JSON.stringify(pods ? { workspace: `${name}.xcworkspace` } : { project: `${name}.xcodeproj` }) + '\n');
 		if (b.build) {
 			if (b.device) {

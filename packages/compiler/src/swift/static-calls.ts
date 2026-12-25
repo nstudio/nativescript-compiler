@@ -58,7 +58,7 @@ export const staticCallsMethods = {
 				}
 				break;
 			case 'Object': {
-				const checkedHasOwn = method === 'hasOwn' ? checkedObjectHasOwn(e, this.checker, !!this.library, (x) => (x ? this.restArgument(e, x, 'Any?') : 'nil'), (x) => (x ? this.propertyKey(x) : '"undefined"'), (recv, key) => this.marks.tryCode(`{ () throws -> Bool in let __o: Any? = ${recv}; _ = try ${RT.jsRequireObjectCoercible}(__o); return ${RT.jsHasOwn}(__o, ${key}) }()`)) : null;
+				const checkedHasOwn = method === 'hasOwn' ? checkedObjectHasOwn(e, this.checker, !!this.library, (x) => (x ? this.restArgument(e, x, 'Any?') : 'nil'), (x) => (x ? this.propertyKey(x) : '"undefined"'), (recv, key) => this.marks.ownTried(`{ () throws -> Bool in let __o: Any? = ${recv}; _ = try ${RT.jsRequireObjectCoercible}(__o); return ${RT.jsHasOwn}(__o, ${key}) }()`)) : null;
 				if (checkedHasOwn) return checkedHasOwn;
 				const requireObj = !this.library && objectCoercibleArgMayBeNullish(e, this.checker);
 				// A literal (with spreads) is built as an untyped object whatever record type it has.
@@ -68,7 +68,7 @@ export const staticCallsMethods = {
 				const keyed = (x: ts.Expression | undefined) => (!x ? 'nil' : isFunctionType(this.typeOf(x)) ? this.coerce(x, 'Any?') : this.expr(x));
 				if (method === 'keys') {
 					return requireObj
-						? this.marks.tryCode(`{ (__o: Any?) throws -> JSArray<String> in _ = try ${RT.jsRequireObjectCoercible}(__o); return JSArray(${RT.jsKeysOf}(__o)) }(${keyed(arg(0))})`)
+						? this.marks.ownTried(`{ (__o: Any?) throws -> JSArray<String> in _ = try ${RT.jsRequireObjectCoercible}(__o); return JSArray(${RT.jsKeysOf}(__o)) }(${keyed(arg(0))})`)
 						: `JSArray(${RT.jsKeysOf}(${keyed(arg(0))}))`;
 				}
 				if (method === 'values' || method === 'entries') {
@@ -78,7 +78,7 @@ export const staticCallsMethods = {
 					const read = this.fromAnyCode(`${RT.jsField}(__o, $0)`, value);
 					const check = requireObj ? `_ = try ${RT.jsRequireObjectCoercible}(__o); return ` : '';
 					const made = `{ (__o: Any?) ${requireObj ? 'throws ' : ''}-> JSArray<${method === 'values' ? value : `(String, ${value})`}> in ${check}JSArray(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `($0, ${read})`} }) }(${keyed(arg(0))})`;
-					return requireObj ? this.marks.tryCode(made) : made;
+					return requireObj ? this.marks.ownTried(made) : made;
 				}
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, sealed: ${method === 'seal'})`;
 				if (method === 'getOwnPropertyDescriptor') return `${RT.jsOwnPropertyDescriptor}(${this.restArgument(e, arg(0), 'Any?')}, ${this.propertyKey(arg(1))})`;

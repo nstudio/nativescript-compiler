@@ -274,7 +274,8 @@ export const operatorsMethods = {
 						while (ts.isParenthesizedExpression(x)) x = x.expression;
 						return ts.isPropertyAccessExpression(x) && this.lenientOptionalMember(x);
 					};
-					return `${missing(e.left) ? this.cond(e.left) : l()} ${sym} ${missing(e.right) ? this.cond(e.right) : r()}`;
+					const rhs = missing(e.right) ? this.cond(e.right) : r();
+					return `${missing(e.left) ? this.cond(e.left) : l()} ${sym} ${rhs.startsWith('try ') ? `(${rhs})` : rhs}`;
 				}
 				// `a && a.m && …`: a method read only to test it is there whenever `a` is, so the test is `a`'s.
 				let left = e.left;

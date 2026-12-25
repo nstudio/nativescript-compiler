@@ -1,8 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import ts from 'typescript';
 import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
+import { mergePodsXcconfig } from '../../src/targets/ios/resources.ts';
 
 function compileMulti(files: Record<string, string>, strict = false) {
 	const paths = Object.keys(files);
@@ -212,4 +216,50 @@ test('Swift array destructuring with default initializer flattens Any? element t
 	});
 	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
 	assert.match(sw, /jsFlat\([^)]*\.element\(0\)/, `Swift array destructuring with default must flatten element via jsFlat:\n${sw}`);
+});
+
+test('Swift Object.keys/values/entries/hasOwn with nullish check parenthesize try on RHS of &&', () => {
+	const { checker, sfs } = compileMulti({
+		'/app/obj_keys_and.ts': `
+			export function isState(state: any): boolean {
+				return typeof state === 'object' && state !== null && Object.keys(state).length === 2 && Object.hasOwn(state, 'value');
+			}
+			export function listKeys(given: any): string[] {
+				const out: string[] = [];
+				for (const k of Object.keys(given)) out.push(k);
+				return out;
+			}
+		`,
+	});
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	assert.doesNotMatch(sw, /&&\s+try\s+/, `Swift must never emit bare 'try' to the right of '&&':\n${sw}`);
+	assert.doesNotMatch(sw, /\btry\s+try\b/, `Swift must never emit duplicate 'try try':\n${sw}`);
+	assert.match(sw, /&&\s+\(try\s+\{/, `Swift Object.keys on RHS of '&&' must be parenthesized:\n${sw}`);
+});
+
+test('mergePodsXcconfig propagates build.xcconfig arch overrides onto nested NSPlugin_* Pods xcconfigs', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ns-xcconfig-test-'));
+	try {
+		writeFileSync(
+			join(dir, 'build.xcconfig'),
+			['DEVELOPMENT_TEAM = ABCDE12345', 'ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64'].join('\n') + '\n',
+		);
+		const appPods = join(dir, 'Pods', 'Target Support Files', 'Pods-MyApp');
+		const pluginPods = join(dir, 'Pods', 'Target Support Files', 'Pods-MyApp-NSPlugin_img');
+		mkdirSync(appPods, { recursive: true });
+		mkdirSync(pluginPods, { recursive: true });
+		for (const c of ['debug', 'release']) {
+			writeFileSync(join(appPods, `Pods-MyApp.${c}.xcconfig`), 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\nOTHER_LDFLAGS = $(inherited) -ObjC\n');
+			writeFileSync(join(pluginPods, `Pods-MyApp-NSPlugin_img.${c}.xcconfig`), 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\nOTHER_SWIFT_FLAGS = $(inherited) -D COCOAPODS\n');
+		}
+		mergePodsXcconfig(dir, 'MyApp', ['NSPlugin_img']);
+		for (const c of ['debug', 'release']) {
+			const pluginCfg = readFileSync(join(pluginPods, `Pods-MyApp-NSPlugin_img.${c}.xcconfig`), 'utf8');
+			assert.match(pluginCfg, /EXCLUDED_ARCHS\[sdk=iphonesimulator\*\] = x86_64/, `nested plugin ${c} xcconfig must inherit app EXCLUDED_ARCHS:\n${pluginCfg}`);
+			assert.doesNotMatch(pluginCfg, /DEVELOPMENT_TEAM|APPICON/, `nested plugin ${c} xcconfig must not inherit app-only settings:\n${pluginCfg}`);
+			assert.match(pluginCfg, /OTHER_SWIFT_FLAGS = \$\(inherited\) -D COCOAPODS/, `nested plugin ${c} xcconfig must preserve Pods settings:\n${pluginCfg}`);
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
