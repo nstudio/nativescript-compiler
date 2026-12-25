@@ -290,3 +290,25 @@ test('lenientApp keeps non-optional object slot optional when initialized from n
 	assert.doesNotMatch(sw, /let win: UIWindow = app\.keyWindow!/, `lenientApp must not force-unwrap nullable UIKit property into non-optional local:\n${sw}`);
 	assert.match(sw, /let win: UIWindow\? = app\.keyWindow\b/, `lenientApp must keep win optional:\n${sw}`);
 });
+
+test('Kotlin lowers iOS-only interop.Reference and interop.Pointer to Any? instead of unresolved InteropReference', () => {
+	const { checker, sfs } = compileMulti({
+		'/app/interop.d.ts': `
+			declare namespace interop {
+				class Reference<T> { value: T; constructor(initValue?: T); }
+				class Pointer { constructor(value?: number); }
+			}
+		`,
+		'/app/audio.ts': `
+			export function initIOS() {
+				const ref = new interop.Reference<string>();
+				const ptr = new interop.Pointer();
+				return ref.value || ptr;
+			}
+		`,
+	});
+	const sf = sfs.find((f) => f.fileName === '/app/audio.ts')!;
+	const kt = new KotlinTranslator(checker, new Map(), sfs).module(sf).code;
+	assert.doesNotMatch(kt, /\bInteropReference\b|\bInteropPointer\b/, `Kotlin must not emit unresolved iOS InteropReference/InteropPointer:\n${kt}`);
+	assert.match(kt, /val ref: Any\?/, `Kotlin should type interop.Reference as Any?:\n${kt}`);
+});

@@ -190,7 +190,11 @@ export const typesMethods = {
 		const coreType = name === undefined ? null : coreTypeKind(name, sym?.declarations?.[0], !!this.library);
 		if (coreType) return coreType === 'void-promise' ? 'JSPromise<Unit>' : 'Any?';
 		const library = name === undefined ? null : libraryType(name, sym, this.ledger, where, this.checker);
-		if (library) return spell(libraryNativeType(library, (k) => parseNativeType(arg(k)), SPELLING, this.ledger));
+		if (library) {
+			const spelled = spell(libraryNativeType(library, (k) => parseNativeType(arg(k)), SPELLING, this.ledger));
+			// `interop.Reference` / `interop.Pointer` are iOS Objective-C interop types with no Kotlin runtime class; hold as `Any?` on Android.
+			return spelled === 'InteropReference' || spelled === 'InteropPointer' ? 'Any?' : spelled;
+		}
 		const nonNull = nonNullableInner(t, name, args());
 		if (nonNull) return nonOptionalSpelling(this.type(nonNull, where));
 		if (isLibObjectType(name, sym)) return 'Any?';
