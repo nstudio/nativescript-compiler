@@ -258,7 +258,7 @@ public func jsIterator<T>(_ set: JSSet<T>) -> JSIterator<T> { set.values() }
 public func jsIterator<K, V>(_ map: JSMap<K, V>) -> JSIterator<(K, V)> { map.entries() }
 public func jsIterator(_ string: String) -> JSIterator<String> {
     var points = jsCodePoints(string).makeIterator()
-    return JSIterator { points.next() }
+    return JSIterator(tag: "String Iterator") { points.next() }
 }
 public func jsIterator<T>(_ iterable: JSIterable<T>) throws -> JSIterator<T> { try iterable.jsIterator() }
 

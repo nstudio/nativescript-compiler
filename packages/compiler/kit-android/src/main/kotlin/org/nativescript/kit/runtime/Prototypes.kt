@@ -108,23 +108,35 @@ object JSPrototypes {
     }
 
     /** The prototype a built-in kind of value has (`Array.prototype`), its own object. */
-    fun builtin(name: String): JSObject = builtins[name] ?: builtins.computeIfAbsent(name) {
-        JSObject().also { p ->
-            p.isPrototype = true
-            if (name == "ArrayIterator") {
-                val nextFn = JSMethod(length = 0, name = "next") { self, _ ->
-                    val iter = jsBox(self) as? JSIteratorProtocol
-                        ?: throw JSException(JSTypeError("Method %ArrayIteratorPrototype%.next called on incompatible receiver"))
-                    jsIterResultObject(iter.jsNext(null))
+    fun builtin(name: String): JSObject {
+        builtins[name]?.let { return it }
+        val parentProto: JSObject? = when (name) {
+            "ArrayIterator", "StringIterator" -> builtin("Iterator")
+            "AsyncGeneratorInstance" -> builtin("AsyncGenerator")
+            else -> null
+        }
+        return builtins.computeIfAbsent(name) {
+            JSObject().also { p ->
+                p.isPrototype = true
+                if (name == "Iterator") {
+                    val selfFn = JSMethod(length = 0, name = "[Symbol.iterator]") { self, _ -> self }
+                    p.defineProperty(JSSymbol.iterator.key, JSPropertyDescriptor(hasValue = true, value = selfFn, writable = true, enumerable = false, configurable = true))
+                } else if (name == "ArrayIterator" || name == "StringIterator") {
+                    val tag = if (name == "ArrayIterator") "Array Iterator" else "String Iterator"
+                    val nextFn = JSMethod(length = 0, name = "next") { self, _ ->
+                        val iter = jsBox(self) as? JSIteratorProtocol
+                            ?: throw JSException(JSTypeError("Method %${name}Prototype%.next called on incompatible receiver"))
+                        jsIterResultObject(iter.jsNext(null))
+                    }
+                    p.defineProperty("next", JSPropertyDescriptor(hasValue = true, value = nextFn, writable = true, enumerable = false, configurable = true))
+                    p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(hasValue = true, value = tag, writable = false, enumerable = false, configurable = true))
+                } else if (name == "AsyncGenerator") {
+                    p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(hasValue = true, value = "AsyncGenerator", writable = false, enumerable = false, configurable = true))
                 }
-                p.defineProperty("next", JSPropertyDescriptor(hasValue = true, value = nextFn, writable = true, enumerable = false, configurable = true))
-                p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(hasValue = true, value = "Array Iterator", writable = false, enumerable = false, configurable = true))
-            } else if (name == "AsyncGenerator") {
-                p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(hasValue = true, value = "AsyncGenerator", writable = false, enumerable = false, configurable = true))
-            } else if (name == "AsyncGeneratorInstance") {
-                val proto = builtin("AsyncGenerator")
-                p.jsPrototype = proto
-                setPrototype(p, proto)
+                if (parentProto != null) {
+                    p.jsPrototype = parentProto
+                    setPrototype(p, parentProto)
+                }
             }
         }
     }
@@ -468,6 +480,7 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
         jsNumeric(v) != null -> JSPrototypes.builtin("Number")
         JSPrototypes.customPrototypeOf(v) != null -> JSPrototypes.customPrototypeOf(v)
         v is JSIteratorProtocol && (v as? JSToStringTag)?.jsToStringTag == "Array Iterator" -> JSPrototypes.builtin("ArrayIterator")
+        v is JSIteratorProtocol && (v as? JSToStringTag)?.jsToStringTag == "String Iterator" -> JSPrototypes.builtin("StringIterator")
         v is JSAsyncIteratorProtocol && (v as? JSToStringTag)?.jsToStringTag == "AsyncGenerator" -> JSPrototypes.builtin("AsyncGeneratorInstance")
         jsIsFunction(v) -> jsFunctionPrototype
         // An object literal's shape: a plain object.

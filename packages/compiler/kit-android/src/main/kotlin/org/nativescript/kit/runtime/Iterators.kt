@@ -191,7 +191,7 @@ fun <T> jsIterator(set: JSSet<T>): JSIterator<T> = set.values()
 fun <K, V> jsIterator(map: JSMap<K, V>): JSIterator<Pair<K, V>> = map.entries()
 fun jsIterator(string: String): JSIterator<String> {
     val points = jsCodePoints(string).iterator()
-    return JSIterator { if (points.hasNext()) points.next() else JSIterator.END }
+    return JSIterator({ if (points.hasNext()) points.next() else JSIterator.END }, "String Iterator")
 }
 fun <T> jsIterator(iterable: JSIterable<T>): JSIterator<T> = iterable.jsIterator()
 

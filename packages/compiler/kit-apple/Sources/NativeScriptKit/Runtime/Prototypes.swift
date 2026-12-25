@@ -117,15 +117,25 @@ public enum JSPrototypes {
             return p
         }
         let p = JSObject()
-        if name == "ArrayIterator" {
+        if name == "Iterator" {
+            let selfFn = JSFunctionObject("[Symbol.iterator]", 0) { thisArg, _ in thisArg }
+            try? p.defineProperty(JSSymbol.iterator.key, JSPropertyDescriptor(value: selfFn, enumerable: false, writable: true, configurable: true))
+        } else if name == "ArrayIterator" || name == "StringIterator" {
+            let tag = name == "ArrayIterator" ? "Array Iterator" : "String Iterator"
             let nextFn = JSFunctionObject("next", 0) { thisArg, _ in
                 guard let iter = jsFlat(thisArg) as? JSIteratorProtocol else {
-                    throw JSException(JSTypeError("Method %ArrayIteratorPrototype%.next called on incompatible receiver"))
+                    throw JSException(JSTypeError("Method %\(name)Prototype%.next called on incompatible receiver"))
                 }
                 return jsIterResultObject(try iter.jsNext(nil))
             }
             try? p.defineProperty("next", JSPropertyDescriptor(value: nextFn, enumerable: false, writable: true, configurable: true))
-            try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "Array Iterator", enumerable: false, writable: false, configurable: true))
+            try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: tag, enumerable: false, writable: false, configurable: true))
+            builtins[name] = p
+            tableLock.unlock()
+            let iterProto = builtin("Iterator")
+            p.jsPrototype = iterProto
+            setPrototype(object: p, to: iterProto)
+            return p
         } else if name == "AsyncGenerator" {
             try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "AsyncGenerator", enumerable: false, writable: false, configurable: true))
         } else if name == "AsyncGeneratorInstance" {
@@ -639,7 +649,10 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
     default:
         if let obj = v as AnyObject?, obj === jsFunctionPrototype { return JSPrototypes.objectPrototype }
         if let obj = v as AnyObject?, let custom = JSPrototypes.customPrototype(of: obj) { return custom }
-        if v is JSIteratorProtocol, (v as? JSToStringTag)?.jsToStringTag == "Array Iterator" { return JSPrototypes.builtin("ArrayIterator") }
+        if v is JSIteratorProtocol, let tag = (v as? JSToStringTag)?.jsToStringTag {
+            if tag == "Array Iterator" { return JSPrototypes.builtin("ArrayIterator") }
+            if tag == "String Iterator" { return JSPrototypes.builtin("StringIterator") }
+        }
         if v is JSAsyncIteratorProtocol, (v as? JSToStringTag)?.jsToStringTag == "AsyncGenerator" { return JSPrototypes.builtin("AsyncGeneratorInstance") }
         if jsIsFunction(v) { return jsFunctionPrototype }
         // An object literal's (or interface value's / JSRecord's) class: a plain object.
