@@ -339,3 +339,26 @@ test('Swift converts JSArray<Sub?> to JSArray<Base> and avoids Optional.map on a
 	assert.doesNotMatch(sw, /!\)\.map\s*\{\s*JSArray</, `Swift must not call Optional.map on already-unwrapped JSArray!:\n${sw}`);
 	assert.match(sw, /JSArray<ResourceCard>\([^)]*\.storage\.map/, `Swift should convert JSArray<TodayCard?> to JSArray<ResourceCard> via .storage.map:\n${sw}`);
 });
+
+test('Lenient closures returning a T | null call preserve nil instead of throwing jsObjectRequired', () => {
+	const { checker, sfs } = compileMulti(
+		{
+			'/app/variation.ts': `
+				export function parse(v: string): { axis: string; value: number }[] | null {
+					if (v === 'normal') return null;
+					return [{ axis: 'wght', value: 400 }];
+				}
+				export const prop: any = {
+					valueConverter: (value: string) => {
+						return parse(value);
+					},
+					shortConverter: (value: string) => parse(value),
+				};
+			`,
+		},
+		false,
+	);
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	assert.doesNotMatch(sw, /\bjsObjectRequired\(/, `Swift lenient closure returning T | null call must not wrap in jsObjectRequired:\n${sw}`);
+	assert.match(sw, /-> JSArray<[^>]+>\? in/, `Swift lenient closure returning T | null call must have optional return type:\n${sw}`);
+});

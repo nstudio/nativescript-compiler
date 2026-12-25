@@ -163,9 +163,28 @@ export const lenientMethods = {
 			return this.dynamicLiterals.has(p.parent) || this.shapeFieldTakesUndefined(p);
 		}
 		if (ts.isSpreadAssignment(p) || (ts.isPropertyDeclaration(p) && p.initializer === x)) return true;
+		if (ts.isArrowFunction(p) && p.body === x) {
+			const ret = this.closureResult(p).target;
+			if (hasModifier(p, ts.SyntaxKind.AsyncKeyword)) {
+				const bare = ret.replace(/[?!]$/, '');
+				const inner = bare.startsWith('JSPromise<') && bare.endsWith('>') ? bare.slice(10, -1) : bare;
+				return isOptional(inner) || isUntyped(spelledType(inner));
+			}
+			return isOptional(ret) || isUntyped(spelledType(ret));
+		}
 		if (ts.isReturnStatement(p)) {
 			const fn = ts.findAncestor(p, ts.isFunctionLike);
-			if (!fn || !(ts.isFunctionDeclaration(fn) || ((ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) && !ts.isObjectLiteralExpression(fn.parent)))) return false;
+			if (!fn) return false;
+			if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+				const ret = this.closureResult(fn).target;
+				if (hasModifier(fn, ts.SyntaxKind.AsyncKeyword)) {
+					const bare = ret.replace(/[?!]$/, '');
+					const inner = bare.startsWith('JSPromise<') && bare.endsWith('>') ? bare.slice(10, -1) : bare;
+					return isOptional(inner) || isUntyped(spelledType(inner));
+				}
+				return isOptional(ret) || isUntyped(spelledType(ret));
+			}
+			if (!(ts.isFunctionDeclaration(fn) || ((ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn)) && !ts.isObjectLiteralExpression(fn.parent)))) return false;
 			if (hasModifier(fn, ts.SyntaxKind.AsyncKeyword)) {
 				const result = this.returnTypeOf(fn).replace(/[?!]$/, '');
 				const inner = result.startsWith('JSPromise<') && result.endsWith('>') ? result.slice(10, -1) : result;

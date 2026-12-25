@@ -4,7 +4,8 @@ import ts from 'typescript';
 import { isFunctionType, isNullish, isOptional, nullishType, optionalElementsType, optionalType, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { awaitSlot, type AwaitSlot } from '../semantics/placement.ts';
-import { hasValueReturn, isLibDeclaration, implementationOf } from '../semantics/ast.ts';
+import { isLibDeclaration, hasValueReturn, implementationOf } from '../semantics/ast.ts';
+import { nullableTypeNode } from '../semantics/lang.ts';
 import { bindsByResult, classOverHeldResult, classOverHeldResultMessage, holdsGenericResult } from '../semantics/shapes.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isTemplateMethod } from '../semantics/trust.ts';
@@ -99,7 +100,7 @@ export const resultsMethods = {
 		}
 		if (!('body' in fn) || !fn.body) return false;
 		if (ts.isFunctionDeclaration(fn) || (ts.isMethodDeclaration(fn) && isStatic(fn))) return this.returnsUndefined(fn);
-		if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && ts.isBlock(fn.body)) return this.returnsUndefined(fn);
+		if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && (ts.isBlock(fn.body) || (!fn.type && !ts.isVariableDeclaration(fn.parent) && ts.isCallExpression(ts.skipParentheses(fn.body))))) return this.returnsUndefined(fn);
 		const family = ts.isMethodDeclaration(fn) ? this.structMethodFamily(fn) : null;
 		return !!family?.some((m) => !!m.body && this.returnsUndefined(m));
 	},
@@ -183,16 +184,18 @@ export const resultsMethods = {
 				return;
 			}
 			const local = e && ts.isIdentifier(e) ? this.checker.getSymbolAtLocation(e)?.valueDeclaration : undefined;
-			// A library call that may give undefined (`map.get(key)`), which the lenient checker reads as its value type.
+			// A library or lenient call declared `T | undefined` / `T | null` (`map.get(key)`, `FontVariationSettings.parse(value)`), which the lenient checker reads as its value type.
 			const sig = e && ts.isCallExpression(e) ? this.checker.getResolvedSignature(e)?.getDeclaration() : undefined;
 			const declared = sig && !ts.isJSDocSignature(sig) ? sig.type : undefined;
-			if (declared && isLibDeclaration(sig as ts.Declaration) && ts.isUnionTypeNode(declared) && declared.types.some((y) => y.kind === ts.SyntaxKind.UndefinedKeyword)) found = true;
+			if (this.lenient && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && nullableTypeNode(declared)) found = true;
+			else if (declared && isLibDeclaration(sig as ts.Declaration) && ts.isUnionTypeNode(declared) && declared.types.some((y) => y.kind === ts.SyntaxKind.UndefinedKeyword)) found = true;
 			// A non-strict app's signal of an object made with null (`signal<Person>(null)`) reads nil until set.
 			if (this.lenientApp && e && ts.isCallExpression(e) && !e.arguments.length && /^Signal<.+\?>$/.test(this.typeOf(e.expression))) found = true;
 			// An optional parameter, or a local declared without a value, may still be undefined; so may an optional chain.
 			if (!e || isNullish(e) || (!this.library && ts.isOptionalChain(e)) || (ts.isCallExpression(e) && !!(this.checker.getTypeAtLocation(e).flags & ts.TypeFlags.Void)) || (ts.isIdentifier(e) && optionalParams.has(this.checker.getSymbolAtLocation(e))) || (local && ts.isVariableDeclaration(local) && (!local.initializer || isNullish(local.initializer)) && ts.findAncestor(local, (n) => n === fn))) found = true;
 		};
-		visit(fn.body!);
+		if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) gives(fn.body);
+		else visit(fn.body!);
 		this.undefinedReturns.set(fn, found);
 		return found;
 	},

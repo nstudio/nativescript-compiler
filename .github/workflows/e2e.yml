@@ -160,10 +160,10 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           set +e
-          npx e2e run --target ios --tag "${{ matrix.template }}" --reporter list,junit
-          rc=$?
-          if [ "$rc" -eq 3 ]; then
-            echo "iOS runner failed to start (exit 3); wiping derived runner cache, rebooting simulator, and retrying once..."
+          npx e2e run --target ios --tag "${{ matrix.template }}" --reporter list,junit 2>&1 | tee /tmp/e2e-ios.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -eq 3 ] || { [ "$rc" -ne 0 ] && grep -q "prepare ios-runner failed" /tmp/e2e-ios.log; }; then
+            echo "iOS runner failed to start (rc=$rc); wiping derived runner cache, rebooting simulator, and retrying once..."
             rm -rf ~/.agent-device/apple-runner/derived
             xcrun simctl shutdown "$E2E_IOS_DEVICE" 2>/dev/null || true
             xcrun simctl boot "$E2E_IOS_DEVICE"

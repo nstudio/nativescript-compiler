@@ -596,8 +596,8 @@ export const functionsMethods = {
 		// so the lambda's last statement is not taken for its value; ending without a `return`, it gives null.
 		const taken = !voidSlot && !slotRet && ret === 'Unit' && !isAsync(fn) ? contextual?.getReturnType() : undefined;
 		if (taken?.isUnion() && taken.types.some((u) => u.flags & ts.TypeFlags.Void) && taken.types.some((u) => !(u.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Null)))) ret = this.type(taken, fn);
-		// Library mode: a function returning null where TypeScript (unchecked for null) infers an object: nullable.
-		if (this.library && !slotRet && !voidSlot && this.isObjectType(ret) && !isNullable(ret) && fn.body && returnsNull(fn.body)) ret = optionalType(ret);
+		// Library mode: a function returning null (or a call declared `T | null`) where TypeScript (unchecked for null) infers an object: nullable.
+		if (this.library && !slotRet && !voidSlot && this.isObjectType(ret) && !isNullable(ret) && fn.body && returnsNull(fn.body, this.checker)) ret = optionalType(ret);
 		return resultSlot(ret, fn);
 	},
 

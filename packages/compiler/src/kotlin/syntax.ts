@@ -5,7 +5,7 @@ import ts from 'typescript';
 import type { AsyncSyntax } from '../semantics/async.ts';
 import { KOTLIN_RUNTIME } from '../semantics/runtime.ts';
 import { ERROR_CLASS, isKit, isUntyped, spelledType, type NativeKind, type NativeType, type Spelling } from '../semantics/types.ts';
-import { dollarIdent } from '../semantics/lang.ts';
+import { dollarIdent, nullableTypeNode } from '../semantics/lang.ts';
 
 const KEYWORDS = new Set(['as', 'break', 'class', 'continue', 'do', 'else', 'false', 'for', 'fun', 'if', 'in', 'interface', 'is', 'null', 'object', 'package', 'return', 'super', 'this', 'throw', 'true', 'try', 'typealias', 'typeof', 'val', 'var', 'when', 'while']);
 
@@ -362,19 +362,24 @@ export function declOf(sym: ts.Symbol | undefined): ts.Node | undefined {
 	return sym?.valueDeclaration ?? sym?.declarations?.[0];
 }
 
-/** `null`, `undefined`, a conditional with either as a branch, or `x || null` / `x ?? null`. */
-function givesNull(e: ts.Expression): boolean {
+/** `null`, `undefined`, a call declared `T | null | undefined`, a conditional with either as a branch, or `x || null` / `x ?? null`. */
+function givesNull(e: ts.Expression, checker?: ts.TypeChecker): boolean {
 	e = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
 	if (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === 'undefined')) return true;
-	if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) return givesNull(e.right);
-	return ts.isConditionalExpression(e) && (givesNull(e.whenTrue) || givesNull(e.whenFalse));
+	if (checker && ts.isCallExpression(e)) {
+		const sig = checker.getResolvedSignature(e)?.getDeclaration();
+		if (sig && !ts.isJSDocSignature(sig) && nullableTypeNode(sig.type)) return true;
+	}
+	if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) return givesNull(e.right, checker);
+	return ts.isConditionalExpression(e) && (givesNull(e.whenTrue, checker) || givesNull(e.whenFalse, checker));
 }
 
 /** Whether a function body returns `null` or `undefined` itself, outside the functions it declares. */
-export function returnsNull(body: ts.Node): boolean {
+export function returnsNull(body: ts.Node, checker?: ts.TypeChecker): boolean {
+	if (!ts.isBlock(body) && ts.isExpression(body)) return givesNull(body, checker);
 	const visit = (n: ts.Node): boolean => {
 		if (ts.isFunctionLike(n)) return false;
-		if (ts.isReturnStatement(n) && n.expression && givesNull(n.expression)) return true;
+		if (ts.isReturnStatement(n) && n.expression && givesNull(n.expression, checker)) return true;
 		return !!ts.forEachChild(n, visit);
 	};
 	return !!ts.forEachChild(body, visit);
