@@ -4,7 +4,7 @@ import { resultSlot, returnCell } from '../semantics/placement.ts';
 import type { ResultSlot } from '../semantics/placement.ts';
 import { assignsTo, branch, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, jsObjectCode, kotlinString, mentions, nullishType, numberLiteral, optionalElementsType, optionalType, refersTo, returnsNull, splitTopLevel, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { boundNames, hasEnclosingTypeParameter, hasValueReturn, thisNodes, takesOwnThis, untypedArrayDestructuringParam, zeroCallbackArgs } from '../semantics/ast.ts';
+import { boundNames, hasEnclosingTypeParameter, hasValueReturn, planEnumMembers, thisNodes, takesOwnThis, untypedArrayDestructuringParam, zeroCallbackArgs } from '../semantics/ast.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
 import { isLibMethodWriteRhs, methodValues, thisArgBound } from '../semantics/lang.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -16,22 +16,20 @@ export const functionsMethods = {
 	enumDecl(this: Translator, e: ts.EnumDeclaration, merged: string[] = []): string {
 		const lines = [`object ${ident(this.topName(e, e.name.text))} {`];
 		const entries: [string, string][] = [];
-		for (const m of e.members) {
-			const n = m.name.getText();
-			const v = this.checker.getConstantValue(m);
-			if (v !== undefined) {
+		for (const item of planEnumMembers(e, this.checker, (m) => { throw this.error(m, 'an enum member without a constant value', 'non-const-enum'); })) {
+			const n = item.name;
+			if ('value' in item) {
+				const v = item.value;
 				const lit = typeof v === 'string' ? kotlinString(v) : numberLiteral(String(v));
 				lines.push(`    const val ${ident(n)}: ${typeof v === 'string' ? 'String' : 'Double'} = ${lit}`);
 				entries.push([kotlinString(n), lit]);
 				if (typeof v === 'number') entries.push([kotlinString(String(v)), kotlinString(n)]);
-			} else if (m.initializer) {
-				const isStr = this.typeOf(m.initializer) === 'String';
-				const exprCode = isStr ? this.str(m.initializer) : this.toNumber(m.initializer);
+			} else {
+				const isStr = this.typeOf(item.initializer) === 'String';
+				const exprCode = isStr ? this.str(item.initializer) : this.toNumber(item.initializer);
 				lines.push(`    val ${ident(n)}: ${isStr ? 'String' : 'Double'} = ${exprCode}`);
 				entries.push([kotlinString(n), ident(n)]);
 				if (!isStr) entries.push([`${RT.jsToString}(${ident(n)})`, kotlinString(n)]);
-			} else {
-				throw this.error(m, 'an enum member without a constant value', 'non-const-enum');
 			}
 		}
 		// The object JavaScript makes of the enum: each name to its value, and each number back to its name.

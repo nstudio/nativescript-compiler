@@ -383,7 +383,10 @@ export const declarationsMethods = {
 			else if (isTuple) read = `${value}.${k}`;
 			// Past the end is undefined.
 			else if (this.isAny(name)) read = this.marks.ownTried(`${RT.jsGet}(${value}, "${k}")`);
-			else if (arrayValue && /^JSArray<Any\?>[?!]?$/.test(_type || this.typeOf(name)) && ts.isIdentifier(el.name)) read = this.marks.orNil(this.marks.elementOf(value, k));
+			else if (arrayValue && /^JSArray<Any\?>[?!]?$/.test(_type || this.typeOf(name)) && ts.isIdentifier(el.name)) {
+				const rawEl = this.marks.orNil(this.marks.elementOf(value, k));
+				read = el.initializer ? `${RT.jsFlat}(${rawEl})` : rawEl;
+			}
 			else if (arrayValue && !ts.isIdentifier(el.name) && !el.initializer) {
 				const firstEl = ts.isObjectBindingPattern(el.name) ? el.name.elements.find((x) => !x.dotDotDotToken) : undefined;
 				const firstProp = firstEl ? (firstEl.propertyName ?? firstEl.name) : undefined;

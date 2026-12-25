@@ -7,7 +7,7 @@ import type { Translator } from './translator.ts';
 import { literalOverArray, membersOverTypeParameter, readByKey, definedField, untypedResultBinding, untypedResultField } from '../semantics/shapes.ts';
 import { ambientAddedMemberOf, ambientBase, augmentedPropertyRead, untypedRuntimeParam, evolvingArrayRead, evolvingElementType, specialArrayType, isAmbientClass, isRegExpProtocol, mergedInterfaceMemberOf, methodValues, statementLevel, tokenClassBase, undeclaredReadOf, isArguments, nullableTypeNode, untypedSetNativeParam } from '../semantics/lang.ts';
 import { isGivenNullSignalValue, nullishSignalType } from '../semantics/signals.ts';
-import { hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
+import { enumMemberConstant, hasModifier, isExplicitAs, isLibDeclaration, isNullishAsNever, isSymbolIterator, isWriteTarget, implementationOf, declaresThis, parameterDeclOf, untypedArrayDestructuringParam } from '../semantics/ast.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isMultiArityCallable, outerTypeParameterOfFunctionType, renamedTypeOf, typeDeclOf } from '../semantics/top-names.ts';
@@ -66,7 +66,7 @@ export const typesMethods = {
 			// One member of a program's or core's enum (`AndroidDirectory.DOWNLOADS`, as a literal's field narrows it): its value's type.
 			const member = !t.isUnion() ? t.getSymbol()?.valueDeclaration : undefined;
 			if (member && ts.isEnumMember(member) && (isCoreDeclaration(member) || !member.getSourceFile().isDeclarationFile)) {
-				const v = c.getConstantValue(member);
+				const v = enumMemberConstant(member, c);
 				return typeof v === 'string' ? 'String' : typeof v === 'number' ? 'Double' : 'Any?';
 			}
 			const native = this.native.type(t);

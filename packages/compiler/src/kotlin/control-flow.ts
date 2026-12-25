@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { assignsTo, ident, isNullable, mentions, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { boundNames } from '../semantics/ast.ts';
+import { boundNames, enumMemberConstant } from '../semantics/ast.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const controlFlowMethods = {
@@ -94,7 +94,7 @@ export const controlFlowMethods = {
 			const key = (x: ts.Expression | null): string | null => {
 				if (!x) return null;
 				const b = ts.skipParentheses(x);
-				const v = ts.isStringLiteralLike(b) ? b.text : ts.isNumericLiteral(b) ? Number(b.text) : ts.isPrefixUnaryExpression(b) && b.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(b.operand) ? -Number(b.operand.text) : ts.isPropertyAccessExpression(b) && (this.resolve(b.expression)?.flags ?? 0) & ts.SymbolFlags.Enum ? ((d) => (d && ts.isEnumMember(d) ? this.checker.getConstantValue(d) : undefined))(this.resolve(b.name)?.valueDeclaration) : undefined;
+				const v = ts.isStringLiteralLike(b) ? b.text : ts.isNumericLiteral(b) ? Number(b.text) : ts.isPrefixUnaryExpression(b) && b.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(b.operand) ? -Number(b.operand.text) : ts.isPropertyAccessExpression(b) && (this.resolve(b.expression)?.flags ?? 0) & ts.SymbolFlags.Enum ? ((d) => (d && ts.isEnumMember(d) ? enumMemberConstant(d, this.checker) : undefined))(this.resolve(b.name)?.valueDeclaration) : undefined;
 				return typeof v === 'string' ? `s${v}` : typeof v === 'number' ? `n${v === 0 ? 0 : v}` : null;
 			};
 			const own = groups[dflt].labels.filter((x) => x !== null).map(key);

@@ -1,9 +1,9 @@
 // Enums as Swift.
 import ts from 'typescript';
-import { ident, swiftString } from './syntax.ts';
+import { ident, swiftString, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { boxStep, unboxStep, type TypeFacts, type TypeStep } from '../semantics/type-step.ts';
-import { hasModifier } from '../semantics/ast.ts';
+import { hasModifier, planEnumMembers } from '../semantics/ast.ts';
 
 export const enumsMethods = {
 	enumDecl(this: Translator, e: ts.EnumDeclaration): string {
@@ -18,19 +18,28 @@ export const enumsMethods = {
 
 	enumBody(this: Translator, e: ts.EnumDeclaration, name: string): string {
 		const lines = [`enum ${ident(name)} {`];
-		for (const m of e.members) {
-			const v = this.checker.getConstantValue(m);
-			if (v === undefined) throw this.error(m, 'an enum member without a constant value', 'non-const-enum');
-			lines.push(`    static let ${ident(m.name.getText())}: ${typeof v === 'string' ? 'String' : 'Double'} = ${typeof v === 'string' ? swiftString(v) : String(v)}`);
-			this.declare(m.name.getText(), { kind: 'var', mods: 'static ', type: typeof v === 'string' ? 'String' : 'Double', readonly: true });
+		const entries: string[] = [];
+		const isConst = hasModifier(e, ts.SyntaxKind.ConstKeyword);
+		for (const item of planEnumMembers(e, this.checker, (m) => { throw this.error(m, 'an enum member without a constant value', 'non-const-enum'); })) {
+			const n = item.name;
+			const key = swiftString(n.replace(/^['"](.*)['"]$/, '$1'));
+			if ('value' in item) {
+				const v = item.value;
+				lines.push(`    static let ${ident(n)}: ${typeof v === 'string' ? 'String' : 'Double'} = ${typeof v === 'string' ? swiftString(v) : String(v)}`);
+				this.declare(n, { kind: 'var', mods: 'static ', type: typeof v === 'string' ? 'String' : 'Double', readonly: true });
+				if (!isConst) {
+					if (typeof v === 'string') entries.push(`(${key}, ${swiftString(v)} as Any?)`);
+					else entries.push(`(${key}, Double(${v}) as Any?)`, `(${swiftString(String(v))}, ${key} as Any?)`);
+				}
+			} else {
+				const isStr = this.isString(item.initializer);
+				lines.push(`    static let ${ident(n)}: ${isStr ? 'String' : 'Double'} = ${isStr ? this.str(item.initializer) : this.toNumber(item.initializer)}`);
+				this.declare(n, { kind: 'var', mods: 'static ', type: isStr ? 'String' : 'Double', readonly: true });
+				if (!isConst) entries.push(...(isStr ? [`(${key}, ${ident(n)} as Any?)`] : [`(${key}, ${ident(n)} as Any?)`, `(${RT.jsToString}(${ident(n)}), ${key} as Any?)`]));
+			}
 		}
 		// The object JavaScript makes of the enum, for its use as a value: a numeric member maps back to its name too.
-		if (!hasModifier(e, ts.SyntaxKind.ConstKeyword)) {
-			const entries = e.members.flatMap((m) => {
-				const v = this.checker.getConstantValue(m)!;
-				const key = swiftString(m.name.getText().replace(/^['"](.*)['"]$/, '$1'));
-				return typeof v === 'string' ? [`(${key}, ${swiftString(v)} as Any?)`] : [`(${key}, Double(${v}) as Any?)`, `(${swiftString(String(v))}, ${key} as Any?)`];
-			});
+		if (!isConst) {
 			lines.push(`    static let jsEnumObject = JSObject([${entries.join(', ')}])`);
 			this.declare('jsEnumObject', { kind: 'var', mods: 'static ', type: 'JSObject', readonly: true });
 		}

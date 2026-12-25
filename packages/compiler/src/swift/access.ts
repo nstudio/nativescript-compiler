@@ -11,7 +11,7 @@ import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
 import { ambientAddedMemberOf, augmentedPropertyRead, functionProperty, signatureLength, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
-import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
+import { enumMemberConstant, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
@@ -212,7 +212,7 @@ export const accessMethods = {
 		}
 		// A member of an enum a library declares (core's GestureStateTypes.began): its value.
 		const enumMember = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
-		const constant = enumMember && ts.isEnumMember(enumMember) ? this.checker.getConstantValue(enumMember) : undefined;
+		const constant = enumMember && ts.isEnumMember(enumMember) ? enumMemberConstant(enumMember, this.checker) : undefined;
 		// A member named as a Swift keyword (`Specificity.Type`) cannot be written after a dot: its value.
 		if (constant !== undefined && (enumMember!.getSourceFile().isDeclarationFile || ident(name) !== name) && !this.native.module(enumMember!.parent as ts.EnumDeclaration)) {
 			return typeof constant === 'string' ? swiftString(constant) : `Double(${constant})`;

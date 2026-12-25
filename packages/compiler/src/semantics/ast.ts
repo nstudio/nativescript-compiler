@@ -726,3 +726,34 @@ export function objectCoercibleArgMayBeNullish(e: ts.CallExpression, checker: ts
 	const mask = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
 	return !!(t.flags & mask) || (t.isUnion() && t.types.some((u) => !!(u.flags & mask)));
 }
+
+/**
+ * Constant value of an enum member (or enum property access), also resolving initializers referencing an enum exposed via
+ * `declare var E: typeof import("…").E` (as `@nativescript/types@9.2+` modular `ns-native` typings declare native enums),
+ * where `checker.getConstantValue(node)` returns `undefined`.
+ */
+export function enumMemberConstant(node: ts.EnumMember | ts.PropertyAccessExpression, checker: ts.TypeChecker, seen = new Set<ts.Node>()): string | number | undefined {
+	if (seen.has(node)) return undefined;
+	seen.add(node);
+	const direct = checker.getConstantValue(node);
+	if (direct !== undefined) return direct;
+	const access = ts.isPropertyAccessExpression(node) ? node : node.initializer && ts.skipParentheses(node.initializer);
+	if (access && ts.isPropertyAccessExpression(access)) {
+		const target = checker.getSymbolAtLocation(access.name)?.valueDeclaration;
+		if (target && ts.isEnumMember(target)) return enumMemberConstant(target, checker, seen);
+	}
+	return undefined;
+}
+
+export type EnumMemberPlan = { member: ts.EnumMember; name: string; value: string | number } | { member: ts.EnumMember; name: string; initializer: ts.Expression };
+
+/** Resolves each member of an enum to either its compile-time constant or computed initializer; calls `onError` on uninitialized non-const members. */
+export function planEnumMembers(e: ts.EnumDeclaration, checker: ts.TypeChecker, onError: (m: ts.EnumMember) => never): EnumMemberPlan[] {
+	return e.members.map((m) => {
+		const name = m.name.getText();
+		const value = enumMemberConstant(m, checker);
+		if (value !== undefined) return { member: m, name, value };
+		if (m.initializer) return { member: m, name, initializer: m.initializer };
+		return onError(m);
+	});
+}

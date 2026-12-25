@@ -160,3 +160,56 @@ test('Kotlin typedFunctionValue wraps Pair/Triple array-binding params but prese
 	assert.match(tripleInit, /(?:jsAdapt1|jsFunction\("tripleFn", 1\))[\s\S]*Triple\(/, `Pair/Triple array-binding param should adapt JSArray to Triple:\n${tripleInit}`);
 	assert.doesNotMatch(nestedInit, /jsArrayFrom\(__u0\)/, `nested array-binding param must not coerce null elements via jsArrayFrom:\n${nestedInit}`);
 });
+
+test('enumMemberConstant resolves modular declare-var typeof-import enums and Swift/Kotlin support computed enum initializers', () => {
+	const { checker, sfs } = compileMulti({
+		'/app/native-mod.d.ts': `
+			declare module "ns:native/ios/UIKit" {
+				export const enum UIScrollViewContentInsetAdjustmentBehavior {
+					Automatic = 0,
+					ScrollableAxes = 1,
+					Never = 2,
+					Always = 3,
+				}
+			}
+		`,
+		'/app/global-shim.d.ts': `
+			declare var UIScrollViewContentInsetAdjustmentBehavior: typeof import("ns:native/ios/UIKit").UIScrollViewContentInsetAdjustmentBehavior;
+		`,
+		'/app/enums.ts': `
+			export enum ContentInsetAdjustmentBehavior {
+				Automatic = UIScrollViewContentInsetAdjustmentBehavior.Automatic,
+				Always = UIScrollViewContentInsetAdjustmentBehavior.Always,
+			}
+			function getBase() { return 10; }
+			export enum Computed {
+				Next = getBase() + 1,
+				Label = 'ok' + String(getBase()),
+			}
+		`,
+	});
+	const enumSf = sfs.find((f) => f.fileName === '/app/enums.ts')!;
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(enumSf).code;
+	assert.match(sw, /static let Automatic: Double = 0/, `Swift should resolve modular enum constant Automatic = 0:\n${sw}`);
+	assert.match(sw, /static let Always: Double = 3/, `Swift should resolve modular enum constant Always = 3:\n${sw}`);
+	assert.match(sw, /static let Next: Double =/, `Swift should emit computed numeric enum member:\n${sw}`);
+	assert.match(sw, /static let Label: String =/, `Swift should emit computed string enum member:\n${sw}`);
+
+	const kt = new KotlinTranslator(checker, new Map(), sfs).module(enumSf).code;
+	assert.match(kt, /const val Automatic: Double = 0\.0/, `Kotlin should resolve modular enum constant Automatic = 0.0:\n${kt}`);
+	assert.match(kt, /const val Always: Double = 3\.0/, `Kotlin should resolve modular enum constant Always = 3.0:\n${kt}`);
+	assert.match(kt, /val Next: Double =/, `Kotlin should emit computed numeric enum member:\n${kt}`);
+});
+
+test('Swift array destructuring with default initializer flattens Any? element to avoid Any?? skipping defaults', () => {
+	const { checker, sfs } = compileMulti({
+		'/app/dstr_default.ts': `
+			export function take(x: any[]) {
+				const [b = 23] = x;
+				return b;
+			}
+		`,
+	});
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	assert.match(sw, /jsFlat\([^)]*\.element\(0\)/, `Swift array destructuring with default must flatten element via jsFlat:\n${sw}`);
+});

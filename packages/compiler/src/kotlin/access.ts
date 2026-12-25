@@ -14,7 +14,7 @@ import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
 import { accessedDeclaration, augmentedPropertyRead, functionProperty, signatureLength, wellKnownMember, isSelf, literalKey, literalMethod, uncheckedMatch } from '../semantics/lang.ts';
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
-import { isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
+import { enumMemberConstant, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { constClassExpr, declaredCallableName, declaredClassName, enclosingStaticReceiverName, programBase } from '../semantics/classes.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, iterableAssertion, spelledType } from '../semantics/types.ts';
@@ -155,7 +155,7 @@ export const accessMethods = {
 			throw this.error(e, `${target.text}.${name}`, name === 'prototype' ? 'builtin-prototype' : this.checker.getSymbolAtLocation(e.name)?.flags! & ts.SymbolFlags.Method ? 'function-value' : 'library-member');
 		}
 		const enumMember = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
-		const constant = enumMember && ts.isEnumMember(enumMember) ? this.checker.getConstantValue(enumMember) : undefined;
+		const constant = enumMember && ts.isEnumMember(enumMember) ? enumMemberConstant(enumMember, this.checker) : undefined;
 		if (constant !== undefined && enumMember!.getSourceFile().isDeclarationFile && !this.native?.isNativeDeclaration(enumMember!)) {
 			return typeof constant === 'string' ? kotlinString(constant) : numberLiteral(String(constant));
 		}

@@ -7,7 +7,7 @@ import { enumModule, lookupClass, lookupEnum, lookupMember, lookupStruct, type N
 import { isStatic } from '../../semantics/throws.ts';
 import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isAppDeclaredProperty } from '../../semantics/destructuring.ts';
-import { isWriteTarget, appMember } from '../../semantics/ast.ts';
+import { enumMemberConstant, isWriteTarget, appMember } from '../../semantics/ast.ts';
 import { symbolField } from '../../semantics/spelled.ts';
 import { isNamed, isUntyped, spelledType } from '../../semantics/types.ts';
 
@@ -434,7 +434,7 @@ export const nativeMembersMethods = {
 		if (!native) return null;
 		const en = lookupEnum(native.module, native.name);
 		// A C enum Swift imports as constants of no table (`qos_class_t.QOS_CLASS_DEFAULT`) where a number goes: its value, as the runtime gives it.
-		const value = this.t.checker.getConstantValue(e);
+		const value = enumMemberConstant(e, this.t.checker);
 		if (!en && typeof value === 'number' && (this.t.checker.getContextualType(e)?.flags ?? 0) & ts.TypeFlags.NumberLike) return `Double(${value})`;
 		if (ambientEnum && !en) return null;
 		const c = en?.cases[e.name.text] ?? (e.name.text.length ? en?.cases[e.name.text[0].toLowerCase() + e.name.text.slice(1)] : undefined);
