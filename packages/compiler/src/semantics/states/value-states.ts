@@ -6,6 +6,7 @@ import { isPrimitive, type NativeType } from '../types.ts';
 import { LooseSlots, slotOf, type TrustScope } from '../trust.ts';
 import { nullishSlots, type NullishSlots, type heldDowncasts } from '../nullish.ts';
 import { accessedDeclaration, literalKey } from '../lang.ts';
+import { heterogeneousVar } from '../ast.ts';
 import { isAsync } from '../throws.ts';
 import type { ActiveAdapter } from '../../adapters/active.ts';
 import { elementsMethods, type ElementsMethods } from './elements.ts';
@@ -387,7 +388,7 @@ export class ValueStates {
 	 * as `JSNullish<T>`, read as `T?` except where null and undefined are told apart or kept.
 	 */
 	nullishHeld(d: ts.Node): boolean {
-		return this.nullish() && this.nullishHeldSet.has(d as ts.Declaration);
+		return this.nullish() && this.nullishHeldSet.has(d as ts.Declaration) && !(!this.backend.library && heterogeneousVar(d, this.checker));
 	}
 	/** A component prop field (`!initializer`, not a plain field) held as `Signal<JSNullish<T>>` rather than a plain `var`. */
 	nullishProp(m: ts.PropertyDeclaration, plainFields: boolean, props: ReadonlySet<string>): boolean {

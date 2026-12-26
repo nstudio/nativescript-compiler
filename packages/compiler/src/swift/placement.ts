@@ -12,7 +12,7 @@ import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, parseNativeType, 
 import type { Value } from '../semantics/conversion.ts';
 import { hasEnclosingTypeParameter, hasModifier, implementationOf, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { holdsNil, notedField, resultShapeNamed } from '../semantics/shapes.ts';
-import { implementedInterfaces, isUntypedFunctionCoalesce, isUntypedFunctionElementRead, literalFunctionMeta, literalKey, takesReceiver } from '../semantics/lang.ts';
+import { computedSymbolFunctionNameExpr, declaredFunctionMeta, implementedInterfaces, isReadsArgumentsVar, isUntypedFunctionCoalesce, isUntypedFunctionElementRead, literalFunctionMeta, literalKey, scriptLength, takesReceiver } from '../semantics/lang.ts';
 import { slotOf } from '../semantics/trust.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isAsync, isStatic } from '../semantics/throws.ts';
@@ -663,6 +663,8 @@ export const placementMethods = {
 			}
 			if (ts.isArrowFunction(bare) || ts.isFunctionExpression(bare)) {
 				const rest = bare.parameters.findIndex((p) => p.dotDotDotToken);
+				const symName = !this.library ? computedSymbolFunctionNameExpr(bare, this.checker) : null;
+				if (symName) return this.boxFunction(this.expr(bare), this.closureType(bare), rest, `${this.expr(symName)}.jsFunctionName`, scriptLength(bare), undefined, false, true);
 				const meta = literalFunctionMeta(bare);
 				return rest < 0 && !meta ? this.convert(this.expr(bare), this.closureType(bare), 'Any?') : this.boxFunction(this.expr(bare), this.closureType(bare), rest, meta?.name ?? '', meta?.length, undefined, false);
 			}
@@ -672,8 +674,14 @@ export const placementMethods = {
 				const d = sym?.valueDeclaration && ts.isFunctionDeclaration(sym.valueDeclaration) && !sym.valueDeclaration.body ? (sym.declarations?.find((x) => ts.isFunctionDeclaration(x) && !!x.body) ?? sym.valueDeclaration) : sym?.valueDeclaration;
 				if (!this.library && d && ts.isFunctionExpression(d) && d.name && d.name.text === (bare as ts.Identifier).text && takesReceiver(d)) return ident(d.name.text);
 				if (d && ts.isFunctionDeclaration(d) && d.body && !d.getSourceFile().isDeclarationFile && !this.takesThis(d)) return this.boxDeclared(this.expr(e), d);
-				if (d && ts.isVariableDeclaration(d) && d.initializer && ts.isFunctionExpression(ts.skipParentheses(d.initializer)) && this.readsArguments(ts.skipParentheses(d.initializer) as ts.FunctionExpression) && /^(\(JSArray<Any\?>\))/.test(source)) {
+				if (isReadsArgumentsVar(bare, this.checker, (fn) => this.readsArguments(fn)) && /^(\(JSArray<Any\?>\))/.test(source)) {
 					return this.boxFunction(this.expr(e), source, 0);
+				}
+				const declMeta = !this.library && ts.isIdentifier(bare) ? declaredFunctionMeta(bare, this.checker) : null;
+				if (declMeta) {
+					const heldFn = this.declaredTypeOf(bare) ?? '';
+					const declOpt = this.lenient || isOptional(source) || isOptional(heldFn) || /^\(.*\)!$/.test(source) || /^\(.*\)!$/.test(heldFn);
+					return this.boxFunction(this.expr(e), source, -1, declMeta.name, declMeta.length, undefined, declOpt);
 				}
 				const propDecl = ts.isPropertyAccessExpression(bare) ? this.checker.getSymbolAtLocation(bare.name)?.valueDeclaration : undefined;
 				const lenientOptFn = !this.library && isFunctionType(source) && (this.declaredTypeOf(bare) === optionalType(source) || (this.lenient && ((!!propDecl && (ts.isPropertyDeclaration(propDecl) || ts.isParameter(propDecl))) || (!!d && ts.isParameter(d)))));

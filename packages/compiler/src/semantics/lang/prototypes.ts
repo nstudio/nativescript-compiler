@@ -1,6 +1,6 @@
 // Reads and writes, compound operators, and the built-in prototypes a program reaches through an alias.
 import ts from 'typescript';
-import { isLibDeclaration, isWriteTarget } from '../ast.ts';
+import { heterogeneousVar, isLibDeclaration, isWriteTarget } from '../ast.ts';
 import type { StateBackend } from '../states/value-states.ts';
 import { statementLevel } from './fields.ts';
 
@@ -220,9 +220,24 @@ export function inferredFunctionName(fn: ts.FunctionLikeDeclaration): string {
 	if (!p) return '';
 	if (ts.isVariableDeclaration(p) && p.initializer === cur && ts.isIdentifier(p.name)) return p.name.text;
 	if (ts.isBindingElement(p) && p.initializer === cur && ts.isIdentifier(p.name)) return p.name.text;
+	if (ts.isShorthandPropertyAssignment(p) && p.objectAssignmentInitializer === cur) return p.name.text;
 	if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === cur && ts.isIdentifier(p.left)) return p.left.text;
-	if (ts.isPropertyAssignment(p) && p.initializer === cur && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name) || ts.isNumericLiteral(p.name))) return p.name.text;
+	if (ts.isPropertyAssignment(p) && p.initializer === cur) {
+		if (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name) || ts.isNumericLiteral(p.name)) return p.name.text;
+		if (ts.isComputedPropertyName(p.name) && (ts.isStringLiteralLike(p.name.expression) || ts.isNumericLiteral(p.name.expression))) return p.name.expression.text;
+	}
 	return '';
+}
+
+/** For `{ [sym]: () => {} }` where `sym` is a `symbol` expression and the function is anonymous, returns `sym` so the backend can evaluate `SetFunctionName` (`"[desc]"` / `""`) at runtime. */
+export function computedSymbolFunctionNameExpr(fn: ts.ArrowFunction | ts.FunctionExpression, checker: ts.TypeChecker): ts.Expression | null {
+	if (fn.name) return null;
+	let cur: ts.Node = fn;
+	while (cur.parent && ts.isParenthesizedExpression(cur.parent)) cur = cur.parent;
+	const p = cur.parent;
+	if (!p || !ts.isPropertyAssignment(p) || p.initializer !== cur || !ts.isComputedPropertyName(p.name)) return null;
+	const t = checker.getTypeAtLocation(p.name.expression);
+	return t.flags & ts.TypeFlags.ESSymbolLike ? p.name.expression : null;
 }
 
 /** A function's `length` as script reads it: its parameters before the first with a default or the rest. */
@@ -237,6 +252,86 @@ export function literalFunctionMeta(fn: ts.ArrowFunction | ts.FunctionExpression
 	const name = inferredFunctionName(fn);
 	const length = scriptLength(fn);
 	return name || length !== fn.parameters.length ? { name, length } : null;
+}
+
+/** Whether `e` is an identifier referencing a variable initialized to a `function` expression that reads `arguments`. */
+export function isReadsArgumentsVar(e: ts.Expression, checker: ts.TypeChecker, readsArguments: (fn: ts.FunctionExpression) => boolean): boolean {
+	if (!ts.isIdentifier(e)) return false;
+	const d = checker.getSymbolAtLocation(e)?.valueDeclaration;
+	if (!d || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+	const init = ts.skipOuterExpressions(d.initializer, ts.OuterExpressionKinds.Parentheses);
+	return ts.isFunctionExpression(init) && readsArguments(init);
+}
+
+/** Whether `e` is `descriptor.get` or `descriptor.set` read off a `PropertyDescriptor` or untyped object, whose runtime `.name` must not be folded to `""`. */
+export function isDescriptorAccessorRead(e: ts.Expression, checker: ts.TypeChecker): ts.PropertyAccessExpression | null {
+	const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses | ts.OuterExpressionKinds.NonNullAssertions);
+	if (!ts.isPropertyAccessExpression(bare) || (bare.name.text !== 'get' && bare.name.text !== 'set')) return null;
+	const rt = checker.getNonNullableType(checker.getTypeAtLocation(bare.expression));
+	if (rt.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return bare;
+	return rt.getSymbol()?.name === 'PropertyDescriptor' ? bare : null;
+}
+
+/** Whether `e` is a `fn.bind(...)` call whose result is inspected as a JS function object (e.g. `.name`, `.length`, `.caller`, `.arguments`, `Object.defineProperty`, or stored into a `heterogeneousVar`). */
+export function isInspectedBindCall(e: ts.CallExpression, checker: ts.TypeChecker): boolean {
+	let cur: ts.Node = e;
+	while (cur.parent && ts.isParenthesizedExpression(cur.parent)) cur = cur.parent;
+	const p = cur.parent;
+	if (!p) return false;
+	if (ts.isPropertyAccessExpression(p) && p.expression === cur) return true;
+	if (ts.isVariableDeclaration(p) && p.initializer === cur && heterogeneousVar(p, checker)) return true;
+	if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && ['defineProperty', 'getOwnPropertyDescriptor', 'isPrototypeOf'].includes(p.expression.name.text)) return true;
+	return false;
+}
+
+/** Lower `target.bind(...)` via `jsCallMethod` when its result is untyped or inspected as a JS function object. */
+export function dynamicBindCall(
+	b: { coerce(e: ts.Expression, t: string): string; typeOf(e: ts.Expression): string; fromAnyCode(code: string, target: string, unchecked?: boolean): string; library?: unknown },
+	target: ts.Expression,
+	e: ts.CallExpression,
+	isUntypedType: (t: string) => boolean,
+	jsCallMethod: string,
+	wrapCall: (c: string) => string,
+	checker: ts.TypeChecker,
+): string | null {
+	if (b.library) return null;
+	const inspected = isInspectedBindCall(e, checker);
+	const rt = b.typeOf(e);
+	if (!inspected) {
+		if (!isUntypedType(rt)) return null;
+		const thisArg = e.arguments[0];
+		if (ts.isPropertyAccessExpression(target) && thisArg && target.expression.getText() === thisArg.getText()) return null;
+	}
+	const call = wrapCall(`${jsCallMethod}(${[b.coerce(target, 'Any?'), '"bind"', ...e.arguments.map((x) => b.coerce(x, 'Any?'))].join(', ')})`);
+	return isUntypedType(rt) ? call : b.fromAnyCode(call, rt, true);
+}
+
+/** Script-visible `{ name, length }` of an identifier bound to a function/arrow literal (never reassigned in its scope). */
+export function declaredFunctionMeta(e: ts.Identifier, checker: ts.TypeChecker): { name: string; length: number } | null {
+	const sym = checker.getSymbolAtLocation(e);
+	const decl = sym?.valueDeclaration;
+	if (!sym || !decl || (!ts.isVariableDeclaration(decl) && !ts.isBindingElement(decl)) || !ts.isIdentifier(decl.name) || !decl.initializer) return null;
+	const init = ts.skipOuterExpressions(decl.initializer, ts.OuterExpressionKinds.Parentheses);
+	if (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init)) return null;
+	const meta = literalFunctionMeta(init);
+	if (!meta) return null;
+	if (ts.isVariableDeclaration(decl) && !(decl.parent.flags & ts.NodeFlags.Const)) {
+		const scope = ts.findAncestor(decl, (n) => ts.isBlock(n) || ts.isSourceFile(n));
+		let reassigned = false;
+		if (scope) {
+			const scan = (n: ts.Node): void => {
+				if (reassigned) return;
+				if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && checker.getSymbolAtLocation(n.left) === sym) {
+					reassigned = true;
+					return;
+				}
+				ts.forEachChild(n, scan);
+			};
+			scan(scope);
+		}
+		if (reassigned) return null;
+	}
+	return meta;
 }
 
 /** JS `Function.length` of a callable expression from its TS call signature (stops before first defaulted or rest parameter). */

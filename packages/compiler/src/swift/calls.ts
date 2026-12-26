@@ -7,7 +7,7 @@ import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isOptional, 
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isDomGlobalDeclaration, isObjectToStringCall, isTypedArrayAnySearch, libObjectPrototypeCall, mergedInterfaceMemberOf, regExpTestOrExecCall, statementLevel, isArguments, isSelf, undefinedLiteral } from '../semantics/lang.ts';
-import { implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
+import { heterogeneousVar, implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
 import { digitsLiteral, isStatic } from '../semantics/throws.ts';
 import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
 import { baseMethod, objectLiteralSuperCall } from '../semantics/classes.ts';
@@ -148,7 +148,7 @@ export const callsMethods = {
 			return isUntyped(spelledType(t)) ? value : this.fromAnyCode(value, t, true);
 		}
 		if (e.questionDotToken && this.isAny(callee)) return `${RT.jsCallOptional}(${this.expr(callee)}${this.untypedArgs(e)})`;
-		if (!e.questionDotToken && this.heldRead(callee) && this.isAny(callee)) {
+		if (!e.questionDotToken && ((this.heldRead(callee) && this.isAny(callee)) || (!this.library && ts.isIdentifier(callee) && heterogeneousVar(callee, this.checker)))) {
 			const t = this.typeOf(e),
 				value = this.marks.tryCode(`${RT.jsCall}(${this.expr(callee)}${this.untypedArgs(e)})`);
 			return t === 'Void' || isUntyped(spelledType(t)) || statementLevel(e) ? value : this.fromAnyCode(value, t, true);

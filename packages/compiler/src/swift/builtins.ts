@@ -12,7 +12,7 @@ import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
 import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, numericLiteralOnly, optionalElementsType, optionalType, splitTopLevel, swiftString, undefinedAbsent, RT } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, undefinedLiteral } from '../semantics/lang.ts';
-import { arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
+import { arrayDynamicSearchCall, arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { ELEMENT_CALLBACKS } from '../semantics/forms/flow.ts';
 import { digitsLiteral } from '../semantics/throws.ts';
@@ -277,6 +277,10 @@ export const builtinMethods = {
 			case 'indexOf':
 			case 'lastIndexOf':
 			case 'includes':
+				if (e.arguments[1]) {
+					const dynSearch = arrayDynamicSearchCall(this, t, name, e, argumentRunsConversion(this, e.arguments[1]), { jsCallMethod: RT.jsCallMethod, stringLit: swiftString, wrapCall: (c) => this.marks.tryCode(c) });
+					if (dynSearch) return dynSearch;
+				}
 				if (e.arguments[0] && !ts.isSpreadElement(e.arguments[0])) {
 					const arg0 = e.arguments[0];
 					const isNullishEl = /^JSNullish<.+>[?!]?$/.test(el);

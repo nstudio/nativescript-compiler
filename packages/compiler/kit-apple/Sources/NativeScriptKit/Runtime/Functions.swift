@@ -20,9 +20,9 @@ public let jsFunctionApplyMethod = JSFunctionObject("apply", 2) { __this, __a in
 public let jsFunctionBindMethod = JSFunctionObject("bind", 1) { __this, __a in
     let boundThis = jsArg(__a, 0)
     let boundArgs = Array(__a.dropFirst())
-    let name = (jsFlat(__this) as? JSFunctionObject)?.name ?? ""
+    let name = (try? jsGet(__this, "name")) as? String ?? ""
     let length = max(0, ((jsFlat(__this) as? JSFunctionObject)?.length ?? 0) - boundArgs.count)
-    return JSFunctionObject("bound \(name)", length) { _, rest in
+    return JSFunctionObject("bound \(name)", length, isBound: true) { _, rest in
         try jsCallValue(__this, this: boundThis, optional: false, boundArgs + rest)
     }
 }
@@ -34,6 +34,7 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
     public let name: String
     public let length: Int
     public let constructible: Bool
+    public let isBound: Bool
     let body: JSMethod
     private var own: JSObject?
     private var deletedBuiltins: Set<String>?
@@ -45,11 +46,17 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
     /// The typed `FunctionCell` struct originally boxed into this function object, enabling O(1) zero-wrapper unboxing back to the same Swift closure type.
     public var typedCell: Any?
 
-    public init(_ name: String, _ length: Int, constructible: Bool = false, _ body: @escaping JSMethod) {
+    public init(_ name: String, _ length: Int, constructible: Bool = false, isBound: Bool = false, _ body: @escaping JSMethod) {
         self.name = name
         self.length = length
         self.constructible = constructible
+        self.isBound = isBound
         self.body = body
+    }
+
+    func ownGet(_ key: String, receiver: Any?) throws -> Any?? {
+        guard let own, own.has(key) else { return nil }
+        return .some(try own.get(key, receiver: receiver))
     }
 
     nonisolated deinit {
@@ -112,8 +119,12 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
             case "apply": return jsFunctionApplyMethod
             case "bind": return jsFunctionBindMethod
             default:
-                if let proto = JSPrototypes.customPrototype(of: self), !(proto is JSNull) {
+                if let proto = JSPrototypes.customPrototype(of: self) {
+                    if proto is JSNull { return nil }
                     return try? jsGet(proto, key)
+                }
+                if self !== jsFunctionPrototype, let inherited = try? jsFunctionPrototype.ownGet(key, receiver: self) {
+                    return inherited
                 }
                 return nil
             }

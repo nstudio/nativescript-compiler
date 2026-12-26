@@ -327,9 +327,29 @@ internal fun jsArrayMethod(array: JSArray<*>, key: String): JSMethod? {
         "find" -> JSMethod { _, args -> var found: Any? = null; each(arg(args, 0), arg(args, 1)) { e, r -> if (jsTruthy(r)) { found = e; false } else true }; found }
         "some" -> JSMethod { _, args -> var result = false; each(arg(args, 0), arg(args, 1)) { _, r -> if (jsTruthy(r)) { result = true; false } else true }; result }
         "every" -> JSMethod { _, args -> var result = true; each(arg(args, 0), arg(args, 1)) { _, r -> if (!jsTruthy(r)) { result = false; false } else true }; result }
-        "includes" -> JSMethod { _, args -> elements().any { jsSameValueZero(it, arg(args, 0)) } }
-        "indexOf" -> JSMethod { _, args -> elements().indexOfFirst { jsStrictEquals(it, arg(args, 0)) }.toDouble() }
-        "lastIndexOf" -> JSMethod { _, args -> elements().indexOfLast { jsStrictEquals(it, arg(args, 0)) }.toDouble() }
+        "includes" -> JSMethod { _, args ->
+            if (array.storage.isEmpty()) return@JSMethod false
+            val all = elements()
+            val raw = if (args.size > 1 && args[1] != null) jsToIntegerOrInfinity(jsToNumber(args[1])) else 0.0
+            val start = if (raw >= all.size) all.size else if (raw < 0) maxOf(0, all.size + raw.toInt()) else raw.toInt()
+            (start until all.size).any { jsSameValueZero(all[it], arg(args, 0)) }
+        }
+        "indexOf" -> JSMethod { _, args ->
+            if (array.storage.isEmpty()) return@JSMethod -1.0
+            val all = elements()
+            val raw = if (args.size > 1 && args[1] != null) jsToIntegerOrInfinity(jsToNumber(args[1])) else 0.0
+            val start = if (raw >= all.size) all.size else if (raw < 0) maxOf(0, all.size + raw.toInt()) else raw.toInt()
+            for (i in start until all.size) if (array.jsHoles?.get(i) != true && jsStrictEquals(all[i], arg(args, 0))) return@JSMethod i.toDouble()
+            -1.0
+        }
+        "lastIndexOf" -> JSMethod { _, args ->
+            if (array.storage.isEmpty()) return@JSMethod -1.0
+            val all = elements()
+            val raw = if (args.size > 1) (if (args[1] == null) 0.0 else jsToIntegerOrInfinity(jsToNumber(args[1]))) else (all.size - 1).toDouble()
+            val last = if (raw < 0) all.size + maxOf(raw, -(all.size + 1).toDouble()).toInt() else minOf(raw, (all.size - 1).toDouble()).toInt()
+            for (i in last downTo 0) if (array.jsHoles?.get(i) != true && jsStrictEquals(all[i], arg(args, 0))) return@JSMethod i.toDouble()
+            -1.0
+        }
         "findIndex" -> JSMethod { _, args -> var at = -1; var i = 0; each(arg(args, 0)) { _, r -> if (jsTruthy(r)) { at = i; false } else { i++; true } }; at.toDouble() }
         "slice" -> JSMethod { _, args -> val all = elements(); val n = all.size
             fun clamp(v: Any?, d: Int): Int = if (v == null || v === JSNull) d else jsToNumber(v).let { x -> if (x.isNaN()) 0 else if (x < 0) maxOf(0, n + x.toInt()) else minOf(n, x.toInt()) }

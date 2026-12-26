@@ -422,7 +422,7 @@ const heterogeneousCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, Se
  * Widened to `Any?` so both backends accept every assigned value without lossy coercion or compile failure.
  */
 export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
-	if (!ts.isIdentifier(n) && !ts.isVariableDeclaration(n)) return false;
+	if (!ts.isIdentifier(n) && !ts.isVariableDeclaration(n) && !ts.isParameter(n)) return false;
 	const sf = n.getSourceFile();
 	if (!sf || sf.isDeclarationFile) return false;
 	const isAssignable = (checker as ts.TypeChecker & { isTypeAssignableTo?(a: ts.Type, b: ts.Type): boolean }).isTypeAssignableTo;
@@ -438,6 +438,7 @@ export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
 		const F = ts.TypeFlags;
 		const skip = F.Any | F.Unknown | F.Never | F.Undefined | F.Null | F.Void;
 		const declTypes = new Map<ts.Symbol, ts.Type>();
+		const paramTypes = new Map<ts.Symbol, ts.Type>();
 		const collected = new Map<ts.Symbol, Set<ts.Type>>();
 		const edges: [ts.Symbol, ts.Symbol][] = [];
 		const addType = (sym: ts.Symbol, t: ts.Type) => {
@@ -449,15 +450,30 @@ export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
 			}
 			s.add(t);
 		};
+		const calls: (ts.CallExpression | ts.NewExpression)[] = [];
+		const bindVars = new Map<ts.Symbol, ts.Node>();
+		const inspectedSyms = new Set<ts.Symbol>();
 		const visit = (node: ts.Node): void => {
-			if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && !node.type && !(node.parent.flags & ts.NodeFlags.Const)) {
+			if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && !node.type) {
 				const sym = checker.getSymbolAtLocation(node.name);
-				if (sym) {
+				if (sym && node.initializer) {
+					const initBare = ts.skipOuterExpressions(node.initializer, ts.OuterExpressionKinds.Parentheses);
+					if (ts.isCallExpression(initBare) && ts.isPropertyAccessExpression(initBare.expression) && initBare.expression.name.text === 'bind') {
+						bindVars.set(sym, node);
+					}
+				}
+				if (sym && !(node.parent.flags & ts.NodeFlags.Const)) {
 					const vt = checker.getTypeAtLocation(node.name);
 					if (!(vt.flags & (F.Any | F.Unknown | F.Never)) && !(node.initializer && ts.isArrayLiteralExpression(node.initializer) && !node.initializer.elements.length)) {
 						declTypes.set(sym, vt);
 					}
 					if (node.initializer) addType(sym, checker.getTypeAtLocation(node.initializer));
+				}
+			} else if (ts.isParameter(node) && ts.isIdentifier(node.name) && !node.type && !!node.initializer && !node.dotDotDotToken) {
+				const sym = checker.getSymbolAtLocation(node.name);
+				if (sym) {
+					const vt = checker.getTypeAtLocation(node.name);
+					if (!(vt.flags & (F.Any | F.Unknown | F.Never))) paramTypes.set(sym, vt);
 				}
 			} else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
 				const sym = checker.getSymbolAtLocation(node.left);
@@ -469,10 +485,47 @@ export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
 					}
 					addType(sym, checker.getTypeAtLocation(rhs));
 				}
+			} else if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && node.arguments?.length) {
+				calls.push(node);
+			}
+			if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+				const sym = checker.getSymbolAtLocation(node.expression);
+				if (sym) inspectedSyms.add(sym);
+			} else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ['defineProperty', 'getOwnPropertyDescriptor', 'isPrototypeOf'].includes(node.expression.name.text)) {
+				for (const a of node.arguments) {
+					const bare = ts.skipOuterExpressions(a, ts.OuterExpressionKinds.Parentheses);
+					if (ts.isIdentifier(bare)) {
+						const sym = checker.getSymbolAtLocation(bare);
+						if (sym) inspectedSyms.add(sym);
+					}
+				}
 			}
 			ts.forEachChild(node, visit);
 		};
 		visit(sf);
+		for (const sym of bindVars.keys()) {
+			if (inspectedSyms.has(sym)) wide.add(sym);
+		}
+		if (paramTypes.size) {
+			const paramSkip = F.Any | F.Unknown | F.Never | F.Undefined | F.Void;
+			for (const call of calls) {
+				const decl = checker.getResolvedSignature(call)?.getDeclaration();
+				if (!decl || ts.isJSDocSignature(decl)) continue;
+				const params = decl.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'));
+				for (let k = 0; k < call.arguments!.length; k++) {
+					const arg = call.arguments![k];
+					if (ts.isSpreadElement(arg)) break;
+					const p = params[k];
+					if (!p || !ts.isIdentifier(p.name)) continue;
+					const psym = checker.getSymbolAtLocation(p.name);
+					const pt = psym && paramTypes.get(psym);
+					if (!psym || !pt) continue;
+					const at = checker.getTypeAtLocation(arg);
+					if (at.flags & paramSkip) continue;
+					if ((at.flags & F.Null) || !isAssignable.call(checker, at, pt)) wide.add(psym);
+				}
+			}
+		}
 		let changed = true;
 		while (changed) {
 			changed = false;
@@ -505,12 +558,17 @@ export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
 		byFile.set(sf, wide);
 	}
 	if (!wide.size) return false;
-	if (ts.isVariableDeclaration(n)) return ts.isIdentifier(n.name) && wide.has(checker.getSymbolAtLocation(n.name)!);
+	if (ts.isVariableDeclaration(n) || ts.isParameter(n)) return ts.isIdentifier(n.name) && wide.has(checker.getSymbolAtLocation(n.name)!);
 	const p = n.parent;
 	if (p && ts.isPropertyAccessExpression(p) && p.name === n) return false;
 	if (p && (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === n) return false;
 	const sym = p && ts.isShorthandPropertyAssignment(p) && p.name === n ? checker.getShorthandAssignmentValueSymbol(p) : checker.getSymbolAtLocation(n);
 	return !!sym && wide.has(sym);
+}
+
+/** Whether `p` is a parameter whose emitted type is erased to untyped (`Any?`). */
+export function isUntypedParam(p: ts.Declaration, checker: ts.TypeChecker): boolean {
+	return ts.isParameter(p) && (untypedArrayDestructuringParam(p, checker) || heterogeneousVar(p, checker));
 }
 
 /**

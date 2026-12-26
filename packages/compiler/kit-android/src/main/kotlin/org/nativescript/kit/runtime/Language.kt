@@ -32,6 +32,7 @@ class JSSymbol(val jsDescription: String?) {
 
     override fun toString(): String = "Symbol(${jsDescription ?: ""})"
     fun valueOf(): JSSymbol = this
+    val jsFunctionName: String get() = jsDescription?.let { "[$it]" } ?: ""
 
     /** Classes whose objects hold this symbol's key only as plain own data, checked once each (`JSSymbolData`). */
     @JvmField internal val dataClasses: Array<Class<*>?> = arrayOfNulls(4)
@@ -283,6 +284,7 @@ class JSWeakSet<T>() : JSWeakCollection {
 
 /** `delete object[key]`. */
 fun jsDelete(target: Any?, key: String): Boolean = when (val v = jsIdentity(jsBox(target))) {
+    is JSPromiseConstructor -> if (v.own.delete(key)) true else throw JSException(JSTypeError("Cannot delete property '$key' of Promise"))
     is Class<*> -> JSPrototypes.classOwnDelete(v, key)
     is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) {
         if (!JSArrayBuffer.jsPrototypeProps.delete(key)) throw JSException(JSTypeError("Cannot delete property '$key' of #<ArrayBuffer>"))
@@ -397,6 +399,7 @@ class JSMethod(val call: (Any?, Array<out Any?>) -> Any?) : Function<Any?> {
     var length = 0
     var name = ""
     var constructible = true
+    var isBound = false
     internal var call0: ((Any?) -> Any?)? = null
     internal var call1: ((Any?, Any?) -> Any?)? = null
     constructor(length: Int, call: (Any?, Array<out Any?>) -> Any?) : this(call) { this.length = length }
@@ -491,7 +494,16 @@ fun jsCallMethod(target: Any?, key: String, vararg args: Any?): Any? {
         val given = args.drop(1)
         val orig = (target as? JSFunction)?.original
         val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method ?: orig as? JSMethod ?: (orig as? JSMethodHolder)?.method
-        return JSMethod { _, a -> if (method != null) jsBox(method.call(self, (given + a).toTypedArray())) else jsCall(target, *(given + a).toTypedArray()) }.also { it.constructible = false }
+        val targetName = (try { jsGet(target, "name") } catch (_: Throwable) { null }) as? String ?: ""
+        val rawLen = when (val f = target?.let { jsUnadapted(it) }) {
+            is JSFunction -> f.length
+            is JSMethod -> f.length
+            is Function<*> -> jsFunctionArity(f) ?: 0
+            else -> 0
+        }
+        return JSMethod(length = maxOf(0, rawLen - given.size), name = "bound $targetName") { _, a ->
+            if (method != null) jsBox(method.call(self, (given + a).toTypedArray())) else jsCall(target, *(given + a).toTypedArray())
+        }.also { it.constructible = false; it.isBound = true }
     }
     if ((key == "call" || key == "apply") && jsIsFunction(target)) {
         val rest = if (key == "call") args.drop(1) else (jsBox(args.getOrNull(1)) as? JSArray<*>)?.storage?.toList() ?: listOf()
@@ -530,6 +542,7 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
         return target
     }
     when (val v = jsBox(target)) {
+        is JSPromiseConstructor -> v.own.defineProperty(key, d)
         is Class<*> -> JSPrototypes.classOwnDefine(v, key, d)
         is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSArrayBuffer.jsPrototypeProps.defineProperty(key, d) else jsDefineDeclared(v, key, d)
         is JSObject -> v.defineProperty(key, d)
@@ -599,6 +612,7 @@ fun jsDefineProperties(target: Any?, descriptors: Any?): Any? {
 
 /** `Object.getOwnPropertyDescriptor(object, key)`. */
 fun jsOwnPropertyDescriptor(target: Any?, key: String): Any? = when (val v = jsBox(target)) {
+    is JSPromiseConstructor -> v.own.descriptor(key)
     is Class<*> -> JSPrototypes.classOwnDescriptor(v, key)
     is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSArrayBuffer.jsPrototypeProps.descriptor(key) else jsDeclaredDescriptor(v, key)
     is JSRegExp -> if (key == "lastIndex") JSObject(listOf(Pair("value", v.jsLastIndexValue()), Pair("writable", true), Pair("enumerable", false), Pair("configurable", false))) else jsDeclaredDescriptor(v, key)

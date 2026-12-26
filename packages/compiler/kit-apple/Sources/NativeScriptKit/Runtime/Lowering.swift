@@ -148,6 +148,16 @@ public func jsHasKey(_ object: Any?, _ key: String) -> Bool {
         let proto = plain.jsPrototype != nil ? jsFlat(plain.jsPrototype) : JSPrototypes.prototypeOf(object: plain)
         return proto is JSNull ? false : jsHasKey(proto, key)
     }
+    if let fn = jsFlat(object) as? JSFunctionObject {
+        if fn.hasOwn(key) || key == "call" || key == "apply" || key == "bind" { return true }
+        if let proto = JSPrototypes.customPrototype(of: fn) {
+            return proto is JSNull ? false : jsHasKey(proto, key)
+        }
+        return (fn !== jsFunctionPrototype && jsHasKey(jsFunctionPrototype, key)) || JSPrototypes.objectPrototype.has(key)
+    }
+    if let v = jsFlat(object), v is JSFunction || v is JSMethod {
+        return key == "name" || key == "length" || key == "call" || key == "apply" || key == "bind" || jsHasKey(jsFunctionPrototype, key) || JSPrototypes.objectPrototype.has(key)
+    }
     // A class object passes a cast to a protocol its instances take; its keys are a function's own and its statics.
     if let v = jsFlat(object), jsIsClassObject(v) {
         if key == "name" || key == "length" || key == "prototype" { return true }

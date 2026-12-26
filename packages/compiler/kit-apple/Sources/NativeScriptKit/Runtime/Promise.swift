@@ -963,14 +963,14 @@ private func jsCallableMethod(_ value: Any?) -> JSMethod? {
 /// global Promise is the only promise constructor a compiled program has.
 public final class JSPromiseConstructor: Sendable {
     public static let promise = JSPromiseConstructor()
+    let own: JSObject = {
+        let o = JSObject()
+        try? o.defineProperty(JSSymbol.species.key, JSPropertyDescriptor(get: { $0 }, rawGet: JSPrototypes.speciesGetter, enumerable: false, configurable: true))
+        return o
+    }()
     private init() {}
     public subscript(jsKey key: String) -> Any? {
-        get {
-            if key == JSSymbol.species.key { return self }
-            return try? jsSideProperties(self, create: false)?.get(key, receiver: self)
-        }
-        set {
-            jsSideProperties(self, create: true)?[key] = newValue
-        }
+        get { try? own.get(key, receiver: self) }
+        set { try? own.put(key, newValue) }
     }
 }

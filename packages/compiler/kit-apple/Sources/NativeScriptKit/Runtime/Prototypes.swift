@@ -48,9 +48,12 @@ public enum JSPrototypes {
         p["hasOwnProperty"] = { this, a in jsHasOwn(this, key(a)) } as JSMethod
         p["propertyIsEnumerable"] = { this, a in jsHasOwn(this, key(a)) && jsKeysOf(this).contains(key(a)) } as JSMethod
         p["isPrototypeOf"] = { this, a in
+            guard let t = jsFlat(this), !(t is JSNull) else { return false }
             var current = try? jsGetPrototypeOf(jsArg(a, 0))
-            while let c = jsFlat(current), !(c is JSNull) {
-                if let o = c as? JSObject, let t = jsFlat(this) as? JSObject, o === t { return true }
+            var hops = 0
+            while let c = jsFlat(current), !(c is JSNull), hops < 64 {
+                hops += 1
+                if jsStrictEquals(c, t) { return true }
                 current = try? jsGetPrototypeOf(c)
             }
             return false
@@ -195,6 +198,12 @@ public enum JSPrototypes {
         return o
     }()
 
+    static let speciesGetter: JSFunctionObject = JSFunctionObject("get [Symbol.species]", 0) { thisArg, _ in thisArg }
+
+    private static func hasDefaultSpecies(_ cls: AnyClass) -> Bool {
+        cls is JSMapProtocol.Type || cls is JSSetProtocol.Type || cls === JSArrayBuffer.self || cls === JSRegExp.self || jsTypedArrayClassBytesPerElement(cls) != nil
+    }
+
     static func classOwnDescriptor(_ cls: AnyClass, _ key: String) -> JSObject? {
         let id = ObjectIdentifier(cls)
         tableLock.lock()
@@ -203,6 +212,9 @@ public enum JSPrototypes {
         tableLock.unlock()
         if let existing, existing.has(key) { return existing.descriptor(key) }
         if deleted { return nil }
+        if key == JSSymbol.species.key && hasDefaultSpecies(cls) {
+            return JSObject([("get", speciesGetter), ("set", nil), ("enumerable", false), ("configurable", true)])
+        }
         guard let d = classDefaultDescriptor(cls, key) else { return nil }
         return JSObject([("value", d.value), ("writable", d.writable), ("enumerable", d.enumerable), ("configurable", d.configurable)])
     }
@@ -219,6 +231,7 @@ public enum JSPrototypes {
         tableLock.unlock()
         if let existing, existing.has(key) { return .some(try? existing.get(key, receiver: cls)) }
         if deleted { return .some(nil) }
+        if key == JSSymbol.species.key && hasDefaultSpecies(cls) { return .some(cls) }
         if cls === JSSymbol.self, let sym = wellKnownSymbol(key) { return .some(sym) }
         return nil
     }
@@ -242,6 +255,9 @@ public enum JSPrototypes {
         if let existing, existing.has(key) {
             try existing.put(key, value)
             return
+        }
+        if !deleted && key == JSSymbol.species.key && hasDefaultSpecies(cls) {
+            throw JSException(JSTypeError("Cannot set property \(key) which has only a getter"))
         }
         if !deleted, let d = classDefaultDescriptor(cls, key) {
             if !d.writable {
@@ -272,6 +288,12 @@ public enum JSPrototypes {
             tableLock.unlock()
             return true
         }
+        if !deleted && key == JSSymbol.species.key && hasDefaultSpecies(cls) {
+            tableLock.lock()
+            classDeleted[id, default: []].insert(key)
+            tableLock.unlock()
+            return true
+        }
         if !deleted, let d = classDefaultDescriptor(cls, key) {
             if !d.configurable { throw JSException(JSTypeError("Cannot delete property '\(key)'")) }
             tableLock.lock()
@@ -288,8 +310,12 @@ public enum JSPrototypes {
         let deleted = classDeleted[id]?.contains(key) == true
         tableLock.unlock()
         let own = ensureClassOwn(cls)
-        if !own.has(key), !deleted, let def = classDefaultDescriptor(cls, key) {
-            try own.defineProperty(key, JSPropertyDescriptor(value: .some(def.value), enumerable: def.enumerable, writable: def.writable, configurable: def.configurable))
+        if !own.has(key), !deleted {
+            if key == JSSymbol.species.key && hasDefaultSpecies(cls) {
+                try own.defineProperty(key, JSPropertyDescriptor(get: { $0 }, rawGet: speciesGetter, enumerable: false, configurable: true))
+            } else if let def = classDefaultDescriptor(cls, key) {
+                try own.defineProperty(key, JSPropertyDescriptor(value: .some(def.value), enumerable: def.enumerable, writable: def.writable, configurable: def.configurable))
+            }
         }
         tableLock.lock()
         classDeleted[id]?.remove(key)
@@ -678,6 +704,7 @@ public func jsHasOwn(_ object: Any?, _ key: String) -> Bool {
     if let error = flat as? JSError, jsErrorOwns(error, key) { return true }
     if let definable = flat as? JSDefinable, jsSideProperties(definable, create: false)?.has(key) == true { return true }
     switch flat {
+    case let p as JSPromiseConstructor: return p.own.has(key)
     case let o as JSObject: return o.has(key)
     case let f as JSFunctionObject: return f.hasOwn(key)
     case let e as JSExpando: return e.jsExpando?.has(key) == true || e.jsKeys.contains(key)

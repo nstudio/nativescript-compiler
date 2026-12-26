@@ -11,7 +11,7 @@ import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, isThisParameter, kotlinString, optionalType, splitTopLevel, undefinedAbsent, RT, adaptOf } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, undefinedLiteral } from '../semantics/lang.ts';
-import { arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
+import { arrayDynamicSearchCall, arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
 import { callbackArity } from '../semantics/ast.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
@@ -151,6 +151,8 @@ export const builtinMethods = {
 			case 'indexOf':
 			case 'lastIndexOf':
 			case 'includes': {
+				const dynSearch = e.arguments[1] ? arrayDynamicSearchCall(this, t, name, e, argumentRunsConversion(this, e.arguments[1]), { jsCallMethod: RT.jsCallMethod, stringLit: kotlinString, wrapCall: (c) => c }) : null;
+				if (dynSearch) return dynSearch;
 				const arg0 = e.arguments[0];
 				// `JSArray.includes`/`indexOf`/`lastIndexOf` take `Any?` and compare with SameValueZero/`===`:
 				// avoid coercing mismatched types (e.g. `"42"` on `number[]`) into the element type.

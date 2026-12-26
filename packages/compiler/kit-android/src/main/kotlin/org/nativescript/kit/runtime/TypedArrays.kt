@@ -394,7 +394,16 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     /** `array.subarray(begin, end)`: a view of the same bytes. */
     fun subarray(begin: Double? = null, end: Double? = null): A {
         val (from, to) = jsRelativeRange(begin, end, count)
-        checkSpeciesConstructor()
+        val custom = speciesCreate(arrayOf(buffer, (offset + from * stride).toDouble(), (to - from).toDouble()))
+        @Suppress("UNCHECKED_CAST")
+        if (custom != null && custom.javaClass == this.javaClass) return custom as A
+        return make(JSTypedArrayLayout(buffer, offset + from * stride, to - from))
+    }
+
+    private fun subarrayDynamic(begin: Double? = null, end: Double? = null): Any {
+        val (from, to) = jsRelativeRange(begin, end, count)
+        val custom = speciesCreate(arrayOf(buffer, (offset + from * stride).toDouble(), (to - from).toDouble()))
+        if (custom != null) return custom
         return make(JSTypedArrayLayout(buffer, offset + from * stride, to - from))
     }
 
@@ -419,8 +428,27 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     /** `array.slice(start, end)`: a new array of a copy of those elements. */
     fun slice(start: Double? = null, end: Double? = null): A {
         val (from, to) = jsRelativeRange(start, end, count)
-        checkSpeciesConstructor()
-        val copy = make(JSTypedArrayLayout.fresh(to - from, kind))
+        val n = to - from
+        val custom = speciesCreate(arrayOf(n.toDouble()))
+        if (custom != null) {
+            for (k in 0 until n) custom.jsSetAnyElement(k, value(from + k))
+            @Suppress("UNCHECKED_CAST")
+            if (custom.javaClass == this.javaClass) return custom as A
+        }
+        val copy = make(JSTypedArrayLayout.fresh(n, kind))
+        for (k in from until to) copy.put(value(k), k - from)
+        return copy
+    }
+
+    private fun sliceDynamic(start: Double? = null, end: Double? = null): Any {
+        val (from, to) = jsRelativeRange(start, end, count)
+        val n = to - from
+        val custom = speciesCreate(arrayOf(n.toDouble()))
+        if (custom != null) {
+            for (k in 0 until n) custom.jsSetAnyElement(k, value(from + k))
+            return custom
+        }
+        val copy = make(JSTypedArrayLayout.fresh(n, kind))
         for (k in from until to) copy.put(value(k), k - from)
         return copy
     }
@@ -595,9 +623,25 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     fun map(f: (V, Double, A) -> V): A = mapped { v, k -> f(v, k.toDouble(), self) }
 
     private inline fun mapped(f: (V, Int) -> V): A {
-        checkSpeciesConstructor()
+        val custom = speciesCreate(arrayOf(count.toDouble()))
+        if (custom != null) {
+            for (k in 0 until count) custom.jsSetAnyElement(k, f(value(k), k))
+            @Suppress("UNCHECKED_CAST")
+            if (custom.javaClass == this.javaClass) return custom as A
+        }
         val out = make(JSTypedArrayLayout.fresh(count, kind))
         for (k in 0 until count) out.put(f(value(k), k), k)
+        return out
+    }
+
+    private inline fun mappedDynamic(f: (V, Int) -> Any?): Any {
+        val custom = speciesCreate(arrayOf(count.toDouble()))
+        if (custom != null) {
+            for (k in 0 until count) custom.jsSetAnyElement(k, f(value(k), k))
+            return custom
+        }
+        val out = make(JSTypedArrayLayout.fresh(count, kind))
+        for (k in 0 until count) out.put(element.convert(f(value(k), k)), k)
         return out
     }
 
@@ -612,7 +656,26 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
             val v = value(k)
             if (test(v, k)) kept.add(v)
         }
-        checkSpeciesConstructor()
+        val custom = speciesCreate(arrayOf(kept.size.toDouble()))
+        if (custom != null) {
+            for (k in kept.indices) custom.jsSetAnyElement(k, kept[k])
+            @Suppress("UNCHECKED_CAST")
+            if (custom.javaClass == this.javaClass) return custom as A
+        }
+        return make(JSTypedArrayLayout.fresh(kept.size, kind, kept))
+    }
+
+    private inline fun filteredDynamic(test: (V, Int) -> Boolean): Any {
+        val kept = ArrayList<Any?>()
+        for (k in 0 until count) {
+            val v = value(k)
+            if (test(v, k)) kept.add(v)
+        }
+        val custom = speciesCreate(arrayOf(kept.size.toDouble()))
+        if (custom != null) {
+            for (k in kept.indices) custom.jsSetAnyElement(k, kept[k])
+            return custom
+        }
         return make(JSTypedArrayLayout.fresh(kept.size, kind, kept))
     }
 
@@ -751,25 +814,44 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         set(k.toDouble(), element.convert(value))
     }
 
-    /** Checks ECMA-262 SpeciesConstructor (`Get(self, "constructor")`) when overridden on the instance or prototype. */
-    private fun checkSpeciesConstructor() {
+    internal fun jsSetAnyElement(index: Int, value: Any?) {
+        if (index in 0 until count) put(element.convert(value), index)
+    }
+
+    /** ECMA-262 TypedArraySpeciesCreate: resolves SpeciesConstructor when overridden and constructs & validates the target TypedArray. */
+    private fun speciesCreate(args: Array<Any?>): JSTypedArray<*, *>? {
         val own = protoProps
         val proto = jsTypedArrayPrototype(kind)
         val pp = proto.protoProps
         val ctor: Any? = when {
             own != null && own.has("constructor") -> own.get("constructor", this)
             !isPrototype && pp != null && pp.has("constructor") -> pp.get("constructor", this)
-            !isPrototype && proto.deletedConstructor -> return
-            else -> return
+            !isPrototype && proto.deletedConstructor -> return null
+            else -> return null
         }
-        val flat = jsBox(ctor) ?: return
+        val flat = jsBox(ctor) ?: return null
         if (flat === JSNull || flat is String || flat is Boolean || flat is Number || flat is JSSymbol || flat is JSBigInt) throw JSException(JSTypeError("${jsInspect(flat)} is not a constructor"))
-        if (flat is JSDynamic) {
-            val species = jsBox(jsGetSym(flat, JSSymbol.species))
-            if (species != null && species !== JSNull && species !is Class<*> && species !is JSFunction && species !is Function<*>) {
-                throw JSException(JSTypeError("${jsInspect(species)} is not a constructor"))
-            }
+        val species = when {
+            flat is JSDynamic -> jsBox(jsGetSym(flat, JSSymbol.species))
+            flat is Class<*> -> jsBox(jsGet(flat, JSSymbol.species.key))
+            else -> return null
         }
+        if (species == null || species === JSNull) return null
+        if (species is Class<*> && species == this.javaClass) return null
+        val created = when (species) {
+            is Class<*>, is JSConstructible, is JSMethod -> jsNew(species, *args)
+            is JSFunction -> species.body(args.toList())
+            is Function<*> -> jsCall(species, *args)
+            else -> throw JSException(JSTypeError("${jsInspect(species)} is not a constructor"))
+        }
+        val ta = jsBox(created) as? JSTypedArray<*, *>
+            ?: throw JSException(JSTypeError("Derived TypedArray constructor did not return a TypedArray"))
+        if (ta.buffer.detached) throw JSException(JSTypeError("Derived TypedArray constructor returned a detached TypedArray"))
+        jsCheckContentType(kind, ta.kind)
+        if (args.size == 1 && args[0] is Double && ta.count < (args[0] as Double).toInt()) {
+            throw JSException(JSTypeError("Derived TypedArray constructor created a too small array"))
+        }
+        return ta
     }
 
     /** The methods untyped code calls by name, with JavaScript values. */
@@ -778,8 +860,8 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
         fun test(callback: Any?): (V, Int) -> Boolean = { v, k -> jsTruthy(jsCall(callback, v, k.toDouble(), this)) }
         return when (key) {
             "set" -> JSMethod { _, a -> set(arg(a, 0), number(a, 1)); null }
-            "subarray" -> JSMethod { _, a -> subarray(number(a, 0), number(a, 1)) }
-            "slice" -> JSMethod { _, a -> slice(number(a, 0), number(a, 1)) }
+            "subarray" -> JSMethod { _, a -> subarrayDynamic(number(a, 0), number(a, 1)) }
+            "slice" -> JSMethod { _, a -> sliceDynamic(number(a, 0), number(a, 1)) }
             "fill" -> JSMethod { _, a -> fill(element.convert(arg(a, 0)), number(a, 1), number(a, 2)) }
             "copyWithin" -> JSMethod { _, a -> copyWithin(number(a, 0) ?: 0.0, number(a, 1), number(a, 2)) }
             "reverse" -> JSMethod { _, _ -> reverse() }
@@ -793,15 +875,15 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
                 if (callback == null) toSorted() else { jsCheckCallable(callback); toSorted { x, y -> jsToNumber(jsCall(callback, x, y)) } }
             }
             "at" -> JSMethod { _, a -> at(number(a, 0) ?: 0.0) }
-            "indexOf" -> JSMethod { _, a -> element.searched(arg(a, 0))?.let { indexOf(it, number(a, 1)) } ?: -1.0 }
-            "lastIndexOf" -> JSMethod { _, a -> element.searched(arg(a, 0))?.let { if (a.size > 1) lastIndexOf(it, number(a, 1) ?: 0.0) else lastIndexOf(it) } ?: -1.0 }
-            "includes" -> JSMethod { _, a -> element.searched(arg(a, 0))?.let { includes(it, number(a, 1)) } ?: false }
+            "indexOf" -> JSMethod { _, a -> if (count == 0) -1.0 else { val from = number(a, 1); element.searched(arg(a, 0))?.let { indexOf(it, from) } ?: -1.0 } }
+            "lastIndexOf" -> JSMethod { _, a -> if (count == 0) -1.0 else { val from = if (a.size > 1) (number(a, 1) ?: 0.0) else null; element.searched(arg(a, 0))?.let { lastIndexOf(it, from) } ?: -1.0 } }
+            "includes" -> JSMethod { _, a -> if (count == 0) false else { val from = number(a, 1); element.searched(arg(a, 0))?.let { includes(it, from) } ?: false } }
             "join" -> JSMethod { _, a -> join(if (jsIsNullish(arg(a, 0))) "," else jsToString(arg(a, 0))) }
             "toString" -> JSMethod { _, _ -> toString() }
             "toLocaleString" -> JSMethod { _, a -> toLocaleString(a.getOrNull(0), a.getOrNull(1)) }
             "forEach" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); val t = test(cb); first { v, k -> t(v, k); false }; null }
-            "map" -> JSMethod { _, a -> val callback = arg(a, 0); jsCheckCallable(callback); mapped { v, k -> element.convert(jsCall(callback, v, k.toDouble(), this)) } }
-            "filter" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); filtered(test(cb)) }
+            "map" -> JSMethod { _, a -> val callback = arg(a, 0); jsCheckCallable(callback); mappedDynamic { v, k -> jsCall(callback, v, k.toDouble(), this) } }
+            "filter" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); filteredDynamic(test(cb)) }
             "find" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); findEntry(false, test(cb)) }
             "findIndex" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); first(false, test(cb)).toDouble() }
             "findLast" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); findEntry(true, test(cb)) }
@@ -828,8 +910,8 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
 
 private fun arg(args: Array<out Any?>, i: Int): Any? = if (i < args.size) args[i] else null
 
-/** An optional numeric argument of a method called by name: undefined and null are absent. */
-private fun optionalNumber(args: Array<out Any?>, i: Int): Double? = arg(args, i).let { if (jsIsNullish(it)) null else jsToNumber(it) }
+/** An optional numeric argument of a method called by name: only undefined is absent (null converts to 0). */
+private fun optionalNumber(args: Array<out Any?>, i: Int): Double? = arg(args, i).let { if (it == null) null else jsToNumber(it) }
 
 /**
  * A typed array of numbers, its elements read and written as unboxed doubles: `array[i]` and

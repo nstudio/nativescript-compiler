@@ -14,6 +14,9 @@ public func jsArg(_ arguments: [Any?], _ index: Int) -> Any? {
 @discardableResult
 public func jsDelete(_ object: Any?, _ key: String) throws -> Bool {
     switch jsIdentity(jsFlat(object)) {
+    case let p as JSPromiseConstructor:
+        if !p.own.delete(key) { throw JSException(JSTypeError("Cannot delete property '\(key)' of Promise")) }
+        return true
     case let cls as AnyClass:
         return try JSPrototypes.classOwnDelete(cls, key)
     case is JSBigInt.Type:
@@ -88,10 +91,12 @@ public struct JSPropertyDescriptor {
     public var writable: Bool?
     public var configurable: Bool?
 
-    public init(value: Any?? = nil, get: ((Any?) throws -> Any?)? = nil, set: ((Any?, Any?) throws -> Void)? = nil, enumerable: Bool? = nil, writable: Bool? = nil, configurable: Bool? = nil) {
+    public init(value: Any?? = nil, get: ((Any?) throws -> Any?)? = nil, set: ((Any?, Any?) throws -> Void)? = nil, rawGet: Any? = nil, rawSet: Any? = nil, enumerable: Bool? = nil, writable: Bool? = nil, configurable: Bool? = nil) {
         self.value = value
         self.get = get
         self.set = set
+        self.rawGet = rawGet
+        self.rawSet = rawSet
         self.enumerable = enumerable
         self.writable = writable
         self.configurable = configurable
@@ -203,7 +208,8 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
         case "apply": return try f.call(this, try jsArgumentList(arguments.count > 1 ? arguments[1] : nil))
         case "bind":
             let bound = Array(arguments.dropFirst())
-            return JSFunctionObject("bound \(f.name)", max(0, f.length - bound.count)) { _, rest in try f.call(this, bound + rest) }
+            let targetName = (try? jsGet(f, "name")) as? String ?? ""
+            return JSFunctionObject("bound \(targetName)", max(0, f.length - bound.count), isBound: true) { _, rest in try f.call(this, bound + rest) }
         default: break
         }
     }
@@ -218,8 +224,8 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
     if key == "bind", let f = jsFlat(object), f is JSMethod || f is JSFunction {
         let this = arguments.first ?? nil
         let bound = Array(arguments.dropFirst())
-        if let method = f as? JSMethod { return { (rest: [Any?]) throws -> Any? in try method(this, bound + rest) } as JSFunction }
-        if let function = f as? JSFunction { return { (rest: [Any?]) throws -> Any? in try function(bound + rest) } as JSFunction }
+        if let method = f as? JSMethod { return JSFunctionObject("bound ", 0, isBound: true) { _, rest in try method(this, bound + rest) } }
+        if let function = f as? JSFunction { return JSFunctionObject("bound ", 0, isBound: true) { _, rest in try function(bound + rest) } }
     }
     // `cls.new()` of a native class object: an instance of its plain initializer, as `[cls new]`.
     if key == "new", arguments.isEmpty, let cls = jsFlat(object) as? NSObject.Type { return cls.init() }
@@ -270,6 +276,8 @@ public protocol JSAccessorKeyed: AnyObject {
 public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) throws -> Any? {
     let d = try JSPropertyDescriptor(descriptor)
     switch jsFlat(object) {
+    case let p as JSPromiseConstructor:
+        try p.own.defineProperty(key, d)
     case let cls as AnyClass:
         try JSPrototypes.classOwnDefine(cls, key, d)
     case is JSBigInt.Type:
@@ -378,6 +386,8 @@ func jsSideProperties(_ object: AnyObject, create: Bool) -> JSObject? {
 /// `Object.getOwnPropertyDescriptor(object, key)`.
 public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
     switch jsFlat(object) {
+    case let p as JSPromiseConstructor:
+        return p.own.descriptor(key)
     case let cls as AnyClass:
         return JSPrototypes.classOwnDescriptor(cls, key)
     case is JSBigInt.Type:

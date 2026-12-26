@@ -113,7 +113,7 @@ export const parametersMethods = {
 					if (this.states.nullishHeld(p)) return closure ? `${name}: ${nullishType(t)}` : `_ ${name}: ${nullishType(t)}${p.questionToken || p.initializer ? ' = nil' : ''}`;
 					// `accessory: UITabAccessory | null`, checked without strictNullChecks: null still passes; the body reads it unwrapped.
 					if (!closure && (this.optionalWidened(p) || this.isOptionalDiParam(p))) t = optionalType(t);
-					else if (this.states.mayBeNull(p)) t = this.lenient || (closure && (this.protocols.has(t) || t.startsWith('any '))) ? optionalType(t) : implicitType(t);
+					else if (!isUntyped(spelledType(t)) && this.states.mayBeNull(p)) t = this.lenient || (closure && (this.protocols.has(t) || t.startsWith('any '))) ? optionalType(t) : implicitType(t);
 					let given = '';
 					if (p.questionToken || (p.initializer && !this.templateParams)) {
 						if (!closure && this.constantDefault(p)) given = ` = ${this.storedInit(p.initializer!, t, false, p)}`;

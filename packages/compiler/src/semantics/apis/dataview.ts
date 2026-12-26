@@ -128,6 +128,26 @@ export function bufferMethodCall(
 	};
 	if (receiverType === 'JSDataView') return dataViewMethodCall(receiver(), method, args, ops);
 	if (method === 'set') return typedArraySetCall(receiver(), receiverType, args, ops);
+	if ((method === 'slice' || method === 'subarray') && !args.some(ts.isSpreadElement) && args.some((x) => { const k = optionalBufferArgKind(x, (n) => b.typeOf(n)); return k === 'zero' || k === 'omitted' || k === 'untyped' || (k === 'number' && b.typeOf(x).replace(/[?!]$/, '') !== 'Double'); })) {
+		const idx = (x: ts.Expression) => {
+			switch (optionalBufferArgKind(x, (n) => b.typeOf(n))) {
+				case 'zero': return syntax.zero;
+				case 'omitted': return syntax.nullLit;
+				case 'double': return b.expr(x);
+				default: return ops.toNumber(x);
+			}
+		};
+		return syntax.wrapCall(`${receiver()}.${method}(${args.slice(0, 2).map(idx).join(', ')})`);
+	}
+	if ((method === 'indexOf' || method === 'lastIndexOf' || method === 'includes') && args.length >= 2 && !args.some(ts.isSpreadElement)) {
+		const fromT = b.typeOf(args[1]).replace(/[?!]$/, '');
+		const fromKind = optionalBufferArgKind(args[1], (n) => b.typeOf(n));
+		if (fromKind === 'untyped' || (fromKind === 'number' && !['Double', 'Bool', 'Boolean', 'String'].includes(fromT))) {
+			const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver()}, ${syntax.stringLit(method)}, ${b.coerce(args[0], 'Any?')}, ${b.coerce(args[1], 'Any?')})`);
+			const resT = b.typeOf(callExpr);
+			return isUntyped(spelledType(resT)) ? call : b.fromAnyCode(call, resT, true);
+		}
+	}
 	if (method === 'toLocaleString' && !args.some(ts.isSpreadElement)) {
 		return syntax.wrapCall(`${receiver()}.toLocaleString(${args.slice(0, 2).map((x) => b.coerce(x, 'Any?')).join(', ')})`);
 	}
@@ -186,6 +206,21 @@ export function typedArrayElementRhs(
 	if (kind === 'bigint') return bigInt(storeAny());
 	if (kind === 'number') return number(storeAny());
 	return null;
+}
+
+/** Lower `arr.indexOf/lastIndexOf/includes(x, fromIndex)` via `jsCallMethod` when `fromIndex` runs a conversion, so `length === 0` returns before `ToInteger(fromIndex)`. */
+export function arrayDynamicSearchCall(
+	b: { coerce(e: ts.Expression, t: string): string; typeOf(e: ts.Expression): string; fromAnyCode(code: string, target: string, unchecked?: boolean): string },
+	recv: string,
+	name: string,
+	e: ts.CallExpression,
+	runsConversion: boolean,
+	syntax: { jsCallMethod: string; stringLit(s: string): string; wrapCall(c: string): string },
+): string | null {
+	if (e.arguments.length < 2 || e.arguments.some(ts.isSpreadElement) || !runsConversion) return null;
+	const call = syntax.wrapCall(`${syntax.jsCallMethod}(${recv}, ${syntax.stringLit(name)}, ${b.coerce(e.arguments[0], 'Any?')}, ${b.coerce(e.arguments[1], 'Any?')})`);
+	const resT = b.typeOf(e);
+	return isUntyped(spelledType(resT)) ? call : b.fromAnyCode(call, resT, true);
 }
 
 /** Lower `arr.fill(val, start?, end?)` or `arr.slice(start?, end?)` with JS optional index coercions. */

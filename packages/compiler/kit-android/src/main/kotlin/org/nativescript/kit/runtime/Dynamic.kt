@@ -39,6 +39,7 @@ fun jsFunction(name: String, length: Int, body: (List<Any?>) -> Any?): JSFunctio
 fun jsFunction(length: Int, original: Any, body: (List<Any?>) -> Any?): JSFunction = JSFunction(body).also { it.length = length; it.original = original }
 
 fun jsFunction(length: Int, original: Any, packs: Boolean, body: (List<Any?>) -> Any?): JSFunction = JSFunction(body).also { it.length = length; it.original = original; it.packs = packs }
+fun jsFunction(name: String, length: Int, original: Any, body: (List<Any?>) -> Any?): JSFunction = JSFunction(body).also { it.name = name; it.length = length; it.original = original }
 
 /** A value where a collection's element type goes, null included, as script stores it (the element type is erased). */
 @Suppress("UNCHECKED_CAST")
@@ -339,7 +340,11 @@ abstract class JSAdapted(val original: Any) {
     override fun hashCode(): Int = jsUnadapted(this).hashCode()
 }
 /** The function an adaptation (or an adaptation of one) was made from. */
-internal fun jsUnadapted(f: Any): Any { var g = f; while (g is JSAdapted) g = g.original; return g }
+internal fun jsUnadapted(f: Any): Any {
+    var g = f
+    while (g is JSAdapted || g is JSMethodHolder) g = if (g is JSAdapted) g.original else (g as JSMethodHolder).method
+    return g
+}
 class JSAdapted0<R>(original: Any, private val body: () -> R) : JSAdapted(original), () -> R { override fun invoke(): R = body() }
 class JSAdapted1<A, R>(original: Any, private val body: (A) -> R) : JSAdapted(original), (A) -> R { override fun invoke(a: A): R = body(a) }
 class JSAdapted2<A, B, R>(original: Any, private val body: (A, B) -> R) : JSAdapted(original), (A, B) -> R { override fun invoke(a: A, b: B): R = body(a, b) }
@@ -374,20 +379,20 @@ private class JSNonCallable2(override val original: Any?) : Function2<Any?, Any?
 @Suppress("UNCHECKED_CAST")
 fun <R> jsFunction0(f: Any?): () -> R = (when {
     f is JSMethod -> JSMethodAs0(f)
-    !jsIsFunction(f) && f !is Class<*> -> JSNonCallable0(f)
-    else -> jsWrapped(f) as? Function0<Any?> ?: { jsCall(f) }
+    f == null || (!jsIsFunction(f) && f !is Class<*>) -> JSNonCallable0(f)
+    else -> jsWrapped(f) as? Function0<Any?> ?: JSAdapted0(f) { jsCall(f) }
 }) as () -> R
 @Suppress("UNCHECKED_CAST")
 fun <A, R> jsFunction1(f: Any?): (A) -> R = (when {
     f is JSMethod -> JSMethodAs1(f)
-    !jsIsFunction(f) && f !is Class<*> -> JSNonCallable1(f)
-    else -> jsWrapped(f) as? Function1<Any?, Any?> ?: { a: Any? -> jsCall(f, a) }
+    f == null || (!jsIsFunction(f) && f !is Class<*>) -> JSNonCallable1(f)
+    else -> jsWrapped(f) as? Function1<Any?, Any?> ?: JSAdapted1(f) { a: Any? -> jsCall(f, a) }
 }) as (A) -> R
 @Suppress("UNCHECKED_CAST")
 fun <A, B, R> jsFunction2(f: Any?): (A, B) -> R = (when {
     f is JSMethod -> JSMethodAs2(f)
-    !jsIsFunction(f) && f !is Class<*> -> JSNonCallable2(f)
-    else -> jsWrapped(f) as? Function2<Any?, Any?, Any?> ?: { a: Any?, b: Any? -> jsCall(f, a, b) }
+    f == null || (!jsIsFunction(f) && f !is Class<*>) -> JSNonCallable2(f)
+    else -> jsWrapped(f) as? Function2<Any?, Any?, Any?> ?: JSAdapted2(f) { a: Any?, b: Any? -> jsCall(f, a, b) }
 }) as (A, B) -> R
 @Suppress("UNCHECKED_CAST")
 fun <A, B, C, R> jsFunction3(f: Any?): (A, B, C) -> R =

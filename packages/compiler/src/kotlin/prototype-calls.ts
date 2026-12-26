@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { cast, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
-import { aliasedPrototypeMember, isDirectObjectPrototypeMember, isEmptyArrayPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
+import { aliasedPrototypeMember, dynamicBindCall, isDirectObjectPrototypeMember, isEmptyArrayPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
 import { isLibDeclaration, nonVirtualName, implementationOf } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { programBase, declaringMethod } from '../semantics/classes.ts';
@@ -110,6 +110,8 @@ export const prototypeCallsMethods = {
 		if (!takesThis && thisArg && !effectless(thisArg)) return null;
 		const given = [...(takesThis ? [thisArg] : []), ...rest];
 		if (method === 'bind') {
+			const dynBind = dynamicBindCall(this, target, e, (t) => isUntyped(spelledType(t)), RT.jsCallMethod, (c) => c, this.checker);
+			if (dynBind) return dynBind;
 			if (!takesThis && !rest.length) return fn;
 			const names = parts.params.map((_, k) => this.marks.pureCode(`__b${k}`));
 			const fixed = given.map((a, k) => (a ? this.coerce(a, parts.params[k]) : 'null'));

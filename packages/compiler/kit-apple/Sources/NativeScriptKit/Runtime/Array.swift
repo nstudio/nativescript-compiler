@@ -1947,14 +1947,20 @@ func jsArrayMethod(_ array: JSArrayProtocol, _ key: String) -> JSMethod? {
     case "reduce": return { _, args in try fold(args, Array(0..<array.jsLength)) }
     case "reduceRight": return { _, args in try fold(args, Array((0..<array.jsLength).reversed())) }
     case "includes":
-        return { _, args in array.jsAnyElements[min(position(args, 1, 0), array.jsLength)...].contains { jsSameValueZero($0, jsArg(args, 0)) } }
+        return { _, args in
+            guard array.jsLength > 0 else { return false }
+            let elements = array.jsAnyElements
+            return elements[min(position(args, 1, 0), elements.count)...].contains { jsSameValueZero($0, jsArg(args, 0)) }
+        }
     case "indexOf":
         return { _, args in
+            guard array.jsLength > 0 else { return -1.0 }
             let elements = array.jsAnyElements
             return Double((position(args, 1, 0)..<elements.count).first { jsStrictEquals(elements[$0], jsArg(args, 0)) } ?? -1)
         }
     case "lastIndexOf":
         return { _, args in
+            guard array.jsLength > 0 else { return -1.0 }
             let elements = array.jsAnyElements
             let from = args.count > 1 ? (number(args, 1) ?? 0) : Double(elements.count - 1)
             let last = from < 0 ? elements.count + Int(jsToIntegerOrInfinity(max(from, -Double(elements.count) - 1))) : min(Int(jsToIntegerOrInfinity(min(from, Double(elements.count)))), elements.count - 1)

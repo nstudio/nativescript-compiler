@@ -1391,7 +1391,29 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
                 let expando = jsExpando(instance, as: shape.expandoType!)
                 return shape.symbolPlain ? jsExpandoSymbolGet(expando, key) : jsExpandoGet(expando, key)
             }
-            let dyn = jsDynamic(instance, as: shape.dynamicType!)
+            if shape.function {
+            let fn = unsafeDowncast(instance, to: JSFunctionObject.self)
+            if fn.isBound && (key == "caller" || key == "arguments") {
+                throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
+            }
+            if let own = try fn.ownGet(key, receiver: fn) { return own }
+            if let v = fn[jsKey: key] { return v }
+            if fn !== jsFunctionPrototype, let inherited = try jsFunctionPrototype.ownGet(key, receiver: fn) { return inherited }
+            if key == "constructor" { return jsFunctionConstructor }
+            return nil
+        }
+        let dyn = jsDynamic(instance, as: shape.dynamicType!)
+            if shape.function {
+                let fn = unsafeDowncast(instance, to: JSFunctionObject.self)
+                if fn.isBound && (key == "caller" || key == "arguments") {
+                    throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
+                }
+                if let own = try fn.ownGet(key, receiver: fn) { return own }
+                if let v = fn[jsKey: key] { return v }
+                if fn !== jsFunctionPrototype, let inherited = try jsFunctionPrototype.ownGet(key, receiver: fn) { return inherited }
+                if key == "constructor" { return jsFunctionConstructor }
+                return nil
+            }
             if let view = instance as? JSArrayBufferView, view.jsElementKind != nil {
                 if let side = jsSideProperties(instance, create: false), side.has(key) { return try side.get(key, receiver: instance) }
                 if key == "constructor", let proto = jsTypedArrayPrototype(view.jsElementKind!) as AnyObject?, proto !== instance, let pside = jsSideProperties(proto, create: false) {
@@ -1419,6 +1441,17 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         if shape.symbolFieldsPlain, jsIsSymbolKey(key) {
             let expando = jsExpando(instance, as: shape.expandoType!)
             return shape.symbolPlain ? jsExpandoSymbolGet(expando, key) : jsExpandoGet(expando, key)
+        }
+        if shape.function {
+            let fn = unsafeDowncast(instance, to: JSFunctionObject.self)
+            if fn.isBound && (key == "caller" || key == "arguments") {
+                throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
+            }
+            if let own = try fn.ownGet(key, receiver: fn) { return own }
+            if let v = fn[jsKey: key] { return v }
+            if fn !== jsFunctionPrototype, let inherited = try jsFunctionPrototype.ownGet(key, receiver: fn) { return inherited }
+            if key == "constructor" { return jsFunctionConstructor }
+            return nil
         }
         let dyn = jsDynamic(instance, as: shape.dynamicType!)
         if let v = dyn[jsKey: key] { return v }
@@ -1504,8 +1537,7 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         if let index = jsArrayIndex(key) { return Int(index) < elements.count ? jsFlat(elements[Int(index)]) : nil }
         return nil
     case let p as JSPromiseConstructor:
-        if key == JSSymbol.species.key { return p }
-        return try jsSideProperties(p, create: false)?.get(key, receiver: p)
+        return try p.own.get(key, receiver: p)
     case let thenable as JSThenable:
         if let side = jsSideProperties(thenable, create: false), side.has(key) {
             return try side.get(key, receiver: thenable)
@@ -1518,7 +1550,9 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
     case let number as Double:
         return key == "constructor" ? jsNumberConstructor : jsNumberMethod(number, key)
     case is JSFunction, is JSMethod:
-        return key == "constructor" ? jsFunctionConstructor : jsFunctionMethod(key)
+        if key == "constructor" { return jsFunctionConstructor }
+        if let m = jsFunctionMethod(key) { return m }
+        return try jsFunctionPrototype.ownGet(key, receiver: object) ?? nil
     // A Swift struct casts to NSObject too (boxed): a geometry struct is read by its fields first. An NSValue,
     // which Swift bridges to the struct it holds, is the native object (`toValue.CGRectValue`).
     case let value? where !(type(of: value) is AnyClass) && jsIsStruct(value):
@@ -1659,8 +1693,14 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
                 try unsafeDowncast(instance, to: JSObject.self).put(key, value)
                 return
             }
-            if shape.function && (key == "name" || key == "length") {
-                throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of function '\(jsToString(raw))'"))
+            if shape.function {
+                let fn = unsafeDowncast(instance, to: JSFunctionObject.self)
+                if fn.isBound && (key == "caller" || key == "arguments") {
+                    throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
+                }
+                if key == "name" || key == "length" {
+                    throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of function '\(jsToString(raw))'"))
+                }
             }
             if shape.expando {
                 let expando = jsExpando(instance, as: shape.expandoType!)
@@ -1754,6 +1794,8 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
         throw JSException(JSTypeError("Cannot set properties of undefined (setting '\(key)')"))
     case is JSNull:
         throw JSException(JSTypeError("Cannot set properties of null (setting '\(key)')"))
+    case let p as JSPromiseConstructor:
+        try p.own.put(key, value)
     case let cls as AnyClass:
         try JSPrototypes.classOwnSet(cls, key, value)
     case is JSBigInt.Type:
@@ -1762,6 +1804,8 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
         try JSArrayBuffer.jsPrototypeProps.put(key, value)
     case let function? where (key == "name" || key == "length") && jsIsFunction(function):
         throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of function '\(jsToString(function))'"))
+    case let fn as JSFunctionObject where fn.isBound && (key == "caller" || key == "arguments"):
+        throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
     case let plain as JSObject:
         try plain.put(key, value)
     // A property the object was given (`Object.defineProperty(obj, key, …)`): its setter, or its value where writable, throwing as strict code does.
@@ -2748,11 +2792,15 @@ public func jsArrayFromMapped(_ items: Any?, _ mapFn: Any?, _ thisArg: Any? = ni
 }
 
 /// `Array` held as a value: callable without `new` (`Array(3)`), as script's is.
-public let jsArrayBuiltin = jsBuiltinFunction("Array", 1, { a in try jsArrayConstruct(a) }, [
-    ("isArray", jsFunction("isArray", 1) { a in JSArray<Any?>.isArray(jsArg(a, 0)) }),
-    ("from", jsFunction("from", 1) { a in try jsArrayFromDynamic(a) }),
-    ("of", jsFunction("of", 0) { a in JSArray<Any?>(a) }),
-])
+public let jsArrayBuiltin: JSFunctionObject = {
+    let fn = jsBuiltinFunction("Array", 1, { a in try jsArrayConstruct(a) }, [
+        ("isArray", jsFunction("isArray", 1) { a in JSArray<Any?>.isArray(jsArg(a, 0)) }),
+        ("from", jsFunction("from", 1) { a in try jsArrayFromDynamic(a) }),
+        ("of", jsFunction("of", 0) { a in JSArray<Any?>(a) }),
+    ])
+    try? fn.defineOwn(JSSymbol.species.key, JSPropertyDescriptor(get: { $0 }, rawGet: JSPrototypes.speciesGetter, enumerable: false, configurable: true))
+    return fn
+}()
 
 private func jsBuiltinFunction(_ name: String, _ length: Int, _ body: @escaping ([Any?]) throws -> Any?, _ members: [(String, Any?)]) -> JSFunctionObject {
     let function = JSFunctionObject(name, length) { _, a in try body(a) }

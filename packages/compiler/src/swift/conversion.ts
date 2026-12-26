@@ -68,7 +68,7 @@ export const conversionMethods = {
 	},
 
 	/** A typed function value as an untyped JavaScript function, callable through `jsCall`, its `name` and `length` script's to read. */
-	boxFunction(this: Translator, code: string, type: string, restAt = -1, name = '', length?: number, trailing?: { ref: string; from: number }, nullable?: boolean): string {
+	boxFunction(this: Translator, code: string, type: string, restAt = -1, name = '', length?: number, trailing?: { ref: string; from: number }, nullable?: boolean, rawName = false): string {
 		if (nullable === undefined) nullable = this.lenient;
 		// Already a script function (a built-in placed untyped, which counts its arguments).
 		if (/^jsFunction\("\w+", \d+\) \{ a in [^{}]*\}$/.test(code)) return code;
@@ -88,11 +88,12 @@ export const conversionMethods = {
 			: '';
 		const body = fewer + result(this.marks.tryCode(`__f(${args.join(', ')})`));
 		const arity = length ?? (restAt >= 0 ? restAt : fn.params.length);
+		const nameCode = rawName ? name : swiftString(name);
 		const cell = this.functionCell(fn.text);
 		// One conversion per function type, written once on its cell; a call with defaults filled by name stays inline.
 		// A function value that may be undefined (lenient code's, an optional) stays undefined.
-		if (cell && !trailing) return `${cell}.${this.cellStatic(cell, 'script', `${RT.jsBoxedFunction}(Self(f: __f)) { ${RT.jsFunction}(name, length) { (__a: [Any?]) throws -> Any? in ${body} } }`)}${nullable ? 'OrNil' : ''}(${swiftString(name)}, ${arity}, ${code})`;
-		const make = `${RT.jsFunction}(${swiftString(name)}, ${arity}) { (__a: [Any?]) throws -> Any? in ${body} }`;
+		if (cell && !trailing) return `${cell}.${this.cellStatic(cell, 'script', `${RT.jsBoxedFunction}(Self(f: __f)) { ${RT.jsFunction}(name, length) { (__a: [Any?]) throws -> Any? in ${body} } }`)}${nullable ? 'OrNil' : ''}(${nameCode}, ${arity}, ${code})`;
+		const make = `${RT.jsFunction}(${nameCode}, ${arity}) { (__a: [Any?]) throws -> Any? in ${body} }`;
 		const box = `{ (__f: @escaping ${fn.text}) -> JSFunctionObject in ${cell ? `${RT.jsBoxedFunction}(${cell}(f: __f)) { ${make} }` : make} }`;
 		// `if let`, not `Optional.map`: a closure passed through a generic is a new thunk, another function to `===`.
 		return nullable ? `{ (__g: (${fn.text})?) -> JSFunctionObject? in if let __g { return ${box}(__g) } else { return nil } }(${code})` : `${box}(${code})`;

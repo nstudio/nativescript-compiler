@@ -52,11 +52,14 @@ object JSPrototypes {
         p["propertyIsEnumerable"] = JSMethod { self, a -> val k = key(a); jsHasOwn(self, k) && k in jsKeysOf(jsBox(self)) }
         p["isPrototypeOf"] = JSMethod { self, a ->
             val target = jsBox(self)
+            if (target == null || target === JSNull) return@JSMethod false
             var current = try { jsGetPrototypeOf(arg0(a)) } catch (_: JSException) { null }
-            while (true) {
+            var hops = 0
+            while (hops < 64) {
+                hops++
                 val c = jsBox(current)
                 if (c == null || c === JSNull) break
-                if (c is JSObject && c === target) return@JSMethod true
+                if (jsStrictEquals(c, target)) return@JSMethod true
                 current = try { jsGetPrototypeOf(c) } catch (_: JSException) { null }
             }
             false
@@ -196,9 +199,17 @@ object JSPrototypes {
         return null
     }
 
+    internal val speciesGetter: JSMethod = JSMethod(length = 0, name = "get [Symbol.species]") { self, _ -> self }.also { it.constructible = false }
+
+    private fun hasDefaultSpecies(cls: Class<*>): Boolean =
+        cls == JSMap::class.java || cls == JSSet::class.java || cls == JSArrayBuffer::class.java || cls == JSRegExp::class.java || jsTypedArrayClassBytesPerElement(cls) != null
+
     internal fun classOwnDescriptor(cls: Class<*>, key: String): JSObject? {
         classOwn[cls]?.let { if (it.has(key)) return it.descriptor(key) }
         if (classDeleted[cls]?.contains(key) == true) return null
+        if (key == JSSymbol.species.key && hasDefaultSpecies(cls)) {
+            return JSObject(listOf(Pair("get", speciesGetter), Pair("set", null), Pair("enumerable", false), Pair("configurable", true)))
+        }
         val d = classDefaultDescriptor(cls, key) ?: return null
         return JSObject(listOf(Pair("value", d.value), Pair("writable", d.writable), Pair("enumerable", d.enumerable), Pair("configurable", d.configurable)))
     }
@@ -210,6 +221,7 @@ object JSPrototypes {
     internal fun classOwnGet(cls: Class<*>, key: String): ClassOwnValue? {
         classOwn[cls]?.let { if (it.has(key)) return ClassOwnValue(it.get(key, cls)) }
         if (classDeleted[cls]?.contains(key) == true) return ClassOwnValue(null)
+        if (key == JSSymbol.species.key && hasDefaultSpecies(cls)) return ClassOwnValue(cls)
         if (cls == JSBigInt::class.java && (key == "asIntN" || key == "asUintN")) {
             val d = classDefaultDescriptor(cls, key) ?: return null
             val own = classOwn.computeIfAbsent(cls) { JSObject() }
@@ -225,6 +237,9 @@ object JSPrototypes {
     internal fun classOwnSet(cls: Class<*>, key: String, value: Any?) {
         classOwn[cls]?.let { if (it.has(key)) { it.put(key, value); return } }
         val deleted = classDeleted[cls]?.contains(key) == true
+        if (!deleted && key == JSSymbol.species.key && hasDefaultSpecies(cls)) {
+            throw JSException(JSTypeError("Cannot set property $key which has only a getter"))
+        }
         if (!deleted) {
             val d = classDefaultDescriptor(cls, key)
             if (d != null) {
@@ -248,6 +263,10 @@ object JSPrototypes {
                 return true
             }
         }
+        if (classDeleted[cls]?.contains(key) != true && key == JSSymbol.species.key && hasDefaultSpecies(cls)) {
+            classDeleted.computeIfAbsent(cls) { java.util.Collections.synchronizedSet(HashSet()) }.add(key)
+            return true
+        }
         if (classDeleted[cls]?.contains(key) != true) {
             val d = classDefaultDescriptor(cls, key)
             if (d != null) {
@@ -263,8 +282,12 @@ object JSPrototypes {
         val deleted = classDeleted[cls]?.contains(key) == true
         val own = classOwn.computeIfAbsent(cls) { JSObject() }
         if (!own.has(key) && !deleted) {
-            classDefaultDescriptor(cls, key)?.let { def ->
-                own.defineProperty(key, JSPropertyDescriptor(value = def.value, hasValue = true, writable = def.writable, enumerable = def.enumerable, configurable = def.configurable))
+            if (key == JSSymbol.species.key && hasDefaultSpecies(cls)) {
+                own.defineProperty(key, JSPropertyDescriptor(get = { it }, rawGet = speciesGetter, enumerable = false, configurable = true))
+            } else {
+                classDefaultDescriptor(cls, key)?.let { def ->
+                    own.defineProperty(key, JSPropertyDescriptor(value = def.value, hasValue = true, writable = def.writable, enumerable = def.enumerable, configurable = def.configurable))
+                }
             }
         }
         classDeleted[cls]?.remove(key)
@@ -494,6 +517,7 @@ val jsFunctionPrototype: JSMethod = JSMethod(length = 0, name = "") { _, _ -> nu
 
 /** `Object.prototype.hasOwnProperty.call(object, key)`. */
 fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) {
+    is JSPromiseConstructor -> v.own.has(key)
     is Class<*> -> JSPrototypes.classHasOwn(v, key)
     is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSArrayBuffer.jsPrototypeProps.has(key) else key in v.jsKeys
     is JSRegExp -> key == "lastIndex" || key in v.jsKeys

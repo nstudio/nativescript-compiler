@@ -3,13 +3,13 @@ import ts from 'typescript';
 import { branch, functionTypeParts, isCompared, isFunctionType, isNullable, isThisParameter, kotlinString, nullishType, optionalType, scriptPrimitive, splitTopLevel, RT, adaptOf } from './syntax.ts';
 import type { CallParams, Translator } from './translator.ts';
 import { argumentSlot, place, type ParamSlot, type StoreSlot } from '../semantics/placement.ts';
-import { firstOverloadedInterfaceParam, isErasedGenericInterfaceProperty, isLibDeclaration } from '../semantics/ast.ts';
+import { firstOverloadedInterfaceParam, heterogeneousVar, isErasedGenericInterfaceProperty, isLibDeclaration } from '../semantics/ast.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
 import { constructorOf, hasUntypedOverrideParam, overloadInstantiatedParam, resolvedCallImplementation, rootMethod } from '../semantics/classes.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { untypedGeneric } from '../semantics/spelled.ts';
 import { boundRestParameter } from '../semantics/shapes.ts';
-import { literalFunctionMeta, takesReceiver, untypedRuntimeParam } from '../semantics/lang.ts';
+import { computedSymbolFunctionNameExpr, declaredFunctionMeta, isReadsArgumentsVar, literalFunctionMeta, scriptLength, takesReceiver, untypedRuntimeParam } from '../semantics/lang.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
 
 export const argumentsMethods = {
@@ -82,6 +82,7 @@ export const argumentsMethods = {
 		const constantDefault = !!decl && ts.isParameter(decl) && this.constantDefault(decl) && appDeclared && !this.templateParams;
 		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && ['String', 'Double', 'Boolean'].includes(pt) && (this.states.undefinedParameter(decl) || (this.lenient && appDeclared && this.states.declaredUndefined(decl)))) pt = optionalType(pt);
 		if (!pinnedByCallee && !pinnedByKit && decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer) && appDeclared && !constantDefault) pt = optionalType(pt);
+		if (!this.library && decl && ts.isParameter(decl) && heterogeneousVar(decl, this.checker)) return argumentSlot(this.placement, 'Any?', decl, at, { constantDefault: false, packaged: packageParam });
 		if (pt === 'Nothing') pt = 'Any?';
 		return argumentSlot(this.placement, pt, decl, at, { constantDefault, packaged: packageParam });
 	},
@@ -307,12 +308,24 @@ export const argumentsMethods = {
 			const rest = this.restFunctionValue(bare);
 			if (rest) return rest;
 		}
-		const boxNamedLiteral = (fn: ts.ArrowFunction | ts.FunctionExpression, source: string, parts: { params: string[]; ret: string }): string | null => {
-			const meta = !packaged ? literalFunctionMeta(fn) : null;
-			if (!meta) return null;
+		if (!packaged && isReadsArgumentsVar(bare, this.checker, (fn) => this.readsArguments(fn))) {
+			const ft = this.typeOf(e);
+			if (/^\(JSArray<Any\?>\)/.test(ft)) return `${this.expr(e)}.let { __f -> ${RT.jsFunction}(0, __f, true) { __a -> __f(JSArray(__a.toMutableList())) } }`;
+			if (/^\(Any\?, JSArray<Any\?>\)/.test(ft)) return `${this.expr(e)}.let { __f -> JSMethod(length = 0) { __self, __a -> __f(__self, JSArray(__a.toMutableList())) } }`;
+		}
+		const boxNamed = (nameCode: string, length: number, parts: { params: string[]; ret: string }, fnCode: string, withOriginal: boolean): string => {
 			const read = (t: string, x: string) => (isUntyped(spelledType(t)) ? x : !scriptPrimitive(t) ? this.fromAny(x, t) : t.endsWith('?') ? `(if (${RT.jsIsNullish}(${x})) null else ${RT.jsUnchecked}<${t}>(${x}))` : this.unchecked(t, x));
 			const call = `__f(${parts.params.map((t, k) => read(t, this.marks.pureCode(`__args.getOrNull(${k})`))).join(', ')})`;
-			return `kotlin.run<Any?> { val __f = ${this.closure(fn, source)}; ${RT.jsFunction}(${kotlinString(meta.name)}, ${meta.length}) { __args -> ${parts.ret === 'Unit' ? `${call}; null` : call} } }`;
+			const orig = withOriginal ? ', __f' : '';
+			return `kotlin.run<Any?> { val __f = ${fnCode}; ${RT.jsFunction}(${nameCode}, ${length}${orig}) { __args -> ${parts.ret === 'Unit' ? `${call}; null` : call} } }`;
+		};
+		const boxNamedLiteral = (fn: ts.ArrowFunction | ts.FunctionExpression, source: string, parts: { params: string[]; ret: string }): string | null => {
+			if (packaged) return null;
+			const symName = computedSymbolFunctionNameExpr(fn, this.checker);
+			if (symName) return boxNamed(`${this.expr(symName)}.jsFunctionName`, scriptLength(fn), parts, this.closure(fn, source), false);
+			const meta = literalFunctionMeta(fn);
+			if (!meta) return null;
+			return boxNamed(kotlinString(meta.name), meta.length, parts, this.closure(fn, source), false);
 		};
 		const value = this.typedFunctionValue(e);
 		if (!value) {
@@ -320,6 +333,17 @@ export const argumentsMethods = {
 				const source = this.typeOf(e);
 				const parts = functionTypeParts(/^\(.*\)\?$/.test(source) ? source.slice(1, -2) : source);
 				if (parts && !parts.params.some((t) => t.includes('JSNullish<') || this.isTypeParameterName(t.replace(/\?$/, '')))) return boxNamedLiteral(bare, source, parts);
+			}
+			if (!packaged && ts.isIdentifier(bare)) {
+				const declMeta = declaredFunctionMeta(bare, this.checker);
+				if (declMeta) {
+					const source = this.typeOf(e);
+					const held = this.declaredTypeOf(bare);
+					const parts = functionTypeParts(/^\(.*\)\?$/.test(source) ? source.slice(1, -2) : source);
+					if (parts && !source.endsWith('?') && !held?.endsWith('?') && !parts.params.some((t) => t.includes('JSNullish<') || this.isTypeParameterName(t.replace(/\?$/, '')))) {
+						return boxNamed(kotlinString(declMeta.name), declMeta.length, parts, this.expr(e), true);
+					}
+				}
 			}
 			return null;
 		}
@@ -330,6 +354,10 @@ export const argumentsMethods = {
 		}
 		const fn = this.expr(e);
 		const held = this.declaredTypeOf(bare);
+		const declMeta = !packaged && ts.isIdentifier(bare) ? declaredFunctionMeta(bare, this.checker) : null;
+		if (declMeta && !source.endsWith('?') && !held?.endsWith('?')) {
+			return boxNamed(kotlinString(declMeta.name), declMeta.length, parts, fn, true);
+		}
 		return `${fn.includes('::') ? `(${fn})` : fn}${source.endsWith('?') || held?.endsWith('?') ? '?' : ''}.let { __f -> ${this.scriptArguments(parts.params, parts.ret)} }`;
 	},
 

@@ -62,6 +62,7 @@ public protocol JSTypedArrayProtocol: JSArrayBufferView {
     var jsAnyValues: [Any?] { get }
     /// A view of the same typed array kind and layout over another buffer (for structured clone).
     func jsClone(buffer: JSArrayBuffer) -> AnyObject
+    func jsSetAnyElement(_ value: Any?, at index: Int) throws
 }
 
 /// `ArrayBuffer`: a fixed number of bytes, zeroed when made, at an address that stays put for
@@ -334,12 +335,20 @@ public typealias JSBigUint64Array = JSTypedArray<JSBigUint64Element>
 /// A typed array (`Float32Array`, `BigInt64Array` …): a view of a buffer's bytes as elements of one
 /// type. An index out of range reads undefined and is ignored on write; a written value is converted
 /// as the element type says.
-public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol, JSToStringTag, JSStringConvertible, JSHostObject, JSIterableValue, Sequence {
+public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol, JSToStringTag, JSStringConvertible, JSHostObject, JSIterableValue, Sequence, JSConstructibleType {
     nonisolated deinit {}
     public let buffer: JSArrayBuffer
     @usableFromInline let base: UnsafeMutableRawPointer
     @usableFromInline let count: Int
     let offset: Int
+
+    public static func jsConstruct(_ arguments: [Any?]) throws -> Any? {
+        if arguments.isEmpty { return try JSTypedArray(length: 0) }
+        let a0 = arguments[0]
+        let a1: Double? = arguments.count > 1 && !jsIsNullish(arguments[1]) ? try jsToNumberThrowing(arguments[1]) : nil
+        let a2: Double? = arguments.count > 2 && !jsIsNullish(arguments[2]) ? try jsToNumberThrowing(arguments[2]) : nil
+        return try JSTypedArray.from(a0, a1, a2)
+    }
 
     @inlinable static var stride: Int { MemoryLayout<Kind.Stored>.stride }
 
@@ -462,6 +471,10 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     public var data: Data { Data(bytes: base, count: count * Self.stride) }
     public var jsLength: Int { count }
     public var jsAnyValues: [Any?] { (0..<count).map { value($0) } }
+    public func jsSetAnyElement(_ value: Any?, at index: Int) throws {
+        guard index >= 0, index < count else { return }
+        put(try Kind.convert(value), index)
+    }
 
     @inlinable func value(_ k: Int) -> Kind.Value {
         Kind.load(base.loadUnaligned(fromByteOffset: k &* Self.stride, as: Kind.Stored.self))
@@ -542,7 +555,13 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     /// `array.subarray(begin, end)`: a view of the same bytes.
     public func subarray(_ begin: Double? = nil, _ end: Double? = nil) throws -> JSTypedArray {
         let (from, to) = jsRelativeRange(begin, end, count)
-        try checkSpeciesConstructor()
+        if let custom = try speciesCreate([buffer, Double(offset + from * Self.stride), Double(to - from)]) as? JSTypedArray { return custom }
+        return JSTypedArray(buffer: buffer, offset: offset + from * Self.stride, count: to - from)
+    }
+
+    private func subarrayDynamic(_ begin: Double? = nil, _ end: Double? = nil) throws -> AnyObject {
+        let (from, to) = jsRelativeRange(begin, end, count)
+        if let custom = try speciesCreate([buffer, Double(offset + from * Self.stride), Double(to - from)]) { return custom }
         return JSTypedArray(buffer: buffer, offset: offset + from * Self.stride, count: to - from)
     }
 
@@ -556,9 +575,25 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     /// `array.slice(start, end)`: a new array of a copy of those elements.
     public func slice(_ start: Double? = nil, _ end: Double? = nil) throws -> JSTypedArray {
         let (from, to) = jsRelativeRange(start, end, count)
-        try checkSpeciesConstructor()
-        let copy = JSTypedArray(buffer: JSArrayBuffer(byteCount: (to - from) * Self.stride), offset: 0, count: to - from)
-        copy.base.copyMemory(from: base + from * Self.stride, byteCount: (to - from) * Self.stride)
+        let n = to - from
+        if let custom = try speciesCreate([Double(n)]) {
+            for k in 0..<n { try custom.jsSetAnyElement(value(from + k), at: k) }
+            if let same = custom as? JSTypedArray { return same }
+        }
+        let copy = JSTypedArray(buffer: JSArrayBuffer(byteCount: n * Self.stride), offset: 0, count: n)
+        copy.base.copyMemory(from: base + from * Self.stride, byteCount: n * Self.stride)
+        return copy
+    }
+
+    private func sliceDynamic(_ start: Double? = nil, _ end: Double? = nil) throws -> AnyObject {
+        let (from, to) = jsRelativeRange(start, end, count)
+        let n = to - from
+        if let custom = try speciesCreate([Double(n)]) {
+            for k in 0..<n { try custom.jsSetAnyElement(value(from + k), at: k) }
+            return custom
+        }
+        let copy = JSTypedArray(buffer: JSArrayBuffer(byteCount: n * Self.stride), offset: 0, count: n)
+        copy.base.copyMemory(from: base + from * Self.stride, byteCount: n * Self.stride)
         return copy
     }
 
@@ -758,9 +793,22 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     public func map(_ f: (Kind.Value, Double, JSTypedArray) throws -> Void) throws -> JSTypedArray { try mapped { v, k in try f(v, Double(k), self); return try Kind.convert(nil) } }
 
     private func mapped(_ f: (Kind.Value, Int) throws -> Kind.Value) throws -> JSTypedArray {
-        try checkSpeciesConstructor()
+        if let custom = try speciesCreate([Double(count)]) {
+            for k in 0..<count { try custom.jsSetAnyElement(try f(value(k), k), at: k) }
+            if let same = custom as? JSTypedArray { return same }
+        }
         let out = JSTypedArray(buffer: JSArrayBuffer(byteCount: count * Self.stride), offset: 0, count: count)
         for k in 0..<count { out.put(try f(value(k), k), k) }
+        return out
+    }
+
+    private func mappedDynamic(_ f: (Kind.Value, Int) throws -> Any?) throws -> AnyObject {
+        if let custom = try speciesCreate([Double(count)]) {
+            for k in 0..<count { try custom.jsSetAnyElement(try f(value(k), k), at: k) }
+            return custom
+        }
+        let out = JSTypedArray(buffer: JSArrayBuffer(byteCount: count * Self.stride), offset: 0, count: count)
+        for k in 0..<count { out.put(try Kind.convert(try f(value(k), k)), k) }
         return out
     }
 
@@ -775,7 +823,23 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             let v = value(k)
             if try test(v, k) { kept.append(v) }
         }
-        try checkSpeciesConstructor()
+        if let custom = try speciesCreate([Double(kept.count)]) {
+            for (k, v) in kept.enumerated() { try custom.jsSetAnyElement(v, at: k) }
+            if let same = custom as? JSTypedArray { return same }
+        }
+        return JSTypedArray(kept)
+    }
+
+    private func filteredDynamic(_ test: (Kind.Value, Int) throws -> Bool) throws -> AnyObject {
+        var kept: [Kind.Value] = []
+        for k in 0..<count {
+            let v = value(k)
+            if try test(v, k) { kept.append(v) }
+        }
+        if let custom = try speciesCreate([Double(kept.count)]) {
+            for (k, v) in kept.enumerated() { try custom.jsSetAnyElement(v, at: k) }
+            return custom
+        }
         return JSTypedArray(kept)
     }
 
@@ -934,8 +998,8 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
         }
     }
 
-    /// Checks ECMA-262 SpeciesConstructor (`Get(self, "constructor")`) when overridden on the instance or prototype.
-    private func checkSpeciesConstructor() throws {
+    /// ECMA-262 TypedArraySpeciesCreate: resolves SpeciesConstructor when overridden and constructs & validates the target TypedArray.
+    private func speciesCreate(_ args: [Any?]) throws -> JSTypedArrayProtocol? {
         var hasOverride = false
         var ctor: Any? = nil
         if let side = jsSideProperties(self, create: false), side.has("constructor") {
@@ -943,31 +1007,63 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             ctor = try side.get("constructor", receiver: self)
         } else if let pside = jsSideProperties(jsTypedArrayPrototype(Kind.kind), create: false) {
             if pside.has("constructor") { hasOverride = true; ctor = try pside.get("constructor", receiver: self) }
-            else if pside.has("__deleted_constructor") { return }
+            else if pside.has("__deleted_constructor") { return nil }
         }
-        guard hasOverride else { return }
-        guard let flat = jsFlat(ctor) else { return }
+        guard hasOverride else { return nil }
+        guard let flat = jsFlat(ctor) else { return nil }
         if flat is JSNull || flat is JSSymbol || flat is JSBigInt || !(flat is AnyClass || jsIsObject(flat) || jsIsFunction(flat)) {
             throw JSException(JSTypeError("\(jsInspect(flat)) is not a constructor"))
         }
-        if let dyn = flat as? JSDynamic {
-            let species = try jsGetSym(dyn, JSSymbol.species)
-            if let s = jsFlat(species), !(s is JSNull), !(s is AnyClass || jsIsFunction(s)) {
-                throw JSException(JSTypeError("\(jsInspect(s)) is not a constructor"))
+        guard let dyn = flat as? JSDynamic else {
+            if let cls = flat as? AnyClass {
+                let s = jsFlat(try jsGet(cls, JSSymbol.species.key))
+                guard let s, !(s is JSNull) else { return nil }
+                if let c = s as? AnyClass, c === Self.self { return nil }
+                return try constructSpecies(s, args)
             }
+            return nil
         }
+        let species = try jsGetSym(dyn, JSSymbol.species)
+        guard let s = jsFlat(species), !(s is JSNull) else { return nil }
+        if let c = s as? AnyClass, c === Self.self { return nil }
+        return try constructSpecies(s, args)
+    }
+
+    private func constructSpecies(_ species: Any, _ args: [Any?]) throws -> JSTypedArrayProtocol {
+        let created: Any?
+        if species is JSConstructibleType.Type || species is JSConstructor || species is JSConstructible || species is JSMethod {
+            created = try NativeScriptKit.jsConstruct(species, spread: args)
+        } else if let fn = species as? JSFunctionObject {
+            let obj = JSObject()
+            if let proto = try? jsGet(fn, "prototype"), !(proto is JSNull), jsIsObject(proto) || jsIsFunction(proto) { _ = try? jsSetPrototypeOf(obj, proto) }
+            let result = jsFlat(try fn.call(obj, args))
+            created = (result != nil && !(result is JSNull) && (jsIsObject(result!) || jsIsFunction(result!))) ? result : obj
+        } else if let fn = species as? JSFunction {
+            created = try fn(args)
+        } else {
+            throw JSException(JSTypeError("\(jsInspect(species)) is not a constructor"))
+        }
+        guard let ta = jsFlat(created) as? JSTypedArrayProtocol else {
+            throw JSException(JSTypeError("Derived TypedArray constructor did not return a TypedArray"))
+        }
+        if ta.buffer.detached { throw JSException(JSTypeError("Derived TypedArray constructor returned a detached TypedArray")) }
+        try jsCheckContentType(Kind.kind, ta.jsElementKind!)
+        if args.count == 1, let req = args[0] as? Double, ta.jsLength < Int(req) {
+            throw JSException(JSTypeError("Derived TypedArray constructor created a too small array"))
+        }
+        return ta
     }
 
     /// The methods untyped code calls by name, with JavaScript values.
     public func jsInvoke(_ key: String, _ args: [Any?]) throws -> Any?? {
-        let number = { (i: Int) throws -> Double? in jsIsNullish(jsArg(args, i)) ? nil : try jsToNumberThrowing(jsArg(args, i)) }
+        let number = { (i: Int) throws -> Double? in jsFlat(jsArg(args, i)) == nil ? nil : try jsToNumberThrowing(jsArg(args, i)) }
         let callback = jsArg(args, 0)
         let test = { (v: Kind.Value, k: Int) throws -> Bool in jsIsTruthy(try jsCall(callback, v, Double(k), self)) }
         let search = { () -> Kind.Value? in jsFlat(jsArg(args, 0)) as? Kind.Value }
         switch key {
         case "set": try set(jsArg(args, 0), try number(1)); return .some(nil)
-        case "subarray": return try subarray(try number(0), try number(1))
-        case "slice": return try slice(try number(0), try number(1))
+        case "subarray": return try subarrayDynamic(try number(0), try number(1))
+        case "slice": return try sliceDynamic(try number(0), try number(1))
         case "fill": return fill(try Kind.convert(jsArg(args, 0)), try number(1), try number(2))
         case "copyWithin": return copyWithin(try number(0) ?? 0, try number(1), try number(2))
         case "reverse": return reverse()
@@ -981,19 +1077,28 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             try jsCheckCallable(callback)
             return try toSorted { a, b in try jsToNumberThrowing(try jsCall(callback, a, b)) }
         case "at": return .some(at(try number(0) ?? 0))
-        case "indexOf": return try search().map { indexOf($0, try number(1)) } ?? -1.0
-        case "lastIndexOf": return try search().map { args.count > 1 ? lastIndexOf($0, try number(1) ?? 0) : lastIndexOf($0) } ?? -1.0
-        case "includes": return try search().map { includes($0, try number(1)) } ?? false
+        case "indexOf":
+            guard count > 0 else { return -1.0 }
+            let from = try number(1)
+            return search().map { indexOf($0, from) } ?? -1.0
+        case "lastIndexOf":
+            guard count > 0 else { return -1.0 }
+            let from: Double? = args.count > 1 ? (try number(1) ?? 0) : nil
+            return search().map { lastIndexOf($0, from) } ?? -1.0
+        case "includes":
+            guard count > 0 else { return false }
+            let from = try number(1)
+            return search().map { includes($0, from) } ?? false
         case "join": return join(jsIsNullish(jsArg(args, 0)) ? "," : try jsToStringThrowing(jsArg(args, 0)))
         case "toString": return toString()
         case "toLocaleString": return try toLocaleString(jsArg(args, 0), jsArg(args, 1))
         case "forEach": try jsCheckCallable(callback); _ = try first { v, k in _ = try test(v, k); return false }; return .some(nil)
         case "map":
             try jsCheckCallable(callback)
-            return try mapped { v, k in try Kind.convert(try jsCall(callback, v, Double(k), self)) }
+            return try mappedDynamic { v, k in try jsCall(callback, v, Double(k), self) }
         case "filter":
             try jsCheckCallable(callback)
-            return try filtered(test)
+            return try filteredDynamic(test)
         case "find": try jsCheckCallable(callback); return .some(try first(test)?.1)
         case "findIndex": try jsCheckCallable(callback); return Double(try first(test)?.0 ?? -1)
         case "findLast": try jsCheckCallable(callback); return .some(try first(reversed: true, test)?.1)

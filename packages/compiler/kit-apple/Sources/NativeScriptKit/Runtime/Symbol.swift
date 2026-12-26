@@ -94,6 +94,7 @@ public final class JSSymbol: Hashable, CustomStringConvertible {
     public func toString() -> String { "Symbol(\(jsDescription ?? ""))" }
     public func valueOf() -> JSSymbol { self }
     public var description: String { toString() }
+    public var jsFunctionName: String { jsDescription.map { "[\($0)]" } ?? "" }
 
     public static func == (a: JSSymbol, b: JSSymbol) -> Bool { a === b }
     public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }

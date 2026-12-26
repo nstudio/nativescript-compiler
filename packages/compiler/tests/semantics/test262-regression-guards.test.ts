@@ -383,3 +383,67 @@ test('Wave 15: class expressions record inferred runtime name, Error options use
 	assert.match(sw, /func gen\(_ __p0: Any\?\)/, `Swift generator object-rest param should be Any?:\n${sw}`);
 	assert.match(kt, /fun gen\(__p0: Any\?\)/, `Kotlin generator object-rest param should be Any?:\n${kt}`);
 });
+
+test('Wave 16: heterogeneous defaulted params, inferred/symbol fn names, descriptor.get.name, inspected bind, and lazy fromIndex search', () => {
+	const { checker, sfs } = compileMulti({
+		'/app/w16.ts': `
+			let count = 0;
+			export function ref(aFalse = count += 1, aNull = count += 1) { return [aFalse, aNull]; }
+			export function callRef() {
+				// @ts-expect-error exercises non-strict heterogeneous defaulted param widening
+				return ref(false, null);
+			}
+			export const arrow = () => {};
+			export function inspectArrow(fn: any) { return fn; }
+			export function checkArrow() { return inspectArrow(arrow); }
+			export function symObj(s: symbol) { return { [s]: () => {} }; }
+			export function descName(d: PropertyDescriptor) { return d.get!.name; }
+			export function boundInspect() {
+				function foo() {}
+				const b = foo.bind({});
+				return (b as any).caller;
+			}
+			export function emptySearch(arr: number[], fromIndex: { valueOf(): number }) {
+				return arr.indexOf(0, fromIndex as any);
+			}
+			export function selfRefUnregister(bus: any) {
+				const cb = (args: any) => {
+					bus.off('launch', cb);
+				};
+				bus.on('launch', cb);
+				const optCb: ((args: any) => void) | undefined = (args: any) => {};
+				bus.on('opt', optCb);
+			}
+		`,
+	});
+	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	const swLenient = new SwiftTranslator(checker, new Map(), sfs, { lenient: true }).module(sfs[0]).code;
+	const kt = new KotlinTranslator(checker, new Map(), sfs).module(sfs[0]).code;
+	assert.match(sw, /func ref\(_ aFalse: Any\? = nil, _ aNull: Any\? = nil\)/, `Swift heterogeneous defaulted params should be Any?:\n${sw}`);
+	assert.match(kt, /fun ref\(aFalse: Any\? = null, aNull: Any\? = null\)/, `Kotlin heterogeneous defaulted params should be Any?:\n${kt}`);
+	assert.match(sw, /"arrow", 0/, `Swift declared arrow passed untyped should carry inferred name:\n${sw}`);
+	assert.match(kt, /jsFunction\("arrow", 0/, `Kotlin declared arrow passed untyped should carry inferred name:\n${kt}`);
+	assert.match(sw, /\.jsFunctionName/, `Swift computed symbol property arrow should use .jsFunctionName:\n${sw}`);
+	assert.match(kt, /\.jsFunctionName/, `Kotlin computed symbol property arrow should use .jsFunctionName:\n${kt}`);
+	assert.doesNotMatch(sw, /func descName[\s\S]*?return ""/, `Swift descriptor.get.name must not fold to "":\n${sw}`);
+	assert.doesNotMatch(kt, /fun descName[\s\S]*?return ""/, `Kotlin descriptor.get.name must not fold to "":\n${kt}`);
+	assert.match(sw, /jsCallMethod\([^\n]*"bind"/, `Swift inspected bind should route through jsCallMethod:\n${sw}`);
+	assert.match(kt, /jsCallMethod\([^\n]*"bind"/, `Kotlin inspected bind should route through jsCallMethod:\n${kt}`);
+	assert.match(sw, /jsCallMethod\([^\n]*"indexOf"/, `Swift indexOf with side-effecting fromIndex should route through jsCallMethod:\n${sw}`);
+	assert.match(kt, /jsCallMethod\([^\n]*"indexOf"/, `Kotlin indexOf with side-effecting fromIndex should route through jsCallMethod:\n${kt}`);
+	assert.match(swLenient, /scriptOrNil\("cb", 1,/, `Swift lenient self-referencing optional closure must use scriptOrNil:\n${swLenient}`);
+	assert.match(swLenient, /scriptOrNil\("optCb", 1, optCb\)/, `Swift lenient function variable must use scriptOrNil:\n${swLenient}`);
+	const strictCheck = compileMulti(
+		{
+			'/app/opt-fn.ts': `
+				export function run(bus: any) {
+					const optCb: ((args: any) => void) | undefined = (args: any) => {};
+					bus.on('opt', optCb);
+				}
+			`,
+		},
+		true,
+	);
+	const ktStrict = new KotlinTranslator(strictCheck.checker, new Map(), strictCheck.sfs).module(strictCheck.sfs[0]).code;
+	assert.doesNotMatch(ktStrict, /val __f = optCb; jsFunction\("optCb"/, `Kotlin strict nullable function variable must not capture nullable optCb directly:\n${ktStrict}`);
+});

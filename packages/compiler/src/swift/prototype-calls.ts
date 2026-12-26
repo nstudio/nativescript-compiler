@@ -4,7 +4,7 @@ import { isLibGlobal } from '../semantics/globals.ts';
 import { functionParts, ident, isFunctionType, isOptional, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { nonVirtualName, thisNodes } from '../semantics/ast.ts';
-import { isDirectObjectPrototypeMember, isEmptyArrayPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
+import { dynamicBindCall, isDirectObjectPrototypeMember, isEmptyArrayPrototypeMember, objectPrototypeArgs } from '../semantics/lang.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { declaringMethod } from '../semantics/classes.ts';
 import { isKit, isUntyped, spelledType } from '../semantics/types.ts';
@@ -118,6 +118,10 @@ export const prototypeCallsMethods = {
 	 */
 	functionMethod(this: Translator, method: string, target: ts.Expression, e: ts.CallExpression): string {
 		const [thisArg, ...rest] = e.arguments;
+		if (method === 'bind') {
+			const dynBind = dynamicBindCall(this, target, e, (t) => isUntyped(spelledType(t)), RT.jsCallMethod, (c) => this.marks.tryCode(c), this.checker);
+			if (dynBind) return dynBind;
+		}
 		// `const toString = {}.toString; toString.call(x)`: Object.prototype.toString of x.
 		const init = ts.isIdentifier(target) ? this.resolve(target)?.valueDeclaration : undefined;
 		const source = init && ts.isVariableDeclaration(init) && init.parent.flags & ts.NodeFlags.Const ? init.initializer : undefined;
