@@ -435,7 +435,8 @@ export const functionsMethods = {
 	 */
 	docOf(this: Translator, n: ts.Node, indent = ''): string {
 		const sf = n.getSourceFile();
-		if (!this.library && sf.fileName.replace(/\\/g, '/').includes('/node_modules/')) return '';
+		const norm = sf.fileName.replace(/\\/g, '/');
+		if (!this.library && norm.includes('/node_modules/') && !norm.includes('/@nstudio/nativescript-compiler')) return '';
 		const at = ts.isVariableDeclaration(n) && ts.isVariableDeclarationList(n.parent) && n.parent.declarations[0] === n ? n.parent.parent : n;
 		const doc = (ts.getLeadingCommentRanges(sf.text, at.getFullStart()) ?? []).filter((r) => r.kind === ts.SyntaxKind.MultiLineCommentTrivia && sf.text.startsWith('/**', r.pos) && !sf.text.startsWith('/**/', r.pos)).at(-1);
 		if (!doc) return '';

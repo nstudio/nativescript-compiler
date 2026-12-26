@@ -522,6 +522,7 @@ export const literalsMethods = {
 			if (s.step === 'toRecord') {
 				const vt = /^JSRecord<(.+)>$/.exec(t)?.[1];
 				if (!vt) return null;
+				if (!this.library) this.ktShapeDynamicTypes.add(f);
 				const build = (v: string) => `JSRecord<${vt}>(${v}.jsKeys.map { __k -> Pair(__k, ${this.fromAny(`${v}.jsGet(__k)`, vt)}) })`;
 				return (x) => (nullable ? `${x}?.let { __s -> ${build('__s')} }` : `${x}.let { __s -> ${build('__s')} }`);
 			}

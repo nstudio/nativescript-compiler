@@ -58,6 +58,7 @@ export const placementMethods = {
 		}
 		if (read.kind === 'field') {
 			const base = read.read.expression;
+			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(base));
 			if (this.isAny(base) || (!ts.isOptionalChain(read.read) && (this.typeOf(base).endsWith('?') || this.states.heldOptional(base)))) return `${ts.isOptionalChain(read.read) ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(base)}, ${kotlinString(read.name)})`;
 			return `${this.expr(base)}${ts.isOptionalChain(read.read) ? '?.' : '.'}${RT.jsGet}(${kotlinString(read.name)})`;
 		}

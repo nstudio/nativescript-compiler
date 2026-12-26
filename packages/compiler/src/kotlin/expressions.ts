@@ -459,7 +459,10 @@ export const expressionsMethods = {
 			const optDel = optionalInterfaceDelete(this.checker, target);
 			if (optDel) {
 				const recvBase = this.typeOf(optDel.receiver).replace(/\?$/, '');
-				if ((this.interfaces.has(recvBase) || !!this.shapes.named(recvBase)) && !this.protocols.has(recvBase) && this.declaredTypeOf(target)?.endsWith('?')) return `${this.expr(optDel.receiver)}.jsDelete(${kotlinString(optDel.prop)})`;
+				if ((this.interfaces.has(recvBase) || !!this.shapes.named(recvBase)) && !this.protocols.has(recvBase) && this.declaredTypeOf(target)?.endsWith('?')) {
+					if (!this.library) this.ktShapeDynamicTypes.add(recvBase);
+					return `${this.expr(optDel.receiver)}.jsDelete(${kotlinString(optDel.prop)})`;
+				}
 				if (this.protocols.has(recvBase)) return `(${this.expr(optDel.receiver)}).let { __o -> if (__o is JSDeletable) __o.jsDelete(${kotlinString(optDel.prop)}) else { ${optDel.readonly ? '' : `__o.${ident(optDel.prop)} = null; `}true } }`;
 			}
 			throw this.error(e, 'delete of this member', 'delete-member');

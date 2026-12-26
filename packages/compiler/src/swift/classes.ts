@@ -185,7 +185,7 @@ export const classesMethods = {
 	/** A declaration's JSDoc comment, as Swift's `///` lines at `indent`. */
 	docLines(this: Translator, node: ts.Node, indent: string): string[] {
 		const sf = node.getSourceFile();
-		if (!this.library && /[\\/]node_modules[\\/]/.test(sf.fileName)) return [];
+		if (!this.library && /[\\/]node_modules[\\/]/.test(sf.fileName) && !/[\\/]@nstudio[\\/]nativescript-compiler/.test(sf.fileName)) return [];
 		const ranges = ts.getLeadingCommentRanges(sf.text, node.getFullStart()) ?? [];
 		const doc = ranges.filter((r) => r.kind === ts.SyntaxKind.MultiLineCommentTrivia && sf.text.startsWith('/**', r.pos) && !sf.text.startsWith('/**/', r.pos)).at(-1);
 		if (!doc) return [];

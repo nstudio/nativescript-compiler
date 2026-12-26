@@ -471,7 +471,10 @@ export const expressionsMethods = {
 			const del = optionalInterfaceDelete(this.checker, target);
 			if (del) {
 				const recvType = this.typeOf(del.receiver).replace(/[?!]$/, '');
-				if (this.isObjectShape(recvType) && !this.namesKitType(recvType) && this.declaredTypeOf(target)?.endsWith('?')) return `${this.expr(del.receiver)}.jsDeleteOwn(${swiftString(del.prop)})`;
+				if (this.isObjectShape(recvType) && !this.namesKitType(recvType) && this.declaredTypeOf(target)?.endsWith('?')) {
+					if (!this.library) this.shapeDynamicTypes.add(recvType);
+					return `${this.expr(del.receiver)}.jsDeleteOwn(${swiftString(del.prop)})`;
+				}
 				if (this.protocols.has(recvType)) return `{ let __o = ${this.expr(del.receiver)}; if let __d = __o as? JSDeletable { return __d.jsDeleteOwn(${swiftString(del.prop)}) }; ${del.readonly ? '' : `__o.${ident(del.prop)} = nil; `}return true }()`;
 			}
 			// Library mode: what script added to an instance of a compiled class, or to an object used as a map.

@@ -239,3 +239,19 @@ test('Regression: Array.isArray(shape.field) and noted-field dynamic reads prese
 		assert.match(extractKotlinClass(ktAll, name), /JSDynamic/, `Kotlin ${name} must stay JSDynamic`);
 	}
 });
+
+test('Regression: nulledEntry field read on typed optional shape preserves JSDynamic in Kotlin and Swift', () => {
+	const { swAll, ktAll } = compileBoth(`
+		export interface CondRule { match: string; }
+		export interface LogicPage { id: string; show_if?: CondRule | null; }
+		function evalRule(cond: CondRule | null | undefined): boolean { return cond != null && cond.match === 'any'; }
+		export function walk(pages: LogicPage[]): number {
+			const seeded: LogicPage = { id: 'p0', show_if: null };
+			let i = 0;
+			while (i < pages.length && pages[i].show_if != null && !evalRule(pages[i].show_if)) i++;
+			return evalRule(seeded.show_if) ? i + 1 : i;
+		}
+	`);
+	assert.match(extractSwiftClass(swAll, 'LogicPage'), /JSDynamic/, `Swift LogicPage must stay JSDynamic`);
+	assert.match(extractKotlinClass(ktAll, 'LogicPage'), /JSDynamic/, `Kotlin LogicPage must stay JSDynamic`);
+});

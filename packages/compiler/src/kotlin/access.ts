@@ -515,7 +515,11 @@ export const accessMethods = {
 		if (ts.isPropertyAccessExpression(x) && this.library && this.resolve(x.name)?.declarations?.some((d) => ts.isPropertySignature(d) && !isLibDeclaration(d))) return null;
 		if (ts.isPropertyAccessExpression(x)) {
 			if (!(this.isLenientOptionalMember(x) || (!this.typeOf(x).endsWith('?') && !!this.declaredTypeOf(x)?.endsWith('?')))) return null;
-			return this.isExpando(x) ? this.fromAny(`${RT.jsGet}(${this.expr(x.expression)}, ${kotlinString(x.name.text)})`, optionalType(this.typeOf(x))) : `${this.expr(x.expression)}.${ident(x.name.text)}`;
+			if (this.isExpando(x)) {
+				if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(x.expression));
+				return this.fromAny(`${RT.jsGet}(${this.expr(x.expression)}, ${kotlinString(x.name.text)})`, optionalType(this.typeOf(x)));
+			}
+			return `${this.expr(x.expression)}.${ident(x.name.text)}`;
 		}
 		const d = ts.isIdentifier(x) ? this.resolve(x)?.valueDeclaration : undefined;
 		if (!d || !(ts.isParameter(d) || ts.isVariableDeclaration(d)) || !this.declaredTypeOf(x)?.endsWith('?')) return null;
@@ -796,8 +800,10 @@ export const accessMethods = {
 		const readTarget = plan.kind === 'typed' && plan.hasDefault && !isNullable(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
 		switch (plan.kind) {
 			case 'nullish':
+				if (!this.library) this.ktShapeDynamicTypes.add(type);
 				return { read: this.fromAny(`${RT.jsGet}(${value}, ${kotlinString(plan.key)})`, t), directField: false };
 			case 'keyed':
+				if (!this.library) this.ktShapeDynamicTypes.add(type);
 				return { read: `${RT.jsField}(${value}, ${kotlinString(plan.key)})`, directField: false };
 			case 'untyped': {
 				const raw = `${RT.jsGet}(${value}, ${kotlinString(plan.key)})`;
@@ -808,6 +814,7 @@ export const accessMethods = {
 				return { read: raw, directField: false };
 			}
 			case 'defined':
+				if (!this.library) this.ktShapeDynamicTypes.add(type);
 				return { read: this.fromAnyCode(`${RT.jsGet}(${value}, ${kotlinString(plan.key)})`, this.typeOf(plan.node), true), directField: false };
 			case 'record': {
 				const sub = `${value}[${kotlinString(plan.key)}]`;

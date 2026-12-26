@@ -926,6 +926,7 @@ export const accessMethods = {
 				return { read: this.fromAny(raw, this.typeOf(el.name)), directField: false };
 			}
 			case 'keyed':
+				if (!this.library) this.shapeDynamicTypes.add(_type);
 				return { read: `${RT.jsField}(${value}, ${swiftString(plan.key)})`, directField: false };
 			case 'untyped': {
 				const swRaw = this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(plan.key)})`);
