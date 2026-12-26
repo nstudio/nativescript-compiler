@@ -54,7 +54,7 @@ export function addKotlinInterfaces(translator: Translator, modules: KotlinModul
 	analyzeKtShapeUsage(
 		translator,
 		modules.map((m) => m.code),
-		extraSources,
+		[...extraSources, ...translator.globalAliases.values()],
 		() => registerKtExtInterfaces(translator.facts.interfaceDecls(), modFiles, translator.interfaces, (d, s) => translator.topName(d, s), translator.checker, (name, file, d, m) => translator.registerInterface(name, file, ts.factory.createNodeArray(m), d)),
 		scanKotlinShapeCode,
 		{ ordered: translator.ktShapeOrdered, noted: translator.ktShapeNoted, dynamicTypes: translator.ktShapeDynamicTypes, deserializedTypes: translator.ktShapeDeserTypes, flowTypes: translator.ktShapeFlowTypes },

@@ -65,10 +65,14 @@ export function translateModules(translator: Translator, program: ts.Program, fi
 export function addInterfaces(translator: Translator, modules: TranslatedModule[], extraCode: readonly string[] = []) {
 	const emittedFiles = new Set(modules.map((m) => m.file));
 	const decls = () => (translator.usedInterfaces.size ? [...translator.facts.interfaceDecls(), ...translator.usedInterfaces] : translator.facts.interfaceDecls());
+	for (const fnType of translator.functionCells.keys()) {
+		translator.shapeDynamicTypes.add(fnType);
+		translator.shapeDeserializedTypes.add(fnType);
+	}
 	ensureTranslatorShapeUsage(
 		translator,
 		modules.map((m) => m.code),
-		extraCode,
+		[...extraCode, ...translator.extendedClasses, ...translator.globalAliases.values()],
 		() => registerExternalInterfaceDecls(decls, emittedFiles, translator.interfaces, (d, s) => translator.topName(d, s), translator.checker, (name, file, d, m) => translator.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? translator.interfaceMembers(d) : m)),
 		scanSwiftShapeCode,
 		{ ordered: translator.shapeOrdered, noted: translator.shapeNoted, dynamicTypes: translator.shapeDynamicTypes, deserializedTypes: translator.shapeDeserializedTypes, flowTypes: translator.shapeFlowTypes },

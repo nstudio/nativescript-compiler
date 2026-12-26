@@ -255,3 +255,17 @@ test('Regression: nulledEntry field read on typed optional shape preserves JSDyn
 	assert.match(extractSwiftClass(swAll, 'LogicPage'), /JSDynamic/, `Swift LogicPage must stay JSDynamic`);
 	assert.match(extractKotlinClass(ktAll, 'LogicPage'), /JSDynamic/, `Kotlin LogicPage must stay JSDynamic`);
 });
+
+test('Regression: FunctionCell-referenced shapes keep convenience init(jsObject:) in Swift', () => {
+	const { swAll, ktAll } = compileBoth(`
+		export function iterStep(raw: any): boolean {
+			const next: () => { value: number; done: boolean } = raw;
+			return next().done;
+		}
+	`);
+	const swCls = extractSwiftClass(swAll, 'Object_value_done');
+	assert.match(swCls, /JSDynamic/, `Swift Object_value_done must stay JSDynamic:\n${swCls}`);
+	assert.match(swCls, /convenience init\(jsObject:/, `Swift Object_value_done must keep convenience init(jsObject:):\n${swCls}`);
+	const ktCls = extractKotlinClass(ktAll, 'Object_value_done');
+	assert.match(ktCls, /fun fromJS\(/, `Kotlin Object_value_done must keep fromJS:\n${ktCls}`);
+});
