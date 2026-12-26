@@ -58,6 +58,7 @@ export function addKotlinInterfaces(translator: Translator, modules: KotlinModul
 		() => registerKtExtInterfaces(translator.facts.interfaceDecls(), modFiles, translator.interfaces, (d, s) => translator.topName(d, s), translator.checker, (name, file, d, m) => translator.registerInterface(name, file, ts.factory.createNodeArray(m), d)),
 		scanKotlinShapeCode,
 		{ ordered: translator.ktShapeOrdered, noted: translator.ktShapeNoted, dynamicTypes: translator.ktShapeDynamicTypes, deserializedTypes: translator.ktShapeDeserTypes, flowTypes: translator.ktShapeFlowTypes },
+		(name, fields) => (!!translator.core?.has(name) && !translator.shapes.named(name)) || translator.shapeProtocols(fields as never).length > 0,
 	);
 	addModuleInterfaces(translator, modules);
 }

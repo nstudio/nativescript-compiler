@@ -50,6 +50,7 @@ export interface ShapeUsageInput {
 	readonly emittedCode: readonly string[];
 	readonly scanEmittedCode: (code: string, cb: ShapeCodeScanCallbacks) => void;
 	readonly resolveType: (t: ts.Type) => string | null;
+	readonly isForcedDynamic?: (name: string, fields: readonly ShapeFieldLike[]) => boolean;
 	readonly seed: ShapeUsageSeed;
 }
 
@@ -483,6 +484,8 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 		if (!candidates.has(name)) continue;
 		if (fields.some((f) => f.symbol || f.key || f.accessor)) {
 			addDeser(name);
+		} else if (input.isForcedDynamic?.(name, fields)) {
+			addDyn(name);
 		}
 	}
 
@@ -534,6 +537,7 @@ export interface PrepareShapeUsageHost {
 	readonly registerExternalInterfaces: () => void;
 	readonly scanEmittedCode: (code: string, cb: ShapeCodeScanCallbacks) => void;
 	readonly typeOfTsType: (t: ts.Type) => string;
+	readonly isForcedDynamic?: (name: string, fields: readonly ShapeFieldLike[]) => boolean;
 	readonly seed: ShapeUsageSeed;
 }
 
@@ -574,6 +578,7 @@ export function prepareShapeUsage(host: PrepareShapeUsageHost, emittedCode: read
 			emittedCode,
 			scanEmittedCode: host.scanEmittedCode,
 			resolveType,
+			isForcedDynamic: host.isForcedDynamic,
 			seed: host.seed,
 		});
 	} finally {
@@ -602,6 +607,7 @@ export function ensureTranslatorShapeUsage(
 	registerExternalInterfaces: () => void,
 	scanEmittedCode: (code: string, cb: ShapeCodeScanCallbacks) => void,
 	seed: Omit<ShapeUsageSeed, 'viewed' | 'protocols'>,
+	isForcedDynamic?: (name: string, fields: readonly ShapeFieldLike[]) => boolean,
 ): void {
 	if (translator.library || translator.shapeUsage) return;
 	translator.shapeUsage = prepareShapeUsage(
@@ -615,6 +621,7 @@ export function ensureTranslatorShapeUsage(
 			registerExternalInterfaces,
 			scanEmittedCode,
 			typeOfTsType: (t) => translator.type(t),
+			isForcedDynamic,
 			seed: { ...seed, viewed: translator.viewed, protocols: translator.protocols },
 		},
 		[...moduleCodes, ...extraCode],

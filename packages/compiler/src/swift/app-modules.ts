@@ -76,6 +76,7 @@ export function addInterfaces(translator: Translator, modules: TranslatedModule[
 		() => registerExternalInterfaceDecls(decls, emittedFiles, translator.interfaces, (d, s) => translator.topName(d, s), translator.checker, (name, file, d, m) => translator.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? translator.interfaceMembers(d) : m)),
 		scanSwiftShapeCode,
 		{ ordered: translator.shapeOrdered, noted: translator.shapeNoted, dynamicTypes: translator.shapeDynamicTypes, deserializedTypes: translator.shapeDeserializedTypes, flowTypes: translator.shapeFlowTypes },
+		(name, fields) => translator.namesKitType(name) || translator.shapeProtocols(fields as never).length > 0,
 	);
 	addModuleInterfaces(translator, modules);
 }

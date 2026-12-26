@@ -256,16 +256,26 @@ test('Regression: nulledEntry field read on typed optional shape preserves JSDyn
 	assert.match(extractKotlinClass(ktAll, 'LogicPage'), /JSDynamic/, `Kotlin LogicPage must stay JSDynamic`);
 });
 
-test('Regression: FunctionCell-referenced shapes keep convenience init(jsObject:) in Swift', () => {
+test('Regression: FunctionCell-referenced shapes and iterator-protocol return shapes keep init(jsObject:)/fromJS', () => {
 	const { swAll, ktAll } = compileBoth(`
 		export function iterStep(raw: any): boolean {
 			const next: () => { value: number; done: boolean } = raw;
 			return next().done;
 		}
+		export function makeCustomIter(): boolean {
+			const it = {
+				next(): { item: string; done: boolean } {
+					return { item: 'x', done: true };
+				},
+			};
+			return it.next().done;
+		}
 	`);
-	const swCls = extractSwiftClass(swAll, 'Object_value_done');
-	assert.match(swCls, /JSDynamic/, `Swift Object_value_done must stay JSDynamic:\n${swCls}`);
-	assert.match(swCls, /convenience init\(jsObject:/, `Swift Object_value_done must keep convenience init(jsObject:):\n${swCls}`);
-	const ktCls = extractKotlinClass(ktAll, 'Object_value_done');
-	assert.match(ktCls, /fun fromJS\(/, `Kotlin Object_value_done must keep fromJS:\n${ktCls}`);
+	for (const name of ['Object_value_done', 'Object_item_done']) {
+		const swCls = extractSwiftClass(swAll, name);
+		assert.match(swCls, /JSDynamic/, `Swift ${name} must stay JSDynamic:\n${swCls}`);
+		assert.match(swCls, /convenience init\(jsObject:/, `Swift ${name} must keep convenience init(jsObject:):\n${swCls}`);
+		const ktCls = extractKotlinClass(ktAll, name);
+		assert.match(ktCls, /fun fromJS\(/, `Kotlin ${name} must keep fromJS:\n${ktCls}`);
+	}
 });
