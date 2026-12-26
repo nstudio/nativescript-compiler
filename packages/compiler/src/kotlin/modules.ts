@@ -627,15 +627,23 @@ export const modulesMethods = {
 	registerInterface(this: Translator, name: string, file: string, members: ts.NodeArray<ts.TypeElement>, decl: ts.Node) {
 		const all = this.withInherited(decl, members);
 		if (all.some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
+		let ktResolved: ShapeField[] | null = null;
+		const ktFields = () => {
+			if (!ktResolved) {
+				ktResolved = this.interfaceFields(all);
+				this.interfaceFieldsCache.set(name, ktResolved);
+			}
+			return ktResolved;
+		};
 		this.interfaces.set(name, {
 			file,
-			fields: () => this.interfaceFields(all),
+			fields: ktFields,
 			code: () => {
 				if (this.protocols.has(name)) {
 					if (all.some(ts.isMethodSignature)) this.unviewable.add(`${name}Object`);
 					return this.protocolCode(name, all);
 				}
-				return this.objectClass(name, this.interfaceFields(all), null);
+				return this.objectClass(name, ktFields(), null);
 			},
 		});
 	},

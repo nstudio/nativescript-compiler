@@ -194,3 +194,25 @@ test('Escape safety: dynamic operations, JSDynamic class fields, array.join, tem
 	assert.match(extractSwiftClass(swAll, 'GenericShape'), /JSObjectConvertible/);
 	assert.match(extractKotlinClass(ktAll, 'GenericShape'), /fun fromJS\(/);
 });
+
+test('Regression: interface emission never loses optional fields when interfaceFieldsCache was queried via a narrowed/subset expression', () => {
+	const { swAll, ktAll } = compileBoth(`
+		export interface RequirementItem {
+			label: string;
+			image?: string;
+		}
+		export function render(item: RequirementItem, raw: any): string {
+			const subset: RequirementItem = { label: 'only' };
+			const a = (subset as RequirementItem).label;
+			const b = item.image ?? '';
+			const c = (raw as RequirementItem).image ?? '';
+			return a + b + c;
+		}
+	`);
+	const swCls = extractSwiftClass(swAll, 'RequirementItem');
+	assert.match(swCls, /var label: String/, `Swift RequirementItem must keep label:\n${swCls}`);
+	assert.match(swCls, /var image: String\?/, `Swift RequirementItem must keep image?:\n${swCls}`);
+	const ktCls = extractKotlinClass(ktAll, 'RequirementItem');
+	assert.match(ktCls, /label: String/, `Kotlin RequirementItem must keep label:\n${ktCls}`);
+	assert.match(ktCls, /image: String\?/, `Kotlin RequirementItem must keep image?:\n${ktCls}`);
+});

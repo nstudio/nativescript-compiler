@@ -360,7 +360,8 @@ export const loweringMethods = {
 							: null;
 			if (!members) return undefined;
 			fields = this.interfaceFields(members);
-			this.interfaceFieldsCache.set(owner, fields);
+			const declName = decl && ts.isInterfaceDeclaration(decl) ? decl.name.text : alias && ts.isTypeAliasDeclaration(alias) ? alias.name.text : null;
+			if (declName === owner) this.interfaceFieldsCache.set(owner, fields);
 		}
 		return fields.find((f) => f.name === prop)?.type;
 	},

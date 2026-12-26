@@ -589,24 +589,18 @@ export const modulesMethods = {
 			return;
 		}
 		if (members.some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
+		let resolved: ShapeField[] | null = null;
+		const getFields = () => {
+			if (!resolved) {
+				resolved = this.interfaceFields(members);
+				this.interfaceFieldsCache.set(name, resolved);
+			}
+			return resolved;
+		};
 		this.interfaces.set(name, {
 			file,
-			fields: () => {
-				let cached = this.interfaceFieldsCache.get(name);
-				if (!cached) {
-					cached = this.interfaceFields(members);
-					this.interfaceFieldsCache.set(name, cached);
-				}
-				return cached;
-			},
-			code: () => {
-				let fields = this.interfaceFieldsCache.get(name);
-				if (!fields) {
-					fields = this.interfaceFields(members);
-					this.interfaceFieldsCache.set(name, fields);
-				}
-				return this.objectClass(name, fields, null);
-			},
+			fields: getFields,
+			code: () => this.objectClass(name, getFields(), null),
 		});
 	},
 
