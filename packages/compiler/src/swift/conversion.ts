@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isOptional, optionalType, scriptLength, splitTopLevel, swiftString, unwrapFunction, RT, type FunctionParts } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { keyedClass, notedField } from '../semantics/shapes.ts';
+import { isTypeConversionEscape } from '../semantics/shape-usage.ts';
 import { plan, structural, type Value } from '../semantics/conversion.ts';
 import { isKit, isNamed, isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { accessedDeclaration } from '../semantics/lang.ts';
@@ -228,6 +229,7 @@ export const conversionMethods = {
 			code = value.code;
 		if (to.replace(/[?!]$/, '') === 'Double' && /^[A-Z]\w*\.[A-Za-z_]\w*$/.test(code) && this.native.isEnumType(code.split('.')[0])) return `Double(${code}.rawValue)`;
 		if (from === to) return code;
+		if (!this.library && isTypeConversionEscape(from, to)) this.shapeFlowTypes.add(from);
 		// Lenient string/bool/symbol-to-number and number-to-string coercion.
 		if ((from === 'String' || from === 'String?') && (to === 'Double' || to === 'Double?')) {
 			if (from === 'String?' && to === 'Double?') return `(${code}).map { ${RT.jsNumberFromString}($0) }`;

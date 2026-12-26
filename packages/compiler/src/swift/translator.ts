@@ -14,6 +14,7 @@ import { NativeAPI } from './native/api.ts';
 import { recognizePatterns, type Patterns } from '../program/patterns.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { ShapeMap, type ShapeFacts } from '../semantics/shapes.ts';
+import type { ShapeUsage } from '../semantics/shape-usage.ts';
 import type { SwiftTranslatorView } from '../api/adapter-api.ts';
 import { IOS_NATIVE_DECL_RE, Throws, isAsync, isStatic } from '../semantics/throws.ts';
 import { assertedOperand, hasLooseJoinSeparator, implementedInterfaces, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
@@ -52,8 +53,14 @@ export class Translator implements AsyncTranslator {
 			for (const d of sym.declarations ?? []) if (ts.isInterfaceDeclaration(d) && !d.getSourceFile().isDeclarationFile) this.usedInterfaces.add(d);
 		}
 	}
-	interfaces = new Map<string, { file: string; code: () => string }>();
+	interfaces = new Map<string, { file: string; fields?: () => ShapeField[]; code: () => string }>();
 	interfaceFieldsCache = new Map<string, ShapeField[]>();
+	shapeUsage: ShapeUsage | null = null;
+	readonly shapeOrdered = new Set<string>();
+	readonly shapeNoted = new Set<string>();
+	readonly shapeDynamicTypes = new Set<string>();
+	readonly shapeDeserializedTypes = new Set<string>();
+	readonly shapeFlowTypes = new Set<string>();
 	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>();
 	shaping = new Set<ts.Type>();
 	/** The types `type()` is spelling, outermost first, each with whether it is on a cycle. */

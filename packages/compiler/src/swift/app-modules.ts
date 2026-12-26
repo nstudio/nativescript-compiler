@@ -2,7 +2,20 @@ import { basename } from 'node:path';
 import ts from 'typescript';
 import type { Translator } from './translator.ts';
 import { evaluationOrder } from '../program/module-order.ts';
-import { addModuleInterfaces } from '../semantics/shapes.ts';
+import { addModuleInterfaces, registerExternalInterfaceDecls } from '../semantics/shapes.ts';
+import { ensureTranslatorShapeUsage, type ShapeCodeScanCallbacks } from '../semantics/shape-usage.ts';
+
+const SWIFT_CONVERTING_GENERICS = /\b(?:JSPromise|JSMap|JSSet|JSWeakMap|JSWeakSet|JSIterator|JSAsyncIterator|JSGenerator|JSAsyncGenerator|JSNullish|JSPromiseWithResolvers)\s*<([^>\n]+)>/g;
+
+function scanSwiftShapeCode(code: string, cb: ShapeCodeScanCallbacks): void {
+	for (const m of code.matchAll(/\b([A-Za-z_]\w*)\s*\(\s*jsObject:/g)) cb.addDeser(m[1]);
+	for (const m of code.matchAll(/\b([A-Za-z_]\w*)\.jsView\s*\(/g)) cb.addDeser(m[1]);
+	for (const m of code.matchAll(/\b([A-Za-z_]\w*)\.self\b/g)) cb.addDeser(m[1]);
+	for (const m of code.matchAll(/\b([A-Za-z_]\w*)\s*\([^)\n]*\bjsOrder:/g)) cb.addOrdered(m[1]);
+	for (const m of code.matchAll(/\b([A-Za-z_]\w*)\s*\([^)\n]*\bjs(?:Nulls|Unset):/g)) cb.addNoted(m[1]);
+	for (const m of code.matchAll(SWIFT_CONVERTING_GENERICS)) for (const s of cb.referencedShapes(m[1])) cb.addDeser(s);
+	for (const m of code.matchAll(/\bJSArray\s*<([^>\n]+)>/g)) for (const s of cb.referencedShapes(m[1])) cb.addArrayElementDeserIfDynamic(s);
+}
 
 export interface TranslatedModule {
 	file: string;
@@ -49,6 +62,16 @@ export function translateModules(translator: Translator, program: ts.Program, fi
 }
 
 /** Interfaces become classes once everything that might use them is translated (modules and components). */
-export function addInterfaces(translator: Translator, modules: TranslatedModule[]) {
+export function addInterfaces(translator: Translator, modules: TranslatedModule[], extraCode: readonly string[] = []) {
+	const emittedFiles = new Set(modules.map((m) => m.file));
+	const decls = () => (translator.usedInterfaces.size ? [...translator.facts.interfaceDecls(), ...translator.usedInterfaces] : translator.facts.interfaceDecls());
+	ensureTranslatorShapeUsage(
+		translator,
+		modules.map((m) => m.code),
+		extraCode,
+		() => registerExternalInterfaceDecls(decls, emittedFiles, translator.interfaces, (d, s) => translator.topName(d, s), translator.checker, (name, file, d, m) => translator.registerInterface(name, file, ts.isInterfaceDeclaration(d) ? translator.interfaceMembers(d) : m)),
+		scanSwiftShapeCode,
+		{ ordered: translator.shapeOrdered, noted: translator.shapeNoted, dynamicTypes: translator.shapeDynamicTypes, deserializedTypes: translator.shapeDeserializedTypes, flowTypes: translator.shapeFlowTypes },
+	);
 	addModuleInterfaces(translator, modules);
 }

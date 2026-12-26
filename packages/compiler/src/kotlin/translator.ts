@@ -13,6 +13,7 @@ import { isKit, isNamed, isUntyped, parseNativeType, spelledType, type TypeView 
 import type { ModuleThread } from '../semantics/threading.ts';
 import { recognizePatterns, type Patterns } from '../program/patterns.ts';
 import { ShapeMap, type ShapeFacts } from '../semantics/shapes.ts';
+import type { ShapeUsage as KtShapeUsage } from '../semantics/shape-usage.ts';
 import { assertedOperand, hasLooseJoinSeparator, implementedInterfaces, optionalBufferArgKind, substitutedExpr, uncheckedMatch } from '../semantics/lang.ts';
 import { unsetGroupTyping, type UnsetGroupTyping } from '../semantics/regexp.ts';
 import { strictFile, type TrustScope } from '../semantics/trust.ts';
@@ -38,7 +39,13 @@ export class Translator implements AsyncTranslator {
 	/** Named types translated code uses: an interface becomes a class only if something does. */
 	readonly used = new Set<string>();
 	emittedInterfaces: Set<string> | null = null;
-	interfaces = new Map<string, { file: string; code: () => string }>();
+	interfaces = new Map<string, { file: string; fields?: () => ShapeField[]; code: () => string }>();
+	shapeUsage: KtShapeUsage | null = null;
+	readonly ktShapeOrdered = new Set<string>();
+	readonly ktShapeNoted = new Set<string>();
+	readonly ktShapeDynamicTypes = new Set<string>();
+	readonly ktShapeDeserTypes = new Set<string>();
+	readonly ktShapeFlowTypes = new Set<string>();
 	readonly shapes = new ShapeMap<{ name: string; fields: ShapeField[] }>(true);
 	/** Kotlin function types ending in an array, by what the TypeScript signatures giving them declare it: a rest parameter, an array, or both. */
 	restFunctionTypes = new Map<string, 'rest' | 'array' | 'both'>();

@@ -236,11 +236,14 @@ export async function writeIos(b: IosBuild): Promise<void> {
 		}
 		/** Components whose class could not be written (`--keep-going`): a root view of one is left as it is. */
 		const unwritten = new Set<string>();
+		const componentCodes: string[] = [];
 		for (const c of components) {
 			const cls = componentClass(c.name)!;
 			try {
 				const lines = [`final class ${swiftClass(c.name)}${translator.componentSuperclass(cls)} {`, NONISOLATED_DEINIT, members.get(c.name) ?? '', ...translator.componentStatics(cls), '', ...render(c, infos, (m) => translator.memberThrows(cls, m), behaviour, { itemType: (m) => translator.memberElementType(cls, m), propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), swiftClass: (name) => (elementTargets?.has(name) || elementClasses.has(name) || infos.has(name) ? swiftClass(name) : name) }), '}', translator.componentConformance(cls, swiftClass(c.name))];
-				writeFileSync(join(sourcesDir, c.name + '.swift'), header(c.file) + lines.join('\n') + '\n');
+				const compText = lines.join('\n') + '\n';
+				componentCodes.push(compText);
+				writeFileSync(join(sourcesDir, c.name + '.swift'), header(c.file) + compText);
 			} catch (e) {
 				unwritten.add(c.name);
 				if (!translator.errors) throw e;
@@ -252,7 +255,7 @@ export async function writeIos(b: IosBuild): Promise<void> {
 			context.refusals.noteRefused(translator.errors.join('\n'));
 			if (!b.keepGoing) throw new Error(`${new Set(translator.errors).size} constructs the release build cannot translate yet`);
 		}
-		addInterfaces(translator, translated);
+		addInterfaces(translator, translated, componentCodes);
 		// File names differ in more than case: a module `app.tsx` beside a component `App` would overwrite it on a case-insensitive disk.
 		// A file named main.swift is Swift's top-level code, which the entry's `@main` rules out.
 		const taken = new Set([...components.map((c) => c.name.toLowerCase()), 'main']);

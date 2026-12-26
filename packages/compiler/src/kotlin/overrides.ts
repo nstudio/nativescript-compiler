@@ -15,6 +15,7 @@ import { usedBefore } from '../semantics/async.ts';
 import { clashingFunctionObjectTypes, collectNamespaceTypes, collectTopDecls, declarationsNamedWith, keptDeclaration, moduleSuffixedName, recordNamespaceClasses } from '../semantics/top-names.ts';
 import { COLLECTION_OVERRIDE_METHODS, programBase, prototypeDecorated, spellCollectionBase, toStringGivesNonString } from '../semantics/classes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isTypeConversionEscape as isKtTypeEscape } from '../semantics/shape-usage.ts';
 import { assignsClassFields } from '../semantics/class-plan.ts';
 
 export const overridesMethods = {
@@ -160,6 +161,7 @@ export const overridesMethods = {
 
 	/** Kotlin code of type `from` where Kotlin needs `to`. */
 	convert(this: Translator, code: string, from: string, to: string): string {
+		if (from !== to && !this.library && isKtTypeEscape(from, to)) this.ktShapeFlowTypes.add(from);
 		if (from === to || isUntyped(spelledType(to))) return code;
 		// A `JSNullish<T>` read into a plain `T` or `T?` slot (e.g. a component setter input): unwrap via `.optional`.
 		const nullishFrom = /^JSNullish<(.+)>\??$/.exec(from);

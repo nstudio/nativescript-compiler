@@ -2,7 +2,16 @@ import ts from 'typescript';
 import { basename, dirname, join, relative } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { evaluationOrder } from '../program/module-order.ts';
-import { addModuleInterfaces } from '../semantics/shapes.ts';
+import { addModuleInterfaces, registerExternalInterfaceDecls as registerKtExtInterfaces } from '../semantics/shapes.ts';
+import { ensureTranslatorShapeUsage as analyzeKtShapeUsage, type ShapeCodeScanCallbacks as KtScanCb } from '../semantics/shape-usage.ts';
+
+function scanKotlinShapeCode(src: string, out: KtScanCb): void {
+	for (const m of src.matchAll(/\b([A-Za-z_]\w*)\.fromJS\s*\(/g)) out.addDeser(m[1]);
+	for (const m of src.matchAll(/\b([A-Za-z_]\w*)\.jsView\s*\(/g)) out.addDeser(m[1]);
+	for (const m of src.matchAll(/\b([A-Za-z_]\w*)::class\b/g)) out.addDeser(m[1]);
+	for (const m of src.matchAll(/\bjsCastTo\s*<([^>\n]+)>/g)) for (const s of out.referencedShapes(m[1])) out.addDeser(s);
+	for (const m of src.matchAll(/\b([A-Za-z_]\w*)\s*\([^)\n]*\bjsOrder\s*=/g)) out.addOrdered(m[1]);
+}
 import type { Translator } from './translator.ts';
 import type { ActiveAdapter } from '../adapters/active.ts';
 import { buildCache } from '../program/build-caches.ts';
@@ -40,7 +49,16 @@ export function translateKotlinModules(translator: Translator, program: ts.Progr
 }
 
 /** Interfaces become classes once everything that might use them is translated. */
-export function addKotlinInterfaces(translator: Translator, modules: KotlinModule[]) {
+export function addKotlinInterfaces(translator: Translator, modules: KotlinModule[], extraSources: readonly string[] = []) {
+	const modFiles = new Set(modules.filter((m) => m.code.trim()).map((m) => m.file));
+	analyzeKtShapeUsage(
+		translator,
+		modules.map((m) => m.code),
+		extraSources,
+		() => registerKtExtInterfaces(translator.facts.interfaceDecls(), modFiles, translator.interfaces, (d, s) => translator.topName(d, s), translator.checker, (name, file, d, m) => translator.registerInterface(name, file, ts.factory.createNodeArray(m), d)),
+		scanKotlinShapeCode,
+		{ ordered: translator.ktShapeOrdered, noted: translator.ktShapeNoted, dynamicTypes: translator.ktShapeDynamicTypes, deserializedTypes: translator.ktShapeDeserTypes, flowTypes: translator.ktShapeFlowTypes },
+	);
 	addModuleInterfaces(translator, modules);
 }
 

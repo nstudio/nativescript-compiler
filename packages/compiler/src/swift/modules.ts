@@ -591,9 +591,20 @@ export const modulesMethods = {
 		if (members.some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
 		this.interfaces.set(name, {
 			file,
+			fields: () => {
+				let cached = this.interfaceFieldsCache.get(name);
+				if (!cached) {
+					cached = this.interfaceFields(members);
+					this.interfaceFieldsCache.set(name, cached);
+				}
+				return cached;
+			},
 			code: () => {
-				const fields = this.interfaceFields(members);
-				this.interfaceFieldsCache.set(name, fields);
+				let fields = this.interfaceFieldsCache.get(name);
+				if (!fields) {
+					fields = this.interfaceFields(members);
+					this.interfaceFieldsCache.set(name, fields);
+				}
 				return this.objectClass(name, fields, null);
 			},
 		});

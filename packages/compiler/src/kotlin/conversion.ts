@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { accessorKey, cast, EMPTY_READ, functionTypeParts, ident, isFunctionType, isNullable, kotlinString, lambda, optionalType, safeCast, splitTopLevel, RT } from './syntax.ts';
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
 import { WELL_KNOWN_SYMBOL_KEYS, symbolFieldsOf, fastJsonPlan, holdsNil, inPlanOrder, madeBitIn, memberKeysOf, memberOf, renderFastJsonSteps, shapePlanOfShape, resultShapeNamed } from '../semantics/shapes.ts';
+import { recordDynamicClassTypes as recordKtDynamicTypes } from '../semantics/shape-usage.ts';
 import type { ShapePlan } from '../semantics/shapes.ts';
 import { codeStoreSlot, placeCode } from '../semantics/placement.ts';
 import { needsDeepRecordRead } from '../semantics/conversion.ts';
@@ -42,12 +43,25 @@ export const conversionMethods = {
 		// A literal stores what it is given, undefined included (`{ …, view } as ItemEventData` before the view exists). Kotlin
 		// checks a non-null constructor parameter at the call, so such a field is set from a nullable one inside the class.
 		const loose = (f: ShapeField) => !this.library && !tracked.has(f.name) && !holdsNil(heldOf(spelledType(f.type))) && (this.zero(f.type) === null || /^JSArray</.test(f.type)) && f.type !== 'Unit' && !this.isTypeParameterName(f.type);
+		const ktUsage = this.library ? null : this.shapeUsage;
+		const isKtKitShape = name === 'EventData' || (!!this.core?.has(name) && !this.shapes.named(name));
+		// Tier B: non-escaping shape lowers to a plain Kotlin DTO class (no JSDynamic, no $Companion DEX class).
+		const isPlainKtDto = !!ktUsage && !ktUsage.dynamic.has(name) && !view && !symbolic && !symbols.length && !implementing && !protocols.length && !isKtKitShape;
+		if (isPlainKtDto) {
+			const dtoParams = fields.map((f) => (loose(f) ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : `${modifiers(f)}var ${ident(memberOf(f))}: ${f.type}${holdsNil(heldOf(spelledType(f.type))) ? ' = null' : ''}`));
+			const dtoLoose = fields.filter(loose).map((f) => `    ${modifiers(f)}var ${ident(memberOf(f))}: ${f.type} = ${RT.jsUnchecked}(${ident(memberOf(f))})`);
+			return dtoLoose.length ? `class ${name}(${dtoParams.join(', ')}) {\n${dtoLoose.join('\n')}\n}` : `class ${name}(${dtoParams.join(', ')})`;
+		}
+		// Tier A: strip unused `companion object { fun fromJS }`, `jsSourced`/`jsWriteThrough`, and `jsOrder` when never deserialized.
+		const hasFromJS = !ktUsage || ktUsage.deserialized.has(name) || view || this.viewed.has(name) || !!implementing || symbolic || isKtKitShape;
+		const hasOrderField = hasFromJS || ktUsage.ordered.has(name) || tracked.size > 0;
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
-		const through = new Set(this.library || symbolic ? [] : fields.filter((f) => !jvmField(f) && this.membersSetLater().has(f.name)).map((f) => f.name));
+		const through = new Set(this.library || symbolic || !hasFromJS ? [] : fields.filter((f) => !jvmField(f) && this.membersSetLater().has(f.name)).map((f) => f.name));
 		const own = (f: ShapeField) => tracked.has(f.name) || through.has(f.name);
 		const fastJSON = !symbolic && !view && fields.length > 0 && !fields.some((f) => f.name === 'toJSON') && !fields.some((f) => f.accessor);
 		const params = [...fields, ...allFields.filter((f) => f.symbol)].map((f) => (view ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : loose(f) ? `${ident(memberOf(f))}: ${optionalType(f.type)} = null` : `${own(f) ? '' : `${modifiers(f)}var `}${ident(memberOf(f))}: ${f.type}${holdsNil(heldOf(spelledType(f.type))) ? ' = null' : ''}`));
-		const lines = [`class ${name}(${[...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`].join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
+		const ctorParams = hasOrderField ? [...params, `${tracked.size ? '' : 'private val '}jsOrder: List<String>? = null`] : params;
+		const lines = [`class ${name}(${ctorParams.join(', ')}) : ${[implementing ?? 'JSDynamic', ...protocols.map((x) => x.conformance), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length && !symbolic ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`];
 		const writes = (f: ShapeField) => (through.has(f.name) ? `; jsWriteThrough(${kotlinString(f.name)})` : '');
 		// Library mode: a class-typed field a caller fills with another class's object (core's application as an event's `object`): none.
 		// A string, number or boolean the object lacks (parsed JSON missing a field) reads as its zero, as on iOS.
@@ -105,19 +119,22 @@ export const conversionMethods = {
 		if (through.size) lines.push('    private var jsSourced = false', `    private fun jsWriteThrough(key: String) { if (jsSourced) jsExtra?.let { ${RT.jsSet}(it, key, ${RT.jsGet}(key)) } }`);
 		// Kotlin's null is undefined: the optional fields holding JavaScript's null are noted by key.
 		if (optional.length) lines.push('    var jsNulls: MutableSet<String>? = null');
-		lines.push('    companion object {');
-		const optKeys = optional.length ? this.keyListConst(optional.map((f) => f.name)) : '';
-		lines.push(`        fun fromJS(o: Any?): ${name} = if (o is ${name}) o else ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*> || o is Class<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, ${optKeys}); it.jsUnset = ${RT.jsUnsetKeys}(o, ${optKeys})` : ''} }`);
-		if (view) lines.push(`        fun jsView(o: Any?): ${name} { val root = ${RT.jsViewRootOf}(o) ?: return fromJS(o); return ${RT.jsViewOf}(root, ${name}::class.java) { r -> ${name}().also { it.jsRoot = r } } }`);
-		else if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
-		lines.push('    }');
+		if (hasFromJS) {
+			lines.push('    companion object {');
+			const optKeys = optional.length ? this.keyListConst(optional.map((f) => f.name)) : '';
+			lines.push(`        fun fromJS(o: Any?): ${name} = if (o is ${name}) o else ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*> || o is Class<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, ${optKeys}); it.jsUnset = ${RT.jsUnsetKeys}(o, ${optKeys})` : ''} }`);
+			if (view) lines.push(`        fun jsView(o: Any?): ${name} { val root = ${RT.jsViewRootOf}(o) ?: return fromJS(o); return ${RT.jsViewOf}(root, ${name}::class.java) { r -> ${name}().also { it.jsRoot = r } } }`);
+			else if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
+			lines.push('    }');
+		}
 		if (optional.length) {
 			lines.push(`    private fun jsHas(key: String): Boolean = when (key) { ${optional.map((f) => `${kotlinString(f.name)} -> this.${ident(memberOf(f))} != null || jsNulls?.contains(${kotlinString(f.name)}) == true || jsUnset?.contains(${kotlinString(f.name)}) == true`).join('; ')}; else -> true }`);
 			const delCases = optional.map((f) => `${kotlinString(f.name)} -> { this.${ident(memberOf(f))} = null; jsNulls?.remove(${kotlinString(f.name)}); jsUnset?.remove(${kotlinString(f.name)}); true }`).join('; ');
 			lines.push(`    override fun jsDelete(key: String): Boolean = ${view ? `jsRoot?.let { ${RT.jsDelete}(it, key) } ?: ` : ''}when (key) { ${delCases}; else -> jsExtra?.let { ${RT.jsDelete}(it, key) } ?: true }`);
 		}
 		lines.push(`    override val jsKeys: List<String>`);
-		lines.push(`        get() = ${view ? 'jsRoot?.jsKeys ?: ' : ''}(jsOrder ?: ${declared}).let { order -> order + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in order } }${optional.length ? '.filter(::jsHas)' : ''}`);
+		const baseOrderExpr = hasOrderField ? `(jsOrder ?: ${declared})` : declared;
+		lines.push(`        get() = ${view ? 'jsRoot?.jsKeys ?: ' : ''}${baseOrderExpr}.let { order -> order + ((jsExtra as? JSDynamic)?.jsKeys ?: listOf()).filter { it !in order } }${optional.length ? '.filter(::jsHas)' : ''}`);
 		// Keys set beyond the type's (`Object.assign(shape, more)`) are kept with the extra ones.
 		const members = this.dynamicMembers(
 			shapePlanOfShape(
@@ -139,7 +156,7 @@ export const conversionMethods = {
 		}
 		lines.push(...members);
 		if (fastJSON) {
-			const canFast = ['jsOrder == null', 'jsExtra == null', ...(optional.length ? ['jsNulls == null', 'jsUnset == null'] : [])].join(' && ');
+			const canFast = [...(hasOrderField ? ['jsOrder == null'] : []), 'jsExtra == null', ...(optional.length ? ['jsNulls == null', 'jsUnset == null'] : [])].join(' && ');
 			const steps = renderFastJsonSteps(fastJsonPlan(fields, (f) => f.type, 'Boolean'), {
 				open: ['        val __out = writer.out'],
 				openDynamic: [`        __out.append('{')`, '        var __first = true'],
@@ -303,6 +320,7 @@ export const conversionMethods = {
 	/** `JSDynamic`: the object's keys (`plan`, its plan's state) and members by name, for printing, JSON and untyped access. */
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
 		const { fields, className, inherits = false, superKeysLast = false, symbols = [], methods = [], superclass, receiver, keyIndex = false, symbolBase } = members;
+		if (plan.kind === 'class' && !this.library) recordKtDynamicTypes(this.ktShapeDynamicTypes, this.ktShapeDeserTypes, fields, members.accessors ?? [], methods, symbols);
 		const { keyed, appBase, expando, expandoAbove, extra, defined, rewritten, noted, nilNull, made } = memberKeysOf(plan);
 		const fallbackGet = expando ? `${RT.jsExpandoGet}(this, key)` : extra ? `jsExtra?.let { ${RT.jsField}(it, key) }` : 'null';
 		// A class's noted string, number or boolean field stores its zero; the notes tell null and undefined.

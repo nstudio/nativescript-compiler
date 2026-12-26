@@ -629,6 +629,7 @@ export const modulesMethods = {
 		if (all.some((m) => !!m.name && ts.isComputedPropertyName(m.name))) this.unviewable.add(name);
 		this.interfaces.set(name, {
 			file,
+			fields: () => this.interfaceFields(all),
 			code: () => {
 				if (this.protocols.has(name)) {
 					if (all.some(ts.isMethodSignature)) this.unviewable.add(`${name}Object`);

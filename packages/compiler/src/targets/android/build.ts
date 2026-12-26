@@ -327,6 +327,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	const header = (from: string, template?: string) => `${headerLine(sourceName(b.app, from, b.context.adapter), template && (dirname(template) === dirname(from) ? basename(template) : sourceName(b.app, template, b.context.adapter)))}\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n`;
 	// A component's file is a module too: what it declares beside the component (its constants and helpers).
 	const modules = translateKotlinModules(translator, b.program, moduleFiles, b.resolved, b.app);
+	const componentCodes: string[] = [];
 	for (const c of b.components) {
 		const cls = componentClass(c.name)!;
 		try {
@@ -341,8 +342,10 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 				return m ? translator.returnTypeOf(m) : undefined;
 			};
 			const body = [`${translator.threadAnnotation(cls)}class ${kotlinClass(c.name)}(${ctorFields.join(', ')})${supertypes} {`, ...members, ...conformance.lines, ...(statics.length ? ['    companion object {', ...statics, '    }'] : []), SourceLines.end, ...render(c, b.infos, { behaviour: b.behaviour, propValue: (child, p, m) => translator.propValue(cls, componentClass(child), p, m), kotlinClass: (name) => (b.elementTargets?.has(name) || b.elementClasses.has(name) || b.infos.has(name) ? kotlinClass(name) : name), methodReturnType }), '}'];
+			const bodyText = body.join('\n') + '\n';
+			componentCodes.push(bodyText);
 			const source = b.componentSource?.(c) ?? c.file.replace(/\.ts$/, '');
-			write(join(stagedSources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + body.join('\n') + '\n');
+			write(join(stagedSources, c.name + '.kt'), header(source, c.templateLines?.file !== source ? c.templateLines?.file : undefined) + bodyText);
 		} catch (e) {
 			unwritten.add(c.name);
 			if (!translator.errors) throw e;
@@ -350,7 +353,7 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 		}
 	}
 	if (translator.errors?.length) throw new Error(`${new Set(translator.errors).size} constructs the release build cannot translate yet:\n  ${[...new Set(translator.errors)].join('\n  ')}`);
-	addKotlinInterfaces(translator, modules);
+	addKotlinInterfaces(translator, modules, componentCodes);
 	// File names differ in more than case: a module `streamdown.tsx` beside a component `Streamdown` would overwrite it on a case-insensitive disk.
 	const taken = new Set(b.components.map((c) => c.name.toLowerCase()));
 	for (const m of modules) {

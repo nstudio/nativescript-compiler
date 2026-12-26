@@ -421,6 +421,7 @@ export const literalsMethods = {
 		};
 		const parts = e.properties.map((p) => (ts.isSpreadAssignment(p) ? `((${spreadKeyExpr(p.expression)}) as? JSDynamic)?.jsKeys ?: listOf()` : `listOf(${p.name ? kotlinString(literalKey(p.name, this.checker) ?? p.name.getText()) : ''})`));
 		const reorder = spreads.length ? `jsOrder = ${RT.jsLiteralKeyOrder}(listOf(${parts.join(', ')}), ${this.keyListConst(order.map((f) => f.name))})` : inOrder.join() !== declared.join() ? `jsOrder = ${this.keyListConst(inOrder)}` : '';
+		if (reorder) this.ktShapeOrdered.add(target);
 		const args = order.flatMap((f) => {
 			const a = (f as ShapeField).accessor;
 			const ak = unquoted(ident(f.name));
@@ -433,6 +434,7 @@ export const literalsMethods = {
 		const keySet = (keys: string[]) => `mutableSetOf(${keys.map(kotlinString).join(', ')})`;
 		if (keysVar) spreadTemps.unshift(`val ${keysVar} = JSLiteralKeys(${[...(nullKeys.length ? [`nulls = ${keySet(nullKeys)}`] : []), ...(unsetKeys.length ? [`unset = ${keySet(unsetKeys)}`] : [])].join(', ')})`, ...keyNotes);
 		const noted = keysVar ? `.also { it.jsNulls = ${keysVar}.nulls; it.jsUnset = ${keysVar}.unset }` : untypedKeys.length ? `.also { it.jsNulls = ${RT.jsNullKeysOf}(listOf(${nullKeys.map(kotlinString).join(', ')}), ${untypedKeys.join(', ')})${unsetKeys.length ? `; it.jsUnset = ${keySet(unsetKeys)}` : ''} }` : nullKeys.length || unsetKeys.length ? `.also { ${[...(nullKeys.length ? [`it.jsNulls = ${keySet(nullKeys)}`] : []), ...(unsetKeys.length ? [`it.jsUnset = ${keySet(unsetKeys)}`] : [])].join('; ')} }` : '';
+		if (noted) this.ktShapeNoted.add(target);
 		const made = `${target}(${[...args, reorder].filter(Boolean).join(', ')})${noted}`;
 		const built = self ? `kotlin.run { lateinit var ${self}: ${target}; val __made = ${made}; ${self} = __made; __made }` : made;
 		return this.construction(spreadTemps.length ? `kotlin.run { ${spreadTemps.join('; ')}; ${built} }` : built, target);
@@ -636,6 +638,10 @@ export const literalsMethods = {
 			return !!s && !s.fields.some((f) => f.symbol || f.accessor) && s.fields.some((f) => holdsNil(heldOf(spelledType(f.type))));
 		};
 		const nulls = notesNulls(from) && notesNulls(to) ? '.also { it.jsNulls = __s.jsNulls?.toMutableSet() }' : '';
+		if (nulls) {
+			this.ktShapeNoted.add(from);
+			this.ktShapeNoted.add(to);
+		}
 		return `((${code})${nullableSource ? '?' : ''}.let { __s -> ${to}(${fields})${nulls} }${unwrap})`;
 	},
 

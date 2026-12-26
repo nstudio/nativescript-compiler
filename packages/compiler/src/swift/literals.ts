@@ -498,6 +498,7 @@ export const literalsMethods = {
 		const spreads = e.properties.filter(ts.isSpreadAssignment).filter((p) => !this.isAny(p.expression) && this.pure(p.expression));
 		const parts = e.properties.map((p) => (ts.isSpreadAssignment(p) ? this.spreadKeys(p.expression) : `[${p.name ? swiftString(literalKey(p.name, this.checker) ?? p.name.getText()) : ''}]`));
 		const reorder = spreads.length ? `, jsOrder: ${RT.jsLiteralKeyOrder}([${parts.join(', ')}], fields: [${order.map((f) => swiftString(f.name)).join(', ')}])` : inOrder.join() !== declared.join() ? `, jsOrder: [${inOrder.map(swiftString).join(', ')}]` : '';
+		if (reorder) this.shapeOrdered.add(target);
 		const args = initOrder(order as ShapeField[])
 			.flatMap((f) => {
 				const a = (f as ShapeField).accessor;
@@ -513,6 +514,7 @@ export const literalsMethods = {
 		const holdsNulls = order.some((f) => heldOf(spelledType(f.type)) === 'optional');
 		if (keysVar) spreadTemps.unshift(`var ${keysVar} = JSLiteralKeys(${[...(nullKeys.length ? [`nulls: [${nullKeys.map(swiftString).join(', ')}]`] : []), ...(unsetKeys.length ? [`unset: [${unsetKeys.map(swiftString).join(', ')}]`] : [])].join(', ')})`, ...keyNotes);
 		const nulled = keysVar ? `${holdsNulls ? `, jsNulls: ${keysVar}.nulls` : ''}, jsUnset: ${keysVar}.unset` : (untypedKeys.length ? `, jsNulls: ${RT.jsNullKeysOf}([${nullKeys.map(swiftString).join(', ')}], [${untypedKeys.join(', ')}])` : nullKeys.length ? `, jsNulls: [${nullKeys.map(swiftString).join(', ')}]` : '') + (unsetKeys.length ? `, jsUnset: [${unsetKeys.map(swiftString).join(', ')}]` : '');
+		if (nulled) this.shapeNoted.add(target);
 		const made = `${target}(${args}${args && reorder ? reorder : reorder.slice(2)}${args || reorder ? nulled : nulled.slice(2)})`;
 		if (!spreadTemps.length && !self) return made;
 		const throws = this.throwsInfo.expr(e);

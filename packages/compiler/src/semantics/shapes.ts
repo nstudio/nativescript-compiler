@@ -33,6 +33,28 @@ export function emitInterfacesOutside(interfaces: ReadonlyMap<string, { file: st
 	return out;
 }
 
+/** Registers interface/type-literal/intersection-alias declarations from files outside `files` into `interfaces`. */
+export function registerExternalInterfaceDecls(
+	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | (() => readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[]),
+	files: ReadonlySet<string>,
+	interfaces: ReadonlyMap<string, { file: string; code: () => string }>,
+	topName: (d: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, name: string) => string,
+	checker: ts.TypeChecker,
+	register: (name: string, file: string, decl: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, members: readonly ts.TypeElement[]) => void,
+): void {
+	for (const d of typeof decls === 'function' ? decls() : decls) {
+		const file = d.getSourceFile().fileName;
+		const name = topName(d, d.name.text);
+		if (files.has(file) || interfaces.has(name)) continue;
+		if (ts.isInterfaceDeclaration(d)) register(name, file, d, d.members);
+		else if (ts.isTypeAliasDeclaration(d) && ts.isTypeLiteralNode(d.type)) register(name, file, d, d.type.members);
+		else if (ts.isTypeAliasDeclaration(d)) {
+			const inter = intersectionAliasMembers(d, checker);
+			if (inter) register(name, file, d, inter);
+		}
+	}
+}
+
 /** Registers interface/type-literal/intersection-alias declarations from files outside `files`, then returns each used declaration separately so large builds can shard them across files. */
 export function emitExternalInterfaceDecls(
 	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | (() => readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[]),
@@ -44,23 +66,10 @@ export function emitExternalInterfaceDecls(
 	register: (name: string, file: string, decl: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, members: readonly ts.TypeElement[]) => void,
 	alreadyEmitted?: ReadonlySet<string> | null,
 ): string[] {
-	const registerAll = () => {
-		for (const d of typeof decls === 'function' ? decls() : decls) {
-			const file = d.getSourceFile().fileName;
-			const name = topName(d, d.name.text);
-			if (files.has(file) || interfaces.has(name)) continue;
-			if (ts.isInterfaceDeclaration(d)) register(name, file, d, d.members);
-			else if (ts.isTypeAliasDeclaration(d) && ts.isTypeLiteralNode(d.type)) register(name, file, d, d.type.members);
-			else if (ts.isTypeAliasDeclaration(d)) {
-				const inter = intersectionAliasMembers(d, checker);
-				if (inter) register(name, file, d, inter);
-			}
-		}
-	};
 	const out: string[] = [];
 	const emitted = new Set<string>();
 	for (let more = true; more;) {
-		registerAll();
+		registerExternalInterfaceDecls(decls, files, interfaces, topName, checker, register);
 		more = false;
 		for (const [name, decl] of interfaces) {
 			if ((alreadyEmitted ? alreadyEmitted.has(name) : files.has(decl.file)) || emitted.has(name) || !used.has(name)) continue;

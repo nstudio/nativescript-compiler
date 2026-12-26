@@ -4,6 +4,7 @@ import { NONISOLATED_DEINIT, functionParts, ident, initOrder, isFunctionType, is
 import type { DynamicMembers, ShapeField, Translator } from './translator.ts';
 import type { RecordedMember } from '../kit/manifest.ts';
 import { WELL_KNOWN_SYMBOL_KEYS, symbolFieldsOf, fastJsonPlan, holdsNil, holdsNilOrUnwrapped, isFunctionHeld, isPropertyField, inPlanOrder, madeBitIn, memberKeysOf, memberOf, renderFastJsonSteps, shapePlanOfShape, spelledOptional, resultShapeNamed, type ShapePlan } from '../semantics/shapes.ts';
+import { recordDynamicClassTypes } from '../semantics/shape-usage.ts';
 import { heldOf, spelledType } from '../semantics/types.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { abstractField, programBase } from '../semantics/classes.ts';
@@ -34,9 +35,32 @@ export const objectClassesMethods = {
 		this.shapesWritten.add(name);
 		const protoObject = name.endsWith('Object') && this.protocols.has(name.slice(0, -6));
 		const held = (f: ShapeField) => (protoObject ? f.type : this.shapeHeld(f));
+		const shapeProtos = this.shapeProtocols(allFields);
+		const usage = this.library ? null : this.shapeUsage;
+		const isKitShape = name === 'EventData' || this.namesKitType(name);
+		// Tier B: non-escaping shape lowers to a plain Swift DTO class with zero JSDynamic/witness-table overhead.
+		const plainDTO = !!usage && !usage.dynamic.has(name) && !view && !symbolic.length && !keyed.length && !symbols.length && !protoObject && !shapeProtos.length && !isKitShape;
+		if (plainDTO) {
+			const dtoLines = [`final class ${name} {`, NONISOLATED_DEINIT];
+			for (const f of initOrder(fields)) {
+				dtoLines.push(`    var ${ident(memberOf(f))}: ${held(f)}`);
+				this.declare(memberOf(f), { kind: 'var', type: held(f) });
+			}
+			const dtoParams = initOrder(fields)
+				.map((f) => `${f.name === 'self' ? '`self` __self' : ident(memberOf(f))}: ${isFunctionHeld(heldOf(spelledType(held(f)))) ? '@escaping ' : ''}${held(f)}${holdsNil(heldOf(spelledType(f.type))) ? ' = nil' : ''}`)
+				.join(', ');
+			dtoLines.push(`    init(${dtoParams}) {`);
+			this.declareInit(dtoParams, false);
+			for (const f of fields) dtoLines.push(`        self.${ident(memberOf(f))} = ${f.name === 'self' ? '__self' : ident(memberOf(f))}`);
+			dtoLines.push('    }', '}');
+			return dtoLines.join('\n');
+		}
 		// Only a field Swift holds as optional can be missing.
 		const optional = symbolic.length ? [] : fields.filter((f) => spelledOptional(heldOf(spelledType(f.type))) && holdsNilOrUnwrapped(heldOf(spelledType(held(f)))));
-		const lines = [`final class ${name}: ${['JSDynamic', 'JSMemberKeyed', ...this.shapeProtocols(allFields).map((x) => x.conformance), ...(symbolic.length ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
+		// Tier A: strip unused `init(jsObject:)`, `JSObjectConvertible`, `jsSourced`/`jsWriteThrough`, and `jsOrder` when never deserialized.
+		const needsFromJS = !usage || usage.deserialized.has(name) || view || protoObject || symbolic.length > 0 || isKitShape;
+		const needsJsOrder = needsFromJS || usage.ordered.has(name) || optional.length > 0;
+		const lines = [`final class ${name}: ${['JSDynamic', 'JSMemberKeyed', ...shapeProtos.map((x) => x.conformance), ...(symbolic.length || !needsFromJS ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
 		// A field the object lacks, or holds of another type (JSON without an optional field), reads as JavaScript converts it where used.
 		const fieldType = (f: ShapeField) => (this.lenient ? held(f).replace(/^\((.*)\)!$/, '($1)?') : held(f).endsWith('!') ? optionalType(f.type) : f.type);
 		const safeKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
@@ -46,7 +70,7 @@ export const objectClassesMethods = {
 			return ['String', 'Double', 'Bool'].includes(f.type) ? `${lenientReader(f.type)}(${RT.jsField}(${from}, ${k}))` : f.type === 'JSSymbol' ? `((${RT.jsField}(${from}, ${k}) as? JSSymbol) ?? JSSymbol(""))` : this.reportedRead(this.fromAnyValue(`${reader}(${from}, ${k})`, fieldType(f)), this.getterSlot(fieldType(f)));
 		};
 		// A field the program writes, on an object read from another (an event's data), writes that object too.
-		const through = new Set(this.library || symbolic.length ? [] : fields.filter((f) => this.membersWritten().has(f.name)).map((f) => f.name));
+		const through = new Set(this.library || symbolic.length || !needsFromJS ? [] : fields.filter((f) => this.membersWritten().has(f.name)).map((f) => f.name));
 		const observer = (f: ShapeField) => [...(optional.includes(f) ? [`jsWrote(${swiftString(f.name)}, oldValue != nil, self.${ident(memberOf(f))} == nil)`] : []), ...(through.has(f.name) ? [`jsWriteThrough(${swiftString(f.name)})`] : [])].join('; ');
 		if (view) {
 			lines.push(`    private struct JSOwnFields { ${fields.map((f, k) => `var f${k}: ${held(f)}`).join('; ')} }`, '    private var jsOwn: JSOwnFields!', '    private let jsRoot: JSDynamic?', '    var jsViewRoot: JSDynamic? { jsRoot }');
@@ -65,21 +89,21 @@ export const objectClassesMethods = {
 			lines.push(`    var ${f.name}: ${f.type}`);
 			this.declare(f.name, { kind: 'var', type: f.type });
 		}
-		for (const x of this.shapeProtocols(allFields)) {
+		for (const x of shapeProtos) {
 			lines.push(...x.lines);
 			for (const [n, m] of x.members) this.declare(n, m);
 		}
 		// Keys in the order the literal that made this object wrote them, when not the declared order; a key a write adds comes last.
-		lines.push(`    private ${optional.length ? 'var' : 'let'} jsOrder: [String]?`);
+		if (needsJsOrder) lines.push(`    private ${optional.length ? 'var' : 'let'} jsOrder: [String]?`);
 		// The optional fields set to null rather than left undefined, which Swift holds as one nil.
 		const nullable = symbolic.length ? [] : fields.filter((f) => heldOf(spelledType(f.type)) === 'optional');
 		if (nullable.length) lines.push('    private var jsNulls: Set<String>?');
-		const memberwise = [...initOrder(allFields).map((f) => `${f.name === 'self' ? '`self` __self' : ident(memberOf(f))}: ${isFunctionHeld(heldOf(spelledType(held(f)))) ? '@escaping ' : ''}${held(f)}${holdsNil(heldOf(spelledType(f.type))) ? ' = nil' : ''}`), 'jsOrder: [String]? = nil', ...(nullable.length ? ['jsNulls: Set<String>? = nil'] : []), ...(optional.length ? ['jsUnset: Set<String>? = nil'] : [])].join(', ');
+		const memberwise = [...initOrder(allFields).map((f) => `${f.name === 'self' ? '`self` __self' : ident(memberOf(f))}: ${isFunctionHeld(heldOf(spelledType(held(f)))) ? '@escaping ' : ''}${held(f)}${holdsNil(heldOf(spelledType(f.type))) ? ' = nil' : ''}`), ...(needsJsOrder ? ['jsOrder: [String]? = nil'] : []), ...(nullable.length ? ['jsNulls: Set<String>? = nil'] : []), ...(optional.length ? ['jsUnset: Set<String>? = nil'] : [])].join(', ');
 		lines.push(`    init(${memberwise}) {`);
 		this.declareInit(memberwise, false);
 		if (view) lines.push(`        self.jsOwn = JSOwnFields(${fields.map((f, k) => `f${k}: ${f.name === 'self' ? '__self' : ident(memberOf(f))}`).join(', ')})`, '        self.jsRoot = nil');
 		else for (const f of [...fields, ...symbolic, ...keyed]) lines.push(`        self.${ident(memberOf(f))} = ${f.name === 'self' ? '__self' : ident(memberOf(f))}`);
-		lines.push('        self.jsOrder = jsOrder', ...(nullable.length ? ['        self.jsNulls = jsNulls'] : []), ...(optional.length ? ['        self.jsUnset = jsUnset'] : []), '    }');
+		lines.push(...(needsJsOrder ? ['        self.jsOrder = jsOrder'] : []), ...(nullable.length ? ['        self.jsNulls = jsNulls'] : []), ...(optional.length ? ['        self.jsUnset = jsUnset'] : []), '    }');
 		if (view) {
 			lines.push('    private init(jsViewOf root: JSDynamic) {', '        self.jsRoot = root', '        self.jsOrder = nil', '    }');
 			lines.push(`    static func jsView(_ value: Any?) -> ${name} {`, `        guard let root = ${RT.jsViewRootOf}(value) else { return ${name}(jsObject: value) }`, `        return ${RT.jsViewOf}(root, ${name}.self) { ${name}(${RT.jsViewOf}: $0) }`, '    }');
@@ -113,12 +137,14 @@ export const objectClassesMethods = {
 			lines.push(...symMembers, '}');
 			return lines.join('\n');
 		}
-		lines.push('    convenience init(jsObject: Any?) {');
-		this.declareInit('jsObject: Any?', false);
-		const nulls = nullable.length ? [`jsNulls: ${RT.jsNullKeys}(jsObject, [${nullable.map((f) => swiftString(f.name)).join(', ')}])`] : [];
-		lines.push(`        self.init(${[...[...fields, ...keyed].map((f) => `${label(memberOf(f))}: ${field(f)}`), `jsOrder: ${RT.jsAsDynamic}(jsObject)?.jsKeys`, ...nulls].join(', ')})`);
-		if (optional.length) lines.push(`        jsUnset = ${RT.jsUnsetKeys}(jsObject, [${optional.map((f) => swiftString(f.name)).join(', ')}])`);
-		lines.push(`        jsExtra = ${RT.jsAsDynamic}(jsObject)`, ...(through.size ? ['        jsSourced = jsExtra != nil'] : []), '    }');
+		if (needsFromJS) {
+			lines.push('    convenience init(jsObject: Any?) {');
+			this.declareInit('jsObject: Any?', false);
+			const nulls = nullable.length ? [`jsNulls: ${RT.jsNullKeys}(jsObject, [${nullable.map((f) => swiftString(f.name)).join(', ')}])`] : [];
+			lines.push(`        self.init(${[...[...fields, ...keyed].map((f) => `${label(memberOf(f))}: ${field(f)}`), `jsOrder: ${RT.jsAsDynamic}(jsObject)?.jsKeys`, ...nulls].join(', ')})`);
+			if (optional.length) lines.push(`        jsUnset = ${RT.jsUnsetKeys}(jsObject, [${optional.map((f) => swiftString(f.name)).join(', ')}])`);
+			lines.push(`        jsExtra = ${RT.jsAsDynamic}(jsObject)`, ...(through.size ? ['        jsSourced = jsExtra != nil'] : []), '    }');
+		}
 		if (through.size) lines.push('    private var jsSourced = false', '    private func jsWriteThrough(_ key: String) { if jsSourced { jsExtra?[jsKey: key] = self[jsKey: key] } }');
 		const members = this.dynamicMembers(
 			shapePlanOfShape(
@@ -150,10 +176,10 @@ export const objectClassesMethods = {
 			const cn = members.findIndex((m) => m.startsWith('    var jsClassName: String? { '));
 			members[cn] = members[cn].replace(/\{ (.*) \}$/, '{ jsRoot != nil ? jsRoot!.jsClassName : $1 }');
 		}
-		members[0] = `    var jsKeys: [String] {\n${view ? '        if let __r = jsRoot { return __r.jsKeys }\n' : ''}        let order = jsOrder ?? ${declared}\n        let keys = order + (jsExtra?.jsKeys ?? []).filter { !order.contains($0) }\n        return ${optional.length ? 'keys.filter(jsHas)' : 'keys'}\n    }`;
+		members[0] = `    var jsKeys: [String] {\n${view ? '        if let __r = jsRoot { return __r.jsKeys }\n' : ''}        let order = ${needsJsOrder ? `jsOrder ?? ${declared}` : declared}\n        let keys = order + (jsExtra?.jsKeys ?? []).filter { !order.contains($0) }\n        return ${optional.length ? 'keys.filter(jsHas)' : 'keys'}\n    }`;
 		lines.push(...members);
 		if (fastJSON) {
-			const canFast = ['jsOrder == nil', 'jsExtra == nil', ...(nullable.length ? ['jsNulls == nil'] : []), ...(optional.length ? ['jsUnset == nil'] : [])].join(' && ');
+			const canFast = [...(needsJsOrder ? ['jsOrder == nil'] : []), 'jsExtra == nil', ...(nullable.length ? ['jsNulls == nil'] : []), ...(optional.length ? ['jsUnset == nil'] : [])].join(' && ');
 			const steps = renderFastJsonSteps(fastJsonPlan(fields, (f) => this.shapeHeld(f), 'Bool'), {
 				open: [],
 				openDynamic: ['        out.appendJSONLiteral("{")', '        var __first = true'],
@@ -342,6 +368,9 @@ export const objectClassesMethods = {
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
 		const { className, override = false, methods = [], symbols = [], symbolMethods = [], raw = new Set<string>(), accessors = [], symbolKeyedBase = false, classNameMember = true, byName, hasMember = byName ? { inherits: byName.inherits } : undefined } = members;
 		const fields = members.fields.filter(isPropertyField);
+		if (!this.library && plan.kind === 'class') {
+			recordDynamicClassTypes(this.shapeDynamicTypes, this.shapeDeserializedTypes, fields, accessors, methods, symbols);
+		}
 		const { keyed, appBase, expando, expandoAbove, extra, defined, rewritten, noted, nilNull, made } = memberKeysOf(plan);
 		const o = override ? 'override ' : '';
 		const ownNames = byName ? new Set([...this.instanceKeys()].map((d) => d.name.getText())) : new Set<string>();
