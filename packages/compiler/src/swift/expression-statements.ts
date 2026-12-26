@@ -158,6 +158,7 @@ export const exprStatementsMethods = {
 		const named: string[] = [];
 		for (const p of pattern.properties) {
 			if (ts.isSpreadAssignment(p)) {
+				if (!this.library) this.shapeDynamicTypes.add(type);
 				const restType = this.typeOf(p.expression);
 				write(p.expression, this.fromAny(this.marks.ownTried(`${RT.jsObjectRest}(${value}, [${named.join(', ')}])`), restType), restType, undefined);
 				continue;

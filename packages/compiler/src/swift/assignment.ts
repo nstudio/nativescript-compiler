@@ -289,6 +289,7 @@ export const assignmentMethods = {
 			if (special) return special;
 			if (left.expression.kind !== ts.SyntaxKind.SuperKeyword && this.isInstanceMethod(left.name)) return `${RT.jsExpandoSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 			if (!this.library && left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(left, this.checker) && !this.isPrototypeRef(left.expression)) {
+				this.shapeDynamicTypes.add(this.typeOf(left.expression));
 				return this.marks.ownTried(`${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
 			}
 		}
@@ -329,9 +330,15 @@ export const assignmentMethods = {
 			const place = this.place(left);
 			return this.marks.assignedCode(place.code, this.expr(right), place.throws);
 		}
-		if (ts.isPropertyAccessExpression(left) && this.untypedWrite(left, right) && !(left.expression.kind === ts.SyntaxKind.ThisKeyword && ts.findAncestor(left, ts.isConstructorDeclaration))) return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${notedField(this.states, left) ? this.stored(right, left, 'Any?', checks) : this.expr(right)})`;
+		if (ts.isPropertyAccessExpression(left) && this.untypedWrite(left, right) && !(left.expression.kind === ts.SyntaxKind.ThisKeyword && ts.findAncestor(left, ts.isConstructorDeclaration))) {
+			if (!this.library) this.shapeDynamicTypes.add(this.typeOf(left.expression));
+			return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${notedField(this.states, left) ? this.stored(right, left, 'Any?', checks) : this.expr(right)})`;
+		}
 		const keyed = ts.isPropertyAccessExpression(left) && !this.lenient && !this.library ? this.states.nullishShapeField(left, true) : null;
-		if (keyed) return `${RT.jsSet}(${this.expr((left as ts.PropertyAccessExpression).expression)}, ${swiftString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (keyed) {
+			this.shapeDynamicTypes.add(this.typeOf((left as ts.PropertyAccessExpression).expression));
+			return `${RT.jsSet}(${this.expr((left as ts.PropertyAccessExpression).expression)}, ${swiftString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
 		if (isArrayLengthWrite(left, right, this.checker)) return `${this.expr(left.expression)}.jsSetLength(checked: ${this.toNumber(right)})`;
 		const element = ts.isElementAccessExpression(left) && this.states.nullishElements(left.expression) ? this.elementTypeOf(left.expression) : null;
 		// `record.k = v` or `record[k] = v` writes the record's entry, of the type the record holds (a function held untyped, as `record['k']` holds it).

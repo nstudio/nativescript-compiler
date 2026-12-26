@@ -392,6 +392,7 @@ export const declarationsMethods = {
 			if (ts.isOmittedExpression(el)) return;
 			if (el.dotDotDotToken) {
 				if (ts.isObjectBindingPattern(name)) {
+					if (!this.library) this.ktShapeDynamicTypes.add(type);
 					const taken = name.elements
 						.filter((x) => x !== el)
 						.map((x) => {

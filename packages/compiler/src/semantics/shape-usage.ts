@@ -155,13 +155,26 @@ const SAFE_ARRAY_MEMBERS = new Set([
 
 const SAFE_SIGNAL_CALLEES = new Set(['signal', 'computed', 'set', 'update', 'asReadonly']);
 
-function isWideOrUntypedTs(t: ts.Type, checker: ts.TypeChecker): boolean {
+function isWideOrUntypedTs(t: ts.Type, checker: ts.TypeChecker, resolveType?: (t: ts.Type) => string | null): boolean {
 	if (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.TypeParameter)) return true;
-	if (t.isUnion()) return t.types.some((x) => !(x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)) && isWideOrUntypedTs(x, checker));
-	if (t.isIntersection()) return t.types.some((x) => isWideOrUntypedTs(x, checker));
+	if (t.isUnion()) {
+		const nonNull = t.types.filter((x) => !(x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)));
+		if (nonNull.some((x) => isWideOrUntypedTs(x, checker, resolveType))) return true;
+		// Unions of distinct shapes / heterogeneous primitives lower to `Any?` in Swift and Kotlin.
+		if (nonNull.length >= 2 && resolveType) {
+			const spelled = resolveType(t);
+			if (spelled === 'Any?' || (spelled && /^JS(?:Array|Record)<Any\?>\??$/.test(spelled))) return true;
+		}
+		return false;
+	}
+	if (t.isIntersection()) return t.types.some((x) => isWideOrUntypedTs(x, checker, resolveType));
 	if (t.flags & ts.TypeFlags.Object) {
 		const sym = t.getSymbol();
 		if (sym?.name === 'Object' || sym?.name === 'Record') return true;
+		if (checker.isArrayType(t) && resolveType) {
+			const spelled = resolveType(t);
+			if (spelled && /^JSArray<Any\?>\??$/.test(spelled)) return true;
+		}
 		if (checker.getIndexInfoOfType(t, ts.IndexKind.String) || checker.getIndexInfoOfType(t, ts.IndexKind.Number)) {
 			if (!checker.isArrayType(t) && !checker.isTupleType(t)) return true;
 		}
@@ -285,6 +298,13 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				if (!checker.isArrayType(t) && !checker.isTupleType(t) && !isSignalType(t)) {
 					const spelled = resolveType(t);
 					if (spelled) for (const s of referencedShapes(spelled, candidates)) found.add(s);
+					// Walk properties of anonymous/interface object types so shapes nested inside `JSArray<Any?>` fields are discovered.
+					if (sym?.valueDeclaration && (ts.isObjectLiteralExpression(sym.valueDeclaration) || ts.isTypeLiteralNode(sym.valueDeclaration) || ts.isInterfaceDeclaration(sym.valueDeclaration))) {
+						for (const prop of t.getProperties()) {
+							const decl = prop.valueDeclaration ?? prop.declarations?.[0];
+							if (decl) for (const s of shapesOfTsType(checker.getTypeAtLocation(decl))) found.add(s);
+						}
+					}
 				}
 			}
 			const arr = [...found];
@@ -294,10 +314,29 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 
 		const markNode = (n: ts.Node | undefined, alsoDeser = false) => {
 			if (!n) return;
-			const shapes = shapesOfTsType(checker.getTypeAtLocation(n));
-			for (const s of shapes) {
-				if (alsoDeser) addDeser(s);
-				else addDyn(s);
+			const mark = (t: ts.Type | undefined) => {
+				for (const s of shapesOfTsType(t)) {
+					if (alsoDeser) addDeser(s);
+					else addDyn(s);
+				}
+			};
+			mark(checker.getTypeAtLocation(n));
+			if (ts.isExpression(n)) {
+				mark(checker.getContextualType(n));
+				const inner = ts.skipParentheses(n);
+				if (ts.isConditionalExpression(inner)) {
+					markNode(inner.whenTrue, alsoDeser);
+					markNode(inner.whenFalse, alsoDeser);
+				} else if (
+					ts.isBinaryExpression(inner) &&
+					(inner.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+						inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+						inner.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+						inner.operatorToken.kind === ts.SyntaxKind.CommaToken)
+				) {
+					if (inner.operatorToken.kind !== ts.SyntaxKind.CommaToken) markNode(inner.left, alsoDeser);
+					markNode(inner.right, alsoDeser);
+				}
 			}
 		};
 
@@ -308,20 +347,34 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 			}
 		};
 
+		const markCallbackReturns = (fn: ts.ArrowFunction | ts.FunctionExpression, alsoDeser = false) => {
+			if (!ts.isBlock(fn.body)) {
+				markNode(fn.body, alsoDeser);
+				return;
+			}
+			const walk = (node: ts.Node) => {
+				if (node !== fn && ts.isFunctionLike(node)) return;
+				if (ts.isReturnStatement(node) && node.expression) markNode(node.expression, alsoDeser);
+				ts.forEachChild(node, walk);
+			};
+			walk(fn.body);
+		};
+
+		const isWide = (t: ts.Type) => isWideOrUntypedTs(t, checker, resolveType);
+
 		const checkFlow = (expr: ts.Expression | undefined, targetType: ts.Type | undefined) => {
 			if (!expr || !targetType) return;
 			const inner = ts.skipParentheses(expr);
-			if (ts.isObjectLiteralExpression(inner) && !isWideOrUntypedTs(targetType, checker)) return;
-			const src = shapesOfTsType(checker.getTypeAtLocation(expr));
-			if (!src.length) return;
-			if (isWideOrUntypedTs(targetType, checker)) {
-				const tp = containsTypeParam(targetType);
-				for (const s of src) {
-					if (tp) addDeser(s);
-					else addDyn(s);
-				}
+			if (ts.isObjectLiteralExpression(inner) && !isWide(targetType)) return;
+			if (isWide(targetType)) {
+				markNode(expr, containsTypeParam(targetType));
 				return;
 			}
+			const src = shapesOfTsType(checker.getTypeAtLocation(expr));
+			if ((ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) && targetType.getCallSignatures().some((cs) => isWide(cs.getReturnType()))) {
+				markCallbackReturns(inner);
+			}
+			if (!src.length) return;
 			const dst = shapesOfTsType(targetType);
 			if (dst.length !== src.length || src.some((s) => !dst.includes(s))) {
 				for (const s of src) addDyn(s);
@@ -352,6 +405,22 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				else markNode(target);
 			} else if (ts.isForInStatement(n)) {
 				markNode(n.expression);
+			} else if (ts.isForOfStatement(n)) {
+				if (ts.isObjectLiteralExpression(n.initializer) || ts.isArrayLiteralExpression(n.initializer)) {
+					markNode(n.expression);
+				} else if (ts.isVariableDeclarationList(n.initializer)) {
+					for (const d of n.initializer.declarations) {
+						if (ts.isObjectBindingPattern(d.name) && d.name.elements.some((el) => !!el.dotDotDotToken || (el.propertyName && ts.isComputedPropertyName(el.propertyName)))) {
+							markNode(n.expression);
+						}
+					}
+				}
+			} else if (ts.isArrayLiteralExpression(n)) {
+				const arrT = checker.getTypeAtLocation(n);
+				const ctxT = checker.getContextualType(n);
+				if (isWide(arrT) || (ctxT && isWide(ctxT))) {
+					for (const el of n.elements) markNode(ts.isSpreadElement(el) ? el.expression : el);
+				}
 			} else if (ts.isElementAccessExpression(n)) {
 				const baseT = checker.getNonNullableType(checker.getTypeAtLocation(n.expression));
 				const argT = checker.getTypeAtLocation(n.argumentExpression);
@@ -361,9 +430,14 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				}
 			} else if (ts.isSpreadAssignment(n)) {
 				markNode(n.expression);
-			} else if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
-				if (n.dotDotDotToken || (n.propertyName && ts.isComputedPropertyName(n.propertyName))) {
+			} else if (ts.isBindingElement(n)) {
+				if (n.initializer) {
+					markNode(n.initializer);
 					markNode(n.parent);
+				}
+				if (ts.isObjectBindingPattern(n.parent) && (n.dotDotDotToken || (n.propertyName && ts.isComputedPropertyName(n.propertyName)))) {
+					markNode(n.parent);
+					if (ts.isVariableDeclaration(n.parent.parent) && n.parent.parent.initializer) markNode(n.parent.parent.initializer);
 				}
 			} else if (ts.isPropertyAccessExpression(n)) {
 				const prop = n.name.text;
@@ -382,7 +456,12 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				} else if (op === ts.SyntaxKind.InstanceOfKeyword) {
 					markNode(n.left);
 				} else if (op === ts.SyntaxKind.EqualsToken) {
-					checkFlow(n.right, checker.getTypeAtLocation(n.left));
+					const lhs = ts.skipParentheses(n.left);
+					if (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs)) {
+						markNode(n.right);
+					} else {
+						checkFlow(n.right, checker.getTypeAtLocation(n.left));
+					}
 				} else if (op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) {
 					const isNullishOperand = (e: ts.Expression) => {
 						const t = checker.getTypeAtLocation(e);
@@ -411,7 +490,7 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				const srcT = checker.getTypeAtLocation(n.expression);
 				const dstT = checker.getTypeAtLocation(n);
 				checkFlow(n.expression, dstT);
-				if (isWideOrUntypedTs(srcT, checker)) markTsType(dstT, true);
+				if (isWide(srcT)) markTsType(dstT, true);
 			} else if ((ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n) || ts.isParameter(n)) && n.initializer) {
 				checkFlow(n.initializer, checker.getTypeAtLocation(n));
 			} else if (ts.isReturnStatement(n) && n.expression) {
@@ -425,10 +504,21 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				const lit = n.parent;
 				if (ts.isObjectLiteralExpression(lit)) {
 					const ctx = checker.getContextualType(lit);
-					if (ctx && isWideOrUntypedTs(ctx, checker)) {
+					if (ctx && isWide(ctx)) {
 						markNode(ts.isPropertyAssignment(n) ? n.initializer : n.name);
 					}
+					if (ts.isPropertyAssignment(n) && ts.isFunctionExpression(ts.skipParentheses(n.initializer))) {
+						markNode(lit);
+					}
 				}
+			} else if (ts.isMethodDeclaration(n) && ts.isObjectLiteralExpression(n.parent)) {
+				// Object literal methods may be called via `jsCallValue(..., this: obj)` which reads/writes fields dynamically via `JSDynamic`.
+				const usesThis = (node: ts.Node): boolean => {
+					if (node.kind === ts.SyntaxKind.ThisKeyword) return true;
+					if (node !== n && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassLike(node))) return false;
+					return !!ts.forEachChild(node, usesThis);
+				};
+				if (n.body && usesThis(n.body)) markNode(n.parent);
 			} else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
 				const sig = checker.getResolvedSignature(n);
 				const args = n.arguments ?? [];
@@ -438,6 +528,8 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				} else {
 					const safe = isSafeContainerCall(n);
 					const params = sig.getParameters();
+					const calleeSym = checker.getSymbolAtLocation(n.expression);
+					const implDecl = calleeSym?.declarations?.find((d): d is ts.FunctionLikeDeclaration => ts.isFunctionLike(d) && 'body' in d && !!d.body);
 					const hasRest = params.length > 0 && !!params[params.length - 1].valueDeclaration && ts.isParameter(params[params.length - 1].valueDeclaration!) && !!(params[params.length - 1].valueDeclaration as ts.ParameterDeclaration).dotDotDotToken;
 					for (let i = 0; i < args.length; i++) {
 						const arg = args[i];
@@ -454,9 +546,15 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 						if (!safe && declParamType) {
 							const isRestParam = hasRest && i >= params.length - 1;
 							const elemType = isRestParam && checker.isArrayType(declParamType) ? checker.getTypeArguments(declParamType as ts.TypeReference)[0] : declParamType;
-							if (elemType && isWideOrUntypedTs(elemType, checker)) {
+							if (elemType && isWide(elemType)) {
 								markNode(arg, containsTypeParam(elemType));
 							}
+						}
+						// Overloaded functions may widen a parameter to `any` in the implementation signature while overloads type it strictly.
+						if (!safe && implDecl && i < implDecl.parameters.length) {
+							const implP = implDecl.parameters[i];
+							const implT = checker.getTypeAtLocation(implP);
+							if (isWide(implT)) markNode(arg, containsTypeParam(implT));
 						}
 						const instParamType = checker.getTypeOfSymbolAtLocation(p, n);
 						const isRestParam = hasRest && i >= params.length - 1;
@@ -466,6 +564,7 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 					const decl = sig.getDeclaration();
 					const genericDecl = decl && 'typeParameters' in decl && !!decl.typeParameters?.length;
 					if (!safe && genericDecl) {
+						for (const a of args) markNode(ts.isSpreadElement(a) ? a.expression : a, true);
 						for (const ta of n.typeArguments ?? []) markNode(ta, true);
 						markNode(n, true);
 					}

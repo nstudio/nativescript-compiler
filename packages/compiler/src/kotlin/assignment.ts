@@ -190,6 +190,7 @@ export const assignmentMethods = {
 			}
 		}
 		if (ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && this.isObjectRef(left.expression)) {
+			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
 		// An object Kotlin holds untyped, or none this platform's code can reach (the iOS half of `__APPLE__ ? x : undefined`, narrowed to never), is set by name.
@@ -207,7 +208,10 @@ export const assignmentMethods = {
 		}
 		if (ts.isPropertyAccessExpression(left) && !this.library && !staticOwn && (['Any?', 'Nothing'].includes(this.typeOf(left.expression)) || this.declaredTypeOf(left.expression) === 'Any?') && !this.isExpando(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
 		// A method or built-in `constructor` replaced on an instance (`image.requestLayout = () => …`, `arr.constructor = null`): set by name.
-		if (ts.isPropertyAccessExpression(left) && !this.library && left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(left, this.checker) && !this.isPrototypeRef(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
+		if (ts.isPropertyAccessExpression(left) && !this.library && left.expression.kind !== ts.SyntaxKind.SuperKeyword && isLibMethodWrite(left, this.checker) && !this.isPrototypeRef(left.expression)) {
+			this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
+			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.untypedCallable(right)})`;
+		}
 		if (ts.isPropertyAccessExpression(left)) {
 			const special = this.core?.assign(left, right) ?? this.native?.assign(left, right);
 			if (special) return special;
@@ -237,8 +241,14 @@ export const assignmentMethods = {
 		if (record && ts.isPropertyAccessExpression(left)) return `${this.typeOf(left.expression).endsWith('?') ? this.present(this.expr(left.expression), left.name.text, left.expression, true) : this.expr(left.expression)}[${kotlinString(left.name.text)}] = ${this.stored(right, left, record[1], checks)}`;
 		// A method replaced on an instance (`image.requestLayout = () => …`): kept beside it by name, as Kotlin's methods are fixed.
 		const method = ts.isPropertyAccessExpression(left) && !this.library && this.checker.getSymbolAtLocation(left.name)?.declarations?.every((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d));
-		if (method && ts.isPropertyAccessExpression(left)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
-		if (ts.isPropertyAccessExpression(left) && !staticOwn && (this.isExpando(left) || this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || eventData)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (method && ts.isPropertyAccessExpression(left)) {
+			this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
+			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
+		if (ts.isPropertyAccessExpression(left) && !staticOwn && (this.isExpando(left) || this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || eventData)) {
+			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
+			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
 		const undeclared = ts.isElementAccessExpression(left) && ts.isStringLiteral(left.argumentExpression) && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getProperty(left.argumentExpression.text);
 		// A typed array's element by a numeric index is its own operator, not a dynamic store through the index's string.
 		const typedElement = ts.isElementAccessExpression(left) && TYPED_ARRAYS.includes(this.typeOf(left.expression).replace(/\?$/, '').replace(/^JS/, '')) && this.typeOf(left.argumentExpression) === 'Double';

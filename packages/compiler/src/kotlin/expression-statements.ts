@@ -133,6 +133,7 @@ export const exprStatementsMethods = {
 		const assign = (to: ts.Expression, read: Read, init?: ts.Expression, key: string | number | null = null) => {
 			const reads = nullishPart(this.placement, to, target, source, key);
 			if (reads) {
+				if (!this.library && reads === 'keyed' && held) this.ktShapeDynamicTypes.add(held);
 				const write = reads === 'keyed' ? { code: `${RT.jsGet}(${value}, ${kotlinString(String(key))})`, type: 'Any?' } : reads === 'element' ? { code: `${RT.jsNulledElement}(${value}, ${key}.0)`, type: 'Any?' } : { ...read };
 				if (init && reads !== 'null') {
 					write.code = `(${this.convert(write.code, write.type, 'Any?')} ?: ${this.coerce(init, 'Any?')})`;
@@ -143,7 +144,10 @@ export const exprStatementsMethods = {
 			}
 			const meets = init && !untyped ? this.states.partDefault(target, source!, key) : 'empty';
 			if (meets === 'never') init = undefined;
-			else if (meets === 'keyed') read = { code: `${RT.jsField}(${value}, ${kotlinString(String(key))})`, type: 'Any?', ts: null };
+			else if (meets === 'keyed') {
+				if (!this.library && held) this.ktShapeDynamicTypes.add(held);
+				read = { code: `${RT.jsField}(${value}, ${kotlinString(String(key))})`, type: 'Any?', ts: null };
+			}
 			else if (meets === 'element' && init) {
 				read = { ...read, code: `(if (${key}.0 < ${value}.length) ${value}[${key}] else ${this.coerce(init, read.type)})` };
 				init = undefined;
@@ -224,6 +228,7 @@ export const exprStatementsMethods = {
 				const [to, init] = withDefault(p.initializer);
 				assign(to, property(p.name.text, p), init, p.name.text);
 			} else if (ts.isSpreadAssignment(p)) {
+				if (!this.library && held) this.ktShapeDynamicTypes.add(held);
 				out.push(`${this.lvalue(p.expression)} = ${this.fromAny(`${RT.jsObjectRest}(${value}, listOf(${keys.map(kotlinString).join(', ')}))`, this.typeOf(p.expression))}`);
 			} else throw this.error(p, 'this member of a destructuring assignment', 'destructuring');
 		}

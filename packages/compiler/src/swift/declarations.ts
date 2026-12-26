@@ -340,6 +340,7 @@ export const declarationsMethods = {
 			if (ts.isOmittedExpression(el)) return;
 			if (el.dotDotDotToken) {
 				if (ts.isObjectBindingPattern(name)) {
+					if (!this.library) this.shapeDynamicTypes.add(_type);
 					const named = name.elements
 						.filter((x) => x !== el)
 						.map((x) => (x.propertyName && ts.isComputedPropertyName(x.propertyName) ? this.propertyKey(x.propertyName.expression) : swiftString((x.propertyName ?? x.name).getText())));

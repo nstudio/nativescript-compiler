@@ -279,3 +279,33 @@ test('Regression: FunctionCell-referenced shapes and iterator-protocol return sh
 		assert.match(ktCls, /fun fromJS\(/, `Kotlin ${name} must keep fromJS:\n${ktCls}`);
 	}
 });
+
+test('Regression: heterogeneous unions, mixed JSON arrays, overloaded any impls, inferred generics, replacers, destructuring defaults/rest, and this-methods preserve JSDynamic', () => {
+	const { swAll, ktAll } = compileBoth(`
+		interface OverloadedOpts { label?: string; }
+		function overloaded(v: number, opts?: OverloadedOpts): string;
+		function overloaded(v: any, opts: any): string { return String(v) + (opts?.label ?? ''); }
+
+		interface GenericItem { id: number; }
+		function sumIds<T extends { id: number }>(items: T[]): number { return items.reduce((a, b) => a + b.id, 0); }
+
+		interface ThisCounter { n: number; bump(this: ThisCounter, by: number): number; }
+
+		export function runAll(): string {
+			const s1 = overloaded(7, { label: 'num' });
+			const s2 = sumIds([{ id: 2 }, { id: 5 }]);
+			const nested = { a: [1, { b: [] as number[] }, {}] };
+			const j1 = JSON.stringify(nested);
+			const j2 = JSON.stringify({ x: 1 }, (_k, v) => (typeof v === 'number' ? { wrapped: v } : v));
+			const c: ThisCounter = { n: 1, bump(by) { this.n += by; return this.n; } };
+			const [{ dx } = { dx: 44 }] = [] as any[];
+			const src = { p1: 1, p2: 2 };
+			const { p1, ...rest } = src;
+			return [s1, s2, j1, j2, c.bump(2), dx, p1, JSON.stringify(rest)].join('|');
+		}
+	`);
+	for (const name of ['OverloadedOpts', 'ThisCounter', 'Object_id', 'Object_b', 'Object_wrapped', 'Object_dx', 'Object_p1_p2']) {
+		assert.match(extractSwiftClass(swAll, name), /JSDynamic/, `Swift ${name} must stay JSDynamic`);
+		assert.match(extractKotlinClass(ktAll, name), /JSDynamic/, `Kotlin ${name} must stay JSDynamic`);
+	}
+});
