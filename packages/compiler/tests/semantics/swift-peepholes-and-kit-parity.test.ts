@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import ts from 'typescript';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
 import { translateModules, addInterfaces } from '../../src/swift/app-modules.ts';
+import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
+import { translateKotlinModules, addKotlinInterfaces } from '../../src/kotlin/app-modules.ts';
 
 function compileSwift(source: string) {
 	const file = '/app/main.ts';
@@ -71,4 +73,39 @@ test('kit-apple parity (#84/#85): Swift symbol-keyed classes use jsCollectSymbol
 	assert.match(code, /override func jsCollectSymbolKeys\(into out: inout \[String\]\) \{ super\.jsCollectSymbolKeys\(into: &out\)/, `Sub should override jsCollectSymbolKeys(into:):\n${code}`);
 	assert.doesNotMatch(code, /\.dropLast\(/, `Must not use dropLast copies for jsSymbolKeys:\n${code}`);
 	assert.match(code, /if !jsIsSymbolKey\(key\)/, `keySwitch with symbols should guard string length switch with !jsIsSymbolKey(key):\n${code}`);
+});
+
+test('Release comment compaction: app builds strip node_modules JSDoc while keeping app-authored JSDoc on Swift & Kotlin', () => {
+	const files: Record<string, string> = {
+		'/app/node_modules/rxjs/observable.ts': `/** Verbose RxJS third-party doc block. */\nexport function thirdPartyHelper(): number { return 1; }`,
+		'/app/main.ts': `import { thirdPartyHelper } from './node_modules/rxjs/observable';\n/** App-owned doc comment. */\nexport function appEntry(): number { return thirdPartyHelper(); }`,
+	};
+	const opts: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		strict: true,
+		noEmit: true,
+	};
+	const host = ts.createCompilerHost(opts);
+	const orig = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, lang) => (name in files ? ts.createSourceFile(name, files[name], lang, true) : orig(name, lang));
+	host.fileExists = (f) => f in files || ts.sys.fileExists(f);
+	host.readFile = (f) => (f in files ? files[f] : ts.sys.readFile(f));
+	const fileNames = Object.keys(files);
+	const program = ts.createProgram(fileNames, opts, host);
+
+	const sw = new SwiftTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles());
+	const swMods = translateModules(sw, program, fileNames);
+	addInterfaces(sw, swMods);
+	const swAll = swMods.map((m) => m.code).join('\n');
+	assert.doesNotMatch(swAll, /Verbose RxJS third-party doc block/);
+	assert.match(swAll, /App-owned doc comment/);
+
+	const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles());
+	const ktMods = translateKotlinModules(kt, program, fileNames);
+	addKotlinInterfaces(kt, ktMods);
+	const ktAll = ktMods.map((m) => m.code).join('\n');
+	assert.doesNotMatch(ktAll, /Verbose RxJS third-party doc block/);
+	assert.match(ktAll, /App-owned doc comment/);
 });
