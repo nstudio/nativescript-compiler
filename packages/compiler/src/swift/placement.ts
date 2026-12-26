@@ -155,6 +155,7 @@ export const placementMethods = {
 		if (read.kind === 'field') {
 			const base = read.read.expression,
 				key = `[jsKey: ${swiftString(read.name)}]`;
+			if (!this.library) this.shapeDynamicTypes.add(this.typeOf(base));
 			if (this.isAny(base) || (base.kind === ts.SyntaxKind.ThisKeyword && this.expr(base) === '__this')) return `${ts.isOptionalChain(read.read) ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(base)}, ${swiftString(read.name)})`;
 			return read.read.questionDotToken ? `(${this.expr(base)} as ${optionalType(this.typeOf(base).replace(/[?!]$/, ''))})?${key}` : `${this.receiver(base, read.name) ?? this.expr(base)}${key}`;
 		}
@@ -201,6 +202,7 @@ export const placementMethods = {
 				if (sym && this.states.shapeFieldOptional(sym) && (['String', 'Double', 'Bool'].includes(this.typeOf(member)) || this.states.unsetMember(sym.valueDeclaration ?? sym.declarations?.[0]))) return `(${this.maybeUndefined(member) ?? this.expr(member)} as Any?)`;
 			}
 			if (ts.isPropertyAccessExpression(e) && (notedField(this.states, e) || this.absentKeyField(e)) && !isWriteTarget(e)) {
+				if (!this.library) this.shapeDynamicTypes.add(this.typeOf(e.expression));
 				if (this.isAny(e.expression)) return `${ts.isOptionalChain(e) ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(e.expression)}, ${swiftString(e.name.text)})`;
 				const recv = ts.isOptionalChain(e) ? `(${this.expr(e.expression)} as ${optionalType(this.typeOf(e.expression).replace(/[?!]$/, ''))})?` : (this.receiver(e.expression, e.name.text) ?? this.expr(e.expression));
 				if (e.expression.kind === ts.SyntaxKind.ThisKeyword && recv === '__this') return `${ts.isOptionalChain(e) ? RT.jsGetIfPresent : RT.jsGet}(__this, ${swiftString(e.name.text)})`;

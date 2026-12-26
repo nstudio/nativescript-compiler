@@ -99,6 +99,7 @@ export const placementMethods = {
 
 	coerceTyped(this: Translator, e: ts.Expression, target: string): string {
 		if (isUntyped(spelledType(target)) && ts.isPropertyAccessExpression(e) && (notedField(this.states, e) || this.absentKeyField(e)) && !isWriteTarget(e)) {
+			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(e.expression));
 			if (this.isAny(e.expression) || this.typeOf(e.expression).endsWith('?') || this.states.heldOptional(e.expression)) return `${ts.isOptionalChain(e) ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(e.expression)}, ${kotlinString(e.name.text)})`;
 			return `${this.expr(e.expression)}.jsGet(${kotlinString(e.name.text)})`;
 		}

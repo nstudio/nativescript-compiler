@@ -275,6 +275,7 @@ export const assignmentMethods = {
 			if (target.isIntersection() && target.types.some((t) => this.native.type(t))) {
 				return `${RT.jsNativeSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 			}
+			if (!this.library) this.shapeDynamicTypes.add(this.typeOf(left.expression));
 			return `(${this.expr(left.expression)} as JSDynamic)[jsKey: ${swiftString(left.name.text)}] = ${this.stored(right, left, 'Any?', checks)}`;
 		}
 		if (ts.isPropertyAccessExpression(left) && this.isNativeExpando(left)) return `${RT.jsSetNativeExpando}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;

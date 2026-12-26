@@ -121,6 +121,7 @@ export const staticCallsMethods = {
 			case 'Array':
 				if (method === 'isArray') {
 					const g = !this.library ? shapeArrayGuardAccess(arg(0), (t) => this.isObjectShape(t), (x) => this.typeOf(x)) : null;
+					if (g) this.shapeDynamicTypes.add(this.typeOf(g.prop.expression));
 					return `JSArray<Any?>.isArray(${g ? `${this.expr(g.prop.expression)}${g.optional && this.typeOf(g.prop.expression).endsWith('?') ? '?' : ''}[jsKey: ${swiftString(g.prop.name.text)}]` : this.restArgument(e, arg(0), 'Any?')})`;
 				}
 				if (method === 'from' && e.arguments.length === 1 && ts.isObjectLiteralExpression(arg(0))) {

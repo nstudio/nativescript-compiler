@@ -216,3 +216,26 @@ test('Regression: interface emission never loses optional fields when interfaceF
 	assert.match(ktCls, /label: String/, `Kotlin RequirementItem must keep label:\n${ktCls}`);
 	assert.match(ktCls, /image: String\?/, `Kotlin RequirementItem must keep image?:\n${ktCls}`);
 });
+
+test('Regression: Array.isArray(shape.field) and noted-field dynamic reads preserve JSDynamic on owner shape', () => {
+	const { swAll, ktAll } = compileBoth(`
+		export interface ReactionDoc {
+			likes?: string[];
+		}
+		export interface SurveyPage {
+			id: string;
+			show_if?: { rule: string } | null;
+		}
+		function evalRule(cond: any): boolean { return Boolean(cond); }
+		export function check(doc: ReactionDoc, page: SurveyPage): number {
+			const empty: SurveyPage = { id: 'p0', show_if: null };
+			const arr = Array.isArray(doc.likes) ? doc.likes : [];
+			const ok = evalRule(page.show_if) || evalRule(empty.show_if);
+			return arr.length + (ok ? 1 : 0);
+		}
+	`);
+	for (const name of ['ReactionDoc', 'SurveyPage']) {
+		assert.match(extractSwiftClass(swAll, name), /JSDynamic/, `Swift ${name} must stay JSDynamic`);
+		assert.match(extractKotlinClass(ktAll, name), /JSDynamic/, `Kotlin ${name} must stay JSDynamic`);
+	}
+});

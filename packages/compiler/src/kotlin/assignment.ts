@@ -159,12 +159,16 @@ export const assignmentMethods = {
 		const keyedField = this.states.nullishKeyedField(left);
 		if (keyedField) return `${this.lvalue(left)} = ${this.stored(right, left, this.nullishSlotType(keyedField), checks)}`;
 		if (ts.isPropertyAccessExpression(left) && notedField(this.states, left)) {
+			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
 			const value = this.stored(right, left, 'Any?', checks);
 			if (this.isAny(left.expression) || this.typeOf(left.expression).endsWith('?') || this.states.heldOptional(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${value})`;
 			return `${this.expr(left.expression)}.jsSet(${kotlinString(left.name.text)}, ${value})`;
 		}
 		const keyed = ts.isPropertyAccessExpression(left) && !this.lenient && !this.library ? this.states.nullishShapeField(left, true) : null;
-		if (keyed) return `${this.expr((left as ts.PropertyAccessExpression).expression)}.jsSet(${kotlinString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
+		if (keyed) {
+			this.ktShapeDynamicTypes.add(this.typeOf((left as ts.PropertyAccessExpression).expression));
+			return `${this.expr((left as ts.PropertyAccessExpression).expression)}.jsSet(${kotlinString(keyed)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
 		// A member of a value of a function's type parameter bound to a shape: written by name, as `property` reads it.
 		if (ts.isPropertyAccessExpression(left) && this.structuralTypeParam(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (ts.isPropertyAccessExpression(left) && this.framework.signalKind(this.symbolName(left.expression)) === 'ref' && left.name.text === 'value') return `${this.lvalue(left)} = ${this.signalWrite(left.expression, right, this.typeOf(left), checks, left)}`;

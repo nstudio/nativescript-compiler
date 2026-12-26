@@ -921,6 +921,7 @@ export const accessMethods = {
 		const readTarget = plan.kind === 'typed' && plan.hasDefault && !isOptional(target) && !isUntyped(spelledType(target)) ? optionalType(target) : target;
 		switch (plan.kind) {
 			case 'nullish': {
+				if (!this.library && !plan.untypedSource) this.shapeDynamicTypes.add(_type);
 				const raw = plan.untypedSource ? this.marks.ownTried(`${RT.jsGet}(${value}, ${swiftString(plan.key)})`) : `${value}[jsKey: ${swiftString(plan.key)}]`;
 				return { read: this.fromAny(raw, this.typeOf(el.name)), directField: false };
 			}
@@ -933,6 +934,7 @@ export const accessMethods = {
 				return { read: this.checkedBinding(el, swRaw, swWant) ?? this.fromAny(swRaw, swWant), directField: false };
 			}
 			case 'defined':
+				if (!this.library) this.shapeDynamicTypes.add(_type);
 				return { read: this.fromAnyCode(`${value}[jsKey: ${swiftString(plan.key)}]`, this.typeOf(plan.node), true), directField: false };
 			case 'record': {
 				const sub = `${recv}[${swiftString(plan.key)}]`;

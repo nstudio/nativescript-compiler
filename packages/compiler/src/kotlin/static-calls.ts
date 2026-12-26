@@ -125,6 +125,7 @@ export const staticCallsMethods = {
 				}
 				if (method === 'isArray') {
 					const guard = !this.library ? shapeArrayGuardAccess(arg(0), (t) => this.isShapeType(t), (x) => this.typeOf(x)) : null;
+					if (guard) this.ktShapeDynamicTypes.add(this.typeOf(guard.prop.expression));
 					return guard ? `JSArray.isArray(${this.expr(guard.prop.expression)}${guard.optional ? '?' : ''}.jsGet(${kotlinString(guard.prop.name.text)}))` : `JSArray.isArray(${this.restArgument(e, arg(0), 'Any?')})`;
 				}
 				if (method === 'from' && e.arguments.length === 1 && ts.isObjectLiteralExpression(arg(0))) {
