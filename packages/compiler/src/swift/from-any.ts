@@ -154,6 +154,22 @@ export const fromAnyMethods = {
 	/** An untyped array as an array of `element`, each converted: a new array unless it already is one of them. */
 	arrayOf(this: Translator, code: string, element: string): string {
 		observers.keep?.('swift', 'untyped-read', 'Any?', `JSArray<${element}>`, this.currentFile, !!this.library);
+		const prefix = `JSArray<${element}>(`;
+		if (code.startsWith(prefix) && code.endsWith(')')) {
+			let depth = 0;
+			let balanced = true;
+			for (let i = prefix.length - 1; i < code.length; i++) {
+				if (code[i] === '(') depth++;
+				else if (code[i] === ')') {
+					depth--;
+					if (depth === 0 && i < code.length - 1) {
+						balanced = false;
+						break;
+					}
+				}
+			}
+			if (balanced && depth === 0) return code;
+		}
 		const el = this.arrayElementFromAny(element);
 		return this.marks.tryIf(el.mark?.op === 'try', `${RT.jsArrayFrom}(${code}) { ${el.code} }`);
 	},

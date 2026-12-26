@@ -366,7 +366,7 @@ export const objectClassesMethods = {
 
 	/** `JSDynamic`: the object's keys (`plan`, its plan's state) and members by name, for printing, JSON and untyped access. */
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
-		const { className, override = false, methods = [], symbols = [], symbolMethods = [], raw = new Set<string>(), accessors = [], symbolKeyedBase = false, classNameMember = true, byName, hasMember = byName ? { inherits: byName.inherits } : undefined } = members;
+		const { className, override = false, methods = [], symbols = [], symbolMethods = [], raw = new Set<string>(), accessors = [], symbolKeyedBase = false, symbolCollectBase = false, classNameMember = true, byName, hasMember = byName ? { inherits: byName.inherits } : undefined } = members;
 		const fields = members.fields.filter(isPropertyField);
 		if (!this.library && plan.kind === 'class') {
 			recordDynamicClassTypes(this.shapeDynamicTypes, this.shapeDeserializedTypes, fields, accessors, methods, symbols);
@@ -378,6 +378,7 @@ export const objectClassesMethods = {
 		if (made && (made.declares || fields.length)) this.declare('jsDeclaredKeys', { kind: 'var', mods: made.declares ? '' : 'override ', type: '[String]' });
 		if (keyed?.ordered) this.declare('jsFieldKeys', { kind: 'var', mods: appBase ? 'override ' : '', type: '[String]' });
 		if (symbols.length) {
+			if (!symbolKeyedBase || symbolCollectBase) this.declare('jsCollectSymbolKeys', { kind: 'func', mods: symbolCollectBase ? 'override ' : '', params: 'into out: inout [String]', type: 'Void' });
 			this.declare('jsSymbolKeys', { kind: 'var', mods: symbolKeyedBase ? 'override ' : '', type: '[String]' });
 			this.declare('jsHasSymbolKey', { kind: 'func', mods: symbolKeyedBase ? 'override ' : '', params: '_ key: String', type: 'Bool' });
 		}
@@ -471,6 +472,11 @@ export const objectClassesMethods = {
 		const definedGet = (f: { name: string; defined?: boolean }) => (f.defined || defined(f.name) ? `if let __d = ${RT.jsDefinedGet}(self, ${swiftString(f.name)}) { return __d }; ` : '');
 		const definedSet = (f: { name: string; defined?: boolean }) => (f.defined || defined(f.name) ? `if ${RT.jsDefinedSet}(self, ${swiftString(f.name)}, newValue) { return }; ` : '');
 		const safeSymKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
+		const canCollect = !symbolKeyedBase || symbolCollectBase;
+		const collectStmts = [
+			...(symbolCollectBase ? ['super.jsCollectSymbolKeys(into: &out)'] : []),
+			...symbols.map((f) => (f.optional ? `if ${f.member} != nil { out.append(${safeSymKey(f.key)}) }` : `out.append(${safeSymKey(f.key)})`)),
+		];
 		const ownSymbolKeys = `[${symbols
 			.filter((f) => !f.optional)
 			.map((f) => safeSymKey(f.key))
@@ -478,9 +484,10 @@ export const objectClassesMethods = {
 			.filter((f) => f.optional)
 			.map((f) => ` + (${f.member} == nil ? [] : [${safeSymKey(f.key)}])`)
 			.join('')}`;
-		// A base keeping what script adds ends its keys with them: this class's fields, made by its constructor, come before.
-		const symbolKeysBody =
-			symbolKeyedBase && expandoAbove
+		// Accumulate symbol keys in place via `jsCollectSymbolKeys(into:)` when the base supports it (avoiding `dropLast` / `+` copies).
+		const symbolKeysBody = canCollect
+			? `var __s: [String] = []; jsCollectSymbolKeys(into: &__s); ${expando || expandoAbove ? 'if let __e = jsExpando { __s.append(contentsOf: __e.jsSymbolKeys) }; ' : extra ? 'if let __e = jsExtra as? JSSymbolKeyed { __s.append(contentsOf: __e.jsSymbolKeys) }; ' : ''}return __s`
+			: symbolKeyedBase && expandoAbove
 				? `let added = jsExpando?.jsSymbolKeys ?? []; return Array(super.jsSymbolKeys.dropLast(added.count)) + ${ownSymbolKeys} + added`
 				: `${symbolKeyedBase ? 'super.jsSymbolKeys + ' : ''}${ownSymbolKeys}${expando ? ' + (jsExpando?.jsSymbolKeys ?? [])' : extra ? ' + ((jsExtra as? JSSymbolKeyed)?.jsSymbolKeys ?? [])' : ''}`;
 		const symbolHasChecks = [
@@ -492,6 +499,7 @@ export const objectClassesMethods = {
 			...keyLines,
 			...(symbols.length
 				? [
+						...(canCollect ? [`    ${symbolCollectBase ? 'override ' : ''}func jsCollectSymbolKeys(into out: inout [String]) { ${collectStmts.join('; ')} }`] : []),
 						`    ${symbolKeyedBase ? 'override ' : ''}var jsSymbolKeys: [String] { ${symbolKeysBody} }`,
 						`    ${symbolKeyedBase ? 'override ' : ''}func jsHasSymbolKey(_ key: String) -> Bool { ${symbolHasChecks.join(' || ') || 'false'} }`,
 					]
@@ -580,13 +588,17 @@ export const objectClassesMethods = {
 		}
 		const lines: string[] = [];
 		if (byLength.size) {
-			lines.push('            switch key.utf8.count {');
+			const skipSym = symbols.length > 0;
+			if (skipSym) lines.push(`            if !${RT.jsIsSymbolKey}(key) {`);
+			const pad = skipSym ? '                ' : '            ';
+			lines.push(`${pad}switch key.utf8.count {`);
 			for (const [n, group] of [...byLength].sort((a, b) => a[0] - b[0])) {
-				lines.push(`            case ${n}:`, '                switch key {');
-				for (const c of group) lines.push(`                case ${swiftString(c.name)}: ${c.code}`);
-				lines.push('                default: break', '                }');
+				lines.push(`${pad}case ${n}:`, `${pad}    switch key {`);
+				for (const c of group) lines.push(`${pad}    case ${swiftString(c.name)}: ${c.code}`);
+				lines.push(`${pad}    default: break`, `${pad}    }`);
 			}
-			lines.push('            default: break', '            }');
+			lines.push(`${pad}default: break`, `${pad}}`);
+			if (skipSym) lines.push('            }');
 		}
 		if (symbols.length) lines.push(...symbols);
 		if (fallback !== 'break') lines.push(`            ${fallback}`);

@@ -133,11 +133,17 @@ func jsSymbolId(_ key: String) -> Int32 {
 @MainActor
 public protocol JSSymbolKeyed: AnyObject {
     var jsSymbolKeys: [String] { get }
+    /// Appends this object's own declared symbol keys into `out` (in-place superclass accumulation without `dropLast` copies).
+    func jsCollectSymbolKeys(into out: inout [String])
     /// O(1) symbol-key membership check; defaults to scanning `jsSymbolKeys` and overridden on `JSObject` / `JSExpando`.
     func jsHasSymbolKey(_ key: String) -> Bool
 }
 
 extension JSSymbolKeyed {
+    public func jsCollectSymbolKeys(into out: inout [String]) {
+        out.append(contentsOf: jsSymbolKeys)
+    }
+
     public func jsHasSymbolKey(_ key: String) -> Bool {
         jsSymbolKeys.contains(key)
     }

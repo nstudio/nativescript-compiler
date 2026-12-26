@@ -57,9 +57,9 @@ export const expressionsMethods = {
 				const op = c.e.operatorToken.getText(),
 					l = this.cond(c.e.left),
 					r = this.cond(c.e.right);
-				// A side that cannot change the outcome (`true && x`): the other alone, as both are tested without side effects.
+				// A side that cannot change the outcome (`true && x`, `x != nil && x != nil`): the other alone when pure.
 				const unit = op === '&&' ? 'true' : op === '||' ? 'false' : null;
-				const only = unit === l ? r : unit === r ? l : null;
+				const only = unit === l ? r : unit === r ? l : l === r && this.pure(c.e.right) ? l : null;
 				if (only !== null) return postfixOnly(only) ? only : `(${only})`;
 				return `(${l} ${op} ${r})`;
 			}
@@ -241,6 +241,10 @@ export const expressionsMethods = {
 				const parts = [`"${this.escapeInterpolated(e.head.text)}"`];
 				e.templateSpans.forEach((span, k) => parts.push(`(${pieces[k]})`, `"${this.escapeInterpolated(span.literal.text)}"`));
 				return `[${parts.join(', ')}].joined()`;
+			}
+			// Single-span template with empty head and tail (`${x}`): `pieces[0]` is already a String, avoiding interpolation buffer allocation.
+			if (!e.head.text && e.templateSpans.length === 1 && !e.templateSpans[0].literal.text && !/^\s*try\b/.test(pieces[0])) {
+				return pieces[0];
 			}
 			let out = this.escapeInterpolated(e.head.text);
 			e.templateSpans.forEach((span, k) => {
@@ -553,7 +557,7 @@ export const expressionsMethods = {
 		// Narrowed by an assignment, a held value may still be missing: its type says present, its form doesn't.
 		if (this.states.nullishRead(e)) return `${RT.jsToString}(${this.coerce(e, 'Any?')})`;
 		const t = this.typeOf(e);
-		if (t === 'String') return this.expr(e);
+		if (t === 'String' || ts.isTemplateExpression(e) || ts.isStringLiteralLike(e)) return this.expr(e);
 		if (t === 'Double' || t === 'Bool') return `${RT.js}(${this.expr(e)})`;
 		if (t === 'Void' && !isNullish(e)) return this.pure(e) ? '"undefined"' : `${RT.jsToString}(${RT.jsUndefined}(${this.expr(e)}))`;
 		// Typed `T | null` (`headers.get(name)`), held as an optional: missing is null, not undefined.

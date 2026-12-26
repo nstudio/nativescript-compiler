@@ -316,11 +316,12 @@ export const exprStatementsMethods = {
 			return this.marks.blockCode(`do { ${out.join('; ')} }`);
 		}
 		// `i = 0, l = n`: each in turn.
-		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken) return `${this.exprStatement(e.left)}; ${this.tryPrefix(e.right)}${this.exprStatement(e.right)}`;
-		if (ts.isAwaitExpression(e) && this.subst.has(e)) return this.marks.assignedCode('_', this.subst.get(e)!);
-		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && !this.subst.has(e)) return this.binary(e);
+		let stmtExpr = e;
+		while (ts.isParenthesizedExpression(stmtExpr) && !this.subst.has(stmtExpr)) stmtExpr = stmtExpr.expression;
+		if (ts.isBinaryExpression(stmtExpr) && stmtExpr.operatorToken.kind === ts.SyntaxKind.CommaToken) return `${this.exprStatement(stmtExpr.left)}; ${this.tryPrefix(stmtExpr.right)}${this.exprStatement(stmtExpr.right)}`;
+		if (ts.isAwaitExpression(stmtExpr) && this.subst.has(stmtExpr)) return this.marks.assignedCode('_', this.subst.get(stmtExpr)!);
+		if (ts.isBinaryExpression(stmtExpr) && stmtExpr.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && stmtExpr.operatorToken.kind <= ts.SyntaxKind.LastAssignment && !this.subst.has(stmtExpr)) return this.binary(stmtExpr);
 		const code = this.expr(e);
-		if (ts.isBinaryExpression(e) && e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return code;
 		// A call whose result is unused (`arr.push(x)` returns the length in JavaScript), as Swift types it where the program declares the function.
 		if (ts.isCallExpression(e)) {
 			const declared = this.calledType(e);

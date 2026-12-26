@@ -15,7 +15,7 @@ import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, 
 import { arrayDynamicSearchCall, arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
 import { ELEMENT_CALLBACKS } from '../semantics/forms/flow.ts';
-import { digitsLiteral } from '../semantics/throws.ts';
+import { digitsLiteral, isAsync } from '../semantics/throws.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
 import { returnsPromise } from '../semantics/spelled.ts';
 import { isNamed, isUntyped, spelledType } from '../semantics/types.ts';
@@ -166,6 +166,20 @@ export const builtinMethods = {
 		const want = result ?? held.result;
 		const arity = Math.max(own.length, minArity);
 		const paramList = Array.from({ length: arity }, (_, k) => `${names[k]}: ${slot[k]}`).join(', ');
+		if (
+			want === 'Void' &&
+			!opts?.wrapResult &&
+			!isAsync(callback) &&
+			!callback.asteriskToken &&
+			!ts.isBlock(callback.body) &&
+			callback.parameters.length === own.length &&
+			callback.parameters.every((p) => ts.isIdentifier(p.name) && p.name.text !== 'this' && !p.initializer && !p.dotDotDotToken) &&
+			!this.unusedParameters(callback).length
+		) {
+			const binds = callback.parameters.map((p, k) => `${this.indent}    let ${ident((p.name as ts.Identifier).text)}: ${own[k]} = ${args[k]}`);
+			const inlineBody = this.functionBody(callback, 'Void', this.indent).slice(1);
+			return `{ (${paramList}) ${throwing ? 'throws ' : ''}-> Void in\n${binds.join('\n')}${inlineBody}`;
+		}
 		const call = this.marks.tryIf(fnThrows, `(${this.fn(callback)})(${args.join(', ')})`);
 		const body = opts?.wrapResult ? opts.wrapResult(call) : this.convert(call, held.result, want);
 		return `{ (${paramList}) ${throwing ? 'throws ' : ''}-> ${want} in ${held.result === 'Void' && !opts?.wrapResult ? '' : 'return '}${body} }`;
@@ -371,7 +385,7 @@ export const builtinMethods = {
 					if (adapted) return `${t}.${name}(${adapted})`;
 					// A function value taking elements of another Swift type (an untyped array's, optional's, or tuple's): each element converted.
 					// A built-in conversion (`map(Number)`) is written as a closure of the element already.
-					const literal = isLiteral && (isUntyped(spelledType(el)) || isOptional(el) || (el.startsWith('(') && !functionParts(el))) ? this.literalCallbackAdapter(callback, [el, 'Double', `JSArray<${el}>`], ['__e', '__i', '__a']) : null;
+					const literal = isLiteral && (isUntyped(spelledType(el)) || isOptional(el) || (el.startsWith('(') && !functionParts(el))) ? this.literalCallbackAdapter(callback, [el, 'Double', `JSArray<${el}>`], ['__e', '__i', '__a'], name === 'forEach' ? 'Void' : undefined) : null;
 					if (literal) return `${t}.${name}(${literal})`;
 					const held = isLiteral ? null : !(ts.isIdentifier(callback) && this.builtinConstructorValue(callback, this.resolve(callback)?.declarations?.[0])) ? functionParts(this.functionValueOf(callback)) : null;
 					const want = held && !isLiteral ? (name === 'map' ? this.typeOf(e).replace(/^JSArray<(.*)>$/, '$1') : name === 'forEach' ? 'Void' : held.result) : held?.result;
@@ -402,9 +416,23 @@ export const builtinMethods = {
 						const cbRet = this.returnTypeOf(callback);
 						if (cbRet !== 'Void') {
 							const arity = Math.max(1, Math.min(3, callback.parameters.length));
-							const params = ['__e', '__i', '__a'].slice(0, arity);
 							const types = [el, 'Double', `JSArray<${el}>`];
 							const throwing = this.throwsInfo.fn(callback);
+							// Inline expression-bodied arrow directly with Void return to avoid nested closure + discarded __assigned IIFE.
+							const simpleParams =
+								!isAsync(callback) &&
+								!callback.asteriskToken &&
+								!ts.isBlock(callback.body) &&
+								callback.parameters.length >= 1 &&
+								callback.parameters.length <= 3 &&
+								!this.unusedParameters(callback).length &&
+								callback.parameters.every((p, k) => ts.isIdentifier(p.name) && p.name.text !== 'this' && !p.initializer && !p.dotDotDotToken && !this.states.nullishHeld(p) && this.paramType(p) === types[k]);
+							if (simpleParams) {
+								const decls = callback.parameters.map((p, k) => `${ident((p.name as ts.Identifier).text)}: ${types[k]}`).join(', ');
+								const inlineBody = this.functionBody(callback, 'Void', this.indent).slice(1);
+								return `${t}.forEach({ (${decls}) ${throwing ? 'throws ' : ''}-> Void in${inlineBody})`;
+							}
+							const params = ['__e', '__i', '__a'].slice(0, arity);
 							return `${t}.forEach({ (${params.map((p, k) => `${p}: ${types[k]}`).join(', ')}) ${throwing ? 'throws ' : ''}-> Void in _ = ${throwing ? 'try ' : ''}(${this.fn(callback)})(${params.join(', ')}) })`;
 						}
 					}

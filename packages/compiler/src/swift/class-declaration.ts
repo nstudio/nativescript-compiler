@@ -285,6 +285,7 @@ export const classDeclMethods = {
 		// Library mode: a registered property's value reaches its accessor as it is, which converts it (`col = "1"`).
 		const raw = new Set(this.library ? fields.filter((f) => this.properties?.isRegistered(cls, f.name) || this.properties?.isRegisteredAnywhere(f.name)).map((f) => f.name) : []);
 		const symbolKeyedBase = !!kitRoot || this.inheritsSymbolKeyed(cls);
+		const symbolCollectBase = this.inheritsSymbolKeyed(cls) || (!!kitRoot && !!this.core.kitMember(kitRoot, 'jsCollectSymbolKeys'));
 		// Script knows the class by its own name, not the one Swift's module gives it apart from another of that name.
 		// An Error subclass keeps JSError's class name, which is the error's `name`.
 		const byName = this.states.byNameClass(cls) ? { receiver: name, inherits: !!appBase && this.states.byNameClass(appBase) } : undefined;
@@ -301,7 +302,7 @@ export const classDeclMethods = {
 			if (this.states.declaresUnset(cls)) lines.push('    var jsUnset: Set<String>?');
 			const definable = definedNamesOf(cls, this.states, this.shapeFacts()).filter((n) => fields.some((f) => f.name === n) || k.dynAccessors.some((a) => a.defined && a.name === n));
 			this.keyedMembers(cls, !!appBase, lines, conformances);
-			lines.push(...this.dynamicMembers(memberPlanOf(cls, this.states, this.shapeFacts()), { fields, className: ts.isClassExpression(cls) ? classExprScriptName(cls) : (cls.name?.text ?? name), override: !!appBase || !!kitRoot, methods: k.dynMethods, symbols: k.symbolFields, symbolMethods: k.symbolMethods, raw, accessors: k.dynAccessors, symbolKeyedBase, byName, hasMember }));
+			lines.push(...this.dynamicMembers(memberPlanOf(cls, this.states, this.shapeFacts()), { fields, className: ts.isClassExpression(cls) ? classExprScriptName(cls) : (cls.name?.text ?? name), override: !!appBase || !!kitRoot, methods: k.dynMethods, symbols: k.symbolFields, symbolMethods: k.symbolMethods, raw, accessors: k.dynAccessors, symbolKeyedBase, symbolCollectBase, byName, hasMember }));
 			if (definable.length) {
 				let inherited = false;
 				for (let b = programBase(cls, this.checker); b && !inherited; b = programBase(b, this.checker)) inherited = definedNamesOf(b, this.states, this.shapeFacts()).length > 0;

@@ -110,6 +110,7 @@ export interface DynamicMembers {
 	/** `defined`: `Object.defineProperty` may give the object its own property of the accessor's key (`JSDefinable`). */
 	accessors?: { name: string; get: string | null; set: string | null; defined?: boolean }[];
 	symbolKeyedBase?: boolean;
+	symbolCollectBase?: boolean;
 	/** Declares `jsClassName` (an error keeps JSError's). */
 	classNameMember?: boolean;
 	byName?: { receiver: string; inherits: boolean };
