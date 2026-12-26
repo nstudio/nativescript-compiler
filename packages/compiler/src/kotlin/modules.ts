@@ -758,6 +758,7 @@ export const modulesMethods = {
 	/** Hoists a constant list of JavaScript property keys into a shared `internal val __jsKeys_N: List<String>` so literals and `jsKeys` avoid per-call allocations. */
 	keyListConst(this: Translator, keys: readonly string[]): string {
 		if (!keys.length) return 'emptyList()';
+		if (this.library) return `listOf(${keys.map(kotlinString).join(', ')})`;
 		const id = JSON.stringify(keys);
 		let entry = this.keyListConstants.get(id);
 		if (!entry) {

@@ -1237,16 +1237,33 @@ export function renderFastJsonSteps(
 	plan: ReturnType<typeof fastJsonPlan>,
 	ops: {
 		open: string[];
-		openDynamic: string[];
-		markInit: string;
+		openBrace: string;
 		close: string;
-		staticPrefix: (item: FastJsonFieldPlan, idx: number) => string;
-		dynamicPrefix: (item: FastJsonFieldPlan) => string;
+		quote: (s: string) => string;
+		ternary: (cond: string, a: string, b: string) => string;
 		emitItem: (item: FastJsonFieldPlan, prefix: string, dynamic: boolean, markDone: string) => string;
 	},
 ): string[] {
 	if (plan.guaranteedFirst) {
-		return [...ops.open, ...plan.items.map((item, idx) => ops.emitItem(item, ops.staticPrefix(item, idx), false, '')), ops.close];
+		return [...ops.open, ...plan.items.map((item, idx) => ops.emitItem(item, ops.quote(idx === 0 ? `{${item.keyLit}:` : `,${item.keyLit}:`), false, '')), ops.close];
 	}
-	return [...ops.open, ...ops.openDynamic, ...(plan.needsMark ? [ops.markInit] : []), ...plan.items.map((item) => ops.emitItem(item, ops.dynamicPrefix(item), true, '; __first = false')), ops.close];
+	const isAlways = (k: FastJsonFieldKind) => k === 'number' || k === 'string' || k === 'bool';
+	const isTracked = (k: FastJsonFieldKind) => k === 'num-array' || k === 'str-array' || k === 'any';
+	const needsFirst = plan.items.length > 1;
+	let guaranteed = false;
+	let usesMark = false;
+	const body: string[] = [];
+	for (let idx = 0; idx < plan.items.length; idx++) {
+		const item = plan.items[idx];
+		const isLast = idx === plan.items.length - 1;
+		const firstLit = ops.quote(`${item.keyLit}:`);
+		const commaLit = ops.quote(`,${item.keyLit}:`);
+		const prefix = idx === 0 ? firstLit : guaranteed ? commaLit : ops.ternary('__first', firstLit, commaLit);
+		const trackFirst = needsFirst && !guaranteed && !isLast && !isAlways(item.kind);
+		const dyn = trackFirst && isTracked(item.kind);
+		if (dyn) usesMark = true;
+		body.push(ops.emitItem(item, prefix, dyn, trackFirst ? '; __first = false' : ''));
+		if (isAlways(item.kind)) guaranteed = true;
+	}
+	return [...ops.open, ops.openBrace, ...(needsFirst ? ['        var __first = true'] : []), ...(usesMark ? ['        var __m = 0'] : []), ...body, ops.close];
 }

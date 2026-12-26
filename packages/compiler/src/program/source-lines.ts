@@ -128,11 +128,13 @@ export class SourceLines {
 				next = null;
 			} else if (m) {
 				const at = this.locations[+m[1]];
-				const counted = this.counted.has(+m[1]);
-				if (!counted || this.relaidOut || next?.file !== at.file || next.line !== at.line) {
+				const alreadyAt = !this.relaidOut && open !== null && next?.file === at.file && next.line === at.line;
+				if (!alreadyAt) {
 					const shown = (this.swiftName ?? this.name)(at.file);
 					out.push(`${pad}#sourceLocation(file: ${JSON.stringify(shown)}, line: ${at.line})`);
-					open = counted && open !== null ? Math.min(open, indent) : indent;
+					open = open !== null ? Math.min(open, indent) : indent;
+				} else if (open !== null) {
+					open = Math.min(open, indent);
 				}
 				next = { ...at };
 			} else if (open !== null && indent < open && DECLARATION.test(text)) {

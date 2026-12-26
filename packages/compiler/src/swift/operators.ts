@@ -6,7 +6,7 @@ import { ERRORS } from '../semantics/globals.ts';
 import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalElementsType, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
-import { asOperation, assignmentOf, readWrite } from '../semantics/lang.ts';
+import { asOperation, assignmentOf, isSelf, readWrite } from '../semantics/lang.ts';
 import { assertedFrom, emptyComparison, scriptComparison } from '../semantics/placement.ts';
 import { notedField } from '../semantics/shapes.ts';
 import { isLibDeclaration } from '../semantics/ast.ts';
@@ -251,8 +251,24 @@ export const operatorsMethods = {
 				if (isUntyped(spelledType(t)) && isFunctionType(unwrapFunction(lt))) return `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
 				// An optional of another type than the whole's untyped value (`parts[k] ?? 1`, lenient `buffer ?? null`): its nil is missing, not a value.
 				if (isUntyped(spelledType(t)) && (isOptional(lt) || (this.lenient && this.lenientRef(lt) !== lt)) && !isUntyped(spelledType(lt))) return `${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`;
-				// A left side Swift holds as no optional is never missing (e.g. template interpolation `weekdays.indexOf(day) ?? ""`, or `42 ?? 43`, `(a || b) ?? 43`).
-				if (!isOptional(lt) && !lt.endsWith('!') && !isUntyped(spelledType(lt)) && !inOptionalChain(e.left) && (lt === t || optionalType(lt) === t || (ts.isStringLiteral(e.right) && e.right.text === '')) && (this.definitelyPresent(e.left) || (!ts.isIdentifier(left) && !ts.isPropertyAccessExpression(left) && !ts.isElementAccessExpression(left) && !ts.isCallExpression(left)))) return l();
+				// A left side Swift holds as no optional is never missing (e.g. template interpolation `weekdays.indexOf(day) ?? ""`, or `42 ?? 43`, `(a || b) ?? 43`, or a non-optional primitive component prop/field).
+				const nonOptPrimProp =
+					!this.lenient &&
+					['String', 'Double', 'Bool'].includes(lt) &&
+					ts.isPropertyAccessExpression(left) &&
+					!left.questionDotToken &&
+					!this.lenientOptionalMember(left) &&
+					!this.states.lenientNullField(left) &&
+					!this.states.nullishRead(left) &&
+					!this.maybeUndefined(e.left) &&
+					!isOptional(this.declaredTypeOf(left) ?? lt) &&
+					!(this.declaredTypeOf(left) ?? lt).endsWith('!') &&
+					((isSelf(left.expression, this.subst) && this.props.has(left.name.text)) ||
+						(() => {
+							const d = this.resolve(left.name)?.valueDeclaration;
+							return !!d && ts.isPropertyDeclaration(d) && !d.questionToken && !d.getSourceFile().isDeclarationFile;
+						})());
+				if (!isOptional(lt) && !lt.endsWith('!') && !isUntyped(spelledType(lt)) && !inOptionalChain(e.left) && (lt === t || optionalType(lt) === t || (ts.isStringLiteral(e.right) && e.right.text === '')) && (this.definitelyPresent(e.left) || nonOptPrimProp || (!ts.isIdentifier(left) && !ts.isPropertyAccessExpression(left) && !ts.isElementAccessExpression(left) && !ts.isCallExpression(left)))) return l();
 				const ltField2 = ts.isPropertyAccessExpression(left) ? this.shapeOrInterfaceFieldType(left.expression, left.name.text)?.replace(/[?!]$/, '') : undefined;
 				const ltPlain2 = ltField2 ?? lt.replace(/[?!]$/, '');
 				const rightTarget2 = t.replace(/[?!]$/, '') === optionalElementsType(ltPlain2) && ltPlain2 !== t.replace(/[?!]$/, '') ? (t.endsWith('?') ? optionalType(ltPlain2) : ltPlain2) : t;

@@ -76,7 +76,7 @@ export const objectClassesMethods = {
 			lines.push(`    private struct JSOwnFields { ${fields.map((f, k) => `var f${k}: ${held(f)}`).join('; ')} }`, '    private var jsOwn: JSOwnFields!', '    private let jsRoot: JSDynamic?', '    var jsViewRoot: JSDynamic? { jsRoot }');
 			fields.forEach((f, k) => {
 				const box = isFunctionType(f.type.replace(/^\((.*)\)[?!]$/, '$1')) ? this.boxedField('newValue', f.type) : this.untypedEnum('newValue', f.type);
-				const set = observer(f) ? `let oldValue = jsOwn.f${k}; jsOwn.f${k} = newValue; ${observer(f)}` : `jsOwn.f${k} = newValue`;
+				const set = observer(f) ? `${optional.includes(f) ? `let oldValue = jsOwn.f${k}; ` : ''}jsOwn.f${k} = newValue; ${observer(f)}` : `jsOwn.f${k} = newValue`;
 				lines.push(`    var ${ident(memberOf(f))}: ${held(f)} {`, `        get { if let __r = jsRoot { return ${field(f, '__r')} }; return jsOwn.f${k} }`, `        set { if let __r = jsRoot { __r[jsKey: ${swiftString(f.name)}] = ${box}; return }; ${set} }`, '    }');
 				this.declare(memberOf(f), { kind: 'var', type: held(f) });
 			});
@@ -182,11 +182,10 @@ export const objectClassesMethods = {
 			const canFast = [...(needsJsOrder ? ['jsOrder == nil'] : []), 'jsExtra == nil', ...(nullable.length ? ['jsNulls == nil'] : []), ...(optional.length ? ['jsUnset == nil'] : [])].join(' && ');
 			const steps = renderFastJsonSteps(fastJsonPlan(fields, (f) => this.shapeHeld(f), 'Bool'), {
 				open: [],
-				openDynamic: ['        out.appendJSONLiteral("{")', '        var __first = true'],
-				markInit: '        var __m = 0',
+				openBrace: '        out.appendJSONLiteral("{")',
 				close: '        out.appendJSONLiteral("}")',
-				staticPrefix: (item, idx) => swiftString(idx === 0 ? `{${item.keyLit}:` : `,${item.keyLit}:`),
-				dynamicPrefix: (item) => `__first ? ${swiftString(`${item.keyLit}:`)} : ${swiftString(`,${item.keyLit}:`)}`,
+				quote: swiftString,
+				ternary: (cond, a, b) => `${cond} ? ${a} : ${b}`,
 				emitItem: (item, p, dyn, done) => {
 					const ref = `self.${ident(item.member)}`;
 					switch (item.kind) {

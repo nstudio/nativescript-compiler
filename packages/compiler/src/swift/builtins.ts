@@ -622,7 +622,10 @@ export const builtinMethods = {
 		const rawT = this.expr(target);
 		// A receiver already checked present (`jsUnwrap(x, "trim")`, a chain's `__v`) takes no `?? ""`: it would infer
 		// `jsUnwrap`'s result optional, letting nil through. Other substitutions (a closure's `String?` parameter) still need it.
-		const present = this.subst.has(target) && (rawT.startsWith(`${RT.jsUnwrap}(`) || this.marks.isUnwrap(rawT) || /^__v\w*$/.test(rawT));
+		const present =
+			(this.subst.has(target) && (rawT.startsWith(`${RT.jsUnwrap}(`) || this.marks.isUnwrap(rawT) || /^__v\w*$/.test(rawT))) ||
+			rawT.startsWith(`${RT.jsLenientString}(`) ||
+			rawT.startsWith(`${RT.jsToString}(`);
 		const t = rawT.includes(`${RT.jsNullishCoalesce}(`) ? `${RT.jsToString}(${rawT})` : isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') && !present ? `(${rawT} ?? "")` : rawT;
 		return this.marks.leading(this.stringMethodOf(name, e, t), rawT);
 	},

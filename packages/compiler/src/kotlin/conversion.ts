@@ -159,11 +159,10 @@ export const conversionMethods = {
 			const canFast = [...(hasOrderField ? ['jsOrder == null'] : []), 'jsExtra == null', ...(optional.length ? ['jsNulls == null', 'jsUnset == null'] : [])].join(' && ');
 			const steps = renderFastJsonSteps(fastJsonPlan(fields, (f) => f.type, 'Boolean'), {
 				open: ['        val __out = writer.out'],
-				openDynamic: [`        __out.append('{')`, '        var __first = true'],
-				markInit: '        var __m = 0',
+				openBrace: `        __out.append('{')`,
 				close: `        __out.append('}')`,
-				staticPrefix: (item, idx) => kotlinString(idx === 0 ? `{${item.keyLit}:` : `,${item.keyLit}:`),
-				dynamicPrefix: (item) => `if (__first) ${kotlinString(`${item.keyLit}:`)} else ${kotlinString(`,${item.keyLit}:`)}`,
+				quote: kotlinString,
+				ternary: (cond, a, b) => `if (${cond}) ${a} else ${b}`,
 				emitItem: (item, p, dyn, done) => {
 					const ref = `this.${ident(item.member)}`;
 					switch (item.kind) {
