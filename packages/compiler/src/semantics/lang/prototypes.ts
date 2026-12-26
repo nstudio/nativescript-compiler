@@ -313,6 +313,7 @@ export function declaredFunctionMeta(e: ts.Identifier, checker: ts.TypeChecker):
 	if (!sym || !decl || (!ts.isVariableDeclaration(decl) && !ts.isBindingElement(decl)) || !ts.isIdentifier(decl.name) || !decl.initializer) return null;
 	const init = ts.skipOuterExpressions(decl.initializer, ts.OuterExpressionKinds.Parentheses);
 	if (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init)) return null;
+	if (init.parameters.some((p) => !!p.dotDotDotToken || (ts.isIdentifier(p.name) && p.name.text === 'this') || !ts.isIdentifier(p.name))) return null;
 	const meta = literalFunctionMeta(init);
 	if (!meta) return null;
 	if (ts.isVariableDeclaration(decl) && !(decl.parent.flags & ts.NodeFlags.Const)) {

@@ -1948,24 +1948,36 @@ func jsArrayMethod(_ array: JSArrayProtocol, _ key: String) -> JSMethod? {
     case "reduceRight": return { _, args in try fold(args, Array((0..<array.jsLength).reversed())) }
     case "includes":
         return { _, args in
-            guard array.jsLength > 0 else { return false }
+            let len = array.jsLength
+            guard len > 0 else { return false }
+            let raw = args.count > 1 && jsArg(args, 1) != nil ? jsToIntegerOrInfinity(try jsToNumberThrowing(jsArg(args, 1))) : 0.0
+            let start = raw >= Double(len) ? len : (raw < 0 ? max(0, len + Int(max(raw, -Double(len)))) : Int(raw))
             let elements = array.jsAnyElements
-            return elements[min(position(args, 1, 0), elements.count)...].contains { jsSameValueZero($0, jsArg(args, 0)) }
+            let limit = min(len, elements.count)
+            guard start < limit else { return false }
+            return elements[start..<limit].contains { jsSameValueZero($0, jsArg(args, 0)) }
         }
     case "indexOf":
         return { _, args in
-            guard array.jsLength > 0 else { return -1.0 }
+            let len = array.jsLength
+            guard len > 0 else { return -1.0 }
+            let raw = args.count > 1 && jsArg(args, 1) != nil ? jsToIntegerOrInfinity(try jsToNumberThrowing(jsArg(args, 1))) : 0.0
+            let start = raw >= Double(len) ? len : (raw < 0 ? max(0, len + Int(max(raw, -Double(len)))) : Int(raw))
             let elements = array.jsAnyElements
-            return Double((position(args, 1, 0)..<elements.count).first { jsStrictEquals(elements[$0], jsArg(args, 0)) } ?? -1)
+            let limit = min(len, elements.count)
+            guard start < limit else { return -1.0 }
+            return Double((start..<limit).first { jsStrictEquals(elements[$0], jsArg(args, 0)) } ?? -1)
         }
     case "lastIndexOf":
         return { _, args in
-            guard array.jsLength > 0 else { return -1.0 }
+            let len = array.jsLength
+            guard len > 0 else { return -1.0 }
+            let raw = args.count > 1 ? (jsArg(args, 1) == nil ? 0.0 : jsToIntegerOrInfinity(try jsToNumberThrowing(jsArg(args, 1)))) : Double(len - 1)
+            let last = raw < 0 ? len + Int(max(raw, -Double(len) - 1)) : min(Int(min(raw, Double(len))), len - 1)
             let elements = array.jsAnyElements
-            let from = args.count > 1 ? (number(args, 1) ?? 0) : Double(elements.count - 1)
-            let last = from < 0 ? elements.count + Int(jsToIntegerOrInfinity(max(from, -Double(elements.count) - 1))) : min(Int(jsToIntegerOrInfinity(min(from, Double(elements.count)))), elements.count - 1)
-            guard last >= 0 else { return -1.0 }
-            return Double((0...last).reversed().first { jsStrictEquals(elements[$0], jsArg(args, 0)) } ?? -1)
+            let upper = min(last, elements.count - 1)
+            guard upper >= 0 else { return -1.0 }
+            return Double((0...upper).reversed().first { jsStrictEquals(elements[$0], jsArg(args, 0)) } ?? -1)
         }
     case "at":
         return { _, args in

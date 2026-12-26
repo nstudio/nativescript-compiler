@@ -469,7 +469,7 @@ export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
 					}
 					if (node.initializer) addType(sym, checker.getTypeAtLocation(node.initializer));
 				}
-			} else if (ts.isParameter(node) && ts.isIdentifier(node.name) && !node.type && !!node.initializer && !node.dotDotDotToken) {
+			} else if (ts.isParameter(node) && ts.isIdentifier(node.name) && !node.type && !!node.initializer && !node.dotDotDotToken && !ts.isParameterPropertyDeclaration(node, node.parent)) {
 				const sym = checker.getSymbolAtLocation(node.name);
 				if (sym) {
 					const vt = checker.getTypeAtLocation(node.name);
@@ -522,7 +522,9 @@ export function heterogeneousVar(n: ts.Node, checker: ts.TypeChecker): boolean {
 					if (!psym || !pt) continue;
 					const at = checker.getTypeAtLocation(arg);
 					if (at.flags & paramSkip) continue;
-					if ((at.flags & F.Null) || !isAssignable.call(checker, at, pt)) wide.add(psym);
+					const parts = at.isUnion() ? at.types.filter((u) => !(u.flags & (F.Undefined | F.Void))) : [at];
+					if (!parts.length) continue;
+					if (parts.some((u) => !!(u.flags & F.Null) || !isAssignable.call(checker, u, pt))) wide.add(psym);
 				}
 			}
 		}

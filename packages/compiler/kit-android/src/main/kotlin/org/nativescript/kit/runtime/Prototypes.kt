@@ -513,7 +513,7 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
 }
 
 /** `Function.prototype`: the shared callable prototype of all functions and class constructors. */
-val jsFunctionPrototype: JSMethod = JSMethod(length = 0, name = "") { _, _ -> null }
+val jsFunctionPrototype: JSMethod = JSMethod(length = 0, name = "") { _, _ -> null }.apply { constructible = false }
 
 /** `Object.prototype.hasOwnProperty.call(object, key)`. */
 fun jsHasOwn(target: Any?, key: String): Boolean = when (val v = jsBox(target)) {

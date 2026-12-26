@@ -328,26 +328,32 @@ internal fun jsArrayMethod(array: JSArray<*>, key: String): JSMethod? {
         "some" -> JSMethod { _, args -> var result = false; each(arg(args, 0), arg(args, 1)) { _, r -> if (jsTruthy(r)) { result = true; false } else true }; result }
         "every" -> JSMethod { _, args -> var result = true; each(arg(args, 0), arg(args, 1)) { _, r -> if (!jsTruthy(r)) { result = false; false } else true }; result }
         "includes" -> JSMethod { _, args ->
-            if (array.storage.isEmpty()) return@JSMethod false
-            val all = elements()
+            val len = array.storage.size
+            if (len == 0) return@JSMethod false
             val raw = if (args.size > 1 && args[1] != null) jsToIntegerOrInfinity(jsToNumber(args[1])) else 0.0
-            val start = if (raw >= all.size) all.size else if (raw < 0) maxOf(0, all.size + raw.toInt()) else raw.toInt()
-            (start until all.size).any { jsSameValueZero(all[it], arg(args, 0)) }
+            val start = if (raw >= len) len else if (raw < 0) maxOf(0, len + maxOf(raw, -len.toDouble()).toInt()) else raw.toInt()
+            val all = elements()
+            val limit = minOf(len, all.size)
+            (start until limit).any { jsSameValueZero(all[it], arg(args, 0)) }
         }
         "indexOf" -> JSMethod { _, args ->
-            if (array.storage.isEmpty()) return@JSMethod -1.0
-            val all = elements()
+            val len = array.storage.size
+            if (len == 0) return@JSMethod -1.0
             val raw = if (args.size > 1 && args[1] != null) jsToIntegerOrInfinity(jsToNumber(args[1])) else 0.0
-            val start = if (raw >= all.size) all.size else if (raw < 0) maxOf(0, all.size + raw.toInt()) else raw.toInt()
-            for (i in start until all.size) if (array.jsHoles?.get(i) != true && jsStrictEquals(all[i], arg(args, 0))) return@JSMethod i.toDouble()
+            val start = if (raw >= len) len else if (raw < 0) maxOf(0, len + maxOf(raw, -len.toDouble()).toInt()) else raw.toInt()
+            val all = elements()
+            val limit = minOf(len, all.size)
+            for (i in start until limit) if (array.jsHoles?.get(i) != true && jsStrictEquals(all[i], arg(args, 0))) return@JSMethod i.toDouble()
             -1.0
         }
         "lastIndexOf" -> JSMethod { _, args ->
-            if (array.storage.isEmpty()) return@JSMethod -1.0
+            val len = array.storage.size
+            if (len == 0) return@JSMethod -1.0
+            val raw = if (args.size > 1) (if (args[1] == null) 0.0 else jsToIntegerOrInfinity(jsToNumber(args[1]))) else (len - 1).toDouble()
+            val last = if (raw < 0) len + maxOf(raw, -(len + 1).toDouble()).toInt() else minOf(raw, (len - 1).toDouble()).toInt()
             val all = elements()
-            val raw = if (args.size > 1) (if (args[1] == null) 0.0 else jsToIntegerOrInfinity(jsToNumber(args[1]))) else (all.size - 1).toDouble()
-            val last = if (raw < 0) all.size + maxOf(raw, -(all.size + 1).toDouble()).toInt() else minOf(raw, (all.size - 1).toDouble()).toInt()
-            for (i in last downTo 0) if (array.jsHoles?.get(i) != true && jsStrictEquals(all[i], arg(args, 0))) return@JSMethod i.toDouble()
+            val upper = minOf(last, all.size - 1)
+            for (i in upper downTo 0) if (array.jsHoles?.get(i) != true && jsStrictEquals(all[i], arg(args, 0))) return@JSMethod i.toDouble()
             -1.0
         }
         "findIndex" -> JSMethod { _, args -> var at = -1; var i = 0; each(arg(args, 0)) { _, r -> if (jsTruthy(r)) { at = i; false } else { i++; true } }; at.toDouble() }
