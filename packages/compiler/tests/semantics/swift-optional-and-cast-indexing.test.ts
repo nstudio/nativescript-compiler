@@ -592,3 +592,61 @@ test('Swift unannotated Objective-C String! IUO property coalesces nil instead o
 		nativeTables.delete(mod);
 	}
 });
+
+test('Roadmap #1: unified Swift emitted-shape tracking covers vars, self-referencing closures, lenient properties, and marks across modes', () => {
+	const file = '/app/shape.ts';
+	const src = `
+		export class Bus {
+			onDone: ((v: string) => void) = (v: string) => { console.log(v); };
+			fire(x: string) {
+				this.onDone?.(x);
+			}
+		}
+		export function selfRef(emitter: any) {
+			const cb = (args: any) => {
+				emitter.off('evt', cb);
+			};
+			emitter.on('evt', cb);
+		}
+		export function nullishBox(flag: boolean, sink: (v: any) => void) {
+			let slot: string | null | undefined = flag ? null : undefined;
+			if (slot === null) sink('was-null');
+			sink(slot);
+			return slot;
+		}
+	`;
+	const compile = (strict: boolean, opts?: { lenient?: boolean }) => {
+		const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict, noEmit: true };
+		const host = ts.createCompilerHost(options);
+		const readLib = host.getSourceFile.bind(host);
+		host.getSourceFile = (name, version) => (name === file ? ts.createSourceFile(name, src, version, true) : readLib(name, version));
+		const program = ts.createProgram([file], options, host);
+		const sf = program.getSourceFile(file)!;
+		const tr = new SwiftTranslator(program.getTypeChecker(), new Map(), [sf], opts);
+		return { code: tr.module(sf).code, tr };
+	};
+
+	// Strict mode: non-optional Bus.onDone is present (plain call, no ?.), self-referencing cb is IUO -> scriptOrNil, nullish slot preserves .jsAny.
+	const strictRes = compile(true);
+	assert.match(strictRes.code, /self\.onDone\(x\)/, `strict non-optional function property should call directly:\n${strictRes.code}`);
+	assert.match(strictRes.code, /scriptOrNil\("cb", 1, cb\)/, `strict self-referencing IUO closure should use scriptOrNil:\n${strictRes.code}`);
+	assert.match(strictRes.code, /slot\.jsAny/, `JSNullish variable passed to Any? must use .jsAny:\n${strictRes.code}`);
+
+	// Lenient/plugin mode: Bus.onDone is emitted optional -> optional call onDone?(x), self-referencing cb is optional -> scriptOrNil.
+	const lenientRes = compile(false, { lenient: true });
+	assert.match(lenientRes.code, /onDone\?\(x\)/, `lenient optional function property must use optional call:\n${lenientRes.code}`);
+	assert.match(lenientRes.code, /scriptOrNil\("cb", 1,/, `lenient self-referencing optional closure must use scriptOrNil:\n${lenientRes.code}`);
+
+	// Marks shape propagation: memberOf('?.'), elementOf, helper('jsUnwrap'), tried, parens.
+	const m = strictRes.tr.marks;
+	const el = m.elementOf('xs', 0);
+	assert.equal(m.shapeOf(el)?.presence, 'optional');
+	const mem = m.memberOf('a', '?.', 'b');
+	assert.equal(m.shapeOf(mem)?.presence, 'optional');
+	const unw = m.helper('jsUnwrap', 'x', ', "k"');
+	assert.equal(m.shapeOf(unw)?.presence, 'present');
+	const tried = m.tryCode(unw);
+	assert.equal(m.shapeOf(tried)?.presence, 'present');
+	const paren = m.parens(mem);
+	assert.equal(m.shapeOf(paren)?.presence, 'optional');
+});

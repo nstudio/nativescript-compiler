@@ -88,7 +88,7 @@ export const conversionMethods = {
 			lines.push(...symMembers, '}');
 			return lines.join('\n');
 		}
-		const declared = `arrayListOf(${fields.map((f) => kotlinString(f.name)).join(', ')})`;
+		const declared = this.keyListConst(fields.map((f) => f.name));
 		if (tracked.size) {
 			lines.push('    private var jsOrder: List<String>? = jsOrder');
 			for (const f of fields) {
@@ -106,7 +106,8 @@ export const conversionMethods = {
 		// Kotlin's null is undefined: the optional fields holding JavaScript's null are noted by key.
 		if (optional.length) lines.push('    var jsNulls: MutableSet<String>? = null');
 		lines.push('    companion object {');
-		lines.push(`        fun fromJS(o: Any?): ${name} = if (o is ${name}) o else ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*> || o is Class<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')})); it.jsUnset = ${RT.jsUnsetKeys}(o, listOf(${optional.map((f) => kotlinString(f.name)).join(', ')}))` : ''} }`);
+		const optKeys = optional.length ? this.keyListConst(optional.map((f) => f.name)) : '';
+		lines.push(`        fun fromJS(o: Any?): ${name} = if (o is ${name}) o else ${name}(${[...[...fields, ...allFields.filter((f) => f.key)].map((f) => `${ident(memberOf(f))} = ${field(f, 'o', view || loose(f))}`), 'jsOrder = (o as? JSDynamic)?.jsKeys'].join(', ')}).also { it.jsExtra = if (o is JSDynamic || o is JSFunction || o is Function<*> || o is Class<*>) o else null${through.size ? '; it.jsSourced = it.jsExtra != null' : ''}${optional.length ? `; it.jsNulls = ${RT.jsNullKeys}(o, ${optKeys}); it.jsUnset = ${RT.jsUnsetKeys}(o, ${optKeys})` : ''} }`);
 		if (view) lines.push(`        fun jsView(o: Any?): ${name} { val root = ${RT.jsViewRootOf}(o) ?: return fromJS(o); return ${RT.jsViewOf}(root, ${name}::class.java) { r -> ${name}().also { it.jsRoot = r } } }`);
 		else if (this.viewed.has(name)) lines.push(`        fun jsView(o: Any?): ${name} = fromJS(o)`);
 		lines.push('    }');
@@ -240,7 +241,7 @@ export const conversionMethods = {
 		const lines = [`class ${name}(${[...params, 'private val jsOrder: List<String>? = null', 'private val jsRoot: JSDynamic? = null'].join(', ')}) : ${['JSDynamic', 'JSAccessorKeyed', 'JSViewing', ...protocols.map((x) => x.conformance)].join(', ')} {`, ...body, ...protocols.flatMap((x) => x.lines)];
 		lines.push('    override val jsViewRoot: JSDynamic? get() = jsRoot');
 		lines.push('    companion object {', `        fun jsView(o: Any?): ${name} = (o as? ${name}) ?: ${name}(${[...viewArgs, `jsRoot = ${RT.jsViewRootOf}(o)`].join(', ')})`, '    }');
-		lines.push(`    override val jsKeys: List<String> get() = jsRoot?.jsKeys ?: jsOrder ?: listOf(${fields.map((f) => kotlinString(f.name)).join(', ')})`);
+		lines.push(`    override val jsKeys: List<String> get() = jsRoot?.jsKeys ?: jsOrder ?: ${this.keyListConst(fields.map((f) => f.name))}`);
 		lines.push('    override val jsClassName: String? get() = null');
 		lines.push(`    override fun jsGet(key: String): Any? {`, `        if (jsRoot != null) return ${RT.jsGet}(jsRoot, key)`, '        return when (key) {', ...fields.map((f) => `            ${kotlinString(f.name)} -> this.${ident(f.name)}`), '            else -> null', '        }', '    }');
 		lines.push(`    override fun jsSet(key: String, value: Any?) {`, `        if (jsRoot != null) { ${RT.jsSet}(jsRoot, key, value); return }`, '        when (key) {');

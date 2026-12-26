@@ -11,7 +11,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { programSymbolKey } from '../program/stable-names.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isLibGlobal } from '../semantics/globals.ts';
-import { emitExternalInterfaces, eraseMethodTypeParams, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
+import { emitExternalInterfaceDecls, emitExternalInterfaces, eraseMethodTypeParams, isMultiArityMethodMember, methodSlot, protocolMethodSignatures, protocolPropertySignatures, resultShapeNamed, signatureField } from '../semantics/shapes.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 import { isMemoizeDecoratorFn } from '../program/patterns.ts';
 import { functionObjectTypes } from '../semantics/top-names.ts';
@@ -746,13 +746,41 @@ export const modulesMethods = {
 		return lines.join('\n') + withMethods;
 	},
 
+	/** Hoists a constant list of JavaScript property keys into a shared `internal val __jsKeys_N: List<String>` so literals and `jsKeys` avoid per-call allocations. */
+	keyListConst(this: Translator, keys: readonly string[]): string {
+		if (!keys.length) return 'emptyList()';
+		const id = JSON.stringify(keys);
+		let entry = this.keyListConstants.get(id);
+		if (!entry) {
+			entry = { name: `__jsKeys_${this.keyListConstants.size}`, keys: [...keys] };
+			this.keyListConstants.set(id, entry);
+		}
+		return entry.name;
+	},
+
+	/** Top-level declarations for hoisted key-order lists recorded by `keyListConst`. */
+	keyListDecls(this: Translator): string[] {
+		return [...this.keyListConstants.values()].map(({ name, keys }) => `internal val ${name}: List<String> = listOf(${keys.map(kotlinString).join(', ')})`);
+	},
+
+	/** The interfaces the code uses that files the build leaves out declare (e.g. a tree-shaken module's interface), returned as separate declarations for sharding. */
+	emittedExternalInterfaceDecls(this: Translator, files: ReadonlySet<string>): string[] {
+		return emitExternalInterfaceDecls(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.factory.createNodeArray(m), d), this.emittedInterfaces);
+	},
+
 	/** The interfaces the code uses that files the build leaves out declare (e.g. a tree-shaken module's interface). */
 	emittedExternalInterfaces(this: Translator, files: ReadonlySet<string>): string {
 		return emitExternalInterfaces(this.facts.interfaceDecls(), files, this.interfaces, this.used, (d, s) => this.topName(d, s), this.checker, (name, file, d, m) => this.registerInterface(name, file, ts.factory.createNodeArray(m), d), this.emittedInterfaces);
 	},
 
+	/** Top-level shape classes, global aliases, template sites, and hoisted key-order constants as separate declarations for multi-file sharding. */
+	shapeDecls(this: Translator): string[] {
+		const emittedShapes = [...this.shapes.values()].map((s) => this.objectClass(s.name, s.fields, null));
+		return [...emittedShapes, ...this.globalAliases.values(), ...this.templateObjects, ...this.keyListDecls()];
+	},
+
 	shapesCode(this: Translator): string {
-		return [...[...this.shapes.values()].map((s) => this.objectClass(s.name, s.fields, null)), ...this.globalAliases.values(), ...this.templateObjects].join('\n\n');
+		return this.shapeDecls().join('\n\n');
 	},
 	/** Names of members the program assigns on objects that are not class instances (`options.width = 2`). */
 	membersSetLater(this: Translator): Set<string> {

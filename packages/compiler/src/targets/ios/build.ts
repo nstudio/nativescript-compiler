@@ -29,7 +29,7 @@ import { nativeTable, type NativeClass, type NativeMethod } from '../../swift/na
 import { adapterRuntimeFiles, readKitManifest } from '../../kit/manifest.ts';
 import { OVERLAY_FILE, XML_FREE_OVERLAY, type KitOverlay } from '../../kit/overlay.ts';
 import { appResourcesDir, uncaughtErrorSwitches } from '../resources.ts';
-import { iosDeploymentTarget, iosExtensionNames, iosExtensions, iosProjectResources, mergePodsXcconfig } from './resources.ts';
+import { iosDeploymentTarget, iosExtensionNames, iosExtensions, iosProjectResources, mergePodsXcconfig, simulatorBuildArgs } from './resources.ts';
 import { generateProject, iosDependencies, packageLines, podfile, productLines, PROJECT_MARKER, removePods, swiftPackages } from './dependencies.ts';
 import { coreNativeModules, coreNativeProject, installedCore, loadCoreNativeTables } from './core-native.ts';
 import { TRACEABLE_SWIFT_FLAGS } from './retrace.ts';
@@ -661,7 +661,8 @@ settings:
     Release:
       SWIFT_OPTIMIZATION_LEVEL: -Osize
       SWIFT_LTO: YES
-${wholeProgram ? '      OTHER_SWIFT_FLAGS: -Xfrontend -enable-llvm-vfe -Xfrontend -enable-llvm-wme -Xfrontend -internalize-at-link\n' : ''}      DEAD_CODE_STRIPPING: YES
+      "SWIFT_LTO[sdk=iphonesimulator*]": YES_THIN
+${wholeProgram ? '      "OTHER_SWIFT_FLAGS[sdk=iphoneos*]": -Xfrontend -enable-llvm-vfe -Xfrontend -enable-llvm-wme -Xfrontend -internalize-at-link\n' : ''}      DEAD_CODE_STRIPPING: YES
       OTHER_LDFLAGS: "$(inherited) -Wl,-dead_strip_dylibs"
       SWIFT_ENFORCE_EXCLUSIVE_ACCESS: compile-time
 ${pluginLines.packages || packages.length ? `packages:\n${pluginLines.packages}${packageLines(packages, out)}` : ''}targets:
@@ -702,7 +703,8 @@ ${Object.entries(appSettings)
 				const { spawnSync } = await import('node:child_process');
 				const { mapSwiftDiagnostics } = await import('../../swift/diagnostics.ts');
 				const { formatNativeBuildSummary } = await import('../../driver/native-diagnostics.ts');
-				const xc = spawnSync('xcodebuild', [...project, '-scheme', name, '-configuration', 'Release', '-destination', 'generic/platform=iOS Simulator', '-derivedDataPath', 'build', 'build', '-quiet'], { cwd: out, stdio: ['inherit', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
+				const simArchArgs = simulatorBuildArgs(out);
+				const xc = spawnSync('xcodebuild', [...project, '-scheme', name, '-configuration', 'Release', '-destination', 'generic/platform=iOS Simulator', '-derivedDataPath', 'build', ...simArchArgs, 'build', '-quiet'], { cwd: out, stdio: ['inherit', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
 				const mappedOut = mapSwiftDiagnostics(xc.stdout ?? '', out);
 				const mappedErr = mapSwiftDiagnostics(xc.stderr ?? '', out);
 				process.stdout.write(mappedOut);

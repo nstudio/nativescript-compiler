@@ -388,7 +388,8 @@ export const accessMethods = {
 		const recvExpr = unwrap ? this.expr(target) : null;
 		const recv = unwrap ? (this.marks.isUnwrap(recvExpr!) ? recvExpr! : this.marks.unwrappedCode(recvExpr!)) : anyChain ? this.expr(target) : null;
 		// A receiver checked present (`jsUnwrap(x, "k")`) is no optional: a `?.` after it would make the read one.
-		const chainedAnyCast = anyChain && !(recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1)));
+		const recvPresent = anyChain && (this.marks.shapeOf(recv!)?.presence === 'present' || (recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1))));
+		const chainedAnyCast = anyChain && !recvPresent;
 		if (!unwrap && !chainedAnyCast && !chainContinue) {
 			const value = this.methodValueRead(e);
 			if (value) return value;

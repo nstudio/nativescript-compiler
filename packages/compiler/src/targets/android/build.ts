@@ -362,8 +362,17 @@ export async function writeAndroid(b: AndroidBuild): Promise<void> {
 	}
 	flush();
 	writeIfChanged(join(b.out, 'source-lines.json'), JSON.stringify({ package: pkg, files: table }) + '\n');
-	const shapes = SourceLines.strip((translator.emittedExternalInterfaces(new Set(modules.filter((m) => m.code.trim()).map((m) => m.file))) + translator.shapesCode()).trim());
-	if (shapes) writeFileSync(join(stagedSources, '__Objects.kt'), hideKitAndroid(`// Compiled by ns-compiled: the app's object literals without a declared type.\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n${shapes}\n`));
+	const extDecls = translator.emittedExternalInterfaceDecls(new Set(modules.filter((m) => m.code.trim()).map((m) => m.file)));
+	const objectDecls = [...extDecls, ...translator.shapeDecls()].map((d) => SourceLines.strip(d).trim()).filter(Boolean);
+	const writeObjectShard = (fileName: string, body: string, comment: string) => {
+		writeFileSync(join(stagedSources, fileName), hideKitAndroid(`// Compiled by ns-compiled: ${comment}\npackage ${pkg}\n\nimport org.nativescript.kit.*\n\n${body}\n`));
+	};
+	const totalShapeLines = objectDecls.reduce((sum, d) => sum + d.split('\n').length + 2, 0);
+	if (totalShapeLines > 0 && totalShapeLines <= 4000) {
+		writeObjectShard('__Objects.kt', objectDecls.join('\n\n'), "the app's object literals without a declared type.");
+	} else if (totalShapeLines > 4000) {
+		shardKotlinDecls(objectDecls).forEach((body, idx) => writeObjectShard(`__Objects_${idx}.kt`, body, `the app's object literals without a declared type (shard ${idx}).`));
+	}
 	// A worker script's top level runs on its worker's thread, not with the app's modules.
 	const workers = modules
 		.filter((m) => translator.workerScripts!.has(m.file))
@@ -871,4 +880,23 @@ function headerLine(source: string, template?: string): string {
 	const named = template ? `${source} (+ ${template})` : source;
 	const lines = [`${named}; edit that file, not this one.`, named, source].map((s) => `// Compiled by ns-compiled from ${s}`);
 	return lines.find((l) => l.length <= 100) ?? lines.at(-1)!;
+}
+
+/** Groups top-level Kotlin declarations into file-sized shards (~4,000 lines each) so large apps compile `__Objects_0..N.kt` in parallel. */
+export function shardKotlinDecls(decls: readonly string[], maxLines = 4000): string[] {
+	const shards: string[] = [];
+	let cur: string[] = [];
+	let curLines = 0;
+	for (const d of decls) {
+		const n = d.split('\n').length + 2;
+		if (cur.length && curLines + n > maxLines) {
+			shards.push(cur.join('\n\n'));
+			cur = [];
+			curLines = 0;
+		}
+		cur.push(d);
+		curLines += n;
+	}
+	if (cur.length) shards.push(cur.join('\n\n'));
+	return shards;
 }

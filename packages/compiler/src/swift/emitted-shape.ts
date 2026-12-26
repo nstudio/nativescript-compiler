@@ -3,7 +3,7 @@
 // and whether its Swift representation is a value, concrete class, object shape view, protocol, or function.
 import ts from 'typescript';
 import type { Translator } from './translator.ts';
-import { hasTopLevelArrow, isFunctionType, isNullish, isOptional, optionalType, swiftString, RT } from './syntax.ts';
+import { hasTopLevelArrow, isFunctionType, isNullish, isOptional, optionalType, refersTo, swiftString, RT } from './syntax.ts';
 import type { SwiftPresence, SwiftShape, SwiftValueKind } from './marks.ts';
 import { nullishField } from '../semantics/placement.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -51,8 +51,36 @@ export const emittedShapeMethods = {
 		return shape;
 	},
 
+	/** Actual emitted Swift shape of a variable declaration (mirrors `declarations.ts` `deferred`, `undefinedVars`, `nullishHeld`, and `lenientRef`). */
+	emittedVarShape(this: Translator, d: ts.VariableDeclaration): SwiftShape {
+		if (!ts.isIdentifier(d.name)) return this.swiftTypeShape(this.typeOf(d.name));
+		const sym = this.resolve(d.name);
+		const t = this.typeOf(d.name);
+		if (this.states.nullishHeld(d)) {
+			const base = this.swiftTypeShape(t);
+			return { ...base, presence: 'nullish' };
+		}
+		const undef = sym ? this.undefinedVars.get(sym) : undefined;
+		if (undef) return this.swiftTypeShape(undef);
+		if (!d.initializer) {
+			if ((this.lenient || this.lenientApp) && !isOptional(t) && !isUntyped(spelledType(t)) && this.zero(t) !== null) {
+				return this.swiftTypeShape(optionalType(t));
+			}
+			const deferred = !!d.exclamationToken || isOptional(t) || this.zero(t) === null ? this.deferred(t) : t;
+			return this.swiftTypeShape(deferred.replace(/\s*=.*$/, ''));
+		}
+		const initBare = ts.skipOuterExpressions(d.initializer);
+		if ((ts.isArrowFunction(initBare) || ts.isFunctionExpression(initBare)) && sym && refersTo(initBare, sym, this.checker)) {
+			return this.swiftTypeShape(this.deferred(t).replace(/\s*=.*$/, ''));
+		}
+		if (this.lenient && this.lenientRef(t) !== t) {
+			return this.swiftTypeShape(this.lenientRef(t));
+		}
+		return this.swiftTypeShape(t);
+	},
+
 	/**
-	 * Single source of truth for the actual emitted Swift shape of `e` (accounting for parameter emission,
+	 * Single source of truth for the actual emitted Swift shape of `e` (accounting for parameter/variable emission,
 	 * `JSNullish<T>` storage, optional properties/chains, and lenient/plugin/library nullability).
 	 */
 	emittedShapeOf(this: Translator, e: ts.Expression): SwiftShape {
@@ -79,6 +107,17 @@ export const emittedShapeMethods = {
 				}
 				return paramShape;
 			}
+			if (decl && ts.isVariableDeclaration(decl)) {
+				const varShape = this.emittedVarShape(decl);
+				if (varShape.presence !== 'present') return varShape;
+				if (this.mayGiveUndefined(bare) || this.optionalResult(bare)) {
+					return { ...varShape, presence: 'optional' };
+				}
+				if (varShape.kind !== 'function' && this.loose(bare)) {
+					return { ...varShape, presence: 'iuo' };
+				}
+				return varShape;
+			}
 		}
 		if (ts.isPropertyAccessExpression(bare)) {
 			const decl = this.resolve(bare.name)?.valueDeclaration;
@@ -88,7 +127,18 @@ export const emittedShapeMethods = {
 			if (bare.questionDotToken || propOptional || this.states.heldOptional(bare)) {
 				return shape.presence === 'present' ? { ...shape, presence: 'optional' } : shape;
 			}
-			if (shape.kind === 'function') return shape;
+			if (shape.kind === 'function') {
+				if (
+					shape.presence === 'present' &&
+					this.lenient &&
+					decl &&
+					(ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl) || ts.isGetAccessorDeclaration(decl) || (ts.isParameter(decl) && !!ts.getModifiers(decl)?.length)) &&
+					this.lenientRef(declaredType) !== declaredType
+				) {
+					return { ...shape, presence: 'optional' };
+				}
+				return shape;
+			}
 			if (shape.presence === 'present' && (this.mayGiveUndefined(bare) || this.optionalResult(bare))) {
 				return { ...shape, presence: 'optional' };
 			}

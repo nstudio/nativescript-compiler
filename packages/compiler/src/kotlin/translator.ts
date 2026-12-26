@@ -60,6 +60,8 @@ export class Translator implements AsyncTranslator {
 	}
 	/** A tagged template's strings, one constant per call site, as JavaScript caches them. */
 	templateObjects: string[] = [];
+	/** Hoisted immutable key-order lists (`__jsKeys_0`, …) shared across object literals and shape `jsKeys` / `fromJS` calls. */
+	keyListConstants = new Map<string, { name: string; keys: readonly string[] }>();
 	/** Labels of labeled blocks in scope: `break label` returns from the block's lambda. */
 	blockLabels = new Set<string>();
 	/** Accessors for module-level variables a class member of the same name hides (`__global_fruits`). */

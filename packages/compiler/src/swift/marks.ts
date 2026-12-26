@@ -57,6 +57,8 @@ export class SwiftMarks extends CodeMarks {
 	ownTried(code: string): string {
 		const own = `(try ${code})`;
 		this.untriedCodes.set(own, `(${code})`);
+		const shape = this.shapes.get(code);
+		if (shape) this.shapes.set(own, shape);
 		return own;
 	}
 
@@ -65,6 +67,8 @@ export class SwiftMarks extends CodeMarks {
 		if (!yes) return code;
 		const own = `try ${code}`;
 		this.untriedCodes.set(own, code);
+		const shape = this.shapes.get(code);
+		if (shape) this.shapes.set(own, shape);
 		return own;
 	}
 
@@ -88,6 +92,8 @@ export class SwiftMarks extends CodeMarks {
 		const v: Value = { code: `try ${inner}`, throws: true, pure: false, mark: { op: 'try', of: this.valueOf(inner) } };
 		this.made.set(v.code, v);
 		this.untriedCodes.set(v.code, inner);
+		const shape = this.shapes.get(code) ?? this.shapes.get(inner);
+		if (shape) this.shapes.set(v.code, shape);
 		return v;
 	}
 
@@ -181,13 +187,19 @@ export class SwiftMarks extends CodeMarks {
 		if (name === 'jsUnwrap' || name === 'jsObjectRequired') {
 			const prev = this.shapes.get(code);
 			this.shapes.set(out, { presence: 'present', kind: prev?.kind ?? 'value', ...(prev?.baseType ? { baseType: prev.baseType } : {}) });
+		} else if (name === 'jsArrayOrNil' || name === 'jsForeign') {
+			this.shapes.set(out, { presence: 'optional', kind: 'class' });
 		}
 		return out;
 	}
 
 	/** A member read (`dot`: `.` or `?.`). */
 	memberOf(receiver: string, dot: string, name: string): string {
-		return this.leading(this.marked(`${receiver}${dot}${name}`, { op: 'member', of: this.valueOf(receiver), name, ...(dot === '?.' ? { optional: true } : {}) }), receiver);
+		const out = this.leading(this.marked(`${receiver}${dot}${name}`, { op: 'member', of: this.valueOf(receiver), name, ...(dot === '?.' ? { optional: true } : {}) }), receiver);
+		if (dot === '?.' || this.shapes.get(receiver)?.presence === 'optional') {
+			this.shapes.set(out, { presence: 'optional', kind: 'value' });
+		}
+		return out;
 	}
 
 	/** `(code ?? nil)`: an optional read where undefined goes, its nil the missing value. */
@@ -197,7 +209,9 @@ export class SwiftMarks extends CodeMarks {
 
 	/** An array's element read, nil past its end (`xs.element(i)`; `via`: what comes between, `?.values`). */
 	elementOf(receiver: string, index: string | number, via = ''): string {
-		return this.leading(this.marked(`${receiver}${via}.element(${index})`, { op: 'entry', of: this.valueOf(receiver), key: this.valueOf(String(index)), element: true }), receiver);
+		const out = this.leading(this.marked(`${receiver}${via}.element(${index})`, { op: 'entry', of: this.valueOf(receiver), key: this.valueOf(String(index)), element: true }), receiver);
+		this.shapes.set(out, { presence: 'optional', kind: 'value' });
+		return out;
 	}
 
 	isUnwrap(code: string): boolean {

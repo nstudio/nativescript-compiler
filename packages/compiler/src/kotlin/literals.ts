@@ -420,7 +420,7 @@ export const literalsMethods = {
 			return this.isAsserted(code) ? this.unasserted(code) : code;
 		};
 		const parts = e.properties.map((p) => (ts.isSpreadAssignment(p) ? `((${spreadKeyExpr(p.expression)}) as? JSDynamic)?.jsKeys ?: listOf()` : `listOf(${p.name ? kotlinString(literalKey(p.name, this.checker) ?? p.name.getText()) : ''})`));
-		const reorder = spreads.length ? `jsOrder = ${RT.jsLiteralKeyOrder}(listOf(${parts.join(', ')}), listOf(${order.map((f) => kotlinString(f.name)).join(', ')}))` : inOrder.join() !== declared.join() ? `jsOrder = listOf(${inOrder.map(kotlinString).join(', ')})` : '';
+		const reorder = spreads.length ? `jsOrder = ${RT.jsLiteralKeyOrder}(listOf(${parts.join(', ')}), ${this.keyListConst(order.map((f) => f.name))})` : inOrder.join() !== declared.join() ? `jsOrder = ${this.keyListConst(inOrder)}` : '';
 		const args = order.flatMap((f) => {
 			const a = (f as ShapeField).accessor;
 			const ak = unquoted(ident(f.name));

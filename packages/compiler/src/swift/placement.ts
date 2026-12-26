@@ -679,8 +679,8 @@ export const placementMethods = {
 				}
 				const declMeta = !this.library && ts.isIdentifier(bare) ? declaredFunctionMeta(bare, this.checker) : null;
 				if (declMeta) {
-					const heldFn = this.declaredTypeOf(bare) ?? '';
-					const declOpt = this.lenient || isOptional(source) || isOptional(heldFn) || /^\(.*\)!$/.test(source) || /^\(.*\)!$/.test(heldFn);
+					const fnShape = this.emittedShapeOf(bare);
+					const declOpt = fnShape.presence === 'optional' || fnShape.presence === 'iuo';
 					return this.boxFunction(this.expr(e), source, -1, declMeta.name, declMeta.length, undefined, declOpt);
 				}
 				const propDecl = ts.isPropertyAccessExpression(bare) ? this.checker.getSymbolAtLocation(bare.name)?.valueDeclaration : undefined;

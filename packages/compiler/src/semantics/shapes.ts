@@ -33,8 +33,8 @@ export function emitInterfacesOutside(interfaces: ReadonlyMap<string, { file: st
 	return out;
 }
 
-/** Registers interface/type-literal/intersection-alias declarations from files outside `files`, then emits the used ones. */
-export function emitExternalInterfaces(
+/** Registers interface/type-literal/intersection-alias declarations from files outside `files`, then returns each used declaration separately so large builds can shard them across files. */
+export function emitExternalInterfaceDecls(
 	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | (() => readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[]),
 	files: ReadonlySet<string>,
 	interfaces: ReadonlyMap<string, { file: string; code: () => string }>,
@@ -43,7 +43,7 @@ export function emitExternalInterfaces(
 	checker: ts.TypeChecker,
 	register: (name: string, file: string, decl: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, members: readonly ts.TypeElement[]) => void,
 	alreadyEmitted?: ReadonlySet<string> | null,
-): string {
+): string[] {
 	const registerAll = () => {
 		for (const d of typeof decls === 'function' ? decls() : decls) {
 			const file = d.getSourceFile().fileName;
@@ -57,19 +57,34 @@ export function emitExternalInterfaces(
 			}
 		}
 	};
-	let out = '';
+	const out: string[] = [];
 	const emitted = new Set<string>();
 	for (let more = true; more;) {
 		registerAll();
 		more = false;
 		for (const [name, decl] of interfaces) {
 			if ((alreadyEmitted ? alreadyEmitted.has(name) : files.has(decl.file)) || emitted.has(name) || !used.has(name)) continue;
-			out = decl.code() + '\n\n' + out;
+			out.unshift(decl.code());
 			emitted.add(name);
 			more = true;
 		}
 	}
 	return out;
+}
+
+/** Registers interface/type-literal/intersection-alias declarations from files outside `files`, then emits the used ones. */
+export function emitExternalInterfaces(
+	decls: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] | (() => readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[]),
+	files: ReadonlySet<string>,
+	interfaces: ReadonlyMap<string, { file: string; code: () => string }>,
+	used: ReadonlySet<string>,
+	topName: (d: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, name: string) => string,
+	checker: ts.TypeChecker,
+	register: (name: string, file: string, decl: ts.InterfaceDeclaration | ts.TypeAliasDeclaration, members: readonly ts.TypeElement[]) => void,
+	alreadyEmitted?: ReadonlySet<string> | null,
+): string {
+	const items = emitExternalInterfaceDecls(decls, files, interfaces, used, topName, checker, register, alreadyEmitted);
+	return items.length ? items.join('\n\n') + '\n\n' : '';
 }
 
 /** Emits used interfaces declared in `file` to a fixpoint, recording emitted names in `emitted`. */

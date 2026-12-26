@@ -187,6 +187,29 @@ export function mergePodsXcconfig(out: string, name: string, nested: readonly st
 	}
 }
 
+/**
+ * Returns `xcodebuild` architecture flags for simulator builds so local/CI runs compile only the host simulator slice
+ * (`arm64` on Apple Silicon, `x86_64` on Intel) instead of a universal fat simulator binary, unless the app's (or pods')
+ * merged xcconfig explicitly overrides `ARCHS`, sets `ONLY_ACTIVE_ARCH = NO`, or excludes `hostArch` on `iphonesimulator`.
+ */
+export function simulatorBuildArgs(out: string, hostArch: string = process.arch === 'arm64' ? 'arm64' : 'x86_64'): string[] {
+	const cfg = existsSync(join(out, 'build.release.xcconfig')) ? join(out, 'build.release.xcconfig') : existsSync(join(out, 'build.xcconfig')) ? join(out, 'build.xcconfig') : null;
+	if (cfg) {
+		const entries = parseXcconfig(cfg);
+		for (const e of entries) {
+			if (e.kind !== 'setting') continue;
+			const base = e.key.replace(/\[.*$/, '');
+			const cond = e.key.slice(base.length);
+			const forSim = !cond || /iphonesimulator/i.test(cond);
+			if (!forSim) continue;
+			if (base === 'ARCHS') return [];
+			if (base === 'ONLY_ACTIVE_ARCH' && /^NO$/i.test(e.value)) return [];
+			if (base === 'EXCLUDED_ARCHS' && e.value.split(/\s+/).includes(hostArch)) return [];
+		}
+	}
+	return [`ARCHS=${hostArch}`, 'ONLY_ACTIVE_ARCH=YES'];
+}
+
 const writeXcconfig = (entries: XcconfigEntry[]) => entries.map((e) => (e.kind === 'include' ? e.line : `${e.key} = ${e.value}`)).join('\n') + '\n';
 
 /**
@@ -228,7 +251,9 @@ export function iosExtensions(o: { app: string; out: string; bundle: string; pac
 				LD_RUNPATH_SEARCH_PATHS: '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks',
 				SKIP_INSTALL: 'YES',
 				SWIFT_LTO: 'NO',
+				'"SWIFT_LTO[sdk=iphonesimulator*]"': 'NO',
 				OTHER_SWIFT_FLAGS: '',
+				'"OTHER_SWIFT_FLAGS[sdk=iphoneos*]"': '',
 				...(o.team ? { DEVELOPMENT_TEAM: o.team } : {}),
 				...signing,
 				...(json.assetcatalogCompilerAppiconName ? { ASSETCATALOG_COMPILER_APPICON_NAME: json.assetcatalogCompilerAppiconName } : {}),

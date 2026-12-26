@@ -550,9 +550,8 @@ export const callsMethods = {
 			}
 			// A property holding an optional function, called (`this.onDone(x)` after a check TypeScript does not keep).
 			const held = this.checker.getSymbolAtLocation(callee.name)?.valueDeclaration;
-			const declaredCallee = this.declaredTypeOf(callee) ?? this.typeOf(callee);
-			const declaredOptFn = isOptional(declaredCallee) || (this.lenient && this.lenientRef(declaredCallee) !== declaredCallee);
-			const optionalFn = (!!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held) || ts.isGetAccessorDeclaration(held) || (ts.isParameter(held) && !!ts.getModifiers(held)?.length)) && declaredOptFn && hasTopLevelArrow(declaredCallee.replace(/^\((.*)\)\?$/, '$1'))) || (isOptional(this.typeOf(callee)) && hasTopLevelArrow(this.typeOf(callee).replace(/^\((.*)\)\?$/, '$1')));
+			const calleeShape = this.emittedShapeOf(callee);
+			const optionalFn = calleeShape.kind === 'function' && calleeShape.presence === 'optional' && (!!held && (ts.isPropertyDeclaration(held) || ts.isPropertySignature(held) || ts.isPropertyAssignment(held) || ts.isShorthandPropertyAssignment(held) || ts.isGetAccessorDeclaration(held) || (ts.isParameter(held) && !!ts.getModifiers(held)?.length)) || isOptional(this.typeOf(callee)));
 			const checked = !callee.questionDotToken ? this.receiver(target, method) : null;
 			// `x?.method()` on a value Swift has as non-optional: cast to optional, valid for an implicitly unwrapped one too.
 			const tt = this.typeOf(target);
