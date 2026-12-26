@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
@@ -90,6 +90,15 @@ test('P0b: simulatorBuildArgs defaults to host arch and respects xcconfig arch o
 		// Explicit ONLY_ACTIVE_ARCH = NO in xcconfig is respected.
 		writeFileSync(join(dir, 'build.release.xcconfig'), 'ONLY_ACTIVE_ARCH = NO\n');
 		assert.deepEqual(simulatorBuildArgs(dir, 'arm64'), []);
+
+		// CocoaPods Target Support Files release xcconfig excluding hostArch (e.g. Google MLKit) disables forced hostArch.
+		rmSync(join(dir, 'build.release.xcconfig'));
+		rmSync(join(dir, 'build.xcconfig'));
+		const podDir = join(dir, 'Pods', 'Target Support Files', 'Pods-nsmyfender');
+		mkdirSync(podDir, { recursive: true });
+		writeFileSync(join(podDir, 'Pods-nsmyfender.release.xcconfig'), 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n');
+		assert.deepEqual(simulatorBuildArgs(dir, 'arm64'), []);
+		assert.deepEqual(simulatorBuildArgs(dir, 'x86_64'), ['ARCHS=x86_64', 'ONLY_ACTIVE_ARCH=YES']);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -193,10 +193,19 @@ export function mergePodsXcconfig(out: string, name: string, nested: readonly st
  * merged xcconfig explicitly overrides `ARCHS`, sets `ONLY_ACTIVE_ARCH = NO`, or excludes `hostArch` on `iphonesimulator`.
  */
 export function simulatorBuildArgs(out: string, hostArch: string = process.arch === 'arm64' ? 'arm64' : 'x86_64'): string[] {
+	const files: string[] = [];
 	const cfg = existsSync(join(out, 'build.release.xcconfig')) ? join(out, 'build.release.xcconfig') : existsSync(join(out, 'build.xcconfig')) ? join(out, 'build.xcconfig') : null;
-	if (cfg) {
-		const entries = parseXcconfig(cfg);
-		for (const e of entries) {
+	if (cfg) files.push(cfg);
+	const podSupport = join(out, 'Pods', 'Target Support Files');
+	if (existsSync(podSupport)) {
+		for (const entry of readdirSync(podSupport, { withFileTypes: true })) {
+			if (!entry.isDirectory()) continue;
+			const relCfg = join(podSupport, entry.name, `${entry.name}.release.xcconfig`);
+			if (existsSync(relCfg)) files.push(relCfg);
+		}
+	}
+	for (const file of files) {
+		for (const e of parseXcconfig(file)) {
 			if (e.kind !== 'setting') continue;
 			const base = e.key.replace(/\[.*$/, '');
 			const cond = e.key.slice(base.length);
