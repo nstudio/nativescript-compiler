@@ -88,11 +88,13 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `try code`, a `try` code leads with folded into this one (`try (x).y`, not `try (try x).y`), stripping redundant top-level nested `try ` markers outside closure braces. */
 	tried(code: string): Value {
-		const inner = stripNestedTry(this.untriedCodes.get(code) ?? code);
-		const v: Value = { code: `try ${inner}`, throws: true, pure: false, mark: { op: 'try', of: this.valueOf(inner) } };
+		const raw = this.untriedCodes.get(code) ?? code;
+		const inner = stripNestedTry(raw);
+		const of = this.valueOf(raw);
+		const v: Value = { code: `try ${inner}`, throws: true, pure: false, mark: { op: 'try', of } };
 		this.made.set(v.code, v);
 		this.untriedCodes.set(v.code, inner);
-		const shape = this.shapes.get(code) ?? this.shapes.get(inner);
+		const shape = this.shapes.get(code) ?? this.shapes.get(raw);
 		if (shape) this.shapes.set(v.code, shape);
 		return v;
 	}

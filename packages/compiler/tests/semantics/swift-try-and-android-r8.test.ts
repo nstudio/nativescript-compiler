@@ -3,7 +3,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
 import { translateModules, addInterfaces } from '../../src/swift/app-modules.ts';
-import { stripNestedTry } from '../../src/swift/marks.ts';
+import { SwiftMarks, stripNestedTry } from '../../src/swift/marks.ts';
 import { appKeepRules, kitKeepRules } from '../../src/targets/android/build.ts';
 import { buildCompileArgs } from '../../src/cli/runtime.ts';
 
@@ -34,6 +34,14 @@ test('stripNestedTry removes redundant brace-depth-0 try markers while preservin
 	assert.equal(stripNestedTry('f((try? g()), (try! h()), retry(1), "try again")'), 'f((try? g()), (try! h()), retry(1), "try again")');
 	assert.equal(stripNestedTry('f((try a()), { () throws -> Void in try inner() })'), 'f((a()), { () throws -> Void in try inner() })');
 	assert.equal(stripNestedTry('log("val \\(try inner())", (try outer()))'), 'log("val \\(try inner())", (outer()))');
+
+	// Regression guard for 148-prototypes: tried() must preserve marks recorded on raw before stripNestedTry rewrites it.
+	const marks = new SwiftMarks();
+	const raw = marks.marked('jsArrayOrNil(try jsCall(__f, __p0), as: JSArray<Foo>.self)', { op: 'empty', null: false });
+	const wrapped = marks.tried(raw);
+	assert.equal(wrapped.code, 'try jsArrayOrNil(jsCall(__f, __p0), as: JSArray<Foo>.self)');
+	assert.equal(wrapped.mark?.op, 'try');
+	assert.deepEqual(wrapped.mark?.op === 'try' ? wrapped.mark.of.mark : undefined, { op: 'empty', null: false });
 });
 
 test('Swift try tightening: Promise executor resolve/reject and String.replace/split(/re/, str) omit unnecessary try', () => {
