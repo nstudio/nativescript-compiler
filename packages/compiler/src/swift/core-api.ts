@@ -581,6 +581,13 @@ export class CoreAPI extends KitTypes {
 		return !!m && (!!m.throws || (m.kind === 'var' && /\)\s*throws\s*->[^>]*\)?[?!]?$/.test(m.type)));
 	}
 
+	/** Whether `e` is a direct static kit access (`Trace.isEnabled`, `Utils.SDK_VERSION`) present in `kit-index` (never falls back to `jsGet` on an instance or untyped namespace object). */
+	directStaticAccess(e: ts.PropertyAccessExpression): boolean {
+		if (e.expression.kind === ts.SyntaxKind.ThisKeyword) return false;
+		const owner = this.owner(e.expression);
+		return !!owner?.isStatic && !!kitMember(this.index, owner.name, e.name.text);
+	}
+
 	/** `signal.aborted`: a property of core's whose getter the kit compiled as throwing. */
 	throwingAccess(e: ts.PropertyAccessExpression): boolean {
 		if (this.mixinOwn(e.name)) return false;
