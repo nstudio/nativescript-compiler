@@ -581,9 +581,21 @@ export class CoreAPI extends KitTypes {
 		return !!m && (!!m.throws || (m.kind === 'var' && /\)\s*throws\s*->[^>]*\)?[?!]?$/.test(m.type)));
 	}
 
-	/** Whether `e` is a direct static kit access (`Trace.isEnabled`, `Utils.SDK_VERSION`) present in `kit-index` (never falls back to `jsGet` on an instance or untyped namespace object). */
+	/** Whether `e` is a direct static kit access (`Trace.isEnabled`, `Utils.SDK_VERSION`) present in `kit-index` (never falls back to `jsGet` on an instance, local alias variable, or untyped namespace object). */
 	directStaticAccess(e: ts.PropertyAccessExpression): boolean {
-		if (e.expression.kind === ts.SyntaxKind.ThisKeyword) return false;
+		const isDirectCorePath = (x: ts.Expression): boolean => {
+			if (ts.isIdentifier(x)) {
+				if (this.moduleOwner(x)) return true;
+				const sym = this.t.resolve(x);
+				return !!sym && !isGlobalThisSymbol(sym) && isCoreDeclaration(sym.declarations?.[0]) && !this.t.compiledCounterpart(sym);
+			}
+			if (ts.isPropertyAccessExpression(x)) {
+				const sym = this.t.resolve(x);
+				return !!sym && isCoreDeclaration(sym.declarations?.[0]) && isDirectCorePath(x.expression);
+			}
+			return false;
+		};
+		if (!isDirectCorePath(e.expression)) return false;
 		const owner = this.owner(e.expression);
 		return !!owner?.isStatic && !!kitMember(this.index, owner.name, e.name.text);
 	}
