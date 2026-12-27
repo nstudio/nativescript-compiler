@@ -27,6 +27,8 @@ export interface NativeScriptCompilerReleaseConfig {
 	generatedKit?: boolean;
 	/** Android: R8 keeps only what the kit's reflection needs, instead of every kit class. */
 	narrowKitKeeps?: boolean;
+	/** Android: let R8 shrink unused generated app and plugin classes instead of keeping all classes under the app package. */
+	shrinkApp?: boolean;
 	/** Instrument compiled startup to log core/module init and first-frame timings (used by `ns compile verify`). */
 	profileStartup?: boolean;
 	/** Enable behavioral verification trace emission (`NS_VERIFY_EVENT`) and `globalThis.__NS_VERIFY__ = true` (used by `ns compile verify`). */

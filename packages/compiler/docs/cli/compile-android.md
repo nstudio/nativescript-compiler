@@ -13,6 +13,7 @@ General | `$ ns compile android [--aab] [--key-store-path <Path> --key-store-pas
 ### Options
 
 * `--aab` - Builds an Android App Bundle (`.aab`) beside the release `.apk`.
+* `--shrink` - Enables narrow R8 shrinking of unused Android kit and app classes (`android.release.narrowKitKeeps` + `android.release.shrinkApp`).
 * `--key-store-path <Path>` - Path to the Android release keystore file.
 * `--key-store-password <Pass>` - Password for the Android release keystore.
 * `--key-store-alias <Alias>` - Key alias inside the keystore.

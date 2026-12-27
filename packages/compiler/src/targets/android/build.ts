@@ -100,6 +100,8 @@ export interface AndroidBuild {
 	bindings?: AndroidBinding[];
 	/** `android.release.narrowKitKeeps`: R8 keeps only what the kit's reflection needs (kitKeepRules). */
 	narrowKitKeeps?: boolean;
+	/** `android.release.shrinkApp`: R8 shrinks unused app and plugin classes instead of keeping all classes in the app package (appKeepRules). */
+	shrinkApp?: boolean;
 	/** `--profile-startup`: emit lightweight startup & per-module init timing logs (`NS_VERIFY_STARTUP` / `NS_VERIFY_FIRST_FRAME`). */
 	profileStartup?: boolean;
 	/** `--verify-trace`: activate `_NSVerifyTrace` (`NS_VERIFY_EVENT`) and `globalThis.__NS_VERIFY__ = true`. */
@@ -748,7 +750,7 @@ ${overlays.map((m) => `        variant.sources.manifests.addStaticManifestFile($
 	// The app's members are reached by name through reflection, as the kit's are.
 	const appProguard = [join(appResources, 'proguard-rules.pro'), join(appResources, 'src', 'main', 'proguard-rules.pro')].find((p) => existsSync(p));
 	const extraProguard = appProguard ? `\n${readFileSync(appProguard, 'utf8')}\n` : '';
-	writeIfChanged(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n-keep class ${pkg}.** { *; }\n${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}${extraProguard}`);
+	writeIfChanged(join(b.out, 'proguard-rules.pro'), `-dontwarn org.nativescript.widgets.**\n${appKeepRules(pkg, !!b.shrinkApp)}${kitKeepRules(!!b.narrowKitKeeps, overlay?.unkept ?? [])}${native.keepRules.map((r) => `${r}\n`).join('')}${reflectedMemberRules([join(b.out, 'src'), join(kit, 'src'), join(kit, 'generated'), ...(b.bindings ?? []).map((x) => x.kotlin), ...[adapterKotlin, androidGenerated].filter((d): d is string => !!d)])}${extraProguard}`);
 	} finally {
 		rmSync(stagingSrc, { recursive: true, force: true });
 	}
@@ -842,17 +844,37 @@ export function reflectedMemberRules(roots: string[]): string {
 }
 
 /**
+ * The app package's R8 keep rules. By default every class and member under `pkg` is kept so dynamic
+ * reflection and computed keys never drop code unexpectedly. Under `shrinkApp` (`--shrink` / `android.release.shrinkApp`),
+ * only `MainApplication` is unconditionally kept; all other classes under `pkg` may be tree-shaken by R8 while
+ * preserving names, constructors, `Companion` factories (`fromJS`/`jsView`/`jsConstruct`/`shared`/`jsShared`/`jsNg*`),
+ * and `ViewBase` property accessors on surviving classes.
+ */
+export function appKeepRules(pkg: string, shrinkApp: boolean): string {
+	if (!shrinkApp) return `-keep class ${pkg}.** { *; }\n`;
+	return [
+		`-keep class ${pkg}.MainApplication { *; }`,
+		`-keepnames class ${pkg}.**`,
+		`-keepclassmembernames class ${pkg}.** { *; }`,
+		`-keepclassmembers class ${pkg}.** { <init>(...); }`,
+		`-keepclassmembers class ${pkg}.** { public static ** Companion; }`,
+		`-keepclassmembers class ${pkg}.**$Companion { *; }`,
+		`-keepclassmembers class * extends org.nativescript.kit.ViewBase { public *** get*(); public void set*(...); }`,
+	].join('\n') + '\n';
+}
+
+/**
  * The kit's own keeps. By default every class and member of org.nativescript is kept, as script reaches them by
  * name. `narrow` keeps what the runtime's reflection needs and lets R8 drop the rest: class names (getClass,
  * `constructor.name`, the runtime telling its objects by package), the names of the members that remain (jsJavaGet
- * and computed keys), constructors (jsNew of a class held as a value), companions' fromJS (jsConvertTo) and view
+ * and computed keys), constructors (jsNew of a class held as a value), companions' fromJS/jsView (jsConvertTo) and view
  * getters (kitSet's accessor check). A kit member reached only through a computed key and referenced nowhere else
  * is dropped under `narrow`.
  */
-function kitKeepRules(narrow: boolean, unkept: string[]): string {
+export function kitKeepRules(narrow: boolean, unkept: string[]): string {
 	// `unkept`: the XML run time's classes, which an app with the XML-free overlay keeps only where code still names them.
 	if (!narrow) return `-keep class ${[...unkept.flatMap((c) => [`!${c}`, `!${c}$*`]), 'org.nativescript.**'].join(',')} { *; }\n`;
-	return ['-keepnames class org.nativescript.**', '-keepclassmembernames class org.nativescript.** { *; }', '-keepclassmembers class org.nativescript.** { <init>(...); }', '-keepclassmembers class org.nativescript.** { public static ** Companion; }', '-keepclassmembers class org.nativescript.**$Companion { public *** fromJS(...); }', '-keepclassmembers class * extends org.nativescript.kit.ViewBase { public *** get*(); }'].join('\n') + '\n';
+	return ['-keepnames class org.nativescript.**', '-keepclassmembernames class org.nativescript.** { *; }', '-keepclassmembers class org.nativescript.** { <init>(...); }', '-keepclassmembers class org.nativescript.** { public static ** Companion; }', '-keepclassmembers class org.nativescript.**$Companion { public *** fromJS(...); public *** jsView(...); }', '-keepclassmembers class * extends org.nativescript.kit.ViewBase { public *** get*(); public void set*(...); }'].join('\n') + '\n';
 }
 
 /**

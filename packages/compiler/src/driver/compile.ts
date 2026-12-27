@@ -85,6 +85,8 @@ export interface CompileOptions {
 	xmlStrict?: boolean;
 	/** `--whole-kit`: every file of the iOS kit compiled, however little of it the app reaches. */
 	wholeKit?: boolean;
+	/** `--shrink`: Android narrow R8 shrinking of unused kit and app classes (`release.narrowKitKeeps` + `release.shrinkApp`). */
+	shrink?: boolean;
 	/** `--profile-startup`: instrument `__Entry` to log per-module startup init and first-frame timings for `ns compile verify`. */
 	profileStartup?: boolean;
 	/** `--verify-trace`: enable runtime `NS_VERIFY_EVENT` behavioral trace emission and `globalThis.__NS_VERIFY__ = true` for `ns compile verify`. */
@@ -616,7 +618,8 @@ export async function compile(o: CompileOptions, build: BuildContext = new Build
 			lenient: lenientApp,
 			assignFields: assignsFields,
 			bindings: bindings.filter((b) => replacements[b.package] === b.script),
-			narrowKitKeeps: releaseOptions(app, platform).narrowKitKeeps === true,
+			narrowKitKeeps: !!o.shrink || releaseOptions(app, platform).narrowKitKeeps === true,
+			shrinkApp: !!o.shrink || releaseOptions(app, platform).shrinkApp === true,
 			profileStartup: !!o.profileStartup || releaseOptions(app, platform).profileStartup === true,
 			verifyTrace: !!o.verifyTrace || releaseOptions(app, platform).verifyTrace === true,
 			deferInits: loadDeferInits(app, platform, o.deferInits),

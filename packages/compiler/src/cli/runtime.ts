@@ -33,6 +33,7 @@ export interface CompileIosOptions extends CompileCommonOptions {
 
 export interface CompileAndroidOptions extends CompileCommonOptions {
 	aab?: boolean;
+	shrink?: boolean;
 	keyStorePath?: string;
 	keyStorePassword?: string;
 	keyStoreAlias?: string;
@@ -176,6 +177,7 @@ export function buildCompileArgs(platform: 'ios' | 'android', projectData: CliPr
 		if (options.wholeKit) args.push('--whole-kit');
 	} else {
 		if (options.aab) args.push('--aab');
+		if (options.shrink) args.push('--shrink');
 		if (options.keyStorePath) {
 			args.push('--key-store-path', resolve(projectData.projectDir, options.keyStorePath));
 			if (options.keyStorePassword !== undefined) args.push('--key-store-password', options.keyStorePassword);

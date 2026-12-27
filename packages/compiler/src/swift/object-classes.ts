@@ -63,7 +63,7 @@ export const objectClassesMethods = {
 		const lines = [`final class ${name}: ${['JSDynamic', 'JSMemberKeyed', ...shapeProtos.map((x) => x.conformance), ...(symbolic.length || !needsFromJS ? [] : ['JSObjectConvertible']), ...(fastJSON ? ['JSJSONFastSerializable'] : []), ...(view ? ['JSViewing'] : []), ...(optional.length ? ['JSDeletable'] : []), ...(symbols.length ? ['JSSymbolKeyed'] : [])].join(', ')} {`, NONISOLATED_DEINIT];
 		// A field the object lacks, or holds of another type (JSON without an optional field), reads as JavaScript converts it where used.
 		const fieldType = (f: ShapeField) => (this.lenient ? held(f).replace(/^\((.*)\)!$/, '($1)?') : held(f).endsWith('!') ? optionalType(f.type) : f.type);
-		const safeKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
+		const safeKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') || /^[A-Za-z_]\w*\.key$/.test(k) ? k : `((try? ${k}) ?? "")`);
 		const field = (f: ShapeField, from = 'jsObject') => {
 			const k = f.key ? safeKey(f.key) : (WELL_KNOWN_SYMBOL_KEYS[f.name] ?? swiftString(f.name));
 			const reader = isFunctionType(f.type.replace(/^\((.*)\)[?!]$/, '$1')) ? RT.jsMethodField : RT.jsField;
@@ -470,7 +470,7 @@ export const objectClassesMethods = {
 		};
 		const definedGet = (f: { name: string; defined?: boolean }) => (f.defined || defined(f.name) ? `if let __d = ${RT.jsDefinedGet}(self, ${swiftString(f.name)}) { return __d }; ` : '');
 		const definedSet = (f: { name: string; defined?: boolean }) => (f.defined || defined(f.name) ? `if ${RT.jsDefinedSet}(self, ${swiftString(f.name)}, newValue) { return }; ` : '');
-		const safeSymKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') ? k : `((try? ${k}) ?? "")`);
+		const safeSymKey = (k: string) => (k.startsWith('"') || k.startsWith('JSSymbol.') || /^[A-Za-z_]\w*\.key$/.test(k) ? k : `((try? ${k}) ?? "")`);
 		const canCollect = !symbolKeyedBase || symbolCollectBase;
 		const collectStmts = [
 			...(symbolCollectBase ? ['super.jsCollectSymbolKeys(into: &out)'] : []),

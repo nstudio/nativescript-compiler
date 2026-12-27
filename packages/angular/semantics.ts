@@ -140,8 +140,14 @@ function injectThrows(token: ts.Node, t: ThrowsView): boolean {
   if (!decl || !ts.isClassLike(decl)) return false;
   if (/[\\/]@nativescript[\\/]core[\\/]/.test(decl.getSourceFile().fileName)) return decl.name?.text === 'Page';
   if (core.adapterRuntimeFile(decl.getSourceFile().fileName) === 'runtime/angular-rx.ts') return decl.name?.text === 'ActivatedRoute';
-  if (decl.getSourceFile().isDeclarationFile || /[\\/]node_modules[\\/]/.test(decl.getSourceFile().fileName) || injecting.has(decl)) return false;
-  if (ts.isClassDeclaration(decl) && core.adapterRuntimeFile(decl.getSourceFile().fileName) !== 'runtime/angular.ts' && !ts.getDecorators(decl)?.some((d) => /^Injectable\b/.test(d.expression.getText()))) return false;
+  const fn = decl.getSourceFile().fileName;
+  if (decl.getSourceFile().isDeclarationFile || /[\\/]node_modules[\\/]/.test(fn) || injecting.has(decl)) return false;
+  if (ts.isClassDeclaration(decl) && core.adapterRuntimeFile(fn) !== 'runtime/angular.ts') {
+    const injectable = ts.getDecorators(decl)?.find((d) => /^Injectable\b/.test(d.expression.getText()));
+    if (!injectable) return false;
+    // Plugin `@Injectable()` classes without `providedIn: 'root'` (e.g. NgRx Store) are resolved via non-throwing `Injector.inject(...)`.
+    if (/[\\/]\.cache[\\/]nativescript[\\/]compiled[\\/]plugins[\\/]/.test(fn) && !/providedIn\s*:\s*['"]root['"]/.test(injectable.expression.getText())) return false;
+  }
   injecting.add(decl);
   try { return t.initThrows(decl); } finally { injecting.delete(decl); }
 }

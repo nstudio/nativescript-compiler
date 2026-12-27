@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import ts from 'typescript';
+import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
+import { translateModules, addInterfaces } from '../../src/swift/app-modules.ts';
+import { stripNestedTry } from '../../src/swift/marks.ts';
+import { appKeepRules, kitKeepRules } from '../../src/targets/android/build.ts';
+import { buildCompileArgs } from '../../src/cli/runtime.ts';
+
+function compileSwift(source: string, lenient = true): string {
+	const file = '/app/main.ts';
+	const opts: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		strict: true,
+		noEmit: true,
+	};
+	const host = ts.createCompilerHost(opts);
+	const orig = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, lang) => (name === file ? ts.createSourceFile(name, source, lang, true) : orig(name, lang));
+	host.fileExists = (f) => f === file || ts.sys.fileExists(f);
+	host.readFile = (f) => (f === file ? source : ts.sys.readFile(f));
+	const program = ts.createProgram([file], opts, host);
+	const translator = new SwiftTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles(), { lenient, errors: [] });
+	const mods = translateModules(translator, program, [file]);
+	addInterfaces(translator, mods);
+	return [...mods.map((m) => m.code), translator.shapesCode()].join('\n');
+}
+
+test('stripNestedTry removes redundant brace-depth-0 try markers while preserving closures, try?, try!, and strings', () => {
+	assert.equal(stripNestedTry('jsStringEquals((try self.period.requiredValue()), "week")'), 'jsStringEquals((self.period.requiredValue()), "week")');
+	assert.equal(stripNestedTry('self.onValue((try jsCheckedNumber(_event)))'), 'self.onValue((jsCheckedNumber(_event)))');
+	assert.equal(stripNestedTry('f((try? g()), (try! h()), retry(1), "try again")'), 'f((try? g()), (try! h()), retry(1), "try again")');
+	assert.equal(stripNestedTry('f((try a()), { () throws -> Void in try inner() })'), 'f((a()), { () throws -> Void in try inner() })');
+	assert.equal(stripNestedTry('log("val \\(try inner())", (try outer()))'), 'log("val \\(try inner())", (outer()))');
+});
+
+test('Swift try tightening: Promise executor resolve/reject and String.replace/split(/re/, str) omit unnecessary try', () => {
+	const code = compileSwift(`
+export function cleanVersion(raw: string | undefined): string {
+	return (raw || '').replace(/^v/, '').trim();
+}
+
+export function splitParts(raw: string): string[] {
+	return raw.split(/\\s+/);
+}
+
+export function cleanWithThrowingReplacer(raw: string, fn: (m: string) => string): string {
+	return raw.replace(/a/g, fn);
+}
+
+export function makeResolved(): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (Math.random() > 0.5) resolve();
+		else reject(new Error('nope'));
+	});
+}
+`);
+	assert.match(code, /func cleanVersion\(_ raw: String\?\) -> String \{/, `cleanVersion should be non-throwing:\n${code}`);
+	assert.match(code, /func splitParts\(_ raw: String\) -> JSArray<String>\?? \{/, `splitParts should be non-throwing:\n${code}`);
+	const cleanVersionBody = code.slice(code.indexOf('func cleanVersion'), code.indexOf('func splitParts'));
+	assert.doesNotMatch(cleanVersionBody, /try /, `cleanVersion should not emit any try:\n${cleanVersionBody}`);
+	assert.doesNotMatch(code, /try jsSplit\(/, `splitParts should not emit try jsSplit:\n${code}`);
+	assert.doesNotMatch(code, /try __resolvers\d+\.(resolve|reject)\(/, `Promise executor resolve/reject should not emit try:\n${code}`);
+	assert.doesNotMatch(code, /try reject\(/, `Promise executor reject should not emit try:\n${code}`);
+	assert.match(code, /func cleanWithThrowingReplacer\([^\n]*\) throws -> String \{/, `throwing replacer must stay throws:\n${code}`);
+});
+
+test('Swift try tightening: module-const symbol .key omits redundant try? wrapper', () => {
+	const code = compileSwift(`
+const nativeSym: unique symbol = Symbol('native');
+export class Box {
+	[nativeSym]: number = 1;
+}
+`);
+	assert.doesNotMatch(code, /try\?\s+nativeSym\.key/, `direct symbol .key must not emit try?:\n${code}`);
+});
+
+test('Android R8 opt-in shrinking: appKeepRules, kitKeepRules, and --shrink CLI arg wiring', () => {
+	const defaultApp = appKeepRules('org.example.app', false);
+	assert.equal(defaultApp, '-keep class org.example.app.** { *; }\n');
+
+	const shrunkApp = appKeepRules('org.example.app', true);
+	assert.match(shrunkApp, /-keep class org\.example\.app\.MainApplication \{ \*; \}/);
+	assert.match(shrunkApp, /-keepnames class org\.example\.app\.\*\*/);
+	assert.match(shrunkApp, /-keepclassmembers class org\.example\.app\.\*\*\$Companion \{ \*; \}/);
+	assert.doesNotMatch(shrunkApp, /-keep class org\.example\.app\.\*\* \{ \*; \}/);
+
+	const narrowKit = kitKeepRules(true, []);
+	assert.match(narrowKit, /public \*\*\* fromJS\(\.\.\.\); public \*\*\* jsView\(\.\.\.\);/);
+	assert.doesNotMatch(narrowKit, /-keep class org\.nativescript\.\*\* \{ \*; \}/);
+
+	const args = buildCompileArgs('android', { projectDir: '/tmp/app', projectName: 'MyApp', platformsDir: '/tmp/app/platforms', projectIdentifiers: { android: 'org.example.app' }, initializeProjectData() {} }, { shrink: true }, '/tmp/app/platforms/compiled/android');
+	assert.ok(args.includes('--shrink'), `expected --shrink in args: ${args.join(' ')}`);
+});

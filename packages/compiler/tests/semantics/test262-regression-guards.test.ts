@@ -234,7 +234,7 @@ test('Swift Object.keys/values/entries/hasOwn with nullish check parenthesize tr
 	const sw = new SwiftTranslator(checker, new Map(), sfs).module(sfs[0]).code;
 	assert.doesNotMatch(sw, /&&\s+try\s+/, `Swift must never emit bare 'try' to the right of '&&':\n${sw}`);
 	assert.doesNotMatch(sw, /\btry\s+try\b/, `Swift must never emit duplicate 'try try':\n${sw}`);
-	assert.match(sw, /&&\s+\(try\s+\{/, `Swift Object.keys on RHS of '&&' must be parenthesized:\n${sw}`);
+	assert.match(sw, /&&\s+\((?:try\s+)?\{/, `Swift Object.keys on RHS of '&&' must be parenthesized:\n${sw}`);
 });
 
 test('mergePodsXcconfig propagates build.xcconfig arch overrides onto nested NSPlugin_* Pods xcconfigs', () => {

@@ -223,7 +223,7 @@ export class Translator implements AsyncTranslator {
 		this.throwsInfo = new Throws(
 			checker,
 			files,
-			(n) => this.heldUntyped(n),
+			(n) => !(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n && !this.library && !!this.core.owner(n.parent.expression)) && this.heldUntyped(n),
 			(c) => (ts.isCallExpression(c) && (this.native.throwingCall(c) || this.replaceableCall(c) || (ts.isElementAccessExpression(c.expression) && !!this.setNativeOf(c.expression.argumentExpression) && this.keyedSetNative(c.expression.expression)))) || (!this.library && this.core.throwingCall(c)),
 			(d) => this.compiledMember(d),
 			(e) => {

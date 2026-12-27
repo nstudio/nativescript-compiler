@@ -16,6 +16,7 @@ const options = {
 	allowUntestedFrameworks: booleanOption({ description: 'Warn instead of failing when framework versions are outside the adapter range.' }),
 	noSourceLines: booleanOption({ description: 'Omit original source-line comments from generated native files.' }),
 	xmlStrict: booleanOption({ description: 'Fail on unknown XML elements or attributes instead of falling back.' }),
+	shrink: booleanOption({ description: 'Enable narrow R8 shrinking of unused Android kit and app classes.' }),
 	skipToolchainCheck: booleanOption({ description: 'Skip JDK and Android SDK validation.' }),
 };
 

@@ -5,6 +5,7 @@ import type { Translator } from './translator.ts';
 import { accessedDeclaration, evolvingElementContext, isSelf } from '../semantics/lang.ts';
 import { hasModifier, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
+import { isPromiseExecutorParam } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
 
 export const lenientMethods = {
@@ -85,7 +86,7 @@ export const lenientMethods = {
 			if (ts.isIdentifier(x) && sym && (sym.declarations ?? []).length && sym.declarations!.every((d) => d.getSourceFile().isDeclarationFile)) return false;
 			// A namespace's member (`interop.types.bool`) is always there.
 			if (ts.isPropertyAccessExpression(x) && (this.resolve(ts.isPropertyAccessExpression(x.expression) ? x.expression.name : x.expression)?.flags ?? 0) & ts.SymbolFlags.Module && !!sym?.declarations?.length && sym.declarations.every((d) => d.getSourceFile().isDeclarationFile)) return false;
-			if (sym && this.resolvers.has(sym)) return false;
+			if (sym && (this.resolvers.has(sym) || isPromiseExecutorParam(sym, this.checker))) return false;
 			const d = sym?.valueDeclaration;
 			if (ts.isIdentifier(x) && d && ts.isVariableDeclaration(d) && (this.madePresent(d) || this.presentConstant(d))) return false;
 		}

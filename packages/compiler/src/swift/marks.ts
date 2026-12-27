@@ -86,9 +86,9 @@ export class SwiftMarks extends CodeMarks {
 		return this.untriedCodes.has(code);
 	}
 
-	/** `try code`, a `try` code leads with folded into this one (`try (x).y`, not `try (try x).y`). */
+	/** `try code`, a `try` code leads with folded into this one (`try (x).y`, not `try (try x).y`), stripping redundant top-level nested `try ` markers outside closure braces. */
 	tried(code: string): Value {
-		const inner = this.untriedCodes.get(code) ?? code;
+		const inner = stripNestedTry(this.untriedCodes.get(code) ?? code);
 		const v: Value = { code: `try ${inner}`, throws: true, pure: false, mark: { op: 'try', of: this.valueOf(inner) } };
 		this.made.set(v.code, v);
 		this.untriedCodes.set(v.code, inner);
@@ -97,9 +97,9 @@ export class SwiftMarks extends CodeMarks {
 		return v;
 	}
 
-	/** A statement's `try` (`t`: `try ` or none) before code, one `try` where code leads with its own. */
+	/** A statement's `try` (`t`: `try ` or none) before code, one `try` where code leads with or embeds its own top-level `try`. */
 	tryBefore(t: string, code: string): string {
-		return t ? `try ${this.untriedCodes.get(code) ?? code}` : code;
+		return t ? `try ${stripNestedTry(this.untriedCodes.get(code) ?? code)}` : code;
 	}
 
 	/** `try` before a statement that needs one: on an assignment's value where evaluating its target cannot throw (`x = try f()`); none before a block placing its own. */
@@ -311,3 +311,74 @@ export class SwiftMarks extends CodeMarks {
 }
 
 const coalesces = (v: Value): boolean => v.mark?.op === 'undefinedAs' || (v.mark?.op === 'member' && coalesces(v.mark.of));
+
+/**
+ * Strips redundant nested `try ` markers at brace depth 0 (outside `{ ... }` closures and string literals)
+ * when an outer `try ` already covers the expression (`try f((try g()))` -> `try f((g()))`).
+ * Never touches `try?`, `try!`, or `try ` inside nested closure scopes.
+ */
+export function stripNestedTry(code: string): string {
+	if (!code.includes('try ')) return code;
+	let out = '';
+	let braceDepth = 0;
+	let inString = false;
+	const interpParens: number[] = [];
+	for (let i = 0; i < code.length; ) {
+		const ch = code[i];
+		if (inString) {
+			if (ch === '\\') {
+				if (code[i + 1] === '(') {
+					out += '\\(';
+					interpParens.push(1);
+					inString = false;
+					i += 2;
+					continue;
+				}
+				out += code.slice(i, i + 2);
+				i += 2;
+				continue;
+			}
+			if (ch === '"') inString = false;
+			out += ch;
+			i++;
+			continue;
+		}
+		if (ch === '"') {
+			inString = true;
+			out += ch;
+			i++;
+			continue;
+		}
+		if (interpParens.length) {
+			if (ch === '(') interpParens[interpParens.length - 1]++;
+			else if (ch === ')') {
+				if (--interpParens[interpParens.length - 1] === 0) {
+					interpParens.pop();
+					inString = true;
+				}
+			}
+			out += ch;
+			i++;
+			continue;
+		}
+		if (ch === '{') {
+			braceDepth++;
+			out += ch;
+			i++;
+			continue;
+		}
+		if (ch === '}') {
+			if (braceDepth > 0) braceDepth--;
+			out += ch;
+			i++;
+			continue;
+		}
+		if (braceDepth === 0 && code.startsWith('try ', i) && (i === 0 || !/[A-Za-z0-9_$]/.test(code[i - 1]))) {
+			i += 4;
+			continue;
+		}
+		out += ch;
+		i++;
+	}
+	return out;
+}

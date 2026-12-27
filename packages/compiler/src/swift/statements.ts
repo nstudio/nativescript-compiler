@@ -315,7 +315,7 @@ export const statementsMethods = {
 			if (this.forOfSteps(s.expression)) return this.steppedLoop(s);
 			const iterable = this.iterable(s.expression);
 			// A sequence that starts with a closure would read as the loop's body: parenthesized.
-			const seq = (this.tryPrefix(s.expression) || (this.isAny(s.expression) ? 'try ' : '')) + (/^\{/.test(iterable) ? `(${iterable})` : iterable);
+			const seq = this.marks.tryBefore(this.tryPrefix(s.expression) || (this.isAny(s.expression) ? 'try ' : ''), /^\{/.test(iterable) ? `(${iterable})` : iterable);
 			return this.loopBody(() => {
 				const label = this.takeLabel();
 				// A collection holding functions as function objects (`heldType`), or an evolving empty array (`const xs = []; xs.push(v); for (const x of xs)`),

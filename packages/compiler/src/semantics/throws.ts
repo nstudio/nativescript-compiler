@@ -592,7 +592,7 @@ export class Throws {
 		const signature = c.getResolvedSignature(call)?.getDeclaration();
 		// A library function held (`export const parse = parseFloat`, `const { isArray } = Array`): Swift holds it as a function value, which throws.
 		if (ts.isCallExpression(call) && holder && !holder.getSourceFile().isDeclarationFile && ((init && (ts.isIdentifier(init) || ts.isPropertyAccessExpression(init)) && (['parseInt', 'parseFloat'].includes(init.getText()) || !!signature?.getSourceFile().isDeclarationFile)) || (ts.isBindingElement(holder) && !!signature?.getSourceFile().isDeclarationFile))) return true;
-		if ((ts.isCallExpression(call) || ts.isNewExpression(call)) && holder && !holder.getSourceFile().isDeclarationFile && (!signature?.getSourceFile().isDeclarationFile || ts.isFunctionTypeNode(signature) || (ts.isCallSignatureDeclaration(signature) && isLibFile(signature.getSourceFile()))) && (ts.isVariableDeclaration(holder) || ts.isBindingElement(holder) || ts.isParameter(holder) || ts.isPropertyDeclaration(holder) || ts.isPropertySignature(holder) || ts.isPropertyAssignment(holder) || ts.isGetAccessorDeclaration(holder) || ts.isShorthandPropertyAssignment(holder))) return true;
+		if ((ts.isCallExpression(call) || ts.isNewExpression(call)) && holder && !holder.getSourceFile().isDeclarationFile && (!signature?.getSourceFile().isDeclarationFile || ts.isFunctionTypeNode(signature) || (ts.isCallSignatureDeclaration(signature) && isLibFile(signature.getSourceFile()))) && !isPromiseExecutorParam(held, c) && (ts.isVariableDeclaration(holder) || ts.isBindingElement(holder) || ts.isParameter(holder) || ts.isPropertyDeclaration(holder) || ts.isPropertySignature(holder) || ts.isPropertyAssignment(holder) || ts.isGetAccessorDeclaration(holder) || ts.isShorthandPropertyAssignment(holder))) return true;
 		// A local holding a library function (`const dip = Utils.layout.toDeviceIndependentPixels`), or one a call/conditional/index made (`view.dispose.bind(view)`, `method ? Math[method] : Math.trunc`): a Swift function value, which throws.
 		if (ts.isCallExpression(call) && holder && ts.isVariableDeclaration(holder) && !holder.getSourceFile().isDeclarationFile && holder.initializer && (ts.isPropertyAccessExpression(skipParens(holder.initializer)) || ts.isCallExpression(skipParens(holder.initializer)) || ts.isConditionalExpression(skipParens(holder.initializer)) || ts.isElementAccessExpression(skipParens(holder.initializer)))) return true;
 		const decl = c.getResolvedSignature(call)?.getDeclaration();
@@ -604,6 +604,9 @@ export class Throws {
 				const param = decl && !ts.isJSDocSignature(decl) ? decl.parameters[Math.min(k, decl.parameters.length - 1)] : undefined;
 				if (param?.type && !takesFunction(param.type, c)) return false;
 				const arg = skipParens(a);
+				// `String.{replace,split,match,search}(/re/, ...)` resolves to the `[Symbol.*]` TypeLiteral overload in lib.es2015,
+				// but a plain RegExp argument runs the non-throwing runtime helper rather than a custom throwing symbol method.
+				if (k === 0 && decl && /^String\.(?:replace|split|match|search)$/.test(builtinName(decl) ?? '') && c.getTypeAtLocation(arg).getSymbol()?.name === 'RegExp') return false;
 				if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) return !isAsync(arg) && this.fn(arg);
 				// A function declaration an array method is given by name (`list.sort(compare)`) is passed as it is, throwing as its body does.
 				let named = ts.isIdentifier(arg) ? c.getSymbolAtLocation(arg) : undefined;
@@ -874,6 +877,17 @@ const isLibFile = (f: ts.SourceFile) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(f.fileNa
 /** An Objective-C / Apple framework's declarations (`objc!UIKit.d.ts`, or `@nativescript/types-ios` 9.2+ `ns-native/ns!UIKit.d.ts` and `ns-native/global!UIKit.d.ts`). */
 export const IOS_NATIVE_DECL_RE = /[\\/](?:objc!|ns-native[\\/](?:ns|global)!)([^\\/]+)\.d\.ts$/;
 export const isNativeDeclaration = (f: ts.SourceFile) => IOS_NATIVE_DECL_RE.test(f.fileName);
+
+/** Whether `sym` is the `resolve` or `reject` parameter of a `new Promise((resolve, reject) => ...)` executor (non-throwing `JSResolvers` in Swift). */
+export function isPromiseExecutorParam(sym: ts.Symbol | undefined, c: ts.TypeChecker): boolean {
+	const d = sym?.valueDeclaration;
+	if (!d || !ts.isParameter(d)) return false;
+	const fn = d.parent;
+	if ((!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) || (fn.parameters[0] !== d && fn.parameters[1] !== d)) return false;
+	const p = fn.parent;
+	if (!ts.isNewExpression(p) || p.arguments?.[0] !== fn || !ts.isIdentifier(p.expression) || p.expression.text !== 'Promise') return false;
+	return !!(c.getSymbolAtLocation(p.expression)?.declarations ?? []).some((x) => isLibFile(x.getSourceFile()));
+}
 
 /** Whether a parameter's declared type can be a function the library calls. */
 function takesFunction(t: ts.TypeNode, c: ts.TypeChecker): boolean {
