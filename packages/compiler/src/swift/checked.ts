@@ -73,7 +73,7 @@ export const checkedMethods = {
 		try {
 			const v = /^JSPromise<(.*)>$/.exec(this.type(promise, n))?.[1],
 				held = this.typeOf(value);
-			return !!v && !isOptional(v) && !isUntyped(spelledType(v)) && this.nullableRef(v) !== v && isOptional(held) && !isUntyped(spelledType(held)) && !isKit(spelledType(held), 'JSPromise');
+			return !!v && !isOptional(v) && !isUntyped(spelledType(v)) && this.nullableRef(v) !== v && (isOptional(held) || ts.isAwaitExpression(value) || this.loose(value)) && !isUntyped(spelledType(held)) && !isKit(spelledType(held), 'JSPromise');
 		} catch (e) {
 			rethrowUnlessRefused(e);
 			return false;

@@ -58,6 +58,16 @@ export function cleanWithThrowingReplacer(raw: string, fn: (m: string) => string
 	return raw.replace(/a/g, fn);
 }
 
+export function decodeNumericEntity(raw: string): string {
+	return raw.replace(/&#(\\d+);/g, (_match, dec) => String.fromCharCode(dec));
+}
+
+export function resolveAwaitedArray(getIds: () => Promise<number[]>): Promise<number[]> {
+	return new Promise(async (resolve) => {
+		resolve(await getIds());
+	});
+}
+
 export function makeResolved(): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (Math.random() > 0.5) resolve();
@@ -70,9 +80,13 @@ export function makeResolved(): Promise<void> {
 	const cleanVersionBody = code.slice(code.indexOf('func cleanVersion'), code.indexOf('func splitParts'));
 	assert.doesNotMatch(cleanVersionBody, /try /, `cleanVersion should not emit any try:\n${cleanVersionBody}`);
 	assert.doesNotMatch(code, /try jsSplit\(/, `splitParts should not emit try jsSplit:\n${code}`);
-	assert.doesNotMatch(code, /try __resolvers\d+\.(resolve|reject)\(/, `Promise executor resolve/reject should not emit try:\n${code}`);
-	assert.doesNotMatch(code, /try reject\(/, `Promise executor reject should not emit try:\n${code}`);
+	const makeResolvedBody = code.slice(code.indexOf('func makeResolved'));
+	assert.doesNotMatch(makeResolvedBody, /try __resolvers\d+\.(resolve|reject)\(/, `Promise executor resolve/reject should not emit try:\n${makeResolvedBody}`);
+	assert.doesNotMatch(makeResolvedBody, /try reject\(/, `Promise executor reject should not emit try:\n${makeResolvedBody}`);
 	assert.match(code, /func cleanWithThrowingReplacer\([^\n]*\) throws -> String \{/, `throwing replacer must stay throws:\n${code}`);
+	assert.match(code, /func decodeNumericEntity\([^\n]*\) throws -> String \{/, `String.fromCharCode(any) replacer must stay throws:\n${code}`);
+	assert.match(code, /try jsReplace\(raw, jsRegExpLiteral\("&#/, `String.fromCharCode(any) replace call must emit try:\n${code}`);
+	assert.match(code, /try __resolvers\d+\.resolve\(jsObjectRequired\(/, `lenient resolve(await arr) with jsObjectRequired must emit try:\n${code}`);
 });
 
 test('Swift try tightening: module-const symbol .key omits redundant try? wrapper', () => {

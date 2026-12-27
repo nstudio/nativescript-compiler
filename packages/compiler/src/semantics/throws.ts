@@ -670,6 +670,8 @@ export class Throws {
 			if (owner === 'Number.toFixed') return !!args[0] && digitsLiteral(args[0], 0, 100, 0) === null;
 			if (owner === 'Number.toPrecision') return !!args[0] && digitsLiteral(args[0], 1, 100, null) === null;
 			if (owner === 'Number.toString' || owner === 'BigInt.toString') return !!args[0] && digitsLiteral(args[0], 2, 36, null) === null;
+			// `String.fromCharCode(x)` coerces non-number arguments via throwing `jsToNumberThrowing`.
+			if (owner === 'String.fromCharCode' && args.some((a) => !numberLike(c.getTypeAtLocation(a)))) return true;
 			if (owner && /^Date\.set(?:UTC)?(?:Milliseconds|Seconds|Minutes|Hours|Date|Month|FullYear)$/.test(owner) && args.some((a) => !numberLike(c.getTypeAtLocation(a)))) return true;
 			if (owner && /^(?:BigInt64|BigUint64)Array\.fill$/.test(owner) && !!args[0] && !(c.getTypeAtLocation(args[0]).flags & ts.TypeFlags.BigIntLike)) return true;
 			if (owner && /^(?:Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64|BigInt64|BigUint64)Array\.of$/.test(owner)) {
