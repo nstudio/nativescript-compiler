@@ -67,9 +67,11 @@ export const argumentsMethods = {
 		)
 			return slot(this.typeOf(a));
 		// An override emitted with its root's or kit base's signature: the parameter as Swift has it.
+		// Skip `kitParam` when `kitOverride` emits `method`'s own declared signature for program calls
+		// (e.g. `CanvasBase.addEventListener(arg: string, callback: any)` over `Observable.addEventListener`).
 		const method = decl && ts.isParameter(decl) && ts.isMethodDeclaration(decl.parent) && !isStatic(decl.parent) && !decl.getSourceFile().isDeclarationFile ? decl.parent : null;
 		const kitOverride = method && !this.library && ts.isClassLike(method.parent) && ts.isIdentifier(method.name) ? (() => { const kr = this.kitRootOf(method.parent); return kr ? this.core.kitMember(kr, method.name.text) : null; })() : null;
-		const kitParam = kitOverride?.kind === 'func' && kitOverride.params ? splitTopLevel(kitOverride.params)[k]?.replace(/^[^:]*:\s*/, '').replace(/\s*=.*$/, '').replace(/^@escaping\s+/, '').replace(/!$/, '?').trim() : undefined;
+		const kitParam = kitOverride?.kind === 'func' && kitOverride.params && !this.kitOverrideEmitsOwn(method!, kitOverride) ? splitTopLevel(kitOverride.params)[k]?.replace(/^[^:]*:\s*/, '').replace(/\s*=.*$/, '').replace(/^@escaping\s+/, '').replace(/!$/, '?').trim() : undefined;
 		const emitted = kitParam ?? (method && baseMethod(method, this.checker) ? this.emittedSignature(method).params[k]?.type.replace(/!$/, '?') : undefined);
 		// An optional parameter of the program's (`cssFileName?: string`, `namespace: string | undefined`) takes undefined as it is.
 		const omissible = !emitted && !erased && decl && ts.isParameter(decl) && (!!decl.questionToken || this.declaredUndefined(decl) || this.states.looseDeclaration(decl) || this.familyDefaultsDiffer(decl)) && !decl.getSourceFile().isDeclarationFile && (['String', 'Double', 'Bool'].includes(at) || (this.states.looseDeclaration(decl) && this.looseObjectType(at)));

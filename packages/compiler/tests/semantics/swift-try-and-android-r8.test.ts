@@ -116,3 +116,53 @@ test('Android R8 opt-in shrinking: appKeepRules, kitKeepRules, and --shrink CLI 
 	const args = buildCompileArgs('android', { projectDir: '/tmp/app', projectName: 'MyApp', platformsDir: '/tmp/app/platforms', projectIdentifiers: { android: 'org.example.app' }, initializeProjectData() {} }, { shrink: true }, '/tmp/app/platforms/compiled/android');
 	assert.ok(args.includes('--shrink'), `expected --shrink in args: ${args.join(' ')}`);
 });
+
+test('Swift kitOverrideEmitsOwn: calling a kit-subclass method with widened any param boxes arrow callbacks', () => {
+	const coreFile = '/node_modules/@nativescript/core/index.d.ts';
+	const appFile = '/app/canvas-touch.ts';
+	const coreDecl = `
+export interface EventData { eventName: string; object: any; }
+export class Observable {
+	addEventListener(eventNames: string, callback: (data: EventData) => void, thisArg?: any, once?: boolean): void;
+}
+export class View extends Observable {}
+`;
+	const appSrc = `
+import { View } from '@nativescript/core';
+
+export class CustomCanvas extends View {
+	callbacks: any[] = [];
+	addEventListener(arg: string, callback: any, thisArg?: any): void {
+		super.addEventListener(arg, callback, thisArg);
+		this.callbacks.push(callback);
+	}
+}
+
+export function attach(canvas: CustomCanvas, log: (x: any) => void): void {
+	canvas.addEventListener('touchstart', (event: any) => log(event));
+}
+`;
+	const opts: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		strict: true,
+		noEmit: true,
+		paths: { '@nativescript/core': [coreFile] },
+	};
+	const files = new Map<string, string>([
+		[coreFile, coreDecl],
+		[appFile, appSrc],
+	]);
+	const host = ts.createCompilerHost(opts);
+	const orig = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, lang) => (files.has(name) ? ts.createSourceFile(name, files.get(name)!, lang, true) : orig(name, lang));
+	host.fileExists = (f) => files.has(f) || ts.sys.fileExists(f);
+	host.readFile = (f) => files.get(f) ?? ts.sys.readFile(f);
+	const program = ts.createProgram([appFile], opts, host);
+	const translator = new SwiftTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles(), { lenient: true, errors: [] });
+	const mods = translateModules(translator, program, [appFile]);
+	const swift = mods.map((m) => m.code).join('\n');
+	assert.match(swift, /func addEventListener\(_ arg: String, _ callback: Any\?, _ thisArg: Any\? = nil\)/, `expected subclass own addEventListener:\n${swift}`);
+	assert.match(swift, /\.addEventListener\("touchstart", FunctionCell_AnyOpt_to_Void\.script(?:OrNil)?\(/, `expected boxed JSFunctionObject callback (not raw closure) passed to widened Any? param:\n${swift}`);
+});

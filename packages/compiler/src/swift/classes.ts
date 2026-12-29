@@ -503,6 +503,23 @@ export const classesMethods = {
 	},
 
 	/**
+	 * Whether `kitOverride(m, kit)` emits `m` with its own declared Swift signature (either as a contravariant
+	 * override or alongside a forwarding kit override) rather than replacing `m`'s parameters with `kit`'s.
+	 * Callers of `m` in program code hit `m`'s own signature, so argument placement must target `m`'s parameter types
+	 * (e.g. boxing a closure for `callback: any` on a `View` subclass's `addEventListener`).
+	 */
+	kitOverrideEmitsOwn(this: Translator, m: ts.MethodDeclaration, kit: KitMember): boolean {
+		if (kit.kind !== 'func') return false;
+		const kitParams = (kit.params ?? '').trim() ? splitTopLevel(kit.params!) : [];
+		const parsedTypes = kitParams.map((p) => withoutDefault(p.slice(p.indexOf(':') + 1)).trim().replace(/^@escaping\s+/, ''));
+		const own = this.inFile(m.getSourceFile().fileName, () => this.signatureOf(m));
+		const plain = (t: string) => t.replace(/^@escaping\s+/, '');
+		const sameParams = own.params.length === parsedTypes.length && own.params.every((p, k) => plain(p.type).replace(/!$/, '') === parsedTypes[k].replace(/!$/, ''));
+		const throws = this.throwsInfo.fn(m);
+		return !sameParams && (!throws || !!kit.throws) && !m.parameters.some((p) => p.dotDotDotToken);
+	},
+
+	/**
 	 * A method overriding NativeScriptKit's: the kit's Swift signature, the
 	 * TypeScript body seeing its own types; what it throws is reported, as an
 	 * error escaping a native callback is.
