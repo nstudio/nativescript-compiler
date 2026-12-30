@@ -2,7 +2,7 @@
 
 NativeScript CLI plugin (`ns compile`) and framework adapters that compile NativeScript apps (TypeScript, `@nativescript/core`, framework templates, and plugins) directly to native **Swift** (iOS) and **Kotlin** (Android) — with **no JavaScript runtime** in the release binary.
 
-[Why NativeScript](#why-nativescript-makes-this-possible) · [Packages](#packages) · [Quick Start](#quick-start-end-users) · [Examples](#examples) · [Crash Traces](#crash-traces) · [Verification](#verification-ns-compile-verify) · [Speed & Footprint](#speed-and-footprint-compiled-vs-js-v8-release) · [Correctness & test262](#correctness-node-parity--ecma-262-test262-coverage) · [Documentation](#documentation) · [Local Development](#local-development)
+[Why NativeScript](#why-nativescript-makes-this-possible) · [Packages](#packages) · [Quick Start](#quick-start-end-users) · [Examples](#examples) · [Crash Traces](#crash-traces) · [Verification](#verification-ns-compile-verify) · [Speed & Footprint](#speed-and-footprint-compiled-vs-js-v8-release) · [Correctness & test262](#correctness-node-parity--ecma-262-test262-coverage) · [Documentation](#documentation) · [Changelog](CHANGELOG.md) · [Local Development](#local-development)
 
 ---
 
@@ -45,17 +45,16 @@ See [ARCHITECTURE.md](packages/compiler/docs/ARCHITECTURE.md#related-work-and-wh
 
 ## Quick Start (End Users)
 
-**Prerequisites:** Node.js `>= 20.17.0`, NativeScript CLI `>= 9.2.0` (`npm install -g nativescript@next`), Xcode 26+ (iOS), and JDK 17+ with Android SDK (Android).
+**Prerequisites:** Node.js `>= 20.17.0`, NativeScript CLI `>= 9.2.0` (`npm install -g nativescript`), Xcode 26+ (iOS), and JDK 17+ with Android SDK (Android).
 
 ```sh
 # 1. Install the NativeScript CLI extension
-ns extension install @nstudio/nativescript-compiler        # or @nstudio/nativescript-compiler@alpha
+ns extension install @nstudio/nativescript-compiler
 
 # 2. Pin @nativescript/core in your project to the exact version the compiler's kits were built from
-#    (currently 9.2.0-next.*; replace @nstudio/nativescript-compiler with @nstudio/nativescript-compiler@alpha if using alpha)
 npm install --save-exact @nativescript/core@$(npm view @nstudio/nativescript-compiler 'peerDependencies.@nativescript/core')
 
-# 3. (Framework apps only) Install the matching adapter at the same version/tag as the compiler
+# 3. (Framework apps only) Install the matching adapter at the same version as the compiler
 npm install --save-dev @nstudio/nativescript-compiler-angular   # or -vue, -svelte, -react, -solid, -octane, -effect-ui
 
 # 4. Check environment, kits, core version parity, and plugins
@@ -70,9 +69,8 @@ ns compile verify ios --strict
 ```
 
 > **`@nativescript/core` version requirement:** Each `@nstudio/nativescript-compiler` release bundles pre-generated Swift and Kotlin kits (`NativeScriptKit`) compiled from a specific `@nativescript/core` release, while the native widgets (`TNSWidgets`, `widgets-release.aar`) come from your project's installed `@nativescript/core`. Because the two must match, `ns compile` enforces exact version parity:
-> - During the `9.2.0` prerelease cycle, kits target `@nativescript/core` `next` releases (`9.2.0-next.*`), not `9.1.x`.
-> - **Pin the exact version** rather than floating on `@nativescript/core@next` — `@nativescript/core@next` can move ahead of `@nstudio/nativescript-compiler@latest` (and may only match `@nstudio/nativescript-compiler@alpha`).
-> - To find the exact `@nativescript/core` version for any compiler release or tag, run `npm view @nstudio/nativescript-compiler@<tag-or-version> 'peerDependencies.@nativescript/core'`, check the [GitHub Release notes](https://github.com/nstudio/nativescript-compiler/releases), or run `ns compile doctor` (which prints the exact `@nativescript/core@<version>` to install on mismatch).
+> - **Pin the exact `@nativescript/core` version** matching the compiler release (`9.2.x`).
+> - To find the exact `@nativescript/core` version for any compiler release or tag, run `npm view @nstudio/nativescript-compiler@<tag-or-version> 'peerDependencies.@nativescript/core'`, check the [GitHub Release notes](https://github.com/nstudio/nativescript-compiler/releases) or [CHANGELOG.md](CHANGELOG.md), or run `ns compile doctor` (which prints the exact `@nativescript/core@<version>` to install on mismatch).
 > - To bypass the check at your own risk (warning instead of error), set `release: { allowCoreMismatch: true }` in `nativescript.config.ts`.
 
 For `nativescript.config.ts` autocompletion on `release`, `ios.release`, and `android.release`:
