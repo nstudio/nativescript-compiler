@@ -523,6 +523,7 @@ export interface ClassExtras {
  */
 export interface TranslatorView {
 	readonly checker: ts.TypeChecker;
+	readonly sourceFiles: readonly ts.SourceFile[];
 	/** Files of the plugins the build compiles from their source. */
 	readonly pluginFiles: ReadonlySet<string>;
 	/** The build's components, by name: the props each takes and the names of its generated members. */

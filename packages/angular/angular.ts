@@ -189,7 +189,7 @@ function compileOneComponent(path: string, written: string, text: string, target
   /** A tag as @nativescript/angular's registry knows it: by its name, lowercased, or kebab-cased (`grid-layout`). */
   const registered = new Map<string, string>();
   for (const [tag, cls] of options.elements ?? []) for (const k of [tag, tag.toLowerCase(), tag.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()]) registered.set(k, cls);
-  const elementOf = (name: string): string | undefined => core.canonical(name) ?? core.canonical(name.replace(/-/g, '')) ?? registered.get(name) ?? registered.get(name.toLowerCase()) ?? undefined;
+  const elementOf = (name: string): string | undefined => registered.get(name) ?? registered.get(name.toLowerCase()) ?? core.canonical(name) ?? core.canonical(name.replace(/-/g, '')) ?? undefined;
   const metas = new Map<string, string[] | null>();
   for (const [tag, keys] of options.elementMeta ?? []) for (const k of [tag, tag.toLowerCase(), tag.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()]) metas.set(k, keys);
   /**

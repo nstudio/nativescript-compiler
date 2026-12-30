@@ -48,6 +48,16 @@ export const readsMethods = {
 		return d && (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && this.nullishHeld(d) ? d : null;
 	},
 
+	/** Whether `e` reads a `nullishHeld` slot directly or through conditional / logical fallback branches. */
+	hasNullishRead(this: ValueStates, e: ts.Expression): boolean {
+		const b = ts.skipParentheses(e);
+		if (this.nullishRead(b)) return true;
+		if (ts.isConditionalExpression(b)) return this.hasNullishRead(b.whenTrue) || this.hasNullishRead(b.whenFalse);
+		if (ts.isBinaryExpression(b) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(b.operatorToken.kind)) return this.hasNullishRead(b.right);
+		if (ts.isBinaryExpression(b) && b.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return this.hasNullishRead(b.left) || this.hasNullishRead(b.right);
+		return false;
+	},
+
 	/**
 	 * How a typed read of a field held as `JSNullish<T>` (`this.f`, a `nullishRead` property access) is used, which
 	 * both backends read it as: 'member' where script reads a member of it, indexes it or calls it (its `present`:

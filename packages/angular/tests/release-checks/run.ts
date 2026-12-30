@@ -4478,4 +4478,56 @@ export class SampleEffects {
   }
 })();
 
+// ---- Manual walkthrough regressions: core view alias collision, shimmed EventEmitter.subscribe -> RxJS Subscription, InjectionToken factory ----
+(() => {
+  const dir = mkdtempSync(join(tmpdir(), 'ns-release-checks-walkthrough-'));
+  try {
+    // 1) registerElement('HTMLLabel', () => Label) from a plugin must not hijack built-in Core <Label>.
+    const labelComp = angularComponent(
+      join(dir, 'home.component.ts'),
+      `@Component({ selector: 'ns-home', template: '<StackLayout><Label text="core"></Label><HTMLLabel text="plugin"></HTMLLabel></StackLayout>' }) export class HomeComponent {}`,
+      new Map(),
+      { elements: new Map([['HTMLLabel', 'Label$2']]) },
+    );
+    const flatTags = (nodes: any[]): string[] => nodes.flatMap((n) => [n.tag ?? n.kind, ...(n.children ? flatTags(n.children) : [])]);
+    const tags = flatTags(labelComp.template);
+    check(tags.includes('Label') && tags.includes('Label$2'), 'registerElement("HTMLLabel", () => Label) keeps Core <Label> distinct from plugin <HTMLLabel>');
+
+    // 2) Shimmed EventEmitter.subscribe wraps TeardownHandle in compiled RxJS Subscription & InjectionToken factory boxes returned function.
+    const rxDir = join(dir, 'rxjs');
+    mkdirSync(rxDir, { recursive: true });
+    const subFile = join(rxDir, 'Subscription.ts');
+    writeFileSync(subFile, `export class Subscription { initialTeardown?: () => void; constructor(initialTeardown?: () => void) { this.initialTeardown = initialTeardown; } unsubscribe() { this.initialTeardown?.(); } }\n`);
+    const appFile = join(dir, 'app.ts');
+    writeFileSync(
+      appFile,
+      `import { EventEmitter, InjectionToken } from '@angular/core';
+import { Subscription } from './rxjs/Subscription';
+export function defaultHandler(a: any, b: any): any { return a; }
+export const HANDLER_TOKEN = new InjectionToken<typeof defaultHandler>('handler', { providedIn: 'root', factory: () => defaultHandler });
+export class PipeLike {
+  sub: Subscription | null = null;
+  emitter = new EventEmitter<string>();
+  wire() {
+    this.sub = this.emitter.subscribe(() => {});
+  }
+}
+`,
+    );
+    const ps = createProgram([appFile, subFile], new Map(), 'ios', modulesDir);
+    const sw = new SwiftTranslator(ps.checker, new Map(), ps.files, { hooks: angular.swift, pluginFiles: new Set(ps.pluginFiles) });
+    const swOut = translateModules(sw, ps.program, [appFile]).map((m) => m.code).join('\n');
+    check(swOut.includes('Subscription({ __h.unsubscribe() })'), 'shimmed EventEmitter.subscribe wraps TeardownHandle in compiled RxJS Subscription (Swift)');
+    check(swOut.includes('InjectionToken("handler", JSObject([("factory", { () throws -> Any? in'), 'InjectionToken factory option boxes returned function as Any? (Swift)');
+
+    const pk = createProgram([appFile, subFile], new Map(), 'android', modulesDir);
+    const kt = new Translator(pk.checker, new Map(), pk.files, { appModule: 'org.example.wt', hooks: angular.kotlin, pluginFiles: new Set(pk.pluginFiles), native: (t) => new AndroidNativeAPI(t, androidClassPath(null, { archives: [], dependencies: [] })) });
+    const ktOut = translateKotlinModules(kt, pk.program, [appFile]).map((m) => m.code).join('\n');
+    check(ktOut.includes('Subscription({ __h.unsubscribe() })'), 'shimmed EventEmitter.subscribe wraps TeardownHandle in compiled RxJS Subscription (Kotlin)');
+    check(ktOut.includes('InjectionToken("handler", jsObjectOf("factory" to jsFunction {'), 'InjectionToken factory option boxes returned function as Any? (Kotlin)');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 finish();

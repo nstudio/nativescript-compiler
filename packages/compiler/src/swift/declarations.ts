@@ -76,6 +76,15 @@ export const declarationsMethods = {
 				if (sym) this.undefinedVars.set(sym, optionalType(t));
 				return `${i}var ${name}: ${optionalType(t)} = nil`;
 			}
+			// Non-strict app code copying a `JSNullish<T>` field/read (`const selection = this._pendingHubSelection`):
+			// hold it optional (`T?`) rather than unwrapping with `.present(...)` and throwing when the field is null/undefined.
+			if (this.lenientApp && !this.library && !lowered && !isOptional(t) && !isUntyped(spelledType(t)) && !isKit(spelledType(t), 'JSNullish') && this.states.hasNullishRead(d.initializer)) {
+				const sym = this.resolve(d.name);
+				const held = optionalType(t);
+				if (sym) this.undefinedVars.set(sym, held);
+				const value = this.stored(d.initializer, d, held);
+				return `${i}${constant || !this.needsVar(d.name, held) ? 'let' : 'var'} ${name}: ${held} = ${this.marks.tryBefore(this.tryPrefix(d.initializer), value)}`;
+			}
 			const undefinedHeld = !lowered || ts.isAwaitExpression(ts.skipOuterExpressions(d.initializer)) || this.states.optionalVariable(d) ? this.heldUndefined(d) : null;
 			const maybe = undefinedHeld ? (this.maybeUndefined(d.initializer) ?? (this.states.optionalElementRead(ts.skipOuterExpressions(d.initializer, ts.OuterExpressionKinds.Parentheses)) ? this.expr(d.initializer) : null) ?? (this.states.optionalVariable(d) ? this.heldStore(d, undefinedHeld) : null)) : null;
 			if (undefinedHeld && maybe) {

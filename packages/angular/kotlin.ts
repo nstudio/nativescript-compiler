@@ -204,9 +204,24 @@ function methodCall(t: Translator, owner: string, method: string, e: ts.CallExpr
   }
   if ((owner === 'OutputEmitterRef' || owner === 'EventEmitter') && method === 'subscribe') {
     const baseSub = t.checker.getNonNullableType(t.checker.getTypeAtLocation(target)).getBaseTypes()?.[0]?.getProperty('subscribe');
-    const subReturn = baseSub ? t.checker.getSignaturesOfType(t.checker.getTypeOfSymbolAtLocation(baseSub, e), ts.SignatureKind.Call)[0]?.getReturnType() : undefined;
-    const subDecl = subReturn?.symbol?.valueDeclaration;
-    const isShim = !!subDecl && subDecl.getSourceFile().fileName.startsWith('/__shims__/');
+    let subReturn = baseSub ? t.checker.getSignaturesOfType(t.checker.getTypeOfSymbolAtLocation(baseSub, e), ts.SignatureKind.Call)[0]?.getReturnType() : undefined;
+    let subDecl = subReturn?.symbol?.valueDeclaration;
+    let isShim = !!subDecl && subDecl.getSourceFile().fileName.startsWith('/__shims__/');
+    if (!subDecl || isShim) {
+      for (const sf of t.sourceFiles) {
+        if (sf.isDeclarationFile || !/[/\\]rxjs[/\\]/.test(sf.fileName)) continue;
+        const cls = sf.statements.find((s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && s.name?.text === 'Subscription');
+        if (cls?.name) {
+          const sym = t.checker.getSymbolAtLocation(cls.name);
+          if (sym) {
+            subDecl = cls;
+            subReturn = t.checker.getDeclaredTypeOfSymbol(sym);
+            isShim = false;
+            break;
+          }
+        }
+      }
+    }
     const subType = subReturn && subDecl && !isShim ? t.type(subReturn, e).replace(/\?$/, '') : '';
     if (subType && subType !== 'TeardownHandle' && subType !== 'Any' && subType !== 'Unit' && !subType.startsWith('Rx')) {
       const value = /^(?:OutputEmitterRef|EventEmitter|Emitter)<(.*)>[?!]?$/.exec(t.typeOf(target))?.[1];
@@ -271,7 +286,22 @@ export const kotlinHooks: TranslatorHooks<Translator> = {
   globalCall,
   methodCall,
   // `deps: [new Inject(TOKEN)]` names the token itself.
-  newCall: (t, name, e) => (name === 'Inject' && e.arguments?.[0] && t.resolve(ts.skipParentheses(e.expression))?.declarations?.[0]?.getSourceFile().fileName.startsWith('/__shims__/') ? t.coerce(e.arguments[0], 'Any?') : undefined),
+  newCall: (t, name, e) => {
+    if (name === 'Inject' && e.arguments?.[0] && t.resolve(ts.skipParentheses(e.expression))?.declarations?.[0]?.getSourceFile().fileName.startsWith('/__shims__/')) {
+      return t.coerce(e.arguments[0], 'Any?');
+    }
+    if (name === 'InjectionToken' && e.arguments && e.arguments.length >= 2 && t.resolve(ts.skipParentheses(e.expression))?.declarations?.[0]?.getSourceFile().fileName.startsWith('/__shims__/')) {
+      const opt = ts.skipParentheses(e.arguments[1]);
+      if (ts.isObjectLiteralExpression(opt)) {
+        const factoryProp = opt.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'factory');
+        const factoryExpr = factoryProp ? ts.skipParentheses(factoryProp.initializer) : undefined;
+        if (factoryExpr && (ts.isArrowFunction(factoryExpr) || ts.isFunctionExpression(factoryExpr)) && !factoryExpr.parameters.length && !ts.isBlock(factoryExpr.body)) {
+          return `InjectionToken(${t.coerce(e.arguments[0], 'String')}, jsObjectOf("factory" to jsFunction { ${t.coerce(factoryExpr.body, 'Any?')} }))`;
+        }
+      }
+    }
+    return undefined;
+  },
   constructorParameter: parameterInject,
   componentField(t, m, name) {
     const callee = m.initializer ? t.calleeName(m.initializer) : '';

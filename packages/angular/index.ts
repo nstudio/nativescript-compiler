@@ -168,7 +168,7 @@ export default function adapter(core: CoreApi): FrameworkAdapter {
         if (existing) return existing.alias;
         let alias = e.name;
         let i = 2;
-        while (usedElementAliases.has(alias)) alias = `${e.name}$${i++}`;
+        while (usedElementAliases.has(alias) || !!core.canonical(alias)) alias = `${e.name}$${i++}`;
         usedElementAliases.add(alias);
         uniqueElements.set(key, { name: e.name, alias, from: e.from });
         return alias;

@@ -225,6 +225,7 @@ export const declarationsMethods = {
 				if (ts.isBinaryExpression(b) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(b.operatorToken.kind)) return isNullableInit(b.right);
 				if (ts.isBinaryExpression(b) && b.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return isNullableInit(b.left) || isNullableInit(b.right);
 				if (!this.library && (ts.isPropertyAccessExpression(b) || ts.isElementAccessExpression(b)) && !!this.core?.isNullableProperty?.(b)) return true;
+				if (this.states.nullishRead(b)) return true;
 				if (isNullable(this.declaredTypeOf(b) ?? '')) return true;
 				if (ts.isCallExpression(b)) {
 					const rd = this.checker.getResolvedSignature(b)?.getDeclaration();
