@@ -606,7 +606,7 @@ export interface SwiftTranslatorView extends TranslatorView {
 /** What a Kotlin hook is given of the Kotlin translator. */
 export interface KotlinTranslatorView extends TranslatorView {
 	/** A function literal's code, as a value of `slot` (a Kotlin function type) where given. */
-	closure(fn: ts.ArrowFunction | ts.FunctionExpression, slot?: string): string;
+	closure(fn: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration, slot?: string): string;
 	/** A function value's code (a declared function by reference, `::f`). */
 	functionValue(e: ts.Expression): string;
 	/** A memo of `fn` (`Memo<rt>`), its body indented from `base`. */

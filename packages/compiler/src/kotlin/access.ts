@@ -603,8 +603,10 @@ export const accessMethods = {
 		const target = this.isAsserted(read) ? this.present(read, key, e.expression, isWriteTarget(e)) : read;
 		const t = raw ? 'Any?' : this.typeOf(e.expression).replace(/\?$/, '');
 		const q = e.questionDotToken ? '?' : '';
+		const opt = (!!q || (!!(e.flags & ts.NodeFlags.OptionalChain) && (this.typeOf(e.expression).endsWith('?') || this.isAsserted(read)))) && !isWriteTarget(e);
+		const optRecv = opt ? this.unasserted(read) : target;
 		if (raw) {
-			const code = this.keyed('get', target, key);
+			const code = opt ? `${RT.jsGetIfPresent}(${optRecv}, ${this.propertyKey(key)})` : this.keyed('get', target, key);
 			const rt = this.typeOf(e);
 			if (!isWriteTarget(e)) return isUntyped(spelledType(rt)) ? code : this.fromAnyCode(code, rt, true);
 		}
@@ -663,28 +665,29 @@ export const accessMethods = {
 			return vt.endsWith('?') || optional ? read : z && z !== 'null' ? `(${read} ?: ${z})` : this.asserted(read);
 		}
 		if (this.isAny(e.expression)) {
-			const code = this.keyed('get', target, key);
+			const code = opt ? `${RT.jsGetIfPresent}(${optRecv}, ${this.propertyKey(key)})` : this.keyed('get', target, key);
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAny(code, isCompared(e) ? optionalType(rt) : rt);
 		}
 		// A key the type does not declare (`activity['_callbacks']` on a Java object, `button['testAttr']`), the object's by name.
 		if (ts.isStringLiteral(key) && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression)).getProperty(key.text)) {
-			const code = `${RT.jsGet}(${target}, ${kotlinString(key.text)})`;
+			const code = `${opt ? RT.jsGetIfPresent : RT.jsGet}(${optRecv}, ${kotlinString(key.text)})`;
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}
 		if (ts.isStringLiteral(key) && definedField(this.states, () => this.shapeFacts(), e.expression, key.text)) {
 			if (isWriteTarget(e)) throw this.error(e, `a write of a field Object.defineProperty may restrict by an element access (write \`.${key.text}\`)`);
-			if (!q) return this.fromAnyCode(`${RT.jsGet}(${target}, ${kotlinString(key.text)})`, this.typeOf(e), true);
+			if (!opt) return this.fromAnyCode(`${RT.jsGet}(${target}, ${kotlinString(key.text)})`, this.typeOf(e), true);
 		}
 		if (ts.isStringLiteral(key)) {
 			const prop = this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression)).getProperty(key.text);
 			const called = ts.isCallExpression(e.parent) && e.parent.expression === e;
+			const dotQ = q || (opt ? '?' : '');
 			if (prop && prop.flags & ts.SymbolFlags.Method && !called && !this.isFunctionField(prop)) {
 				const method = this.isCompiledMethod(prop) ? this.compiledMethodIdent(prop, key.text) : ident(key.text);
-				return q === '?' ? `${target}?.let { __r -> __r::${method} }` : `${target}::${method}`;
+				return dotQ === '?' ? `${optRecv}?.let { __r -> __r::${method} }` : `${target}::${method}`;
 			}
-			return `${target}${q}.${ident(fieldMember(key, key.text))}`;
+			return `${opt ? optRecv : target}${dotQ}.${ident(fieldMember(key, key.text))}`;
 		}
 		const keyed = symbolField(this, e);
 		if (keyed) {
@@ -713,12 +716,14 @@ export const accessMethods = {
 		// A computed key on an object (`this[side + 'Drawer']`): its members by name.
 		if (this.isObjectRef(e.expression)) {
 			// Library mode: the object as it is, whatever shape its type gives it (a generic `owner: T`).
-			const code = this.keyed('get', this.library && !isWriteTarget(e) ? this.coerce(e.expression, 'Any?') : target, key);
+			const recv = opt ? optRecv : this.library && !isWriteTarget(e) ? this.coerce(e.expression, 'Any?') : target;
+			const code = opt ? `${RT.jsGetIfPresent}(${recv}, ${this.propertyKey(key)})` : this.keyed('get', recv, key);
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}
 		if (this.typeOf(e.expression) === 'Nothing' || isIndexableTypeParameter(e.expression, this.checker)) {
-			const code = this.keyed('get', this.coerce(e.expression, 'Any?'), key);
+			const recv = this.coerce(e.expression, 'Any?');
+			const code = opt ? `${RT.jsGetIfPresent}(${recv}, ${this.propertyKey(key)})` : this.keyed('get', recv, key);
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}

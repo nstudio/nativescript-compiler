@@ -1481,7 +1481,7 @@ export class Kinds {
     const extending = "import { Injectable } from '@angular/core';\nimport { ComponentStore } from './component-store';\n@Injectable() export class Cart extends ComponentStore<string> {}\nexport const c = new Cart();\n";
     const swiftBased = translate(based, 'ios'), kotlinBased = translate(based, 'android');
     check(/^final class Store: Source(?:, JSInjectableType)? \{/m.test(swiftBased) && /super\.init\(jsNull\)/.test(swiftBased) && !/\bshared: Store/.test(swiftBased), "a plugin's @Injectable class extending a class keeps its base and its super call, a plain class (Swift)");
-    check(/^class Store : Source \{/m.test(kotlinBased) && /constructor\(\) : super\(jsNull\)/.test(kotlinBased) && /^open class Source : JSDynamic/m.test(kotlinBased) && !/shared: Store/.test(kotlinBased), "a plugin's @Injectable class extending a class keeps its base and its super call, a plain class (Kotlin)");
+    check(/^class Store : Source \{/m.test(kotlinBased) && /constructor\(\) : super\(jsNull\)/.test(kotlinBased) && /^open class Source : JS(?:Dynamic|Expando)/m.test(kotlinBased) && !/shared: Store/.test(kotlinBased), "a plugin's @Injectable class extending a class keeps its base and its super call, a plain class (Kotlin)");
     const swiftExtending = translate(extending, 'ios'), kotlinExtending = translate(extending, 'android');
     check(/^final class Cart: ComponentStore \{/m.test(swiftExtending) && /static var shared: Cart \{ Injector\.root\(Cart\.self/.test(swiftExtending), "an app's @Injectable class extending a plugin's @Injectable class extends it and is the injector's service (Swift)");
     check(/^class Cart : ComponentStore \{/m.test(kotlinExtending) && /val shared: Cart get\(\) = AppInjector\.service\(Cart::class\.java\)/.test(kotlinExtending), "an app's @Injectable class extending a plugin's @Injectable class extends it and is the injector's service (Kotlin)");
@@ -4505,6 +4505,8 @@ export class SampleEffects {
 import { Subscription } from './rxjs/Subscription';
 export function defaultHandler(a: any, b: any): any { return a; }
 export const HANDLER_TOKEN = new InjectionToken<typeof defaultHandler>('handler', { providedIn: 'root', factory: () => defaultHandler });
+export const BLOCK_TOKEN = new InjectionToken<typeof defaultHandler>('block', { providedIn: 'root', factory: () => { const fn = defaultHandler; return fn; } });
+export const METHOD_TOKEN = new InjectionToken<typeof defaultHandler>('method', { providedIn: 'root', factory() { return defaultHandler; } });
 export class PipeLike {
   sub: Subscription | null = null;
   emitter = new EventEmitter<string>();
@@ -4518,13 +4520,17 @@ export class PipeLike {
     const sw = new SwiftTranslator(ps.checker, new Map(), ps.files, { hooks: angular.swift, pluginFiles: new Set(ps.pluginFiles) });
     const swOut = translateModules(sw, ps.program, [appFile]).map((m) => m.code).join('\n');
     check(swOut.includes('Subscription({ __h.unsubscribe() })'), 'shimmed EventEmitter.subscribe wraps TeardownHandle in compiled RxJS Subscription (Swift)');
-    check(swOut.includes('InjectionToken("handler", JSObject([("factory", { () throws -> Any? in'), 'InjectionToken factory option boxes returned function as Any? (Swift)');
+    check(swOut.includes('InjectionToken("handler", JSObject([("providedIn", "root"), ("factory", { () throws -> Any? in'), 'InjectionToken arrow factory boxes returned function and preserves providedIn (Swift)');
+    check(swOut.includes('InjectionToken("block", JSObject([("providedIn", "root"), ("factory", { () throws -> Any? in'), 'InjectionToken block-bodied factory boxes returned function (Swift)');
+    check(swOut.includes('InjectionToken("method", JSObject([("providedIn", "root"), ("factory", { () throws -> Any? in'), 'InjectionToken method-shorthand factory boxes returned function (Swift)');
 
     const pk = createProgram([appFile, subFile], new Map(), 'android', modulesDir);
     const kt = new Translator(pk.checker, new Map(), pk.files, { appModule: 'org.example.wt', hooks: angular.kotlin, pluginFiles: new Set(pk.pluginFiles), native: (t) => new AndroidNativeAPI(t, androidClassPath(null, { archives: [], dependencies: [] })) });
     const ktOut = translateKotlinModules(kt, pk.program, [appFile]).map((m) => m.code).join('\n');
     check(ktOut.includes('Subscription({ __h.unsubscribe() })'), 'shimmed EventEmitter.subscribe wraps TeardownHandle in compiled RxJS Subscription (Kotlin)');
-    check(ktOut.includes('InjectionToken("handler", jsObjectOf("factory" to jsFunction {'), 'InjectionToken factory option boxes returned function as Any? (Kotlin)');
+    check(ktOut.includes('InjectionToken("handler", jsObjectOf("providedIn" to "root", "factory" to jsFunction {'), 'InjectionToken arrow factory boxes returned function and preserves providedIn (Kotlin)');
+    check(ktOut.includes('InjectionToken("block", jsObjectOf("providedIn" to "root", "factory" to jsFunction {'), 'InjectionToken block-bodied factory boxes returned function (Kotlin)');
+    check(ktOut.includes('InjectionToken("method", jsObjectOf("providedIn" to "root", "factory" to jsFunction {'), 'InjectionToken method-shorthand factory boxes returned function (Kotlin)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

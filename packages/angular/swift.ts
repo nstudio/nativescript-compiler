@@ -372,10 +372,30 @@ export const swiftHooks: TranslatorHooks<Translator> = {
     if (name === 'InjectionToken' && e.arguments && e.arguments.length >= 2 && t.resolve(e.expression)?.declarations?.[0]?.getSourceFile().fileName.startsWith('/__shims__/')) {
       const opt = ts.skipParentheses(e.arguments[1]);
       if (ts.isObjectLiteralExpression(opt)) {
-        const factoryProp = opt.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === 'factory');
-        const factoryExpr = factoryProp ? ts.skipParentheses(factoryProp.initializer) : undefined;
-        if (factoryExpr && (ts.isArrowFunction(factoryExpr) || ts.isFunctionExpression(factoryExpr)) && !factoryExpr.parameters.length && !ts.isBlock(factoryExpr.body)) {
-          return `InjectionToken(${t.coerce(e.arguments[0], 'String')}, JSObject([("factory", { () throws -> Any? in return ${t.coerce(factoryExpr.body, 'Any?')} })]))`;
+        const factoryProp = opt.properties.find(
+          (p): p is ts.PropertyAssignment | ts.MethodDeclaration =>
+            (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p)) && p.name.getText() === 'factory',
+        );
+        const factoryFn = factoryProp ? (ts.isMethodDeclaration(factoryProp) ? factoryProp : ts.skipParentheses(factoryProp.initializer)) : undefined;
+        if (factoryFn && (ts.isArrowFunction(factoryFn) || ts.isFunctionExpression(factoryFn) || ts.isMethodDeclaration(factoryFn)) && !factoryFn.parameters.length && factoryFn.body) {
+          const entries: string[] = [];
+          let supported = true;
+          for (const p of opt.properties) {
+            if (p === factoryProp) {
+              const fnCode = !ts.isBlock(factoryFn.body)
+                ? `{ () throws -> Any? in return ${t.throwsInfo.expr(factoryFn.body) ? 'try ' : ''}${t.coerce(factoryFn.body, 'Any?')} }`
+                : `{ () throws -> Any? in${t.functionBody(factoryFn, 'Any?', t.indent).slice(1)}`;
+              entries.push(`("factory", ${fnCode})`);
+            } else if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
+              entries.push(`(${core.swift.string(p.name.text)}, ${t.coerce(p.initializer, 'Any?')})`);
+            } else if (ts.isShorthandPropertyAssignment(p)) {
+              entries.push(`(${core.swift.string(p.name.text)}, ${t.coerce(p.name, 'Any?')})`);
+            } else {
+              supported = false;
+              break;
+            }
+          }
+          if (supported) return `InjectionToken(${t.coerce(e.arguments[0], 'String')}, JSObject([${entries.join(', ')}]))`;
         }
       }
     }

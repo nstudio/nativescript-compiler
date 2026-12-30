@@ -53,7 +53,7 @@ export class CommunityHubService {
 	const swMods = translateSwiftModules(sw, program, [file]);
 	addSwiftInterfaces(sw, swMods);
 	const swiftCode = [...swMods.map((m) => m.code), sw.shapesCode()].join('\n');
-	assert.match(swiftCode, /let selection: HubSelection\? = .*self\._pendingHubSelection\.optional/, `Swift must bind selection optional:\n${swiftCode}`);
+	assert.match(swiftCode, /let selection: HubSelection\? = self\._pendingHubSelection\.optional/, `Swift must bind selection optional without unnecessary try:\n${swiftCode}`);
 	assert.doesNotMatch(swiftCode, /_pendingHubSelection\.present\("_pendingHubSelection"\)/, `Swift must not unwrap nullish field with .present():\n${swiftCode}`);
 
 	const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), files, { lenientApp: true, appModule: 'org.example.app', errors: [] });
@@ -106,4 +106,40 @@ export function run(hub: HubService): string {
 	assert.match(swiftCode, /final class HubService: JSDynamic/, `HubService must conform to JSDynamic when structurally wrapped for PostMediaSource:\n${swiftCode}`);
 	assert.match(swiftCode, /case "postImageUrl":/, `HubService must expose postImageUrl in jsKey:\n${swiftCode}`);
 	assert.match(swiftCode, /case "postEmbeds":/, `HubService must expose postEmbeds in jsKey:\n${swiftCode}`);
+});
+
+test('optional element access x?.[k] emits jsGetOptional/jsGetIfPresent on Kotlin and Swift', () => {
+	const source = `
+export function pickHighlighted(hit: any, names: string[]): string {
+	for (const name of names) {
+		const value = hit?._highlightResult?.[name]?.value;
+		if (typeof value === 'string' && value.length > 0) return value;
+	}
+	return '';
+}
+
+export class Bag {
+	title = 'ok';
+}
+
+export function readUndeclared(bag: Bag | undefined, key: string): any {
+	return [bag?.['missing'], bag?.[key]];
+}
+`;
+	const { program, file } = createInMemoryProgram(source, true);
+	const files = program.getSourceFiles();
+
+	const kt = new KotlinTranslator(program.getTypeChecker(), new Map(), files, { appModule: 'org.example.app', errors: [] });
+	const ktMods = translateKotlinModules(kt, program, [file]);
+	addKotlinInterfaces(kt, ktMods);
+	const kotlinCode = [...ktMods.map((m) => m.code), kt.shapesCode()].join('\n');
+	assert.match(kotlinCode, /jsGetOptional\(jsGetOptional\(jsGetOptional\(hit, "_highlightResult"\), name\), "value"\)/, `Kotlin must use jsGetOptional across optional element access:\n${kotlinCode}`);
+	assert.match(kotlinCode, /jsGetOptional\(bag, "missing"\)/, `Kotlin must use jsGetOptional for optional undeclared literal key:\n${kotlinCode}`);
+	assert.match(kotlinCode, /jsGetOptional\(bag, key\)/, `Kotlin must use jsGetOptional for optional computed key on object ref:\n${kotlinCode}`);
+
+	const sw = new SwiftTranslator(program.getTypeChecker(), new Map(), files, { errors: [] });
+	const swMods = translateSwiftModules(sw, program, [file]);
+	addSwiftInterfaces(sw, swMods);
+	const swiftCode = [...swMods.map((m) => m.code), sw.shapesCode()].join('\n');
+	assert.match(swiftCode, /jsGetIfPresent\(jsGetIfPresent\(jsGetIfPresent\(hit, "_highlightResult"\), name\), "value"\)/, `Swift must use jsGetIfPresent across optional element access:\n${swiftCode}`);
 });

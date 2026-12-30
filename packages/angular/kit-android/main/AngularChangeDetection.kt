@@ -343,7 +343,7 @@ object Zone {
                 if (!enter(view) || view.aborted) continue
                 val phase0Prefix: List<Int>? = if (effect.key.size >= 2 && effect.key[effect.key.size - 2] == 0) effect.key.subList(0, effect.key.size - 2) else null
                 if (phase0Prefix != openPrefix) {
-                    if (openPrefix != null) jsReport { EmbeddedViews.flush() }
+                    if (openPrefix != null) try { EmbeddedViews.flush() } catch (e: Throwable) { jsReportUncaught(jsCaught(e)) }
                     if (phase0Prefix != null) EmbeddedViews.begin()
                     openPrefix = phase0Prefix
                 }
@@ -358,7 +358,7 @@ object Zone {
         } finally {
             if (openPrefix != null) {
                 openPrefix = null
-                jsReport { EmbeddedViews.flush() }
+                try { EmbeddedViews.flush() } catch (e: Throwable) { jsReportUncaught(jsCaught(e)) }
             }
             for (v in enteredViews) {
                 v.inPass = false

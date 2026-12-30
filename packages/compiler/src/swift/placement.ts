@@ -113,6 +113,7 @@ export const placementMethods = {
 		if (use !== 'value') return use === 'member';
 		const slot = slotOf(e, this.checker);
 		if (!slot || this.states.nullishHeld(slot)) return false;
+		if (this.lenientApp && !this.library && ts.isVariableDeclaration(slot) && slot.initializer && this.states.hasNullishRead(slot.initializer)) return false;
 		// A library's parameter (`indexOf(searchElement: T)`) takes the type its call instantiates.
 		const contextual = slot.getSourceFile().isDeclarationFile ? this.checker.getContextualType(e) : undefined;
 		const t = contextual ? this.type(contextual, e) : ts.isFunctionLike(slot) ? this.returnTypeOf(slot as ts.SignatureDeclaration) : ts.isIdentifier((slot as ts.NamedDeclaration).name ?? slot) ? this.typeOf((slot as ts.NamedDeclaration).name!) : 'Any?';
