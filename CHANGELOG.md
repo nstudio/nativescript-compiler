@@ -4,6 +4,34 @@ All notable changes to `@nstudio/nativescript-compiler` and its framework adapte
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [9.2.1] - 2026-12-31
+
+Performance, runtime conformance, and cross-backend parity release for `@nstudio/nativescript-compiler` and all 7 framework adapters.
+
+Built with `NativeScriptKit` generated from `@nativescript/core@9.2.2`.
+
+### Performance & Build Speed
+- **Faster translation & native builds**: Cached per-file `ts.TypeChecker` lookups, parallelized Swift and Kotlin file translation across workers, and reduced redundant kit/adapter work during builds.
+- **Angular template compaction**: Compacted generated Angular template bindings (`kitAttrs(...)` and deduplicated update paths) for smaller Swift/Kotlin output and faster native compilation.
+- **Faster runtime JSON, DTOs & collections**:
+  - Added fast paths in `JSON.parse` / `JSON.stringify` on both Swift and Kotlin runtimes.
+  - Lowered eligible non-escaping immutable Swift DTOs to value-type `struct`s (Tier C), eliminating ARC traffic and heap allocations.
+  - Optimized `JSMap` / `JSSet` lookups and iteration hot paths across both backends.
+
+### Cross-Backend Parity & Bug Fixes
+- **Runtime `instanceof Function` & `Object.create` prototype parity**:
+  - `jsInstanceOfNamed(..., "Function")` now walks the prototype chain to `Function.prototype` on both Swift and Kotlin, fixing `fn instanceof Function`, `Promise.prototype.{then,catch} instanceof Function`, `Array.prototype.*.call(fn, ...)`, class constructors, and `Object.setPrototypeOf(fn, null)`.
+  - `JSPrototypes.prototypeOf` now honors `o.jsPrototype` created by `Object.create(proto)` on both backends, and Swift's class prototype lookup skips Swift's internal root class (`_TtCs12_SwiftObject`).
+- **Kotlin `instanceof FormData` & host callback reporting**: Lowered `instanceof FormData` (and other library/DOM classes without direct Kotlin types) to `jsInstanceOfNamed`, and split void Java/Android host override error reporting onto `jsReportHostCallback`.
+- **Swift laundered arguments & detached method receivers**: Brought Swift `laundered.ts` into parity with Kotlin (`2456`, `2457`) and fixed detached method receiver binding (`1836`) on both Swift and Kotlin (`known-failures.json` reduced to 3 Swift / 1 Kotlin).
+
+### Conformance & Release Operations
+- **+263 ECMA-262 `tc39/test262` native passes (0 regressions)**:
+  - **Swift**: **7,226 passing** (**+138**, **93.4%** accepted pass rate, 0 compile errors).
+  - **Kotlin**: **7,401 passing** (**+125**, **94.3%** accepted pass rate, 0 compile errors; **100%** on Map and Set).
+- **8/8 multi-framework live E2E verification**: Verified `vue`, `svelte`, `react`, and `solid` templates on iOS Simulator and Android Emulator (`--shrink` APKs at 2.3–2.5 MB).
+- **CI & release automation**: Added npm CDN propagation wait before E2E runs in `.github/workflows/e2e.yml` and `--changelog` automation in `scripts/generate-changelog.mjs`.
+
 ## [9.2.0] - 2026-12-30
 
 First general availability (GA) release of `@nstudio/nativescript-compiler` and its 7 framework adapters, compiling NativeScript apps (TypeScript, `@nativescript/core`, framework templates, and plugins) directly to native **Swift** (iOS) and **Kotlin** (Android) with **no JavaScript runtime** in the release binary.
@@ -47,4 +75,5 @@ Built with `NativeScriptKit` generated from `@nativescript/core@9.2.2`.
 - **14/14 End-to-End template matrix**: All 7 framework templates (`ts`, `ng`, `vue`, `svelte`, `octane`, `solid`, `react`) compiled, launched, and verified on both iOS Simulator and Android Emulator.
 - **Production app qualification**: Verified end-to-end across `openjs-app`, `ns-duo-guitar`, `ns-myfender`, and `heykiddo-talk-angular` on both iOS and Android (`--shrink`).
 
+[9.2.1]: https://github.com/nstudio/nativescript-compiler/compare/v9.2.0...v9.2.1
 [9.2.0]: https://github.com/nstudio/nativescript-compiler/releases/tag/v9.2.0
