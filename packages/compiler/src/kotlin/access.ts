@@ -338,7 +338,7 @@ export const accessMethods = {
 			const t = this.typeOf(e);
 			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
 			// Library mode: a member an untyped object may lack, as script reads it (its type's undefined).
-			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.nullOk.has(e) || isCompared(e) || (!this.library && this.nullTolerant(e) && /^JSRecord</.test(t)) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
+			return isUntyped(spelledType(t)) || (!this.library && (t === 'Unit' || t === 'Unit?')) || isWriteTarget(e) ? code : this.nullOk.has(e) || isCompared(e) || (!this.library && this.nullTolerant(e) && /^JSRecord</.test(t)) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
 		}
 		if (byKey(this, e)) {
 			const read = e.questionDotToken || inChain || base.endsWith('?') ? `${this.expr(target)}?.get(${kotlinString(name)})` : `${recv()}[${kotlinString(name)}]`;
@@ -357,6 +357,11 @@ export const accessMethods = {
 		if (base === 'EventData' && (name === 'value' || name === 'item')) {
 			const t = this.typeOf(e);
 			return isUntyped(spelledType(t)) ? `${this.expr(target)}.${name}` : this.fromAny(`${this.expr(target)}.${name}`, t);
+		}
+		const detached = !this.isInstanceKey(e.name) ? this.detachedMethod(e) : null;
+		if (detached) {
+			const fn = this.withThis(detached, 'null', true, () => this.closure(detached, this.typeOf(e)));
+			return this.pure(target) && !this.typeOf(target).endsWith('?') ? fn : `kotlin.run { ${recv()}; ${fn} }`;
 		}
 		// A method used as a value is a bound reference.
 		const symbol = this.checker.getSymbolAtLocation(e.name);

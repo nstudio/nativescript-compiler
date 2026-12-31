@@ -601,7 +601,7 @@ public func jsObjectFromEntries<S: Sequence>(_ entries: S) throws -> JSRecord<An
     let record = JSRecord<Any?>()
     for entry in entries {
         guard jsFlat(entry) != nil, !(jsFlat(entry) is JSNull) else { throw JSException(JSTypeError("Iterator value \(jsToString(entry)) is not an entry object")) }
-        record[jsToString(try jsGet(entry, "0"))] = try jsGet(entry, "1")
+        record[try jsPropertyKeyThrowing(try jsGet(entry, "0"))] = try jsGet(entry, "1")
     }
     return record
 }
@@ -643,9 +643,12 @@ public func jsObjectAssign(_ target: Any?, spread sources: [Any?]) throws -> Any
     let to = try jsToObject(target)
     for source in sources {
         let flat = jsFlat(source)
-        if !(flat is AnyClass), let dynamic = flat as? JSDynamic {
-            for key in dynamic.jsKeys { try jsSet(to, key, dynamic[jsKey: key]) }
-            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(to, key, dynamic[jsKey: key]) }
+        if let o = flat as? JSObject {
+            for key in o.jsKeys where jsPropertyIsEnumerable(o, key) { try jsSet(to, key, try jsGet(o, key)) }
+            for key in o.jsSymbolKeys where jsPropertyIsEnumerable(o, key) { try jsSet(to, key, try jsGet(o, key)) }
+        } else if !(flat is AnyClass), let dynamic = flat as? JSDynamic {
+            for key in dynamic.jsKeys { try jsSet(to, key, try jsGet(dynamic, key)) }
+            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(to, key, try jsGet(dynamic, key)) }
         } else if let indexed = jsIndexedSource(source) {
             for key in jsKeysOf(indexed) { try jsSet(to, key, jsField(indexed, key)) }
         }

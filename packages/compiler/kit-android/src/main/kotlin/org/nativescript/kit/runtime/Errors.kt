@@ -232,8 +232,17 @@ internal fun jsReportExit(m: JSMicrotasks?) {
     m?.exitCallback()
 }
 
-/** Runs `body`; an error it throws is reported as uncaught, as a JavaScript host reports an exception escaping a callback. */
+/** Runs `body`; an error it throws is reported as uncaught without draining microtasks (matching Swift `jsReport`). */
 inline fun jsReport(body: () -> Unit) {
+    try {
+        body()
+    } catch (e: Throwable) {
+        jsReportThrown(e)
+    }
+}
+
+/** Runs `body` at a Java/Android host callback boundary: reports uncaught errors and drains microtasks on outermost exit. */
+inline fun jsReportHostCallback(body: () -> Unit) {
     val m = jsReportEnter()
     try {
         body()

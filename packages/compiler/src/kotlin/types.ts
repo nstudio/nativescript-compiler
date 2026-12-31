@@ -422,16 +422,14 @@ export const typesMethods = {
 		const heldAs = this.thisTypes.get(n);
 		if (heldAs) return heldAs;
 		if (this.untypedThis.has(n) || this.holdsFunctionObject(n)) return 'Any?';
-		if (this.launderedRead(n)) return 'Any?';
+		const launderedSlot = this.launderedSlotType(n);
+		if (launderedSlot) return launderedSlot;
 		if (!this.library && (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n))) {
 			const named = ts.isPropertyAccessExpression(n) ? n.name : n;
 			const own = n.parent && (ts.isPropertyDeclaration(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n ? n.parent : this.checker.getSymbolAtLocation(named)?.valueDeclaration;
 			if (own && this.overUntypedField(own)) return 'Any?';
 			// A constant holding a class's prototype (`const proto = KeyframeAnimation.prototype`): the prototype object, read by key.
 			if (own && ts.isVariableDeclaration(own) && own.parent.flags & ts.NodeFlags.Const && own.initializer && this.classPrototypeRef(own.initializer)) return 'Any?';
-			// A slot given an instance of another class through an unchecked assertion: held as every value it is given is.
-			const laundered = own ? this.launderedType(own) : null;
-			if (laundered) return laundered;
 			// Undeclared JS class fields (`this._matrix = ...`, `_this._matrix = ...`, `this._permissionHandler = ...`) are emitted as `Any? = null`.
 			if (own && (ts.isBinaryExpression(own) || ts.isPropertyAccessExpression(own)) && /\.m?js$/.test(own.getSourceFile().fileName) && !!ts.findAncestor(own, ts.isClassLike)) return 'Any?';
 			if (ts.isPropertyAccessExpression(n)) {

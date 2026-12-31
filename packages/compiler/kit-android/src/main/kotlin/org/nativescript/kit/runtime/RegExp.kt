@@ -516,7 +516,7 @@ fun jsSplitUntyped(s: String, separator: Any?, limit: Double? = null): JSArray<S
 }
 
 /** `array.join(separator)` with an untyped separator: undefined joins with a comma, null with "null". */
-fun jsJoinSeparator(separator: Any?): String = if (separator == null || separator === Unit) "," else jsToString(separator)
+fun jsJoinSeparator(separator: Any?): String = if (separator == null || separator === Unit) "," else jsToStringThrowing(separator)
 
 // Pattern syntax
 

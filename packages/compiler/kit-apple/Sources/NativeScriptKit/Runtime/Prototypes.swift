@@ -661,6 +661,7 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
     guard let v = jsFlat(value), !(v is JSNull) else { throw JSException(JSTypeError("Cannot convert undefined or null to object")) }
     switch v {
     case let o as JSObject: return JSPrototypes.prototypeOf(object: o)
+    case let r as JSRecordWrapper: return JSPrototypes.prototypeOf(object: r.jsRecordObject)
     case let cls as AnyClass: return JSPrototypes.prototypeOf(class: cls)
     case let view as JSArrayBufferView where view.jsElementKind != nil:
         if let custom = JSPrototypes.customPrototype(of: view as AnyObject) { return custom }
@@ -724,6 +725,15 @@ public func jsPropertyIsEnumerable(_ object: Any?, _ key: String) -> Bool {
     switch jsFlat(object) {
     case let a as JSArrayProtocol: return key != "length" && (jsArrayIndex(key).map { a.jsHasElement(at: Int($0)) } ?? jsSideProperties(a, create: false)?.keys.contains(key) == true)
     case is String: return key != "length"
+    case let o as JSObject: return o.descriptor(key)?["enumerable"] as? Bool ?? true
+    case let d as JSDynamic:
+        if let definable = d as? JSDefinable, let side = jsSideProperties(definable, create: false), side.has(key) {
+            return side.descriptor(key)?["enumerable"] as? Bool ?? true
+        }
+        if let expando = d as? JSExpando, let extra = expando.jsExpando, extra.has(key) {
+            return extra.descriptor(key)?["enumerable"] as? Bool ?? true
+        }
+        return d.jsKeys.contains(key) || ((d as? JSSymbolKeyed)?.jsSymbolKeys.contains(key) ?? false)
     default: return (jsOwnPropertyDescriptor(object, key) as? JSObject)?["enumerable"] as? Bool ?? true
     }
 }

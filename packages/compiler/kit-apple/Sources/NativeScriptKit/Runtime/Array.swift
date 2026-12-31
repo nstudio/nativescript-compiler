@@ -1449,8 +1449,11 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
 
     /// `Array.isArray(value)`.
     public static func isArray(_ value: Any?) -> Bool {
-        // JSArrayProtocol is class-bound: a value of any other kind is no array, without a conformance lookup for its type.
-        guard let v = jsFlat(value), [.swiftClass, .objCClass].contains(jsTypeKind(v)) else { return false }
+        // JSArrayProtocol is class-bound; Swift tuples represent JS fixed-length tuple arrays (e.g. Object.entries pairs).
+        guard let v = jsFlat(value) else { return false }
+        let kind = jsTypeKind(v)
+        if kind == .tuple { return true }
+        guard kind == .swiftClass || kind == .objCClass else { return false }
         return v is JSArrayProtocol
     }
 

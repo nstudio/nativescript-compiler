@@ -540,6 +540,15 @@ fun jsPropertyIsEnumerable(target: Any?, key: String): Boolean {
     return when (val v = jsBox(target)) {
         is JSArray<*> -> key != "length" && (jsArrayIndex(key)?.let { it < v.storage.size && v.jsHoles?.get(it.toInt()) != true } ?: (v.jsProperties?.keys?.contains(key) == true))
         is String -> key != "length"
+        is JSObject -> (v.descriptor(key)?.get("enumerable") as? Boolean) ?: true
+        is JSRecord<*> -> jsPropertyIsEnumerable(v.obj, key) || (v.backing?.let { jsPropertyIsEnumerable(it, key) } == true)
+        is JSDynamic -> {
+            val defined = (v as? JSDefinable)?.jsDefined
+            if (defined != null && defined.has(key)) return (defined.descriptor(key)?.get("enumerable") as? Boolean) ?: true
+            val extra = (v as? JSExpando)?.jsExpando
+            if (extra != null && extra.has(key)) return (extra.descriptor(key)?.get("enumerable") as? Boolean) ?: true
+            key in v.jsKeys || (jsIsSymbolKey(key) && v.jsHasDeclaredSymbol(key))
+        }
         else -> ((jsOwnPropertyDescriptor(target, key) as? JSObject)?.get("enumerable") as? Boolean) ?: true
     }
 }

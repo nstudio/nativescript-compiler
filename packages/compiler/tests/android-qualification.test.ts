@@ -186,7 +186,7 @@ test('Android kit runtime preserves JS globals, non-callable falsiness, Object.p
 	assert.ok(dynamic.includes('interface JSNonCallable'), 'Dynamic.kt must preserve falsy non-callables');
 	assert.ok(values.includes('is JSNonCallable -> jsTruthy(value.original)'), 'jsTruthy must unwrap JSNonCallable');
 	assert.ok(values.includes('target !is JSExpando'), 'JSDynamic JSPrototypes fallback must skip JSExpando subclasses');
-	assert.ok(values.includes('put("name", "Object")'), 'jsObjectBuiltin must expose name "Object"');
+	assert.ok(values.includes('defineProperty("name", JSPropertyDescriptor(value = "Object"'), 'jsObjectBuiltin must expose name "Object"');
 
 	const prototypes = readFileSync(resolve(repoRoot, 'packages/compiler/kit-android/src/main/kotlin/org/nativescript/kit/runtime/Prototypes.kt'), 'utf8');
 	assert.ok(prototypes.includes('p["constructor"] = cls'), 'JSPrototypes.of must attach non-enumerable constructor');

@@ -21,6 +21,10 @@ export const resultsMethods = {
 
 	/** The Swift type a function returns: `JSPromise<T>` for an async one. */
 	returnTypeOf(this: Translator, fn: ts.SignatureDeclaration): string {
+		if (ts.isGetAccessorDeclaration(fn)) {
+			const widened = this.launderedType(fn);
+			if (widened) return widened;
+		}
 		if (this.states.nullish().held.has(fn) || this.states.fallbackResult(fn)) return 'Any?';
 		const context = this.states.widenedContext(fn);
 		if (context) return this.returnTypeOf(context);

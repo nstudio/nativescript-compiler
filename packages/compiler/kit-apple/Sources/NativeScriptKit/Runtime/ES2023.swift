@@ -30,27 +30,29 @@ extension JSArray {
 /// `Object.groupBy(items, callback)`: the items under the property key the callback gives each, in JavaScript's key
 /// order. Each group is a `JSArray<S.Element>` held as the record's `V`, which the result's type says: `JSRecord<JSArray<T>?>`
 /// for TypeScript's `Partial<Record<K, T[]>>`, `JSRecord<Any?>` untyped.
-public func jsObjectGroupBy<S: Sequence, K, V>(_ items: S, _ key: (S.Element, Double) throws -> K) rethrows -> JSRecord<V> {
+public func jsObjectGroupBy<S: Sequence, K, V>(_ items: S, _ key: (S.Element, Double) throws -> K) throws -> JSRecord<V> {
     var groups: [String: JSArray<S.Element>] = [:]
     var order: [String] = []
     var index = 0.0
     for item in items {
-        let name = jsToString(try key(item, index))
+        let name = try jsPropertyKeyThrowing(try key(item, index))
         index += 1
         if let group = groups[name] { group.push(item) } else { groups[name] = [item]; order.append(name) }
     }
-    let record = JSRecord<V>()
+    let obj = JSObject()
+    JSPrototypes.setPrototype(object: obj, to: jsNull)
+    let record = JSRecord<V>(object: obj)
     for name in order { record[name] = (groups[name]! as Any) as? V }
     return record
 }
 
 /// `Object.groupBy(items, callback)` with a callback taking only the item.
-public func jsObjectGroupBy<S: Sequence, K, V>(_ items: S, _ key: (S.Element) throws -> K) rethrows -> JSRecord<V> {
+public func jsObjectGroupBy<S: Sequence, K, V>(_ items: S, _ key: (S.Element) throws -> K) throws -> JSRecord<V> {
     try jsObjectGroupBy(items) { item, _ in try key(item) }
 }
 
 /// `Object.groupBy(items, callback)` with a callback taking nothing.
-public func jsObjectGroupBy<S: Sequence, K, V>(_ items: S, _ key: () throws -> K) rethrows -> JSRecord<V> {
+public func jsObjectGroupBy<S: Sequence, K, V>(_ items: S, _ key: () throws -> K) throws -> JSRecord<V> {
     try jsObjectGroupBy(items) { (_: S.Element, _: Double) in try key() }
 }
 

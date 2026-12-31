@@ -244,7 +244,12 @@ export const constructionMethods = {
 			return `InteropReference(${value ? this.coerce(value, 'Any?') : ''})`;
 		}
 		if (name === 'URLSearchParams' && (!this.resolve(callee)?.valueDeclaration || this.resolve(callee)!.valueDeclaration!.getSourceFile().isDeclarationFile)) return `JSURLSearchParams(${args.map((a) => this.coerce(a, 'Any?')).join(', ')})`;
-		if (name === 'ArrayBuffer' && isGlobalBuiltin) return `JSArrayBuffer(${args[0] ? this.toNumber(args[0]) : ''})`;
+		if (name === 'ArrayBuffer' && isGlobalBuiltin) {
+			const a0 = args[0];
+			if (!a0) return 'JSArrayBuffer()';
+			const at = this.typeOf(a0);
+			return at === 'Double' ? `JSArrayBuffer(${this.expr(a0)})` : `JSArrayBuffer(anyLength: ${this.coerce(a0, 'Any?')})`;
+		}
 		if (TYPED_ARRAYS.includes(name) && isGlobalBuiltin) return this.newTypedArray(`JS${name}`, args);
 		if (name === 'DataView' && isGlobalBuiltin) {
 			const rest = args.slice(1).map((x) => this.optBufferNum(x));

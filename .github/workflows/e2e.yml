@@ -87,6 +87,52 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `templates=${JSON.stringify(unique)}\n`);
           '
 
+      - name: Wait for npm CDN propagation
+        env:
+          TEMPLATES_JSON: ${{ steps.resolve.outputs.templates }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const templates = JSON.parse(process.env.TEMPLATES_JSON || "[]");
+            const compiler = process.env.COMPILER || "latest";
+            const adapterFor = {
+              ng: "@nstudio/nativescript-compiler-angular",
+              vue: "@nstudio/nativescript-compiler-vue",
+              svelte: "@nstudio/nativescript-compiler-svelte",
+              octane: "@nstudio/nativescript-compiler-octane",
+              solid: "@nstudio/nativescript-compiler-solid",
+              react: "@nstudio/nativescript-compiler-react",
+            };
+            const pkgs = ["@nstudio/nativescript-compiler", ...templates.map((t) => adapterFor[t]).filter(Boolean)];
+            const maxAttempts = 18;
+            const delayMs = 10_000;
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            (async () => {
+              for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+                const missing = [];
+                for (const pkg of pkgs) {
+                  const spec = `${pkg}@${compiler}`;
+                  try {
+                    const out = execFileSync("npm", ["view", spec, "version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+                    if (!out) missing.push(spec);
+                  } catch {
+                    missing.push(spec);
+                  }
+                }
+                if (!missing.length) {
+                  console.log(`All ${pkgs.length} package(s) resolved on npm (attempt ${attempt}): ${pkgs.map((p) => `${p}@${compiler}`).join(", ")}`);
+                  return;
+                }
+                if (attempt === maxAttempts) {
+                  console.error(`Timed out waiting for npm propagation: ${missing.join(", ")}`);
+                  process.exit(1);
+                }
+                console.log(`Attempt ${attempt}/${maxAttempts}: waiting for npm propagation (${missing.join(", ")})...`);
+                await sleep(delayMs);
+              }
+            })();
+          '
+
   ios:
     name: iOS · ${{ matrix.template }} template
     needs: plan

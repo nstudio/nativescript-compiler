@@ -1,6 +1,6 @@
 // Receivers and `thisArg`: unchecked receivers, the built-in methods that take a `thisArg`, and functions that read `this`.
 import ts from 'typescript';
-import { declaresThis, isLibDeclaration } from '../ast.ts';
+import { declaresThis, isLibDeclaration, isWriteTarget } from '../ast.ts';
 import { TYPED_ARRAYS } from '../globals.ts';
 
 /**
@@ -176,4 +176,50 @@ function readsThis(fn: ts.FunctionLikeDeclaration): boolean {
 	for (const p of fn.parameters) visit(p);
 	if (fn.body) visit(fn.body);
 	return found;
+}
+
+/**
+ * A property access reading a class or object-literal method as a standalone value (`const f = obj.m; f();`
+ * or `(0, obj.m)()`), where the method reads `this` and every use of the detached value is a direct call with
+ * no receiver (never passed to a `thisArg`-bearing API like `observable.on('tap', this.onTap, this)` or `.call`/`.bind`).
+ * Returns the method declaration when it must run with `this === undefined`; null otherwise.
+ */
+export function detachedMethodRead(e: ts.PropertyAccessExpression, checker: ts.TypeChecker): ts.MethodDeclaration | null {
+	if (e.questionDotToken || e.expression.kind === ts.SyntaxKind.SuperKeyword || isWriteTarget(e)) return null;
+	if ((ts.isCallExpression(e.parent) && e.parent.expression === e) || ts.isPropertyAccessExpression(e.parent)) return null;
+	const decl = checker.getSymbolAtLocation(e.name)?.valueDeclaration;
+	if (!decl || !ts.isMethodDeclaration(decl) || !decl.body || decl.asteriskToken || decl.typeParameters?.length || decl.getSourceFile().isDeclarationFile) return null;
+	if (ts.isClassLike(decl.parent) && decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)) return null;
+	if (!ts.isClassLike(decl.parent) && !ts.isObjectLiteralExpression(decl.parent)) return null;
+	if (decl.parameters.some((p) => p.dotDotDotToken || (ts.isIdentifier(p.name) && p.name.text === 'this'))) return null;
+	if (!readsThis(decl)) return null;
+	// Direct indirect call: `(0, obj.m)(...)`.
+	let cur: ts.Node = e;
+	while (ts.isParenthesizedExpression(cur.parent) || (ts.isBinaryExpression(cur.parent) && cur.parent.operatorToken.kind === ts.SyntaxKind.CommaToken && cur.parent.right === cur)) {
+		cur = cur.parent;
+	}
+	if (ts.isCallExpression(cur.parent) && cur.parent.expression === cur && cur !== e) return decl;
+	// Local `const f = obj.m;` whose every use is a direct receiver-less call `f(...)` or `typeof f`.
+	if (!ts.isVariableDeclaration(cur.parent) || cur.parent.initializer !== cur || !ts.isIdentifier(cur.parent.name)) return null;
+	const vd = cur.parent;
+	if (!(vd.parent.flags & ts.NodeFlags.Const)) return null;
+	const sym = checker.getSymbolAtLocation(vd.name);
+	if (!sym) return null;
+	const scope = ts.findAncestor(vd, (n) => ts.isBlock(n) || ts.isSourceFile(n));
+	if (!scope) return null;
+	let called = false;
+	let escaped = false;
+	const scan = (n: ts.Node): void => {
+		if (escaped) return;
+		if (ts.isIdentifier(n) && n !== vd.name && checker.getSymbolAtLocation(n) === sym) {
+			const p = n.parent;
+			if (ts.isCallExpression(p) && p.expression === n) called = true;
+			else if (ts.isTypeOfExpression(p) && p.expression === n) return;
+			else escaped = true;
+			return;
+		}
+		ts.forEachChild(n, scan);
+	};
+	scan(scope);
+	return called && !escaped ? decl : null;
 }

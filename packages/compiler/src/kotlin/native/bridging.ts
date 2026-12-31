@@ -299,7 +299,7 @@ export function reportingOverride(code: string, ret: string): string {
 	const body = lines.slice(guard + 1, close).map((l) => (l ? '    ' + l : l));
 	if (!body.some((l) => l.trim())) return code;
 	const indent = /^\s*/.exec(lines[close])![0];
-	return [...lines.slice(0, guard + 1), fallback === null ? `${indent}    ${RT.jsReport} {` : `${indent}    return ${RT.jsReportedOr}(${fallback}) {`, ...body, `${indent}    }`, lines[close]].join('\n');
+	return [...lines.slice(0, guard + 1), fallback === null ? `${indent}    ${RT.jsReportHostCallback} {` : `${indent}    return ${RT.jsReportedOr}(${fallback}) {`, ...body, `${indent}    }`, lines[close]].join('\n');
 }
 
 /** A class's members, with the realm its overrides' guards read when any has one: the realm that made the object. */

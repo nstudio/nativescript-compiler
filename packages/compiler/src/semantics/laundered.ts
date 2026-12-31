@@ -172,3 +172,24 @@ export function launderedSlots(checker: ts.TypeChecker, files: readonly ts.Sourc
 	}
 	return out;
 }
+
+/** The declaration of a laundered slot whose member `n` reads, or null. */
+export function launderedReadDecl(checker: ts.TypeChecker, n: ts.Node): ts.Declaration | null {
+	if (!(ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n))) return null;
+	const recv = ts.skipOuterExpressions(n.expression);
+	const named = ts.isPropertyAccessExpression(recv) ? recv.name : ts.isIdentifier(recv) ? recv : undefined;
+	return (named && checker.getSymbolAtLocation(named)?.valueDeclaration) ?? null;
+}
+
+const holdsCache = new WeakMap<ts.TypeChecker, Map<ts.Declaration, LaunderedHold>>();
+
+/** Cached lookup of a declaration's laundered hold (`parameter`, `property`, or `get` accessor). */
+export function launderedHoldOf(checker: ts.TypeChecker, files: readonly ts.SourceFile[], d: ts.Node): LaunderedHold | null {
+	if (!(ts.isParameter(d) || ts.isPropertyDeclaration(d) || ts.isGetAccessorDeclaration(d))) return null;
+	let holds = holdsCache.get(checker);
+	if (!holds) {
+		holds = launderedSlots(checker, files);
+		holdsCache.set(checker, holds);
+	}
+	return holds.get(d) ?? null;
+}

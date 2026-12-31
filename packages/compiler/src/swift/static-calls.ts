@@ -75,10 +75,10 @@ export const staticCallsMethods = {
 					const el = T().replace(/^JSArray<(.*)>$/, '$1');
 					const declared = method === 'values' ? el : el.replace(/^\(String, (.*)\)$/, '$1');
 					const value = arg(0) && this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
-					const read = this.fromAnyCode(`${RT.jsField}(__o, $0)`, value);
-					const check = requireObj ? `_ = try ${RT.jsRequireObjectCoercible}(__o); return ` : '';
-					const made = `{ (__o: Any?) ${requireObj ? 'throws ' : ''}-> JSArray<${method === 'values' ? value : `(String, ${value})`}> in ${check}JSArray(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `($0, ${read})`} }) }(${keyed(arg(0))})`;
-					return requireObj ? this.marks.ownTried(made) : made;
+					const read = this.fromAnyCode(`try ${RT.jsGet}(__o, $0)`, value);
+					const check = requireObj ? `_ = try ${RT.jsRequireObjectCoercible}(__o); ` : '';
+					const made = `{ (__o: Any?) throws -> JSArray<${method === 'values' ? value : `(String, ${value})`}> in ${check}return JSArray(try ${RT.jsKeysOf}(__o).compactMap { guard ${RT.jsPropertyIsEnumerable}(__o, $0) else { return nil }; return ${method === 'values' ? read : `($0, ${read})`} }) }(${keyed(arg(0))})`;
+					return this.marks.ownTried(made);
 				}
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, sealed: ${method === 'seal'})`;
 				if (method === 'getOwnPropertyDescriptor') return `${RT.jsOwnPropertyDescriptor}(${this.restArgument(e, arg(0), 'Any?')}, ${this.propertyKey(arg(1))})`;
@@ -90,7 +90,7 @@ export const staticCallsMethods = {
 					return isUntyped(spelledType(T())) || statementLevel(e) ? code : this.fromAnyCode(code, T(), true);
 				}
 				// The overload by result: `Partial<Record<K, T[]>>` holds optional groups.
-				if (method === 'groupBy') return /^JSRecord<.*>$/.test(T()) ? `(${RT.jsObjectGroupBy}(${this.iterable(arg(0))}, ${this.fn(arg(1))}) as ${T()})` : this.fromAnyCode(`${RT.jsObjectGroupBy}(${this.iterable(arg(0))}, ${this.fn(arg(1))}) as JSRecord<Any?>`, T(), true);
+				if (method === 'groupBy') return /^JSRecord<.*>$/.test(T()) ? this.marks.ownTried(`(${RT.jsObjectGroupBy}(${this.iterable(arg(0))}, ${this.fn(arg(1))}) as ${T()})`) : this.fromAnyCode(this.marks.ownTried(`${RT.jsObjectGroupBy}(${this.iterable(arg(0))}, ${this.fn(arg(1))}) as JSRecord<Any?>`), T(), true);
 				if (method === 'create' && (e.arguments.length === 1 || e.arguments.length === 2)) {
 					return e.arguments.length === 1
 						? `${RT.jsObjectCreate}(${this.restArgument(e, e.arguments[0], 'Any?')})`

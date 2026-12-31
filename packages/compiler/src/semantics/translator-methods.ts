@@ -7,7 +7,7 @@ import { isStatic, type Throws } from './throws.ts';
 import { definesRunTimeKey, keyOf, madeBit, memberPlanOf, shapePlanOfClass, type MadeKeys, type ShapeFacts, type ShapePlan } from './shapes.ts';
 import type { ValueStates } from './states/value-states.ts';
 import { declaresThis, isWriteTarget, notIterable, resolveSymbol, thisNodes } from './ast.ts';
-import { augmentedPropertyRead, ignoresThisArg, implementedInterfaces, iterationThrows, thisArgCall, untypedNarrowedId, withoutThisArg, WELL_KNOWN_MEMBERS, type ThisArgUse } from './lang.ts';
+import { augmentedPropertyRead, detachedMethodRead, ignoresThisArg, implementedInterfaces, iterationThrows, thisArgCall, untypedNarrowedId, withoutThisArg, WELL_KNOWN_MEMBERS, type ThisArgUse } from './lang.ts';
 import { isLibDeclaration } from './ast.ts';
 import { ERRORS, isLibGlobal } from './globals.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -26,6 +26,7 @@ import { programSymbolKey } from '../program/stable-names.ts';
 import { functionNew, unmodelledIntl, unmodelledIntlMember, wrapperObject } from './refuse-construction.ts';
 import { bufferPrototype, builtinMethodReceiver, builtinPrototypeReceiver, classPrototypeMember, programMethodReceiver } from './refuse-receivers.ts';
 import { elementAccessor, functionThis, storedFunctionThis, untypedPrivateReceiver } from './refuse-scope.ts';
+import { launderedHoldOf, launderedReadDecl } from './laundered.ts';
 
 type KeyHost = { readonly states: ValueStates; shapeFacts(): ShapeFacts };
 
@@ -806,6 +807,46 @@ export const frontMethods = traceMethods('front', {
 		const optArrFrom = /^JSArray<(.+)\?>\?$/.exec(from)?.[1];
 		const optArray = optArrFrom && to === `JSArray<${optArrFrom}>` ? optArrFrom : undefined;
 		return { from, to, shapeArray, optArray };
+	},
+
+	/** A member read through an untyped laundered slot (`this.view.android` of a `Text` held where `View` is declared): untyped, whatever the declared class says. */
+	launderedRead(this: Front & { readonly library: unknown; launderedType(d: ts.Node): string | null }, n: ts.Node): boolean {
+		if (this.library) return false;
+		const d = launderedReadDecl(this.checker, n);
+		return !!d && this.launderedType(d) === 'Any?';
+	},
+
+	/** Native type for a parameter, field, or getter widened by `semantics/laundered.ts`, or null. */
+	launderedType(this: Front & { readonly library: unknown; type(t: ts.Type, n?: ts.Node): string }, d: ts.Node): string | null {
+		if (this.library) return null;
+		const hold = launderedHoldOf(this.checker, this.sourceFiles, d);
+		if (!hold) return null;
+		if (hold.kind === 'untyped') return 'Any?';
+		const t = this.type(this.checker.getDeclaredTypeOfSymbol(hold.type.getSymbol()!), d);
+		const slotType = this.type(this.checker.getTypeAtLocation((d as ts.NamedDeclaration).name!), d);
+		return slotType.endsWith('?') && !t.endsWith('?') ? `${t}?` : t;
+	},
+
+	/** Native type override for a laundered slot, read through an untyped laundered slot, or `??` headed by one. */
+	launderedSlotType(this: Front & { readonly library: unknown; launderedRead(n: ts.Node): boolean; launderedType(d: ts.Node): string | null }, n: ts.Node): string | null {
+		if (this.library) return null;
+		if (this.launderedRead(n)) return 'Any?';
+		if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.launderedRead(ts.skipOuterExpressions(n.left))) return 'Any?';
+		if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) {
+			const named = ts.isPropertyAccessExpression(n) ? n.name : n;
+			const own = n.parent && (ts.isPropertyDeclaration(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n ? n.parent : this.checker.getSymbolAtLocation(named)?.valueDeclaration;
+			return own ? this.launderedType(own) : null;
+		}
+		return null;
+	},
+
+	/** A detached class or object-literal method read whose every use is a standalone call with `this === undefined`. */
+	detachedMethod(this: Front & { readonly library: unknown }, e: ts.PropertyAccessExpression): ts.MethodDeclaration | null {
+		if (this.library) return null;
+		const m = detachedMethodRead(e, this.checker);
+		if (!m) return null;
+		if (ts.isClassLike(m.parent) && this.facts.overridesOf(rootMethod(m, this.checker)).length) return null;
+		return m;
 	},
 });
 export type FrontMethods = typeof frontMethods;

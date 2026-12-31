@@ -81,6 +81,12 @@ public final class JSArrayBuffer: JSDynamic, JSToStringTag, JSBufferSource, JSHo
         self.init(byteCount: n)
     }
 
+    /// `new ArrayBuffer(anyLength)`: runs throwing `ToNumber` (throws `TypeError` on Symbol/BigInt).
+    public convenience init(anyLength: Any?) throws {
+        let len = jsFlat(anyLength) == nil ? 0.0 : try jsToNumberThrowing(anyLength)
+        try self.init(len)
+    }
+
     init(byteCount n: Int) {
         count = n
         bytes = .allocate(byteCount: max(n, 1), alignment: 16)
@@ -148,18 +154,76 @@ public final class JSArrayBuffer: JSDynamic, JSToStringTag, JSBufferSource, JSHo
     /// `ArrayBuffer.prototype`, as far as a program reads it: its tag.
     public static let jsPrototype: JSArrayBuffer = JSArrayBuffer(byteCount: 0)
 
-    /// Own properties of `ArrayBuffer.prototype` (`constructor`, `slice`, `[Symbol.toStringTag]`).
+    /// `buffer.slice(begin, end)` with ECMA-262 `SpeciesConstructor` support.
+    func sliceDynamic(_ begin: Double? = nil, _ end: Double? = nil) throws -> AnyObject {
+        if detached { throw JSException(JSTypeError("Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer")) }
+        let (from, to) = jsRelativeRange(begin, end, count)
+        let newLen = to - from
+        var hasOverride = false
+        var ctor: Any? = nil
+        if let side = jsSideProperties(self, create: false), side.has("constructor") {
+            hasOverride = true
+            ctor = try side.get("constructor", receiver: self)
+        } else if JSArrayBuffer.jsPrototypeProps.has("constructor") {
+            let pc = try JSArrayBuffer.jsPrototypeProps.get("constructor", receiver: self)
+            if !((pc as? AnyClass) === JSArrayBuffer.self) {
+                hasOverride = true
+                ctor = pc
+            }
+        }
+        if !hasOverride && JSPrototypes.classHasOwn(JSArrayBuffer.self, JSSymbol.species.key) {
+            hasOverride = true
+            ctor = JSArrayBuffer.self
+        }
+        if hasOverride, let flat = jsFlat(ctor) {
+            if flat is JSNull || flat is JSSymbol || flat is JSBigInt || !(flat is AnyClass || jsIsObject(flat) || jsIsFunction(flat)) {
+                throw JSException(JSTypeError("\(jsInspect(flat)) is not a constructor"))
+            }
+            let s: Any?
+            if let dyn = flat as? JSDynamic {
+                s = try jsGetSym(dyn, JSSymbol.species)
+            } else if let cls = flat as? AnyClass {
+                s = try jsGet(cls, JSSymbol.species.key)
+            } else {
+                s = nil
+            }
+            if let sf = jsFlat(s), !(sf is JSNull), !((sf as? AnyClass) === JSArrayBuffer.self) {
+                let created = try NativeScriptKit.jsConstruct(sf, Double(newLen))
+                guard let newBuf = jsFlat(created) as? JSArrayBuffer else {
+                    throw JSException(JSTypeError("Derived ArrayBuffer constructor did not return an ArrayBuffer"))
+                }
+                if newBuf === self { throw JSException(JSTypeError("Derived ArrayBuffer constructor returned the same ArrayBuffer")) }
+                if newBuf.detached { throw JSException(JSTypeError("Derived ArrayBuffer constructor returned a detached ArrayBuffer")) }
+                if newBuf.count < newLen { throw JSException(JSTypeError("Derived ArrayBuffer constructor created a too small ArrayBuffer")) }
+                if detached { throw JSException(JSTypeError("Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer")) }
+                if newLen > 0 { newBuf.bytes.copyMemory(from: bytes + from, byteCount: newLen) }
+                return newBuf
+            }
+        }
+        let copy = JSArrayBuffer(byteCount: newLen)
+        if newLen > 0 { copy.bytes.copyMemory(from: bytes + from, byteCount: newLen) }
+        return copy
+    }
+
+    /// Own properties of `ArrayBuffer.prototype` (`constructor`, `byteLength`, `slice`, `[Symbol.toStringTag]`).
     static let jsPrototypeProps: JSObject = {
         let p = JSObject()
+        let byteLengthGetter = JSFunctionObject("get byteLength", 0) { thisArg, _ in
+            guard let buf = jsFlat(thisArg) as? JSArrayBuffer, buf !== JSArrayBuffer.jsPrototype else {
+                throw JSException(JSTypeError("Method get ArrayBuffer.prototype.byteLength called on incompatible receiver"))
+            }
+            return buf.byteLength
+        }
         let sliceFn = JSFunctionObject("slice", 2) { thisArg, args in
-            guard let buf = jsFlat(thisArg) as? JSArrayBuffer else {
+            guard let buf = jsFlat(thisArg) as? JSArrayBuffer, buf !== JSArrayBuffer.jsPrototype else {
                 throw JSException(JSTypeError("Method ArrayBuffer.prototype.slice called on incompatible receiver"))
             }
-            let begin = jsIsNullish(jsArg(args, 0)) ? nil : try jsToNumberThrowing(jsArg(args, 0))
-            let end = jsIsNullish(jsArg(args, 1)) ? nil : try jsToNumberThrowing(jsArg(args, 1))
-            return buf.slice(begin, end)
+            let begin = jsFlat(jsArg(args, 0)) == nil ? nil : try jsToNumberThrowing(jsArg(args, 0))
+            let end = jsFlat(jsArg(args, 1)) == nil ? nil : try jsToNumberThrowing(jsArg(args, 1))
+            return try buf.sliceDynamic(begin, end)
         }
         try? p.defineProperty("constructor", JSPropertyDescriptor(value: JSArrayBuffer.self as AnyClass, enumerable: false, writable: true, configurable: true))
+        try? p.defineProperty("byteLength", JSPropertyDescriptor(get: { try byteLengthGetter.call($0, []) }, rawGet: byteLengthGetter, enumerable: false, configurable: true))
         try? p.defineProperty("slice", JSPropertyDescriptor(value: sliceFn, enumerable: false, writable: true, configurable: true))
         try? p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value: "ArrayBuffer", enumerable: false, writable: false, configurable: true))
         return p
@@ -176,8 +240,8 @@ public final class JSArrayBuffer: JSDynamic, JSToStringTag, JSBufferSource, JSHo
     public func jsInvoke(_ key: String, _ arguments: [Any?]) throws -> Any?? {
         switch key {
         case "slice":
-            let number = { (i: Int) -> Double? in jsIsNullish(jsArg(arguments, i)) ? nil : jsToNumber(jsArg(arguments, i)) }
-            return .some(slice(number(0), number(1)))
+            let number = { (i: Int) throws -> Double? in jsFlat(jsArg(arguments, i)) == nil ? nil : try jsToNumberThrowing(jsArg(arguments, i)) }
+            return .some(try sliceDynamic(try number(0), try number(1)))
         case "add", "subtract":
             let delta = Int(jsToNumber(jsArg(arguments, 0)).rounded(.towardZero))
             let offset = max(0, min(count, key == "add" ? delta : -delta))
@@ -1009,6 +1073,10 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             if pside.has("constructor") { hasOverride = true; ctor = try pside.get("constructor", receiver: self) }
             else if pside.has("__deleted_constructor") { return nil }
         }
+        if !hasOverride && JSPrototypes.classHasOwn(Self.self, JSSymbol.species.key) {
+            hasOverride = true
+            ctor = Self.self
+        }
         guard hasOverride else { return nil }
         guard let flat = jsFlat(ctor) else { return nil }
         if flat is JSNull || flat is JSSymbol || flat is JSBigInt || !(flat is AnyClass || jsIsObject(flat) || jsIsFunction(flat)) {
@@ -1089,7 +1157,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             guard count > 0 else { return false }
             let from = try number(1)
             return search().map { includes($0, from) } ?? false
-        case "join": return join(jsIsNullish(jsArg(args, 0)) ? "," : try jsToStringThrowing(jsArg(args, 0)))
+        case "join": return join(jsFlat(jsArg(args, 0)) == nil ? "," : try jsToStringThrowing(jsArg(args, 0)))
         case "toString": return toString()
         case "toLocaleString": return try toLocaleString(jsArg(args, 0), jsArg(args, 1))
         case "forEach": try jsCheckCallable(callback); _ = try first { v, k in _ = try test(v, k); return false }; return .some(nil)

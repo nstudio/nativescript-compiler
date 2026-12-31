@@ -1880,7 +1880,10 @@ public func jsSet(_ object: Any?, _ key: String, _ value: Any?) throws {
             if level > 0 {
                 let exists = dynamic.jsKeys.contains(key)
                 if !exists { throw JSException(JSTypeError("Cannot add property \(key), object is not extensible")) }
-                if level == 3 { throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of object '#<Object>'")) }
+                if level == 3 {
+                    let isSetter = (jsOwnPropertyDescriptor(dynamic, key) as? JSObject)?.has("set") == true
+                    if !isSetter { throw JSException(JSTypeError("Cannot assign to read only property '\(key)' of object '#<Object>'")) }
+                }
             }
             jsRefusedWrite = nil
             dynamic[jsKey: key] = value
@@ -2223,20 +2226,34 @@ public func jsObjectKeys(_ value: Any?) -> JSArray<String> {
 }
 
 /// `Object.values(value)`.
-public func jsObjectValues(_ value: Any?) -> JSArray<Any?> {
+public func jsObjectValues(_ value: Any?) throws -> JSArray<Any?> {
     switch jsFlat(value) {
     case is AnyClass: return JSArray()
-    case let dynamic as JSDynamic: return JSArray(dynamic.jsKeys.map { dynamic[jsKey: $0] })
+    case let o as JSObject:
+        var out: [Any?] = []
+        for key in o.jsKeys where jsPropertyIsEnumerable(o, key) { out.append(try jsGet(o, key)) }
+        return JSArray(out)
+    case let dynamic as JSDynamic:
+        var out: [Any?] = []
+        for key in dynamic.jsKeys { out.append(try jsGet(dynamic, key)) }
+        return JSArray(out)
     case let array as JSArrayProtocol: return JSArray(jsKeysOf(array).map { jsField(array, $0) })
     default: return JSArray()
     }
 }
 
 /// `Object.entries(value)`, each entry a `(key, value)` tuple.
-public func jsObjectEntries(_ value: Any?) -> JSArray<(String, Any?)> {
+public func jsObjectEntries(_ value: Any?) throws -> JSArray<(String, Any?)> {
     switch jsFlat(value) {
     case is AnyClass: return JSArray()
-    case let dynamic as JSDynamic: return JSArray(dynamic.jsKeys.map { ($0, dynamic[jsKey: $0]) })
+    case let o as JSObject:
+        var out: [(String, Any?)] = []
+        for key in o.jsKeys where jsPropertyIsEnumerable(o, key) { out.append((key, try jsGet(o, key))) }
+        return JSArray(out)
+    case let dynamic as JSDynamic:
+        var out: [(String, Any?)] = []
+        for key in dynamic.jsKeys { out.append((key, try jsGet(dynamic, key))) }
+        return JSArray(out)
     case let array as JSArrayProtocol: return JSArray(jsKeysOf(array).map { ($0, jsField(array, $0)) })
     default: return JSArray()
     }
@@ -2249,9 +2266,12 @@ public func jsObjectAssign<T: JSDynamic>(_ target: T, _ sources: Any?...) throws
         switch jsFlat(source) {
         case is AnyClass:
             break
+        case let o as JSObject:
+            for key in o.jsKeys where jsPropertyIsEnumerable(o, key) { try jsSet(target, key, try jsGet(o, key)) }
+            for key in o.jsSymbolKeys where jsPropertyIsEnumerable(o, key) { try jsSet(target, key, try jsGet(o, key)) }
         case let dynamic as JSDynamic:
-            for key in dynamic.jsKeys { try jsSet(target, key, dynamic[jsKey: key]) }
-            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(target, key, dynamic[jsKey: key]) }
+            for key in dynamic.jsKeys { try jsSet(target, key, try jsGet(dynamic, key)) }
+            for key in (dynamic as? JSSymbolKeyed)?.jsSymbolKeys ?? [] { try jsSet(target, key, try jsGet(dynamic, key)) }
         case let indexed? where indexed is JSArrayProtocol || indexed is String:
             for key in jsKeysOf(indexed) { try jsSet(target, key, jsField(indexed, key)) }
         default:
@@ -2954,7 +2974,10 @@ public let jsArrayBuiltin: JSFunctionObject = {
 
 private func jsBuiltinFunction(_ name: String, _ length: Int, _ body: @escaping ([Any?]) throws -> Any?, _ members: [(String, Any?)]) -> JSFunctionObject {
     let function = JSFunctionObject(name, length) { _, a in try body(a) }
-    for (key, value) in members { function[jsKey: key] = value }
+    for (key, value) in members {
+        let isProto = key == "prototype"
+        try? function.defineOwn(key, JSPropertyDescriptor(value: .some(value), enumerable: false, writable: !isProto, configurable: !isProto))
+    }
     return function
 }
 
@@ -2965,8 +2988,8 @@ public var jsGlobalThis: JSObject { JSRealm.current().global }
 public let jsFunctionConstructor = jsBuiltinFunction("Function", 1, { _ in throw JSException(JSEvalError("Code generation from strings disallowed for this context")) }, [])
 public let jsObjectBuiltin = jsBuiltinFunction("Object", 1, { a in jsIsNullish(jsArg(a, 0)) ? JSObject() : jsArg(a, 0) }, [
     ("keys", jsFunction("keys", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return jsObjectKeys(jsArg(a, 0)) }),
-    ("values", jsFunction("values", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return jsObjectValues(jsArg(a, 0)) }),
-    ("entries", jsFunction("entries", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return JSArray<Any?>(jsObjectEntries(jsArg(a, 0)).storage.map { JSArray<Any?>([$0.0, $0.1]) as Any? }) }),
+    ("values", jsFunction("values", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return try jsObjectValues(jsArg(a, 0)) }),
+    ("entries", jsFunction("entries", 1) { a in _ = try jsRequireObjectCoercible(jsArg(a, 0)); return JSArray<Any?>(try jsObjectEntries(jsArg(a, 0)).storage.map { JSArray<Any?>([$0.0, $0.1]) as Any? }) }),
     ("assign", jsFunction("assign", 2) { a in try jsObjectAssign(jsArg(a, 0), spread: Array(a.dropFirst())) }),
     ("create", jsFunction("create", 2) { a in try jsObjectCreate(jsArg(a, 0), a.count > 1 ? jsArg(a, 1) : nil) }),
     ("getOwnPropertyDescriptors", jsFunction("getOwnPropertyDescriptors", 1) { a in try jsOwnPropertyDescriptors(jsArg(a, 0)) }),

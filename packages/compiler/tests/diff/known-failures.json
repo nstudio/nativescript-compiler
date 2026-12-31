@@ -1,25 +1,10 @@
 {
 	"$comment": "Cases that do not match Node yet, by target (tests/README.md): each with its owner, its cause, and its signature, text the failure's one-line description holds. The diff run reports them without failing; it fails when one fails otherwise, or matches Node so it is removed here.",
 	"swift": {
-		"1836-detached-method-receiver": {
-			"owner": "Swift translator",
-			"cause": "A method value is bound to an object (a class's method value to the object it is read from, a literal's method to the literal it is made in): called alone it still reads that object, not undefined. Needs function values that take their receiver at the call.",
-			"signature": "line 1: node \"read threw TypeError\" native \"read 5\""
-		},
 		"1889-typed-field-delete-define": {
 			"owner": "Swift runtime",
 			"cause": "A typed object's declared field is a stored property: `delete` through an untyped value returns true and keeps the field and its key, and Object.defineProperty cannot make it read-only, hidden or non-configurable (TypeError \"Cannot restrict a typed object's field\").",
 			"signature": "line 1: node \"true false undefined a\" native \"true true 2 a,b\""
-		},
-		"2456-laundered-subclass-argument": {
-			"owner": "Swift translator",
-			"cause": "Laundered sibling-class parameter widening (src/semantics/laundered.ts) is currently wired on Kotlin only.",
-			"signature": "cannot convert value of type 'Text' to expected argument type 'View__2456_laundered_subclass_argument'"
-		},
-		"2457-laundered-argument-own-symbol": {
-			"owner": "Swift translator",
-			"cause": "Laundered sibling-class parameter widening (src/semantics/laundered.ts) is currently wired on Kotlin only.",
-			"signature": "type 'any Element' has no member 'jsView'"
 		},
 		"862-json-unrepresentable": {
 			"owner": "Swift runtime",
@@ -33,11 +18,6 @@
 		}
 	},
 	"kotlin": {
-		"1836-detached-method-receiver": {
-			"owner": "Kotlin translator",
-			"cause": "A method value is bound to an object (a class's method value to the object it is read from, a literal's method to the literal it is made in): called alone it still reads that object, not undefined. Needs function values that take their receiver at the call.",
-			"signature": "line 1: node \"read threw TypeError\" native \"read 5\""
-		},
 		"1889-typed-field-delete-define": {
 			"owner": "Kotlin runtime",
 			"cause": "A typed object's declared field is a stored property: `delete` through an untyped value returns true and keeps the field and its key, and Object.defineProperty cannot make it read-only, hidden or non-configurable (TypeError \"Cannot restrict a typed object's field\").",

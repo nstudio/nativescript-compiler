@@ -104,9 +104,29 @@ public final class JSSymbol: Hashable, CustomStringConvertible {
 public func jsSymbol(_ description: String?) -> JSSymbol { JSSymbol(description) }
 
 /// ToPropertyKey of a value held untyped: a symbol's own key, anything else as a string.
+/// `ToPropertyKey(value)`: symbol keys keep their symbol identity; objects run `ToPrimitive(value, "string")` first.
 public func jsPropertyKey(_ value: Any?) -> String {
-    if let symbol = jsFlat(value) as? JSSymbol { return symbol.key }
-    return jsToString(value)
+    let v = jsFlat(value)
+    if let symbol = v as? JSSymbol { return symbol.key }
+    if let s = v as? String { return s }
+    if let v, jsIsObject(v), let prim = try? jsToPrimitiveThrowing(v, "string") {
+        if let symbol = jsFlat(prim) as? JSSymbol { return symbol.key }
+        return jsToString(prim)
+    }
+    return jsToString(v)
+}
+
+/// Throwing `ToPropertyKey(value)`: propagates `ToPrimitive` / `ToString` exceptions (e.g. `Object.fromEntries`, `Object.groupBy`).
+public func jsPropertyKeyThrowing(_ value: Any?) throws -> String {
+    let v = jsFlat(value)
+    if let symbol = v as? JSSymbol { return symbol.key }
+    if let s = v as? String { return s }
+    if let v, jsIsObject(v) {
+        let prim = try jsToPrimitiveThrowing(v, "string")
+        if let symbol = jsFlat(prim) as? JSSymbol { return symbol.key }
+        return try jsToStringThrowing(prim)
+    }
+    return jsToString(v)
 }
 
 /// Whether a property key is a symbol's.

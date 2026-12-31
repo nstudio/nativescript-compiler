@@ -37,6 +37,9 @@ class JSArrayBuffer private constructor(val nativeObject: ByteBuffer, @Suppress(
     /** `new ArrayBuffer(length)`. */
     constructor(length: Double = 0.0) : this(ByteBuffer.allocate(jsByteCount(length) ?: throw JSException(JSRangeError("Invalid array buffer length"))), Unit)
 
+    /** `new ArrayBuffer(anyLength)`: runs throwing `ToNumber` (throws `TypeError` on Symbol/BigInt). */
+    constructor(anyLength: Any?) : this(if (jsBox(anyLength) == null) 0.0 else jsToNumberThrowing(anyLength))
+
     internal val count: Int = nativeObject.capacity()
 
     /**
@@ -71,10 +74,57 @@ class JSArrayBuffer private constructor(val nativeObject: ByteBuffer, @Suppress(
         return out
     }
 
-    /** `buffer.slice(begin, end)`: a new buffer of a copy of those bytes. */
+    internal var ownProps: JSObject? = null
+
+    /** `buffer.slice(begin, end)`: a new buffer of a copy of those bytes, honoring `SpeciesConstructor`. */
     fun slice(begin: Double? = null, end: Double? = null): JSArrayBuffer {
+        if (detached) throw JSException(JSTypeError("Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer"))
         val (from, to) = jsRelativeRange(begin, end, count)
-        val copy = allocate(to - from)
+        val newLen = to - from
+        var hasOverride = false
+        var ctor: Any? = null
+        val side = ownProps
+        if (side != null && side.has("constructor")) {
+            hasOverride = true
+            ctor = side.get("constructor", this)
+        } else if (jsPrototypeProps.has("constructor")) {
+            val pc = jsPrototypeProps.get("constructor", this)
+            if (pc != JSArrayBuffer::class.java) {
+                hasOverride = true
+                ctor = pc
+            }
+        }
+        if (!hasOverride && JSPrototypes.classHasOwn(JSArrayBuffer::class.java, JSSymbol.species.key)) {
+            hasOverride = true
+            ctor = JSArrayBuffer::class.java
+        }
+        if (hasOverride) {
+            val flat = jsBox(ctor)
+            if (flat != null) {
+                if (flat === JSNull || flat is String || flat is Boolean || flat is Number || flat is JSSymbol || flat is JSBigInt) {
+                    throw JSException(JSTypeError("${jsInspect(flat)} is not a constructor"))
+                }
+                val species = when (flat) {
+                    is JSDynamic -> jsBox(jsGetSym(flat, JSSymbol.species))
+                    is Class<*> -> jsBox(jsGet(flat, JSSymbol.species.key))
+                    else -> null
+                }
+                if (species != null && species !== JSNull && species != JSArrayBuffer::class.java) {
+                    val created = jsNew(species, newLen.toDouble())
+                    val newBuf = jsBox(created) as? JSArrayBuffer
+                        ?: throw JSException(JSTypeError("Derived ArrayBuffer constructor did not return an ArrayBuffer"))
+                    if (newBuf === this) throw JSException(JSTypeError("Derived ArrayBuffer constructor returned the same ArrayBuffer"))
+                    if (newBuf.detached) throw JSException(JSTypeError("Derived ArrayBuffer constructor returned a detached ArrayBuffer"))
+                    if (newBuf.count < newLen) throw JSException(JSTypeError("Derived ArrayBuffer constructor created a too small ArrayBuffer"))
+                    if (detached) throw JSException(JSTypeError("Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer"))
+                    val source = view(ByteOrder.BIG_ENDIAN)
+                    val target = newBuf.view(ByteOrder.BIG_ENDIAN)
+                    for (k in from until to) target.put(k - from, source.get(k))
+                    return newBuf
+                }
+            }
+        }
+        val copy = allocate(newLen)
         val source = view(ByteOrder.BIG_ENDIAN)
         val target = copy.view(ByteOrder.BIG_ENDIAN)
         for (k in from until to) target.put(k - from, source.get(k))
@@ -86,12 +136,14 @@ class JSArrayBuffer private constructor(val nativeObject: ByteBuffer, @Suppress(
     override val jsClassName: String? get() = "ArrayBuffer"
     override fun jsGet(key: String): Any? = when {
         this === jsPrototype -> jsPrototypeProps.get(key, this)
+        ownProps?.has(key) == true -> ownProps?.get(key, this)
         key == "byteLength" -> byteLength
         key == "slice" -> JSMethod { _, a -> slice(optionalNumber(a, 0), optionalNumber(a, 1)) }
         else -> null
     }
     override fun jsSet(key: String, value: Any?) {
         if (this === jsPrototype) jsPrototypeProps.put(key, value)
+        else (ownProps ?: JSObject().also { ownProps = it }).put(key, value)
     }
 
     companion object {
@@ -106,15 +158,22 @@ class JSArrayBuffer private constructor(val nativeObject: ByteBuffer, @Suppress(
         /** `ArrayBuffer.prototype`, as far as a program reads it: its tag. */
         val jsPrototype: JSArrayBuffer by lazy { allocate(0) }
 
-        /** Own properties of `ArrayBuffer.prototype` (`constructor`, `slice`, `[Symbol.toStringTag]`). */
+        /** Own properties of `ArrayBuffer.prototype` (`constructor`, `byteLength`, `slice`, `[Symbol.toStringTag]`). */
         internal val jsPrototypeProps: JSObject by lazy {
             JSObject().also { p ->
+                val readByteLength: (Any?) -> Any? = { self ->
+                    val buf = jsBox(self) as? JSArrayBuffer
+                    if (buf == null || buf === jsPrototype) throw JSException(JSTypeError("Method get ArrayBuffer.prototype.byteLength called on incompatible receiver"))
+                    buf.byteLength
+                }
+                val byteLengthGetter = JSMethod("get byteLength", 0) { self, _ -> readByteLength(self) }.also { it.constructible = false }
                 val sliceFn = JSMethod("slice", 2) { self, a ->
                     val buf = jsBox(self) as? JSArrayBuffer
-                        ?: throw JSException(JSTypeError("Method ArrayBuffer.prototype.slice called on incompatible receiver"))
+                    if (buf == null || buf === jsPrototype) throw JSException(JSTypeError("Method ArrayBuffer.prototype.slice called on incompatible receiver"))
                     buf.slice(optionalNumber(a, 0), optionalNumber(a, 1))
                 }
                 p.defineProperty("constructor", JSPropertyDescriptor(value = JSArrayBuffer::class.java, hasValue = true, writable = true, enumerable = false, configurable = true))
+                p.defineProperty("byteLength", JSPropertyDescriptor(get = readByteLength, rawGet = byteLengthGetter, enumerable = false, configurable = true))
                 p.defineProperty("slice", JSPropertyDescriptor(value = sliceFn, hasValue = true, writable = true, enumerable = false, configurable = true))
                 p.defineProperty(JSSymbol.toStringTag.key, JSPropertyDescriptor(value = "ArrayBuffer", hasValue = true, writable = false, enumerable = false, configurable = true))
             }
@@ -827,6 +886,7 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
             own != null && own.has("constructor") -> own.get("constructor", this)
             !isPrototype && pp != null && pp.has("constructor") -> pp.get("constructor", this)
             !isPrototype && proto.deletedConstructor -> return null
+            JSPrototypes.classHasOwn(this.javaClass, JSSymbol.species.key) -> this.javaClass
             else -> return null
         }
         val flat = jsBox(ctor) ?: return null
@@ -878,7 +938,7 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
             "indexOf" -> JSMethod { _, a -> if (count == 0) -1.0 else { val from = number(a, 1); element.searched(arg(a, 0))?.let { indexOf(it, from) } ?: -1.0 } }
             "lastIndexOf" -> JSMethod { _, a -> if (count == 0) -1.0 else { val from = if (a.size > 1) (number(a, 1) ?: 0.0) else null; element.searched(arg(a, 0))?.let { lastIndexOf(it, from) } ?: -1.0 } }
             "includes" -> JSMethod { _, a -> if (count == 0) false else { val from = number(a, 1); element.searched(arg(a, 0))?.let { includes(it, from) } ?: false } }
-            "join" -> JSMethod { _, a -> join(if (jsIsNullish(arg(a, 0))) "," else jsToString(arg(a, 0))) }
+            "join" -> JSMethod { _, a -> join(if (arg(a, 0) == null) "," else jsToStringThrowing(arg(a, 0))) }
             "toString" -> JSMethod { _, _ -> toString() }
             "toLocaleString" -> JSMethod { _, a -> toLocaleString(a.getOrNull(0), a.getOrNull(1)) }
             "forEach" -> JSMethod { _, a -> val cb = arg(a, 0); jsCheckCallable(cb); val t = test(cb); first { v, k -> t(v, k); false }; null }

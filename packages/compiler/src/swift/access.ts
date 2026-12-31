@@ -391,6 +391,16 @@ export const accessMethods = {
 		const recvPresent = anyChain && (this.marks.shapeOf(recv!)?.presence === 'present' || (recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1))));
 		const chainedAnyCast = anyChain && !recvPresent;
 		if (!unwrap && !chainedAnyCast && !chainContinue) {
+			const detached = !this.namedCall && !this.isInstanceMethod(e.name) ? this.detachedMethod(e) : null;
+			if (detached) {
+				const fnParts = functionParts(this.typeOf(e));
+				const ret = fnParts?.result ?? this.returnTypeOf(detached);
+				const params = detached.parameters.map((q, k) => `${ident((q.name as ts.Identifier).text)}: ${fnParts?.params[k] ?? this.paramType(q)}`);
+				const body = this.withThis(detached, 'nil', true, () => this.functionBody(detached, ret, this.indent));
+				const fn = `{ (${params.join(', ')}) throws -> ${ret} in${body.slice(1)}`;
+				if (this.pure(target) && !this.typeOf(target).endsWith('?')) return fn;
+				return `({ () throws -> ${fnParts?.text ?? `(${detached.parameters.map((q) => this.paramType(q)).join(', ')}) throws -> ${ret}`} in _ = ${this.marks.tryBefore(this.tryPrefix(target), this.expr(target))}; return ${fn} }())`;
+			}
 			const value = this.methodValueRead(e);
 			if (value) return value;
 			const sym = this.checker.getSymbolAtLocation(e.name);
@@ -671,7 +681,8 @@ export const accessMethods = {
 		}
 		const keyed = symbolField(this, e);
 		if (keyed) {
-			const read = `${target}${q}.${programSymbolKey(keyed, this.checker)?.member ?? `__symbol_${(key as ts.Identifier).text}`}`;
+			const recv = !q && !isWriteTarget(e) && (isOptional(this.typeOf(e.expression)) || this.declaredTypeOf(e.expression)?.endsWith('?')) ? this.marks.unwrappedCode(target) : target;
+			const read = `${recv}${q}.${programSymbolKey(keyed, this.checker)?.member ?? `__symbol_${(key as ts.Identifier).text}`}`;
 			const rt = this.typeOf(e);
 			const keyedType = this.type(this.checker.getTypeOfSymbolAtLocation(keyed, e), e);
 			if (!isWriteTarget(e) && !q && isOptional(keyedType) && !isOptional(rt) && !isUntyped(spelledType(rt))) return this.marks.unwrappedCode(read);

@@ -529,7 +529,9 @@ export const typesMethods = {
 		if (this.isPrototypeRef(n) || this.isPrototypeMember(n) || (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) || this.declaredNullable(n) || this.states.heldNullish(n) || this.states.nullishReadUntyped(n)) return 'Any?';
 		// `value.constructor` (library mode) is read as its class, whatever the receiver.
 		if (this.library && ts.isPropertyAccessExpression(n) && n.name.text === 'constructor' && !isWriteTarget(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n && n.parent.name.text === 'name')) return 'Any?';
-		if (this.untypedThis.has(n) || (ts.isIdentifier(n) && n.text === 'globalThis' && this.isGlobalThis(n)) || this.isAmbientGlobal(n) || this.holdsFunctionObject(n) || this.isAugmentedLibMember(n)) return 'Any?';
+		if (this.untypedThis.has(n) || (ts.isPropertyAccessExpression(n) && ts.isOptionalChain(n) && this.untypedThis.has(n.expression)) || (ts.isIdentifier(n) && n.text === 'globalThis' && this.isGlobalThis(n)) || this.isAmbientGlobal(n) || this.holdsFunctionObject(n) || this.isAugmentedLibMember(n)) return 'Any?';
+		const widenedSlot = this.launderedSlotType(n);
+		if (widenedSlot) return widenedSlot;
 		// A function reading the `this` it is called with, as a value: the function object calling it so.
 		if (!this.library && ts.isIdentifier(n) && this.thisFunction(n)) return 'Any?';
 		if ((methodValues(this, n) && this.holdsMethods(n)) || ((ts.isIdentifier(n) || ts.isVariableDeclaration(n) || ts.isCallExpression(n) || ts.isFunctionExpression(n)) && this.carriesMethod(n))) return 'Any?';

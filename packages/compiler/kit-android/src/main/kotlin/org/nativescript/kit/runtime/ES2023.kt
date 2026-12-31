@@ -37,12 +37,13 @@ fun <T, V> jsObjectGroupBy(items: Iterable<T>, key: (T, Double) -> Any?): JSReco
     val groups = LinkedHashMap<String, JSArray<T>>()
     var index = 0.0
     for (item in items) {
-        val name = jsToString(key(item, index))
+        val name = jsPropertyKey(key(item, index))
         index += 1
         val group = groups[name]
         if (group != null) group.push(item) else groups[name] = JSArray(arrayListOf(item))
     }
-    val record = JSRecord<V>()
+    val obj = JSObject().apply { jsNullPrototype = true }
+    val record = JSRecord<V>(obj)
     for ((name, group) in groups) record[name] = group as V
     return record
 }

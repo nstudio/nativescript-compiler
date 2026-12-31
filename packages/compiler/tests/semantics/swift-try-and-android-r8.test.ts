@@ -3,6 +3,9 @@ import test from 'node:test';
 import ts from 'typescript';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
 import { translateModules, addInterfaces } from '../../src/swift/app-modules.ts';
+import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
+import { translateKotlinModules } from '../../src/kotlin/app-modules.ts';
+import { reportingOverride } from '../../src/kotlin/native/bridging.ts';
 import { SwiftMarks, stripNestedTry } from '../../src/swift/marks.ts';
 import { appKeepRules, kitKeepRules } from '../../src/targets/android/build.ts';
 import { buildCompileArgs } from '../../src/cli/runtime.ts';
@@ -29,6 +32,28 @@ function compileSwift(source: string, lenient = true): string {
 	const mods = translateModules(translator, program, [file]);
 	addInterfaces(translator, mods);
 	return [...mods.map((m) => m.code), translator.shapesCode()].join('\n');
+}
+
+function compileKotlin(source: string, dts?: { name: string; source: string }): string {
+	const file = '/app/main.ts';
+	const opts: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		strict: true,
+		noEmit: true,
+		lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
+	};
+	const host = ts.createCompilerHost(opts);
+	const orig = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, lang) => (name === file ? ts.createSourceFile(name, source, lang, true) : dts && name === dts.name ? ts.createSourceFile(name, dts.source, lang, true) : orig(name, lang));
+	host.fileExists = (f) => f === file || (!!dts && f === dts.name) || ts.sys.fileExists(f);
+	host.readFile = (f) => (f === file ? source : dts && f === dts.name ? dts.source : ts.sys.readFile(f));
+	const roots = dts ? [file, dts.name] : [file];
+	const program = ts.createProgram(roots, opts, host);
+	const translator = new KotlinTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles(), { lenient: true, errors: [] });
+	const mods = translateKotlinModules(translator, program, [file]);
+	return mods.map((m) => m.code).join('\n');
 }
 
 test('stripNestedTry removes redundant brace-depth-0 try markers while preserving closures, try?, try!, and strings', () => {
@@ -227,4 +252,26 @@ test('Template compaction: consecutive static attrs batch into kitAttrs and Angu
 	assert.match(swPlain, /\.kitAttrs\("row", "0", "col", "1"\)/);
 	assert.doesNotMatch(ktPlain, /CheckSet|CheckClass/);
 	assert.doesNotMatch(swPlain, /CheckSet|CheckClass/);
+});
+
+test('Kotlin instanceof FormData lowers to jsInstanceOfNamed (never is Any) and reportingOverride uses jsReportHostCallback', () => {
+	const kt = compileKotlin(`
+		export function isForm(x: unknown): boolean {
+			return x instanceof FormData;
+		}
+	`);
+	assert.match(kt, /jsInstanceOfNamed\(x, "FormData"\)/, `expected jsInstanceOfNamed:\n${kt}`);
+	assert.doesNotMatch(kt, /\bis Any\b/, `must not lower instanceof FormData to 'is Any':\n${kt}`);
+
+	const override = reportingOverride(
+		[
+			'    override fun onClick(v: android.view.View?) {',
+			'        jsElsewhere(__realm)?.let { return it.later { this.onClick(v) } }',
+			'        this.handler()',
+			'    }',
+		].join('\n'),
+		'V',
+	);
+	assert.match(override, /jsReportHostCallback \{/, `expected jsReportHostCallback for void Java override:\n${override}`);
+	assert.doesNotMatch(override, /\bjsReport \{/, `void Java override must use jsReportHostCallback, not jsReport:\n${override}`);
 });

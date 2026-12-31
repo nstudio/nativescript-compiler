@@ -10,6 +10,7 @@ import { untypedGeneric } from '../semantics/spelled.ts';
 import { baseMethod, overloadInstantiatedParam, resolvedCallImplementation } from '../semantics/classes.ts';
 import { boundRestParameter, namesKeptTypeParameter } from '../semantics/shapes.ts';
 import { untypedRuntimeParam } from '../semantics/lang.ts';
+import { launderedOperand } from '../semantics/laundered.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 
 export const argumentsMethods = {
@@ -32,6 +33,10 @@ export const argumentsMethods = {
 		if (decl && ts.isParameter(decl) && this.opaqueArrayParam(decl)) return slot(this.typeOf(a));
 		// A function parameter whose body binds a receiver (`fn.bind(this)`): keep the function object, not a this-less closure.
 		if (!this.library && decl && ts.isParameter(decl) && untypedRuntimeParam(decl, this.checker)) return slot('Any?');
+		if (decl && ts.isParameter(decl)) {
+			const widened = this.launderedType(decl);
+			if (widened) return slot(widened);
+		}
 		// In code the checker finds unreachable a parameter's type is never: its declared type.
 		let at = decl && this.states.nullish().held.has(decl) ? 'Any?' : decl && this.states.nullishHeld(decl) ? nullishType(this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e)) : this.heldElements(decl && ts.isParameter(decl) ? decl : e, this.type(this.checker.getTypeOfSymbolAtLocation(p, e), e));
 		const overParam = overloadInstantiatedParam(sig, impl, k, at);
@@ -273,7 +278,8 @@ export const argumentsMethods = {
 				continue;
 			}
 			const slot = this.paramSlot(e, p, k, a, sig, impl);
-			out.push(this.inferredNumber(a, slot, place(this.placement, a, slot)));
+			const arg = decl && ts.isParameter(decl) && this.launderedType(decl) ? (launderedOperand(a) ?? a) : a;
+			out.push(this.inferredNumber(arg, slot, place(this.placement, arg, slot)));
 		}
 		if (restAt >= 0 && appDeclared && out.length <= restAt) {
 			while (out.length < restAt) out.push('nil');

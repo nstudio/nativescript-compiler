@@ -77,10 +77,10 @@ export const staticCallsMethods = {
 					const el = array.replace(/^JSArray<(.*)>$/, '$1');
 					const declared = method === 'values' ? el : el.replace(/^Pair<String, (.*)>$/, '$1');
 					const value = arg(0) && this.states.optionalElementsOf(arg(0)) ? optionalType(declared) : declared;
-					const read = this.fromAnyCode(`${RT.jsField}(__o, it)`, value);
+					const read = this.fromAnyCode(`${RT.jsGet}(__o, it)`, value);
 					const recv = arg(0) ? this.expr(arg(0)) : 'null';
 					const check = requireObj ? `${RT.jsRequireObjectCoercible}(__o); ` : '';
-					return `kotlin.run { val __o: Any? = ${recv}; ${check}JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).map { ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
+					return `kotlin.run { val __o: Any? = ${recv}; ${check}JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).mapNotNull { if (!${RT.jsPropertyIsEnumerable}(__o, it)) null else ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
 				}
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, ${method === 'seal'})`;
 				// A declared function by its reference, which every read of it gives (its properties are keyed by it).

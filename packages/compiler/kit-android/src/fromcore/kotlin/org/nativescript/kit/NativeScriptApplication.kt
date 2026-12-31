@@ -170,7 +170,7 @@ object NativeScriptApplication {
 
     /** `Application.run({ create })`, once core's modules and the app's have run. */
     fun start(root: () -> View) {
-        jsReport {
+        jsReportHostCallback {
             val application = Core_application_application.Application ?: jsCannotRead("run")
             // Core fires exit when the last activity finishes (Back, a task removal), not when one is recreated:
             // the app is destroyed then, and the next launch's `create` builds it anew.

@@ -294,8 +294,18 @@ private fun jsNotA(value: Any?, type: String) = JSException(JSTypeError("${jsVal
 
 private fun jsCannotAssign(value: Any?, name: String, type: String) = JSException(JSTypeError("Cannot assign ${jsValueDescription(value)} to '$name', ${jsArticle(type)}"))
 
-/** An untyped value used as a property key: a symbol's own key, anything else as its string. */
-fun jsPropertyKey(value: Any?): String = if (value is JSSymbol) value.key else jsToString(value)
+/** `ToPropertyKey(value)`: symbol keys keep their symbol identity; objects run `ToPrimitive(value, "string")` first. */
+fun jsPropertyKey(value: Any?): String {
+    val v = jsBox(value)
+    if (v is JSSymbol) return v.key
+    if (v is String) return v
+    if (v != null && v !== JSNull && v !is Double && v !is Boolean && v !is JSBigInt) {
+        val prim = jsToPrimitive(v, "string")
+        if (prim is JSSymbol) return prim.key
+        return jsToString(prim)
+    }
+    return jsToString(v)
+}
 
 /** `value instanceof type` of a class held in a value (a Java class an alias names, a class passed in). */
 fun jsInstanceOf(value: Any?, type: Any?): Boolean {
@@ -314,6 +324,19 @@ fun jsInstanceOf(value: Any?, type: Any?): Boolean {
             cur = try { jsGetPrototypeOf(cur) } catch (_: Throwable) { null }
             hops++
         }
+    }
+    return false
+}
+
+/** `value instanceof Name` for a library/DOM class without a direct Kotlin type (e.g. `FormData`): matches runtime class or `jsClassName`. */
+fun jsInstanceOfNamed(value: Any?, name: String): Boolean {
+    val v = jsIdentity(jsBox(value))
+    if (v == null || v === JSNull || v is JSPrimitiveRoot) return false
+    if (v is JSDynamic && v.jsClassName == name) return true
+    var c: Class<*>? = v.javaClass
+    while (c != null && c != Any::class.java) {
+        if (c.simpleName.substringBefore("__") == name) return true
+        c = c.superclass
     }
     return false
 }

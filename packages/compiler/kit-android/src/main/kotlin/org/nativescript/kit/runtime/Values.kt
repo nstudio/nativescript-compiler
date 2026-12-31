@@ -738,7 +738,10 @@ fun jsSet(target: Any?, key: String, value: Any?) {
             val level = jsRestriction(target)
             if (level > 0) {
                 if (key !in target.jsKeys) throw JSException(JSTypeError("Cannot add property $key, object is not extensible"))
-                if (level == 3) throw JSException(JSTypeError("Cannot assign to read only property '$key' of object '#<Object>'"))
+                if (level == 3) {
+                    val isSetter = (jsOwnPropertyDescriptor(target, key) as? JSObject)?.has("set") == true
+                    if (!isSetter) throw JSException(JSTypeError("Cannot assign to read only property '$key' of object '#<Object>'"))
+                }
             }
             if (target !is JSExpando && !target.jsHasMember(key)) {
                 val protoSet = JSPrototypes.setter(target.javaClass, key)
@@ -873,24 +876,38 @@ fun jsKeysOf(value: Any?): List<String> = when (value) {
 
 fun jsObjectKeys(value: Any?): JSArray<String> = JSArray(jsKeysOf(value))
 
-fun jsObjectValues(value: Any?): JSArray<Any?> = when (value) {
-    is JSDynamic -> JSArray(value.jsKeys.toList().map { value.jsGet(it) })
-    is JSArray<*> -> JSArray(jsKeysOf(value).map { jsField(value, it) })
+fun jsObjectValues(value: Any?): JSArray<Any?> = when (val v = jsBox(value)) {
+    is JSObject -> {
+        val out = ArrayList<Any?>()
+        for (k in v.jsKeys.toList()) if (jsPropertyIsEnumerable(v, k)) out.add(jsGet(v, k))
+        JSArray(out)
+    }
+    is JSDynamic -> JSArray(v.jsKeys.toList().map { jsGet(v, it) })
+    is JSArray<*> -> JSArray(jsKeysOf(v).map { jsField(v, it) })
     else -> JSArray()
 }
 
-fun jsObjectEntries(value: Any?): JSArray<Pair<String, Any?>> = when (value) {
-    is JSDynamic -> JSArray(value.jsKeys.toList().map { Pair(it, value.jsGet(it)) })
-    is JSArray<*> -> JSArray(jsKeysOf(value).map { Pair(it, jsField(value, it)) })
+fun jsObjectEntries(value: Any?): JSArray<Pair<String, Any?>> = when (val v = jsBox(value)) {
+    is JSObject -> {
+        val out = ArrayList<Pair<String, Any?>>()
+        for (k in v.jsKeys.toList()) if (jsPropertyIsEnumerable(v, k)) out.add(Pair(k, jsGet(v, k)))
+        JSArray(out)
+    }
+    is JSDynamic -> JSArray(v.jsKeys.toList().map { Pair(it, jsGet(v, it)) })
+    is JSArray<*> -> JSArray(jsKeysOf(v).map { Pair(it, jsField(v, it)) })
     else -> JSArray()
 }
 
 /** `Object.assign(target, ...sources)`. */
 fun <T : JSDynamic> jsObjectAssign(target: T, vararg sources: Any?): T {
     for (source in sources) {
-        when (source) {
-            is JSDynamic -> for (key in source.jsKeys.toList()) target.jsSet(key, source.jsGet(key))
-            is JSArray<*>, is String -> for (key in jsKeysOf(source)) target.jsSet(key, jsField(source, key))
+        when (val s = jsBox(source)) {
+            is JSObject -> {
+                for (key in s.jsKeys.toList()) if (jsPropertyIsEnumerable(s, key)) jsSet(target, key, jsGet(s, key))
+                for (key in s.jsSymbolKeys.toList()) if (jsPropertyIsEnumerable(s, key)) jsSet(target, key, jsGet(s, key))
+            }
+            is JSDynamic -> for (key in s.jsKeys.toList()) jsSet(target, key, jsGet(s, key))
+            is JSArray<*>, is String -> for (key in jsKeysOf(s)) jsSet(target, key, jsField(s, key))
             else -> {}
         }
     }
@@ -1678,11 +1695,16 @@ fun jsArrayFromMapped(items: Any?, mapFn: Any?, thisArg: Any? = null): JSArray<A
 
 // After the function-property table they write into: a file's top-level values initialize in order.
 /** `Array` held as a value: callable without `new` (`Array(3)`), as script's is. */
+private fun JSObject.defineBuiltinMember(key: String, value: Any?) {
+    val isProto = key == "prototype"
+    defineProperty(key, JSPropertyDescriptor(value = value, hasValue = true, writable = !isProto, enumerable = false, configurable = !isProto))
+}
+
 val jsArrayBuiltin: JSFunction = jsFunction(1) { a -> jsArrayConstruct(a) }.also {
     jsEnsureFunctionProperties(it).apply {
-        put("isArray", jsFunction(1) { a -> JSArray.isArray(jsArg(a, 0)) })
-        put("from", jsFunction(1) { a -> jsArrayFromDynamic(a) })
-        put("of", jsFunction(0) { a -> JSArray(ArrayList(a)) })
+        defineBuiltinMember("isArray", jsFunction(1) { a -> JSArray.isArray(jsArg(a, 0)) })
+        defineBuiltinMember("from", jsFunction(1) { a -> jsArrayFromDynamic(a) })
+        defineBuiltinMember("of", jsFunction(0) { a -> JSArray(ArrayList(a)) })
         defineProperty(JSSymbol.species.key, JSPropertyDescriptor(get = { self -> self }, rawGet = JSPrototypes.speciesGetter, enumerable = false, configurable = true))
     }
 }
@@ -1693,20 +1715,20 @@ val jsFunctionConstructor: JSMethod = JSMethod(length = 1, name = "Function") { 
 /** `Object` held as a value (`const { keys } = Object`): its functions over objects, called as script calls them. */
 val jsObjectBuiltin: JSFunction = jsFunction(1) { a -> jsArg(a, 0).let { v -> if (jsIsNullish(v)) JSObject() else v } }.also {
     jsEnsureFunctionProperties(it).apply {
-        put("name", "Object")
-        put("keys", jsFunction(1) { a -> jsRequireObjectCoercible(jsArg(a, 0)); jsObjectKeys(jsArg(a, 0)) })
-        put("values", jsFunction(1) { a -> jsRequireObjectCoercible(jsArg(a, 0)); jsObjectValues(jsArg(a, 0)) })
-        put("entries", jsFunction(1) { a -> jsRequireObjectCoercible(jsArg(a, 0)); JSArray.from<Any?>(jsObjectEntries(jsArg(a, 0)).map { (k, v) -> JSArray.of<Any?>(k, v) }) })
-        put("assign", jsFunction(2) { a -> jsAssign(jsArg(a, 0), *a.drop(1).toTypedArray()) })
-        put("create", jsFunction(2) { a -> jsObjectCreate(jsArg(a, 0), if (a.size > 1) jsArg(a, 1) else null) })
-        put("getOwnPropertyDescriptors", jsFunction(1) { a -> jsOwnPropertyDescriptors(jsArg(a, 0)) })
-        put("getPrototypeOf", jsFunction(1) { a -> jsGetPrototypeOf(jsArg(a, 0)) })
-        put("setPrototypeOf", jsFunction(2) { a -> jsSetPrototypeOf(jsArg(a, 0), jsArg(a, 1)) })
-        put("defineProperty", jsFunction(3) { a -> jsDefineProperty(jsArg(a, 0), jsPropertyKey(jsArg(a, 1)), jsArg(a, 2)) })
-        put("hasOwn", jsFunction(2) { a -> jsRequireObjectCoercible(jsArg(a, 0)); jsHasOwn(jsArg(a, 0), jsPropertyKey(jsArg(a, 1))) })
-        put("fromEntries", jsFunction(1) { a -> jsObjectFromEntries(jsMapEntries(jsArg(a, 0)).map { Pair(jsPropertyKey(it.first), it.second) }) })
-        put("is", jsFunction(2) { a -> jsSameValue(jsArg(a, 0), jsArg(a, 1)) })
-        put("prototype", JSPrototypes.objectPrototype)
+        defineProperty("name", JSPropertyDescriptor(value = "Object", hasValue = true, writable = false, enumerable = false, configurable = true))
+        defineBuiltinMember("keys", jsFunction(1) { a -> jsRequireObjectCoercible(jsArg(a, 0)); jsObjectKeys(jsArg(a, 0)) })
+        defineBuiltinMember("values", jsFunction(1) { a -> jsRequireObjectCoercible(jsArg(a, 0)); jsObjectValues(jsArg(a, 0)) })
+        defineBuiltinMember("entries", jsFunction(1) { a -> jsRequireObjectCoercible(jsArg(a, 0)); JSArray.from<Any?>(jsObjectEntries(jsArg(a, 0)).map { (k, v) -> JSArray.of<Any?>(k, v) }) })
+        defineBuiltinMember("assign", jsFunction(2) { a -> jsAssign(jsArg(a, 0), *a.drop(1).toTypedArray()) })
+        defineBuiltinMember("create", jsFunction(2) { a -> jsObjectCreate(jsArg(a, 0), if (a.size > 1) jsArg(a, 1) else null) })
+        defineBuiltinMember("getOwnPropertyDescriptors", jsFunction(1) { a -> jsOwnPropertyDescriptors(jsArg(a, 0)) })
+        defineBuiltinMember("getPrototypeOf", jsFunction(1) { a -> jsGetPrototypeOf(jsArg(a, 0)) })
+        defineBuiltinMember("setPrototypeOf", jsFunction(2) { a -> jsSetPrototypeOf(jsArg(a, 0), jsArg(a, 1)) })
+        defineBuiltinMember("defineProperty", jsFunction(3) { a -> jsDefineProperty(jsArg(a, 0), jsPropertyKey(jsArg(a, 1)), jsArg(a, 2)) })
+        defineBuiltinMember("hasOwn", jsFunction(2) { a -> jsRequireObjectCoercible(jsArg(a, 0)); jsHasOwn(jsArg(a, 0), jsPropertyKey(jsArg(a, 1))) })
+        defineBuiltinMember("fromEntries", jsFunction(1) { a -> jsObjectFromEntries(jsMapEntries(jsArg(a, 0)).map { Pair(jsPropertyKey(it.first), it.second) }) })
+        defineBuiltinMember("is", jsFunction(2) { a -> jsSameValue(jsArg(a, 0), jsArg(a, 1)) })
+        defineBuiltinMember("prototype", JSPrototypes.objectPrototype)
     }
 }
 

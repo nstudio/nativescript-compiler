@@ -228,7 +228,7 @@ export const typeFactsMethods = {
 	},
 
 	plainDeclaredTypeOf(this: Translator, e: ts.Expression): string | null {
-		if (this.states.heldNullish(e)) return 'Any?';
+		if (this.states.heldNullish(e) || this.launderedRead(e)) return 'Any?';
 		if (ts.isElementAccessExpression(e) && isNamed(spelledType(this.typeOf(e.expression)), 'JSRecord<Any?>')) return 'Any?';
 		if ((methodValues(this, e) && this.holdsMethods(e)) || this.holdsFunctionObject(e)) return 'Any?';
 		const sym = this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
@@ -241,6 +241,8 @@ export const typeFactsMethods = {
 		if (!sym || !decl) return null;
 		// A `.js` class property synthesized by `jsAssignedOwnFields` / `jsAssignedStaticFields` has no `PropertyDeclaration` and is emitted as `Any?`.
 		if (isJsSynthesizedField(e, decl, this.library)) return 'Any?';
+		const widened = this.launderedType(decl);
+		if (widened === 'Any?') return 'Any?';
 		// A local variable declared `Any?` in Swift (`declarations.ts` uses `this.typeOf(d.name)`), even if `undefinedVars` or TypeScript narrowing says a concrete class.
 		if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
 			const dt = this.typeOf(decl.name);
@@ -273,7 +275,7 @@ export const typeFactsMethods = {
 			if (kit?.kind === 'var') return kit.type;
 		}
 		if (!(ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl) || ts.isBindingElement(decl) || ts.isGetAccessorDeclaration(decl))) return null;
-		const t = this.holdingNull(this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl), e);
+		const t = this.holdingNull(widened ?? this.type(this.checker.getTypeOfSymbolAtLocation(sym, decl), decl), e);
 		if (ts.isPropertyDeclaration(decl) && prototypeDecorated(this, decl)) return optionalType(t);
 		// A property read on an object literal unified with a conforming app interface whose own property is optional (`ResourcesBySection.resources?`).
 		if (ts.isPropertyAccessExpression(e) && (ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl)) && !isOptional(t) && !isUntyped(spelledType(t))) {
