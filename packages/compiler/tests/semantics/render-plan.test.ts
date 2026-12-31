@@ -201,11 +201,11 @@ test('host fall-through classes and directive host class bindings emit isolated 
 	const swift = renderSwift(c, infos, () => false, passes).join('\n');
 	const kotlin = renderKotlin(c, infos, { behaviour: passes }).join('\n');
 	assert.match(swift, /v1\.kitSetClass\("text-sm"\)/);
-	assert.match(swift, /v1\.kitSetClass\(\$0, slot: "d2"\)/);
-	assert.match(swift, /v3\.kitSetClass\(\$0, slot: "host:Home:c4"\)/);
+	assert.match(swift, /CheckClass\(v1, slot: "d2"\) \{ self\._dirClass\(d2\) \}/);
+	assert.match(swift, /CheckClass\(v3, slot: "host:Home:c4"\) \{ self\._hostClass\(\) \}/);
 	assert.match(kotlin, /v1\.kitSetClass\("text-sm"\)/);
-	assert.match(kotlin, /v1\.kitSetClass\(it, "d2"\)/);
-	assert.match(kotlin, /v3\.kitSetClass\(it, "host:Home:c4"\)/);
+	assert.match(kotlin, /CheckClass\(v1, "d2"\) \{ this\._dirClass\(d2\) \}/);
+	assert.match(kotlin, /CheckClass\(v3, "host:Home:c4"\) \{ this\._hostClass\(\) \}/);
 });
 
 test('fragment component layout attributes proxy onto its region via kitProxy on both backends', () => {
@@ -227,12 +227,12 @@ test('fragment component layout attributes proxy onto its region via kitProxy on
 	const kotlin = renderKotlin(c, infos, { behaviour: passes }).join('\n');
 	assert.match(swift, /let r\d+ = v0\.kitAddRegion\(\)/);
 	assert.match(swift, /r\d+\.kitProxy\("col", "1"\)/);
-	assert.match(swift, /r\d+\.kitProxy\("row", \$0\)/);
+	assert.match(swift, /CheckProxy\(r\d+, "row"\) \{ self\._row\(\) \}/);
 	assert.match(swift, /c\d+\.__create\(into: r\d+\)/);
 	assert.doesNotMatch(swift, /ignored-on-fragment/);
 	assert.match(kotlin, /val r\d+ = v0\.kitAddRegion\(\)/);
 	assert.match(kotlin, /r\d+\.kitProxy\("col", "1"\)/);
-	assert.match(kotlin, /r\d+\.kitProxy\("row", it\)/);
+	assert.match(kotlin, /CheckProxy\(r\d+, "row"\) \{ this\._row\(\) \}/);
 	assert.match(kotlin, /c\d+\.__create\(r\d+\)/);
 	assert.doesNotMatch(kotlin, /ignored-on-fragment/);
 });

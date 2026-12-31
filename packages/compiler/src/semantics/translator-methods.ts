@@ -703,6 +703,7 @@ export const frontMethods = traceMethods('front', {
 		nameOf: (i: ts.ExpressionWithTypeArguments) => string,
 	): void {
 		for (const f of files) {
+			if (f.isDeclarationFile) continue;
 			const visit = (n: ts.Node) => {
 				if (ts.isClassLike(n)) {
 					const base = n.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];

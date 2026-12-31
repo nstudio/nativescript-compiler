@@ -1,6 +1,6 @@
 import type { ComponentIR } from '../api/ir.ts';
 import { DEFAULT_BEHAVIOUR, kitName, type ComponentInfo } from '../template/model.ts';
-import { regionHost, renderPlan, rootViewType, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
+import { forEachStep, regionHost, renderCheckAttr, renderCheckProxy, renderPlan, rootViewType, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
 import type { TemplateBehaviour, TemplateKit } from '../api/adapter-api.ts';
 import { KOTLIN_LEDGER } from '../semantics/ledger.ts';
 import { ident, kotlinString, RT } from './syntax.ts';
@@ -59,9 +59,8 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 		return `${ident(a.prop)} = ${RT.untrack} { ${RT.jsReadOrZero} { ${converted(a, call(a.read))} } }`;
 	};
 
-	const steps = (list: Step[], depth: number) => {
-		for (const s of list) step(s, depth);
-	};
+	const steps = (list: Step[], depth: number) =>
+		forEachStep(list, (view, pairs) => say(depth, `${view}.kitAttrs(${pairs.flatMap(([k, v]) => [kotlinString(k), kotlinString(v)]).join(', ')})`), (s) => step(s, depth));
 	/** A branch's or row's steps; under `passes`, its update pass held until its region's template has run its bindings. */
 	const body = (b: Block, d: number) => {
 		steps(b.steps, d);
@@ -112,14 +111,14 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 			}
 			case 'bindAttr': {
 				const slotArg = s.classSlot ? `, ${kotlinString(s.classSlot)}` : '';
-				if (s.mode === 'check') return say(depth, check(s.call, s.name === 'class' ? `${s.view}.kitSetClass(it${slotArg})` : `${s.view}.kitSet(${kotlinString(s.name)}, it)`));
+				if (s.mode === 'check') return say(depth, renderCheckAttr(behaviour, s.view, s.name, call(s.call), kotlinString, (a) => check(s.call, a), 'it', s.classSlot));
 				if (s.name === 'class') return say(depth, `Effect { ${RT.jsReport} { ${s.view}.kitSetClass(${s.slots ? `${kit('className')}(${call(s.call)})` : call(s.call)}${slotArg}) } }`);
 				return say(depth, `Effect { ${RT.jsReport} { ${s.view}.kitSet(${kotlinString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)}) } }`);
 			}
 			case 'proxyAttr':
 				return say(depth, `${s.region}.kitProxy(${kotlinString(s.name)}, ${kotlinString(s.value)})`);
 			case 'bindProxyAttr':
-				if (s.mode === 'check') return say(depth, check(s.call, `${s.region}.kitProxy(${kotlinString(s.name)}, it)`));
+				if (s.mode === 'check') return say(depth, renderCheckProxy(behaviour, s.region, s.name, call(s.call), kotlinString, (a) => check(s.call, a), 'it'));
 				return say(depth, `Effect { ${RT.jsReport} { ${s.region}.kitProxy(${kotlinString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)}) } }`);
 			case 'ifPassed':
 				say(depth, `if (this._passed.contains(${kotlinString(s.prop)})) {`);
@@ -131,10 +130,8 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, o
 				return say(depth, check(s.read, run(s.run)));
 			case 'flushChanges':
 				return say(depth, `${kit('check')}({ ${s.target}._changed.value }) { ${RT.jsReport} { ${s.target}._flushChanges() } }`);
-			case 'checkSet': {
-				const slotArg = s.classSlot ? `, ${kotlinString(s.classSlot)}` : '';
-				return say(depth, check(s.call, s.prop === 'class' || s.prop === 'className' ? `${s.view}.kitSetClass(it${slotArg})` : `${s.view}.kitSet(${kotlinString(s.prop)}, it)`));
-			}
+			case 'checkSet':
+				return say(depth, renderCheckAttr(behaviour, s.view, s.prop, call(s.call), kotlinString, (a) => check(s.call, a), 'it', s.classSlot));
 			case 'listen': {
 				const listen = held(`${s.view}.kitOn(${kotlinString(s.event)}) { event -> ${handler(s.call)} }`);
 				const guarded = s.when ? `if (${cond(s.when, true)}) ${listen}` : listen;

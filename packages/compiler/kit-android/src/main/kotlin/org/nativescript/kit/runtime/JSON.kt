@@ -50,207 +50,355 @@ private val EXACT_POWERS_OF_TEN = DoubleArray(23).also { var p = 1.0; for (i in 
 private val EXACT_LONG_POWERS_OF_TEN = LongArray(16).also { var p = 1L; for (i in it.indices) { it[i] = p; p *= 10 } }
 
 /** How many property names a parse remembers, by hash: a name met again is the same String, its hash computed once. */
-private const val KEY_CACHE_SIZE = 64
+private const val KEY_CACHE_SIZE = 256
+private const val SHAPE_CACHE_SIZE = 32
 
 private class JSONParser(val source: String) {
+    private val len = source.length
     var position = 0
-    private val keys = arrayOfNulls<String>(KEY_CACHE_SIZE)
+    private val keyCache = arrayOfNulls<String>(KEY_CACHE_SIZE)
+    private val keyIdCache = IntArray(KEY_CACHE_SIZE)
+    private val keySpecialCache = BooleanArray(KEY_CACHE_SIZE)
+    private var nextKeyId = 1
+    private val shapeCache = arrayOfNulls<JSObjectShape>(SHAPE_CACHE_SIZE)
+    private val shapeHashCache = IntArray(SHAPE_CACHE_SIZE)
 
-    private sealed class Container {
-        class Array(val array: JSArray<Any?>) : Container()
-        class Object(val obj: JSObject, var key: String) : Container()
+    private var valStack = arrayOfNulls<Any?>(64)
+    private var valSp = 0
+    private var keyStack = Array(32) { "" }
+    private var keyIdStack = IntArray(32)
+    private var keySp = 0
+
+    private var openIsObj = BooleanArray(16)
+    private var openValStart = IntArray(16)
+    private var openKeyStart = IntArray(16)
+    private var openSpecial = BooleanArray(16)
+    private var openCount = 0
+
+    private var lastKeyId = 0
+    private var lastKeySpecial = false
+
+    private fun pushVal(v: Any?) {
+        if (valSp == valStack.size) valStack = valStack.copyOf(valSp * 2)
+        valStack[valSp++] = v
+    }
+
+    private fun pushOpen(isObj: Boolean, valStart: Int, keyStart: Int, special: Boolean) {
+        if (openCount == openIsObj.size) {
+            val next = openCount * 2
+            openIsObj = openIsObj.copyOf(next)
+            openValStart = openValStart.copyOf(next)
+            openKeyStart = openKeyStart.copyOf(next)
+            openSpecial = openSpecial.copyOf(next)
+        }
+        openIsObj[openCount] = isObj
+        openValStart[openCount] = valStart
+        openKeyStart[openCount] = keyStart
+        openSpecial[openCount] = special
+        openCount++
+    }
+
+    private fun pushKey(key: String, id: Int) {
+        if (keySp == keyStack.size) {
+            val next = keySp * 2
+            val prev = keyStack
+            keyStack = Array(next) { if (it < prev.size) prev[it] else "" }
+            keyIdStack = keyIdStack.copyOf(next)
+        }
+        keyStack[keySp] = key
+        keyIdStack[keySp++] = id
+    }
+
+    private fun buildObject(keyStart: Int, valStart: Int, hasSpecial: Boolean): JSObject {
+        val count = keySp - keyStart
+        if (!hasSpecial && count > 0) {
+            var shapeHash = count * 0x9E3779B9.toInt()
+            var allInterned = true
+            for (i in 0 until count) {
+                val kid = keyIdStack[keyStart + i]
+                if (kid == 0) { allInterned = false; break }
+                shapeHash = shapeHash * 31 + kid
+            }
+            if (allInterned) {
+                val slot = (shapeHash xor (shapeHash ushr 16)) and (SHAPE_CACHE_SIZE - 1)
+                val cached = shapeCache[slot]
+                if (cached != null && shapeHashCache[slot] == shapeHash && cached.keyIds.size == count) {
+                    val cids = cached.keyIds
+                    var matched = true
+                    for (i in 0 until count) {
+                        if (cids[i] != keyIdStack[keyStart + i]) { matched = false; break }
+                    }
+                    if (matched) {
+                        val arr = arrayOfNulls<Any?>(count)
+                        System.arraycopy(valStack, valStart, arr, 0, count)
+                        return JSObject(cached, arr)
+                    }
+                }
+                var hasDuplicate = false
+                if (count <= 16) {
+                    outer@ for (i in 0 until count) {
+                        val ki = keyIdStack[keyStart + i]
+                        for (j in i + 1 until count) {
+                            if (keyIdStack[keyStart + j] == ki) { hasDuplicate = true; break@outer }
+                        }
+                    }
+                } else {
+                    val seen = HashSet<String>(count * 2)
+                    for (i in 0 until count) {
+                        if (!seen.add(keyStack[keyStart + i])) { hasDuplicate = true; break }
+                    }
+                }
+                if (!hasDuplicate) {
+                    val ks = Array(count) { i -> keyStack[keyStart + i] }
+                    val ids = IntArray(count) { i -> keyIdStack[keyStart + i] }
+                    val shape = JSObjectShape(ks, ids)
+                    shapeCache[slot] = shape
+                    shapeHashCache[slot] = shapeHash
+                    val arr = arrayOfNulls<Any?>(count)
+                    System.arraycopy(valStack, valStart, arr, 0, count)
+                    return JSObject(shape, arr)
+                }
+            }
+        }
+        val obj = JSObject()
+        for (i in 0 until count) obj.defineParsed(keyStack[keyStart + i], valStack[valStart + i])
+        return obj
     }
 
     fun parse(): Any? {
         if (source == "undefined" || source == "NaN" || source == "Infinity" || source == "[object Object]") {
             throw JSException(JSSyntaxError("\"$source\" is not valid JSON"))
         }
-        val stack = ArrayList<Container>()
+        val src = source
+        val n = len
         var value: Any?
         parseValue@ while (true) {
             skipWhitespace()
-            if (position >= source.length) throw unexpected()
-            when (source[position]) {
+            val p0 = position
+            if (p0 >= n) throw unexpected()
+            when (src[p0]) {
                 '"' -> value = scanString()
                 '-', in '0'..'9' -> value = scanNumber()
                 't' -> { scanLiteral("true"); value = true }
                 'f' -> { scanLiteral("false"); value = false }
                 'n' -> { scanLiteral("null"); value = JSNull }
                 '{' -> {
-                    position++
+                    position = p0 + 1
                     skipWhitespace()
-                    if (peek() == '}'.code) {
+                    if (position < n && src[position] == '}') {
                         position++
                         value = JSObject()
                     } else {
+                        val keyStart = keySp
                         val key = scanPropertyKey("Expected property name or '}'")
-                        stack.add(Container.Object(JSObject(), key))
+                        pushOpen(true, valSp, keyStart, lastKeySpecial)
+                        pushKey(key, lastKeyId)
                         continue@parseValue
                     }
                 }
                 '[' -> {
-                    position++
+                    position = p0 + 1
                     skipWhitespace()
-                    if (peek() == ']'.code) {
+                    if (position < n && src[position] == ']') {
                         position++
                         value = JSArray<Any?>()
                     } else {
-                        stack.add(Container.Array(JSArray()))
+                        pushOpen(false, valSp, keySp, false)
                         continue@parseValue
                     }
                 }
                 else -> throw unexpected()
             }
-            while (stack.isNotEmpty()) {
-                val top = stack[stack.size - 1]
+            while (openCount > 0) {
+                val top = openCount - 1
+                pushVal(value)
                 skipWhitespace()
-                when (top) {
-                    is Container.Array -> {
-                        top.array.storage.add(value)
-                        if (peek() == ','.code) {
-                            position++
-                            continue@parseValue
-                        }
-                        if (peek() != ']'.code) throw unexpected("Expected ',' or ']' after array element")
-                        position++
-                        stack.removeAt(stack.size - 1)
-                        value = top.array
+                val p = position
+                if (openIsObj[top]) {
+                    if (p < n && src[p] == ',') {
+                        position = p + 1
+                        skipWhitespace()
+                        val key = scanPropertyKey("Expected double-quoted property name")
+                        if (lastKeySpecial) openSpecial[top] = true
+                        pushKey(key, lastKeyId)
+                        continue@parseValue
                     }
-                    is Container.Object -> {
-                        top.obj.defineParsed(top.key, value)
-                        if (peek() == ','.code) {
-                            position++
-                            skipWhitespace()
-                            top.key = scanPropertyKey("Expected double-quoted property name")
-                            continue@parseValue
-                        }
-                        if (peek() != '}'.code) throw unexpected("Expected ',' or '}' after property value")
-                        position++
-                        stack.removeAt(stack.size - 1)
-                        value = top.obj
+                    if (p >= n || src[p] != '}') throw unexpected("Expected ',' or '}' after property value")
+                    position = p + 1
+                    val ks = openKeyStart[top]
+                    val vs = openValStart[top]
+                    value = buildObject(ks, vs, openSpecial[top])
+                    keySp = ks
+                    valSp = vs
+                    openCount = top
+                } else {
+                    if (p < n && src[p] == ',') {
+                        position = p + 1
+                        continue@parseValue
                     }
+                    if (p >= n || src[p] != ']') throw unexpected("Expected ',' or ']' after array element")
+                    position = p + 1
+                    val vs = openValStart[top]
+                    val count = valSp - vs
+                    val list = ArrayList<Any?>(count)
+                    for (i in vs until valSp) list.add(valStack[i])
+                    valSp = vs
+                    openCount = top
+                    value = JSArray(list)
                 }
             }
             skipWhitespace()
-            if (position < source.length) throw JSException(JSSyntaxError("Unexpected non-whitespace character after JSON ${location()}"))
+            if (position < n) throw JSException(JSSyntaxError("Unexpected non-whitespace character after JSON ${location()}"))
             return value
         }
     }
 
     /** The code unit at the position, -1 at the end. */
-    private fun peek(): Int = if (position < source.length) source[position].code else -1
+    private fun peek(): Int = if (position < len) source[position].code else -1
 
     private fun skipWhitespace() {
-        while (position < source.length) {
-            when (source[position]) {
-                ' ', '\t', '\n', '\r' -> position++
-                else -> return
-            }
+        val src = source
+        val n = len
+        var p = position
+        while (p < n) {
+            val c = src[p]
+            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') p++ else break
         }
+        position = p
     }
 
     private fun scanPropertyKey(message: String): String {
-        if (peek() != '"'.code) throw unexpected(message)
+        if (position >= len || source[position] != '"') throw unexpected(message)
         val key = scanKey()
         skipWhitespace()
-        if (peek() != ':'.code) throw unexpected("Expected ':' after property name")
+        if (position >= len || source[position] != ':') throw unexpected("Expected ':' after property name")
         position++
         return key
     }
 
     private fun scanLiteral(literal: String) {
-        for (c in literal) {
-            if (position >= source.length || source[position] != c) throw unexpected()
-            position++
+        val src = source
+        val n = len
+        var p = position
+        for (i in 0 until literal.length) {
+            if (p >= n || src[p] != literal[i]) { position = p; throw unexpected() }
+            p++
         }
+        position = p
     }
-
-    private fun isDigit(at: Int): Boolean = at < source.length && source[at] in '0'..'9'
 
     /**
      * A number as `Number(text)` reads it. Up to 15 significant digits and no exponent, the digits as an integer
      * divided by a power of ten is exact (both are doubles exactly, and the division rounds once).
      */
     private fun scanNumber(): Double {
-        val start = position
-        val negative = source[position] == '-'
+        val src = source
+        val n = len
+        var p = position
+        val start = p
+        val negative = src[p] == '-'
         if (negative) {
-            position++
-            if (!isDigit(position)) throw error("No number after minus sign")
+            p++
+            if (p >= n || src[p] !in '0'..'9') { position = p; throw error("No number after minus sign") }
         }
         var mantissa = 0L
         var digits = 0
-        if (source[position] == '0') {
-            position++
-            if (isDigit(position)) throw unexpected()
+        if (src[p] == '0') {
+            p++
+            if (p < n && src[p] in '0'..'9') { position = p; throw unexpected() }
         } else {
-            while (isDigit(position)) {
-                mantissa = mantissa * 10 + (source[position] - '0')
+            while (p < n) {
+                val d = src[p] - '0'
+                if (d < 0 || d > 9) break
+                mantissa = mantissa * 10L + d
                 digits++
-                position++
+                p++
             }
         }
         var fraction = 0
-        if (peek() == '.'.code) {
-            position++
-            if (!isDigit(position)) throw error("Unterminated fractional number")
-            while (isDigit(position)) {
-                mantissa = mantissa * 10 + (source[position] - '0')
+        if (p < n && src[p] == '.') {
+            p++
+            if (p >= n || src[p] !in '0'..'9') { position = p; throw error("Unterminated fractional number") }
+            while (p < n) {
+                val d = src[p] - '0'
+                if (d < 0 || d > 9) break
+                mantissa = mantissa * 10L + d
                 digits++
                 fraction++
-                position++
+                p++
             }
         }
-        if (peek() == 'e'.code || peek() == 'E'.code) {
-            position++
-            if (peek() == '+'.code || peek() == '-'.code) position++
-            if (!isDigit(position)) throw error("Exponent part is missing a number")
-            while (isDigit(position)) position++
-            return source.substring(start, position).toDouble()
+        if (p < n && (src[p] == 'e' || src[p] == 'E')) {
+            p++
+            if (p < n && (src[p] == '+' || src[p] == '-')) p++
+            if (p >= n || src[p] !in '0'..'9') { position = p; throw error("Exponent part is missing a number") }
+            while (p < n && src[p] in '0'..'9') p++
+            position = p
+            return src.substring(start, p).toDouble()
         }
-        if (digits > 15) return source.substring(start, position).toDouble()
+        position = p
+        if (digits > 15) return src.substring(start, p).toDouble()
         val magnitude = if (fraction == 0) mantissa.toDouble() else mantissa / EXACT_POWERS_OF_TEN[fraction]
         return if (negative) -magnitude else magnitude
     }
 
     /** A string without escapes is a substring of the text; one with escapes is built. */
     private fun scanString(): String {
-        position++
-        val start = position
-        while (position < source.length) {
-            val c = source[position]
+        val src = source
+        val n = len
+        var p = position + 1
+        val start = p
+        while (p < n) {
+            val c = src[p]
             if (c == '"') {
-                position++
-                return source.substring(start, position - 1)
+                position = p + 1
+                return src.substring(start, p)
             }
             if (c == '\\' || c < ' ') break
-            position++
+            p++
         }
+        position = p
         return scanEscapedString(start)
     }
 
-    /** A property name: as scanString, the same String for a name met before (keys). */
+    /** A property name: as scanString, the same String for a name met before (keyCache). */
     private fun scanKey(): String {
-        position++
-        val start = position
+        val src = source
+        val n = len
+        var p = position + 1
+        val start = p
         var hash = 0
-        while (position < source.length) {
-            val c = source[position]
+        while (p < n) {
+            val c = src[p]
             if (c == '"') {
-                val length = position - start
-                position++
+                val length = p - start
+                position = p + 1
                 val slot = (hash xor (hash ushr 16)) and (KEY_CACHE_SIZE - 1)
-                val known = keys[slot]
-                if (known != null && known.length == length && known.hashCode() == hash && source.regionMatches(start, known, 0, length)) return known
-                val key = source.substring(start, start + length)
-                keys[slot] = key
+                val known = keyCache[slot]
+                if (known != null && known.length == length && known.hashCode() == hash && src.regionMatches(start, known, 0, length)) {
+                    lastKeyId = keyIdCache[slot]
+                    lastKeySpecial = keySpecialCache[slot]
+                    return known
+                }
+                val key = src.substring(start, p)
+                val special = length > 0 && (key[0] in '0'..'9' || key[0] == '\u0000')
+                val id = nextKeyId++
+                keyCache[slot] = key
+                keyIdCache[slot] = id
+                keySpecialCache[slot] = special
+                lastKeyId = id
+                lastKeySpecial = special
                 return key
             }
             if (c == '\\' || c < ' ') break
             hash = 31 * hash + c.code
-            position++
+            p++
         }
-        return scanEscapedString(start)
+        position = p
+        val key = scanEscapedString(start)
+        lastKeyId = 0
+        lastKeySpecial = key.isNotEmpty() && (key[0] in '0'..'9' || key[0] == '\u0000')
+        return key
     }
 
     /** The rest of a string from `start` (after its opening quote), where the position is at an escape or a bad character. */
@@ -423,7 +571,12 @@ private class JSONWriter(val gap: String?) : JSJSONFastWriter {
             out.setLength(mark)
         }
         if (v is JSObject) {
-            val toJSON = if (v.isPlainFast) v.storage["toJSON"] else v.jsGet("toJSON")
+            val shape = v.parsedShape
+            val vals = v.parsedValues
+            val toJSON = if (shape != null && vals != null) {
+                val idx = shape.index("toJSON")
+                if (idx >= 0) vals[idx] else null
+            } else if (v.isPlainFast) v.storage["toJSON"] else v.jsGet("toJSON")
             if (jsIsFunction(toJSON)) v = jsBox(jsCallValue(toJSON, v, false, key ?: index.toString()))
         } else if (v is JSToJSON) {
             v = jsBox(v.jsToJSON(key ?: index.toString()))
@@ -610,18 +763,33 @@ private class JSONWriter(val gap: String?) : JSJSONFastWriter {
     /** Fast path for a plain JSObject with no replacer, filter, slots, prototype, or reactive tracker. */
     private fun plainObj(owner: JSObject, key: String, depth: Int) {
         enter(key, owner)
-        val keys = owner.namedKeys
-        val map = owner.storage
         out.append('{')
         var written = false
-        for (i in 0 until keys.size) {
-            val k = keys[i]
-            val mark = out.length
-            if (written) out.append(',')
-            newline(depth + 1)
-            appendJSONQuoted(out, k)
-            out.append(if (gap == null) ":" else ": ")
-            if (property(owner, k, -1, map[k], depth + 1)) written = true else out.setLength(mark)
+        val shape = owner.parsedShape
+        val vs = owner.parsedValues
+        if (shape != null && vs != null) {
+            val ks = shape.keys
+            for (i in ks.indices) {
+                val k = ks[i]
+                val mark = out.length
+                if (written) out.append(',')
+                newline(depth + 1)
+                appendJSONQuoted(out, k)
+                out.append(if (gap == null) ":" else ": ")
+                if (property(owner, k, -1, vs[i], depth + 1)) written = true else out.setLength(mark)
+            }
+        } else {
+            val keys = owner.namedKeys
+            val map = owner.storage
+            for (i in 0 until keys.size) {
+                val k = keys[i]
+                val mark = out.length
+                if (written) out.append(',')
+                newline(depth + 1)
+                appendJSONQuoted(out, k)
+                out.append(if (gap == null) ":" else ": ")
+                if (property(owner, k, -1, map[k], depth + 1)) written = true else out.setLength(mark)
+            }
         }
         if (written) newline(depth)
         out.append('}')

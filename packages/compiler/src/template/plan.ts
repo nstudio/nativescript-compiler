@@ -905,3 +905,42 @@ export function renderPlan(c: ComponentIR, components: ReadonlyMap<string, Compo
 function hasRegion(nodes: TNode[]): boolean {
 	return withoutLocals(nodes).some((n) => n.kind === 'if' || n.kind === 'for' || n.kind === 'componentOutlet' || n.kind === 'templateOutlet' || n.kind === 'structural' || (n.kind === 'component' && !!n.slots && Object.keys(n.slots).length > 0) || (n.kind === 'slot' && !!n.fallback && hasRegion(n.fallback)) || (n.kind === 'element' && !TEMPLATE_HOSTS.has(n.tag) && hasRegion(n.children)));
 }
+
+/** Walks template steps, coalescing runs of 2+ consecutive plain `setAttr` steps on the same view into `onBatch`. */
+export function forEachStep(list: readonly Step[], onBatch: (view: string, pairs: [string, string][]) => void, onStep: (s: Step) => void): void {
+	for (let i = 0; i < list.length; i++) {
+		const first = list[i];
+		if (first.kind === 'setAttr' && !first.classSlot) {
+			let j = i + 1;
+			while (j < list.length) {
+				const next = list[j];
+				if (next.kind === 'setAttr' && !next.classSlot && next.view === first.view) j++;
+				else break;
+			}
+			if (j - i >= 2) {
+				const pairs: [string, string][] = [];
+				for (let k = i; k < j; k++) {
+					const a = list[k] as Extract<Step, { kind: 'setAttr' }>;
+					pairs.push([a.name, a.value]);
+				}
+				onBatch(first.view, pairs);
+				i = j - 1;
+				continue;
+			}
+		}
+		onStep(first);
+	}
+}
+
+/** Single-closure Angular `CheckSet`/`CheckClass`/`CheckProxy` formatting when `behaviour.kit?.check === 'Check'`, else falls back to `check`. */
+export function renderCheckAttr(behaviour: TemplateBehaviour, view: string, name: string, readCode: string, quote: (s: string) => string, fallback: (apply: string) => string, valueVar: string, classSlot?: string, slotPrefix = ''): string {
+	const isClass = name === 'class' || name === 'className';
+	if (behaviour.kit?.check === 'Check') {
+		return isClass ? `CheckClass(${view}${classSlot ? `, ${slotPrefix}${quote(classSlot)}` : ''}) { ${readCode} }` : `CheckSet(${view}, ${quote(name)}) { ${readCode} }`;
+	}
+	return fallback(isClass ? `${view}.kitSetClass(${valueVar}${classSlot ? `, ${slotPrefix}${quote(classSlot)}` : ''})` : `${view}.kitSet(${quote(name)}, ${valueVar})`);
+}
+
+export function renderCheckProxy(behaviour: TemplateBehaviour, region: string, name: string, readCode: string, quote: (s: string) => string, fallback: (apply: string) => string, valueVar: string): string {
+	return behaviour.kit?.check === 'Check' ? `CheckProxy(${region}, ${quote(name)}) { ${readCode} }` : fallback(`${region}.kitProxy(${quote(name)}, ${valueVar})`);
+}

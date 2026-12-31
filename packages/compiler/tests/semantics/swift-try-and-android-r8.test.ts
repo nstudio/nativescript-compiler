@@ -6,6 +6,9 @@ import { translateModules, addInterfaces } from '../../src/swift/app-modules.ts'
 import { SwiftMarks, stripNestedTry } from '../../src/swift/marks.ts';
 import { appKeepRules, kitKeepRules } from '../../src/targets/android/build.ts';
 import { buildCompileArgs } from '../../src/cli/runtime.ts';
+import { render as renderSwiftTemplate } from '../../src/swift/render.ts';
+import { render as renderKotlinTemplate } from '../../src/kotlin/render.ts';
+import { DEFAULT_BEHAVIOUR } from '../../src/template/model.ts';
 
 function compileSwift(source: string, lenient = true): string {
 	const file = '/app/main.ts';
@@ -89,14 +92,20 @@ export function makeResolved(): Promise<void> {
 	assert.match(code, /try __resolvers\d+\.resolve\(jsObjectRequired\(/, `lenient resolve(await arr) with jsObjectRequired must emit try:\n${code}`);
 });
 
-test('Swift try tightening: module-const symbol .key omits redundant try? wrapper', () => {
+test('Swift try tightening: module-const symbol .key and {}.toString.call(x) omit redundant try/try?', () => {
 	const code = compileSwift(`
 const nativeSym: unique symbol = Symbol('native');
+const nativeToString = {}.toString;
 export class Box {
 	[nativeSym]: number = 1;
+	tag(x: any): boolean {
+		return nativeToString.call(x) === '[object ArrayBuffer]';
+	}
 }
 `);
 	assert.doesNotMatch(code, /try\?\s+nativeSym\.key/, `direct symbol .key must not emit try?:\n${code}`);
+	assert.match(code, /func tag\(_ x: Any\?\) -> Bool \{/, `tag() using {}.toString.call should be non-throwing:\n${code}`);
+	assert.doesNotMatch(code, /try jsStrictEquals\(jsObjectToString/, `{}.toString.call must not emit try:\n${code}`);
 });
 
 test('Android R8 opt-in shrinking: appKeepRules, kitKeepRules, and --shrink CLI arg wiring', () => {
@@ -165,4 +174,57 @@ export function attach(canvas: CustomCanvas, log: (x: any) => void): void {
 	const swift = mods.map((m) => m.code).join('\n');
 	assert.match(swift, /func addEventListener\(_ arg: String, _ callback: Any\?, _ thisArg: Any\? = nil\)/, `expected subclass own addEventListener:\n${swift}`);
 	assert.match(swift, /\.addEventListener\("touchstart", FunctionCell_AnyOpt_to_Void\.script(?:OrNil)?\(/, `expected boxed JSFunctionObject callback (not raw closure) passed to widened Any? param:\n${swift}`);
+});
+
+test('Template compaction: consecutive static attrs batch into kitAttrs and Angular Check bindings emit CheckSet/CheckClass without breaking non-Angular templates', () => {
+	const ir = {
+		name: 'Card',
+		file: '/app/card.ts',
+		source: '',
+		props: [],
+		template: [
+			{
+				kind: 'element' as const,
+				tag: 'GridLayout',
+				attrs: [
+					{ name: 'rows', value: 'auto' },
+					{ name: 'columns', value: '*, auto' },
+					{ name: 'class', value: 'p-4' },
+				],
+				events: [],
+				children: [
+					{
+						kind: 'element' as const,
+						tag: 'Label',
+						attrs: [
+							{ name: 'row', value: '0' },
+							{ name: 'col', value: '1' },
+							{ name: 'text', method: '_b0' },
+							{ name: 'class', method: '_b1' },
+						],
+						events: [],
+						children: [],
+					},
+				],
+			},
+		],
+	};
+	const angularBehaviour = { ...DEFAULT_BEHAVIOUR, checkEveryBinding: 'check+onPush' as const, kit: { check: 'Check' } };
+	const ktAng = renderKotlinTemplate(ir, new Map(), { behaviour: angularBehaviour }).join('\n');
+	const swAng = renderSwiftTemplate(ir, new Map(), () => false, angularBehaviour).join('\n');
+	assert.match(ktAng, /\.kitAttrs\("rows", "auto", "columns", "\*, auto", "class", "p-4"\)/);
+	assert.match(ktAng, /\.kitAttrs\("row", "0", "col", "1"\)/);
+	assert.match(ktAng, /CheckSet\(v\d+, "text"\) \{ this\._b0\(\) \}/);
+	assert.match(ktAng, /CheckClass\(v\d+\) \{ this\._b1\(\) \}/);
+	assert.match(swAng, /\.kitAttrs\("rows", "auto", "columns", "\*, auto", "class", "p-4"\)/);
+	assert.match(swAng, /CheckSet\(v\d+, "text"\) \{ self\._b0\(\) \}/);
+	assert.match(swAng, /CheckClass\(v\d+\) \{ self\._b1\(\) \}/);
+
+	// Non-Angular templates (no behaviour.kit.check) must render without throwing and still batch static attrs.
+	const ktPlain = renderKotlinTemplate(ir, new Map()).join('\n');
+	const swPlain = renderSwiftTemplate(ir, new Map()).join('\n');
+	assert.match(ktPlain, /\.kitAttrs\("row", "0", "col", "1"\)/);
+	assert.match(swPlain, /\.kitAttrs\("row", "0", "col", "1"\)/);
+	assert.doesNotMatch(ktPlain, /CheckSet|CheckClass/);
+	assert.doesNotMatch(swPlain, /CheckSet|CheckClass/);
 });

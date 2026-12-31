@@ -8,6 +8,12 @@ class ComponentFactory(override val jsTokenKey: Class<*>?, internal val make: ()
     constructor(make: () -> View) : this(null, make)
 }
 
+/** Single-closure Angular template binding shorthands: halves anonymous DEX classes and closure allocations per binding. */
+fun <T> CheckSet(view: ViewBase, name: String, read: () -> T) = Check(read) { view.kitSet(name, it) }
+fun <T> CheckClass(view: ViewBase, read: () -> T) = Check(read) { view.kitSetClass(it) }
+fun <T> CheckClass(view: ViewBase, slot: String, read: () -> T) = Check(read) { view.kitSetClass(it, slot) }
+fun <T> CheckProxy(region: Region, name: String, read: () -> T) = Check(read) { region.kitProxy(name, it) }
+
 /** `NativeDialogRef`: the open dialog a component was created in. */
 class NativeDialogRef : JSDynamic {
     /** `NATIVE_DIALOG_DATA`: the `data` the dialog was opened with. */

@@ -136,7 +136,11 @@ id=$(node -e "const s=require('fs').readFileSync('nativescript.config.ts','utf8'
 
 ext_spec="${compiler_tgz:-@nstudio/nativescript-compiler@$COMPILER}"
 npx ns extension install "$ext_spec" >> "$log" 2>&1 || { tail -80 "$log"; exit 1; }
-npx ns compile "$platform" >> "$log" 2>&1 || { tail -80 "$log"; exit 1; }
+compile_args=("$platform")
+if [ "$platform" = android ] && [ "${SHRINK:-false}" = true ]; then
+  compile_args+=("--shrink")
+fi
+npx ns compile "${compile_args[@]}" >> "$log" 2>&1 || { tail -80 "$log"; exit 1; }
 
 if [ "$platform" = ios ]; then
   path="$PWD/platforms/compiled/ios/build/Build/Products/Release-iphonesimulator/$name.app"
@@ -144,6 +148,7 @@ else
   path="$PWD/platforms/compiled/android/build/outputs/apk/release/$name-release.apk"
 fi
 [ -e "$path" ] || { echo "no build at $path" >&2; tail -40 "$log"; exit 1; }
-echo "built $path ($id)"
+size=$(du -sh "$path" | awk '{print $1}')
+echo "built $path ($id, size: $size, args: ${compile_args[*]})"
 echo "path=$path" >> "$GITHUB_OUTPUT"
 echo "id=$id" >> "$GITHUB_OUTPUT"

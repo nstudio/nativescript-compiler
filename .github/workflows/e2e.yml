@@ -37,6 +37,11 @@ on:
         required: true
         default: 'ts,ng'
         type: string
+      shrink:
+        description: 'Android: pass --shrink (narrow R8 shrinking of unused kit and app classes) to ns compile android'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -49,6 +54,7 @@ env:
   COMPILER: ${{ inputs.compiler }}
   CORE: ${{ inputs.core }}
   NS_CLI: ${{ inputs.cli }}
+  SHRINK: ${{ inputs.shrink }}
 
 jobs:
   plan:

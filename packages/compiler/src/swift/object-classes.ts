@@ -38,12 +38,19 @@ export const objectClassesMethods = {
 		const shapeProtos = this.shapeProtocols(allFields);
 		const usage = this.library ? null : this.shapeUsage;
 		const isKitShape = name === 'EventData' || this.namesKitType(name);
-		// Tier B: non-escaping shape lowers to a plain Swift DTO class with zero JSDynamic/witness-table overhead.
+		// Tier B / Tier C: non-escaping shape lowers to a plain Swift DTO with zero JSDynamic/witness-table overhead.
+		// Tier C: immutable, non-identity-sensitive, small pure-data DTOs lower to a value-type `struct` (zero heap allocation / ARC).
 		const plainDTO = !!usage && !usage.dynamic.has(name) && !view && !symbolic.length && !keyed.length && !symbols.length && !protoObject && !shapeProtos.length && !isKitShape;
 		if (plainDTO) {
-			const dtoLines = [`final class ${name} {`, NONISOLATED_DEINIT];
+			const valueDTO =
+				!usage.referenceRequired.has(name) &&
+				fields.length > 0 &&
+				fields.length <= 8 &&
+				!fields.some((f) => isFunctionHeld(heldOf(spelledType(held(f)))));
+			const dtoLines = valueDTO ? [`struct ${name} {`] : [`final class ${name} {`, NONISOLATED_DEINIT];
+			const fieldKw = valueDTO ? 'let' : 'var';
 			for (const f of initOrder(fields)) {
-				dtoLines.push(`    var ${ident(memberOf(f))}: ${held(f)}`);
+				dtoLines.push(`    ${fieldKw} ${ident(memberOf(f))}: ${held(f)}`);
 				this.declare(memberOf(f), { kind: 'var', type: held(f) });
 			}
 			const dtoParams = initOrder(fields)

@@ -215,6 +215,15 @@ fun ViewBase.kitSetClass(given: Any?, slot: String = "self") {
     jsReport { className = tokens.joinToString(" ") }
 }
 
+/** Batches consecutive static template attributes on one view to keep generated template methods compact. */
+fun ViewBase.kitAttrs(vararg pairs: String) {
+    var i = 0
+    while (i + 1 < pairs.size) {
+        kitSet(pairs[i], pairs[i + 1])
+        i += 2
+    }
+}
+
 /**
  * An attribute's value, as a renderer sets it: `ios:` attributes are for the other platform,
  * `android:` ones for this; a dotted name sets the path's last member, making objects along a path that has none.

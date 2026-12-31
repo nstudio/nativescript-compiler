@@ -99,9 +99,15 @@ enum JSCollectionKey: Equatable {
 
     @inlinable static func fold(_ s: String) -> UInt64 {
         var folded: UInt64 = 0xCBF2_9CE4_8422_2325
-        let utf8 = s.utf8
-        let done: Void? = utf8.withContiguousStorageIfAvailable { for byte in $0 { folded = (folded ^ UInt64(byte)) &* 0x100_0000_01B3 } }
-        if done == nil { for byte in utf8 { folded = (folded ^ UInt64(byte)) &* 0x100_0000_01B3 } }
+        let done: Void? = s.utf8.withContiguousStorageIfAvailable { buf in
+            for i in 0..<buf.count { folded = (folded ^ UInt64(buf[i])) &* 0x100_0000_01B3 }
+        }
+        if done == nil {
+            var copy = s
+            copy.withUTF8 { buf in
+                for i in 0..<buf.count { folded = (folded ^ UInt64(buf[i])) &* 0x100_0000_01B3 }
+            }
+        }
         return folded
     }
 
@@ -147,6 +153,373 @@ struct JSWeakCursor {
     @usableFromInline init(cursor: JSCollectionCursor) { self.cursor = cursor }
 }
 
+/// Concrete non-generic insertion-ordered table for `Double` keys (and optional unboxed `Double` values).
+/// Eliminates Swift generic value-witness dispatch when `JSMap`/`JSSet` methods are called through `open` vtables.
+@usableFromInline
+final class JSNumSlots {
+    nonisolated deinit {}
+    @usableFromInline let withValues: Bool
+    @usableFromInline var keys = ContiguousArray<Double>()
+    @usableFromInline var values = ContiguousArray<Double>()
+    @usableFromInline var deleted = ContiguousArray<UInt8>()
+    @usableFromInline var hashes = ContiguousArray<Int>()
+    @usableFromInline var table = ContiguousArray<Int32>()
+    @usableFromInline var live = 0
+    @usableFromInline var cursors: [JSWeakCursor] = []
+
+    @usableFromInline init(withValues: Bool) { self.withValues = withValues }
+
+    @inline(__always) private static func hashOf(_ d: Double) -> Int {
+        let bits: UInt64 = d.isNaN ? Double.nan.bitPattern : (d == 0 ? 0 : d.bitPattern)
+        return JSCollectionKey.mix(bits)
+    }
+
+    @usableFromInline func find(_ d: Double) -> Int {
+        let tCount = table.count
+        if tCount == 0 { return -1 }
+        let hash = Self.hashOf(d)
+        let mask = tCount - 1
+        var i = hash & mask
+        return table.withUnsafeBufferPointer { tb in
+            hashes.withUnsafeBufferPointer { hb in
+                while true {
+                    let pos = Int(tb[i])
+                    if pos == -1 { return -1 }
+                    if pos >= 0 && hb[pos] == hash {
+                        if MemoryLayout<Int>.size == 8 { return pos }
+                        let stored = keys[pos]
+                        let a = d.isNaN ? Double.nan.bitPattern : (d == 0 ? 0 : d.bitPattern)
+                        let b = stored.isNaN ? Double.nan.bitPattern : (stored == 0 ? 0 : stored.bitPattern)
+                        if a == b { return pos }
+                    }
+                    i = (i + 1) & mask
+                }
+            }
+        }
+    }
+
+    @usableFromInline func getValue(_ d: Double) -> Double? {
+        let pos = find(d)
+        return pos >= 0 ? values[pos] : nil
+    }
+
+    @usableFromInline func setValue(_ d: Double, _ value: Double) -> Bool {
+        let hash = Self.hashOf(d)
+        let tCount = table.count
+        if tCount > 0 {
+            let mask = tCount - 1
+            var i = hash & mask
+            var firstRemoved = -1
+            while true {
+                let pos = Int(table[i])
+                if pos == -1 {
+                    let count = keys.count
+                    if (count + 1) * 4 <= tCount * 3 && !(count >= 16 && count - live > live) {
+                        let target = firstRemoved >= 0 ? firstRemoved : i
+                        table[target] = Int32(count)
+                        keys.append(d == 0 ? 0.0 : d)
+                        if withValues { values.append(value) }
+                        deleted.append(0)
+                        hashes.append(hash)
+                        live += 1
+                        return true
+                    }
+                    break
+                }
+                if pos == -2 {
+                    if firstRemoved < 0 { firstRemoved = i }
+                } else if hashes[pos] == hash {
+                    if withValues { values[pos] = value }
+                    return false
+                }
+                i = (i + 1) & mask
+            }
+        }
+        growAndInsert(d, hash, value)
+        return true
+    }
+
+    @inline(never) private func growAndInsert(_ d: Double, _ hash: Int, _ value: Double) {
+        if keys.count >= 16 && keys.count - live > live { compact() }
+        if (keys.count + 1) * 4 > table.count * 3 { rebuild(capacity: max(8, (live + 1) * 2)) }
+        let mask = table.count - 1
+        var i = hash & mask
+        while table[i] >= 0 { i = (i + 1) & mask }
+        table[i] = Int32(keys.count)
+        keys.append(d == 0 ? 0.0 : d)
+        if withValues { values.append(value) }
+        deleted.append(0)
+        hashes.append(hash)
+        live += 1
+    }
+
+    @usableFromInline func remove(_ d: Double) -> Bool {
+        let tCount = table.count
+        if tCount == 0 { return false }
+        let hash = Self.hashOf(d)
+        let mask = tCount - 1
+        var i = hash & mask
+        while true {
+            let pos = Int(table[i])
+            if pos == -1 { return false }
+            if pos >= 0 && hashes[pos] == hash {
+                deleted[pos] = 1
+                table[i] = -2
+                live -= 1
+                return true
+            }
+            i = (i + 1) & mask
+        }
+    }
+
+    @usableFromInline func removeAll() {
+        keys.removeAll()
+        values.removeAll()
+        deleted.removeAll()
+        hashes.removeAll()
+        table.removeAll()
+        live = 0
+        for weak in cursors { weak.cursor?.position = 0 }
+    }
+
+    @usableFromInline func makeCursor() -> JSCollectionCursor {
+        let cursor = JSCollectionCursor()
+        if cursors.count >= 8 { cursors.removeAll { $0.cursor == nil } }
+        cursors.append(JSWeakCursor(cursor: cursor))
+        return cursor
+    }
+
+    @usableFromInline func nextIndex(_ cursor: JSCollectionCursor) -> Int {
+        if cursor.done { return -1 }
+        let count = keys.count
+        while cursor.position < count {
+            let pos = cursor.position
+            cursor.position = pos + 1
+            if deleted[pos] == 0 { return pos }
+        }
+        cursor.done = true
+        return -1
+    }
+
+    private func rebuild(capacity: Int) {
+        var size = 8
+        while size * 3 < capacity * 4 { size *= 2 }
+        table = ContiguousArray(repeating: -1, count: size)
+        let mask = size - 1
+        for pos in 0..<keys.count where deleted[pos] == 0 {
+            var i = hashes[pos] & mask
+            while table[i] >= 0 { i = (i + 1) & mask }
+            table[i] = Int32(pos)
+        }
+    }
+
+    private func compact() {
+        let count = keys.count
+        var remap = ContiguousArray<Int>(repeating: 0, count: count + 1)
+        var newKeys = ContiguousArray<Double>(); newKeys.reserveCapacity(live * 2)
+        var newVals = ContiguousArray<Double>(); if withValues { newVals.reserveCapacity(live * 2) }
+        var newHashes = ContiguousArray<Int>(); newHashes.reserveCapacity(live * 2)
+        for pos in 0..<count {
+            remap[pos] = newKeys.count
+            if deleted[pos] == 0 {
+                newKeys.append(keys[pos])
+                if withValues { newVals.append(values[pos]) }
+                newHashes.append(hashes[pos])
+            }
+        }
+        remap[count] = newKeys.count
+        cursors.removeAll { $0.cursor == nil }
+        for weak in cursors {
+            if let cursor = weak.cursor { cursor.position = remap[min(cursor.position, count)] }
+        }
+        keys = newKeys
+        if withValues { values = newVals }
+        deleted = ContiguousArray(repeating: 0, count: newKeys.count)
+        hashes = newHashes
+        rebuild(capacity: max(8, live * 2))
+    }
+}
+
+/// Concrete non-generic insertion-ordered table for `String` keys (and optional unboxed `Double` values).
+@usableFromInline
+final class JSStrSlots {
+    nonisolated deinit {}
+    @usableFromInline let withValues: Bool
+    @usableFromInline var keys = ContiguousArray<String>()
+    @usableFromInline var values = ContiguousArray<Double>()
+    @usableFromInline var deleted = ContiguousArray<UInt8>()
+    @usableFromInline var hashes = ContiguousArray<Int>()
+    @usableFromInline var table = ContiguousArray<Int32>()
+    @usableFromInline var live = 0
+    @usableFromInline var cursors: [JSWeakCursor] = []
+
+    @usableFromInline init(withValues: Bool) { self.withValues = withValues }
+
+    @inline(__always) private static func hashOf(_ s: String) -> Int {
+        JSCollectionKey.mix(JSCollectionKey.fold(s))
+    }
+
+    @usableFromInline func find(_ s: String) -> Int {
+        let tCount = table.count
+        if tCount == 0 { return -1 }
+        let hash = Self.hashOf(s)
+        let mask = tCount - 1
+        var i = hash & mask
+        return table.withUnsafeBufferPointer { tb in
+            hashes.withUnsafeBufferPointer { hb in
+                while true {
+                    let pos = Int(tb[i])
+                    if pos == -1 { return -1 }
+                    if pos >= 0 && hb[pos] == hash && jsStringEquals(keys[pos], s) { return pos }
+                    i = (i + 1) & mask
+                }
+            }
+        }
+    }
+
+    @usableFromInline func getValue(_ s: String) -> Double? {
+        let pos = find(s)
+        return pos >= 0 ? values[pos] : nil
+    }
+
+    @usableFromInline func setValue(_ s: String, _ value: Double) -> Bool {
+        let hash = Self.hashOf(s)
+        let tCount = table.count
+        if tCount > 0 {
+            let mask = tCount - 1
+            var i = hash & mask
+            var firstRemoved = -1
+            while true {
+                let pos = Int(table[i])
+                if pos == -1 {
+                    let count = keys.count
+                    if (count + 1) * 4 <= tCount * 3 && !(count >= 16 && count - live > live) {
+                        let target = firstRemoved >= 0 ? firstRemoved : i
+                        table[target] = Int32(count)
+                        keys.append(s)
+                        if withValues { values.append(value) }
+                        deleted.append(0)
+                        hashes.append(hash)
+                        live += 1
+                        return true
+                    }
+                    break
+                }
+                if pos == -2 {
+                    if firstRemoved < 0 { firstRemoved = i }
+                } else if hashes[pos] == hash && jsStringEquals(keys[pos], s) {
+                    if withValues { values[pos] = value }
+                    return false
+                }
+                i = (i + 1) & mask
+            }
+        }
+        growAndInsert(s, hash, value)
+        return true
+    }
+
+    @inline(never) private func growAndInsert(_ s: String, _ hash: Int, _ value: Double) {
+        if keys.count >= 16 && keys.count - live > live { compact() }
+        if (keys.count + 1) * 4 > table.count * 3 { rebuild(capacity: max(8, (live + 1) * 2)) }
+        let mask = table.count - 1
+        var i = hash & mask
+        while table[i] >= 0 { i = (i + 1) & mask }
+        table[i] = Int32(keys.count)
+        keys.append(s)
+        if withValues { values.append(value) }
+        deleted.append(0)
+        hashes.append(hash)
+        live += 1
+    }
+
+    @usableFromInline func remove(_ s: String) -> Bool {
+        let tCount = table.count
+        if tCount == 0 { return false }
+        let hash = Self.hashOf(s)
+        let mask = tCount - 1
+        var i = hash & mask
+        while true {
+            let pos = Int(table[i])
+            if pos == -1 { return false }
+            if pos >= 0 && hashes[pos] == hash && jsStringEquals(keys[pos], s) {
+                deleted[pos] = 1
+                keys[pos] = ""
+                table[i] = -2
+                live -= 1
+                return true
+            }
+            i = (i + 1) & mask
+        }
+    }
+
+    @usableFromInline func removeAll() {
+        keys.removeAll()
+        values.removeAll()
+        deleted.removeAll()
+        hashes.removeAll()
+        table.removeAll()
+        live = 0
+        for weak in cursors { weak.cursor?.position = 0 }
+    }
+
+    @usableFromInline func makeCursor() -> JSCollectionCursor {
+        let cursor = JSCollectionCursor()
+        if cursors.count >= 8 { cursors.removeAll { $0.cursor == nil } }
+        cursors.append(JSWeakCursor(cursor: cursor))
+        return cursor
+    }
+
+    @usableFromInline func nextIndex(_ cursor: JSCollectionCursor) -> Int {
+        if cursor.done { return -1 }
+        let count = keys.count
+        while cursor.position < count {
+            let pos = cursor.position
+            cursor.position = pos + 1
+            if deleted[pos] == 0 { return pos }
+        }
+        cursor.done = true
+        return -1
+    }
+
+    private func rebuild(capacity: Int) {
+        var size = 8
+        while size * 3 < capacity * 4 { size *= 2 }
+        table = ContiguousArray(repeating: -1, count: size)
+        let mask = size - 1
+        for pos in 0..<keys.count where deleted[pos] == 0 {
+            var i = hashes[pos] & mask
+            while table[i] >= 0 { i = (i + 1) & mask }
+            table[i] = Int32(pos)
+        }
+    }
+
+    private func compact() {
+        let count = keys.count
+        var remap = ContiguousArray<Int>(repeating: 0, count: count + 1)
+        var newKeys = ContiguousArray<String>(); newKeys.reserveCapacity(live * 2)
+        var newVals = ContiguousArray<Double>(); if withValues { newVals.reserveCapacity(live * 2) }
+        var newHashes = ContiguousArray<Int>(); newHashes.reserveCapacity(live * 2)
+        for pos in 0..<count {
+            remap[pos] = newKeys.count
+            if deleted[pos] == 0 {
+                newKeys.append(keys[pos])
+                if withValues { newVals.append(values[pos]) }
+                newHashes.append(hashes[pos])
+            }
+        }
+        remap[count] = newKeys.count
+        cursors.removeAll { $0.cursor == nil }
+        for weak in cursors {
+            if let cursor = weak.cursor { cursor.position = remap[min(cursor.position, count)] }
+        }
+        keys = newKeys
+        if withValues { values = newVals }
+        deleted = ContiguousArray(repeating: 0, count: newKeys.count)
+        hashes = newHashes
+        rebuild(capacity: max(8, live * 2))
+    }
+}
+
 /// Insertion-ordered slots with tombstones, found through an open-addressing table of their positions.
 /// Iteration follows JavaScript when the collection changes underneath it: added entries are visited,
 /// deleted ones not yet reached are skipped, and after `clear()` iteration resumes from the start of
@@ -178,6 +551,9 @@ final class JSOrderedSlots<Key, Value> {
     @usableFromInline var table: [Int] = []
     @usableFromInline var live = 0
     @usableFromInline var cursors: [JSWeakCursor] = []
+    /// Concrete non-generic storage for hot `(Double|String, Double|Void)` collections, bypassing generic witness overhead.
+    @usableFromInline final let numFast: JSNumSlots?
+    @usableFromInline final let strFast: JSStrSlots?
 
     @usableFromInline static var empty: Int { -1 }
     @usableFromInline static var removed: Int { -2 }
@@ -200,7 +576,20 @@ final class JSOrderedSlots<Key, Value> {
         JSCollectionKey.mix(JSCollectionKey.fold(s))
     }
 
-    @usableFromInline init() {}
+    @usableFromInline init() {
+        let isDoubleVal = Value.self == Double.self
+        let isVoidVal = Value.self == Void.self
+        if Key.self == Double.self && (isDoubleVal || isVoidVal) {
+            self.numFast = JSNumSlots(withValues: isDoubleVal)
+            self.strFast = nil
+        } else if Key.self == String.self && (isDoubleVal || isVoidVal) {
+            self.numFast = nil
+            self.strFast = JSStrSlots(withValues: isDoubleVal)
+        } else {
+            self.numFast = nil
+            self.strFast = nil
+        }
+    }
 
     /// The table index holding `key`'s position, or nil.
     @inlinable func bucket(_ key: JSCollectionKey, _ hash: Int) -> Int? {
@@ -574,6 +963,14 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
     @_specialize(exported: true, where Key == String, Value == Any?)
     @inlinable open func get(_ key: Key) -> Value? {
         jsTracker?.track()
+        if let nf = table.numFast {
+            guard let v = nf.getValue(unsafeBitCast(key, to: Double.self)) else { return nil }
+            return unsafeBitCast(v, to: Value.self)
+        }
+        if let sf = table.strFast {
+            guard let v = sf.getValue(unsafeBitCast(key, to: String.self)) else { return nil }
+            return unsafeBitCast(v, to: Value.self)
+        }
         guard let position = table.findTyped(key) else { return nil }
         return read(table.entry(at: position).value)
     }
@@ -585,6 +982,16 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
     @_specialize(exported: true, where Key == String, Value == Any?)
     @discardableResult
     @inlinable open func set(_ key: Key, _ value: Value) -> JSMap<Key, Value> {
+        if let nf = table.numFast {
+            _ = nf.setValue(unsafeBitCast(key, to: Double.self), unsafeBitCast(value, to: Double.self))
+            jsTracker?.trigger()
+            return self
+        }
+        if let sf = table.strFast {
+            _ = sf.setValue(unsafeBitCast(key, to: String.self), unsafeBitCast(value, to: Double.self))
+            jsTracker?.trigger()
+            return self
+        }
         _ = table.setTyped(key, value)
         jsTracker?.trigger()
         return self
@@ -597,6 +1004,8 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
     @_specialize(exported: true, where Key == String, Value == Any?)
     @inlinable open func has(_ key: Key) -> Bool {
         jsTracker?.track()
+        if let nf = table.numFast { return nf.find(unsafeBitCast(key, to: Double.self)) >= 0 }
+        if let sf = table.strFast { return sf.find(unsafeBitCast(key, to: String.self)) >= 0 }
         return table.findTyped(key) != nil
     }
 
@@ -607,12 +1016,34 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
     @_specialize(exported: true, where Key == String, Value == Any?)
     @discardableResult
     @inlinable open func delete(_ key: Key) -> Bool {
+        if let nf = table.numFast {
+            guard nf.remove(unsafeBitCast(key, to: Double.self)) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
+        if let sf = table.strFast {
+            guard sf.remove(unsafeBitCast(key, to: String.self)) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
         guard table.removeTyped(key) else { return false }
         jsTracker?.trigger()
         return true
     }
 
     @inlinable open func clear() {
+        if let nf = table.numFast {
+            guard nf.live > 0 || !nf.keys.isEmpty else { return }
+            nf.removeAll()
+            jsTracker?.trigger()
+            return
+        }
+        if let sf = table.strFast {
+            guard sf.live > 0 || !sf.keys.isEmpty else { return }
+            sf.removeAll()
+            jsTracker?.trigger()
+            return
+        }
         guard table.live > 0 || !table.slots.isEmpty else { return }
         table.removeAll()
         jsTracker?.trigger()
@@ -620,11 +1051,31 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     @inlinable open var size: Double {
         jsTracker?.track()
+        if let nf = table.numFast { return Double(nf.live) }
+        if let sf = table.strFast { return Double(sf.live) }
         return Double(table.live)
     }
 
     @inlinable open func forEach(_ body: (Value, Key) throws -> Void) rethrows {
         jsTracker?.track()
+        if let nf = table.numFast {
+            let cursor = nf.makeCursor()
+            while true {
+                let pos = nf.nextIndex(cursor)
+                if pos < 0 { break }
+                try body(unsafeBitCast(nf.values[pos], to: Value.self), unsafeBitCast(nf.keys[pos], to: Key.self))
+            }
+            return
+        }
+        if let sf = table.strFast {
+            let cursor = sf.makeCursor()
+            while true {
+                let pos = sf.nextIndex(cursor)
+                if pos < 0 { break }
+                try body(unsafeBitCast(sf.values[pos], to: Value.self), unsafeBitCast(sf.keys[pos], to: Key.self))
+            }
+            return
+        }
         let cursor = table.makeCursor()
         while let entry = table.next(cursor) { try body(read(entry.value), entry.key) }
     }
@@ -635,6 +1086,22 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     open func keys() -> JSIterator<Key> {
         jsTracker?.track()
+        if let nf = table.numFast {
+            let cursor = nf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = nf.nextIndex(cursor)
+                return pos >= 0 ? unsafeBitCast(nf.keys[pos], to: Key.self) : nil
+            }
+        }
+        if let sf = table.strFast {
+            let cursor = sf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = sf.nextIndex(cursor)
+                return pos >= 0 ? unsafeBitCast(sf.keys[pos], to: Key.self) : nil
+            }
+        }
         let cursor = table.makeCursor()
         return JSIterator { [self] in
             self.jsTracker?.track()
@@ -644,6 +1111,22 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     open func values() -> JSIterator<Value> {
         jsTracker?.track()
+        if let nf = table.numFast {
+            let cursor = nf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = nf.nextIndex(cursor)
+                return pos >= 0 ? unsafeBitCast(nf.values[pos], to: Value.self) : nil
+            }
+        }
+        if let sf = table.strFast {
+            let cursor = sf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = sf.nextIndex(cursor)
+                return pos >= 0 ? unsafeBitCast(sf.values[pos], to: Value.self) : nil
+            }
+        }
         let cursor = table.makeCursor()
         return JSIterator { [self] in
             self.jsTracker?.track()
@@ -654,6 +1137,22 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     open func entries() -> JSIterator<(Key, Value)> {
         jsTracker?.track()
+        if let nf = table.numFast {
+            let cursor = nf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = nf.nextIndex(cursor)
+                return pos >= 0 ? (unsafeBitCast(nf.keys[pos], to: Key.self), unsafeBitCast(nf.values[pos], to: Value.self)) : nil
+            }
+        }
+        if let sf = table.strFast {
+            let cursor = sf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = sf.nextIndex(cursor)
+                return pos >= 0 ? (unsafeBitCast(sf.keys[pos], to: Key.self), unsafeBitCast(sf.values[pos], to: Value.self)) : nil
+            }
+        }
         let cursor = table.makeCursor()
         return JSIterator { [self] in
             self.jsTracker?.track()
@@ -668,17 +1167,45 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
 
     open var jsAnyEntries: [(Any?, Any?)] {
         jsTracker?.track()
+        if let nf = table.numFast {
+            var out: [(Any?, Any?)] = []
+            out.reserveCapacity(nf.live)
+            for i in 0..<nf.keys.count where nf.deleted[i] == 0 { out.append((nf.keys[i], nf.values[i])) }
+            return out
+        }
+        if let sf = table.strFast {
+            var out: [(Any?, Any?)] = []
+            out.reserveCapacity(sf.live)
+            for i in 0..<sf.keys.count where sf.deleted[i] == 0 { out.append((sf.keys[i], sf.values[i])) }
+            return out
+        }
         return table.entries.map { (jsFlat($0.key), jsFlat(read($0.value))) }
     }
 
     open func jsAnyGet(_ key: Any?) -> Any? {
         jsTracker?.track()
+        if let nf = table.numFast {
+            guard let flat = jsFlat(key), let d = jsNumeric(flat) else { return nil }
+            return nf.getValue(d)
+        }
+        if let sf = table.strFast {
+            guard let s = jsFlat(key) as? String else { return nil }
+            return sf.getValue(s)
+        }
         guard let position = table.findAny(key) else { return nil }
         return jsFlat(read(table.entry(at: position).value))
     }
 
     open func jsAnyHas(_ key: Any?) -> Bool {
         jsTracker?.track()
+        if let nf = table.numFast {
+            guard let flat = jsFlat(key), let d = jsNumeric(flat) else { return false }
+            return nf.find(d) >= 0
+        }
+        if let sf = table.strFast {
+            guard let s = jsFlat(key) as? String else { return false }
+            return sf.find(s) >= 0
+        }
         return table.findAny(key) != nil
     }
 
@@ -703,6 +1230,16 @@ open class JSMap<Key, Value>: Sequence, JSMapProtocol, JSReactiveConvertible, Cu
     }
 
     open func jsAnyDelete(_ key: Any?) -> Bool {
+        if let nf = table.numFast {
+            guard let flat = jsFlat(key), let d = jsNumeric(flat), nf.remove(d) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
+        if let sf = table.strFast {
+            guard let s = jsFlat(key) as? String, sf.remove(s) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
         guard table.removeAny(key) else { return false }
         jsTracker?.trigger()
         return true
@@ -769,6 +1306,14 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
     @_specialize(exported: true, where Element == String)
     @discardableResult
     @inlinable open func add(_ value: Element) -> JSSet<Element> {
+        if let nf = table.numFast {
+            if nf.setValue(unsafeBitCast(value, to: Double.self), 0) { jsTracker?.trigger() }
+            return self
+        }
+        if let sf = table.strFast {
+            if sf.setValue(unsafeBitCast(value, to: String.self), 0) { jsTracker?.trigger() }
+            return self
+        }
         if table.setTyped(value, ()) {
             jsTracker?.trigger()
         }
@@ -779,6 +1324,8 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
     @_specialize(exported: true, where Element == String)
     @inlinable open func has(_ value: Element) -> Bool {
         jsTracker?.track()
+        if let nf = table.numFast { return nf.find(unsafeBitCast(value, to: Double.self)) >= 0 }
+        if let sf = table.strFast { return sf.find(unsafeBitCast(value, to: String.self)) >= 0 }
         return table.findTyped(value) != nil
     }
 
@@ -786,12 +1333,34 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
     @_specialize(exported: true, where Element == String)
     @discardableResult
     @inlinable open func delete(_ value: Element) -> Bool {
+        if let nf = table.numFast {
+            guard nf.remove(unsafeBitCast(value, to: Double.self)) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
+        if let sf = table.strFast {
+            guard sf.remove(unsafeBitCast(value, to: String.self)) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
         guard table.removeTyped(value) else { return false }
         jsTracker?.trigger()
         return true
     }
 
     @inlinable open func clear() {
+        if let nf = table.numFast {
+            guard nf.live > 0 || !nf.keys.isEmpty else { return }
+            nf.removeAll()
+            jsTracker?.trigger()
+            return
+        }
+        if let sf = table.strFast {
+            guard sf.live > 0 || !sf.keys.isEmpty else { return }
+            sf.removeAll()
+            jsTracker?.trigger()
+            return
+        }
         guard table.live > 0 || !table.slots.isEmpty else { return }
         table.removeAll()
         jsTracker?.trigger()
@@ -799,11 +1368,31 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
 
     @inlinable open var size: Double {
         jsTracker?.track()
+        if let nf = table.numFast { return Double(nf.live) }
+        if let sf = table.strFast { return Double(sf.live) }
         return Double(table.live)
     }
 
     @inlinable open func forEach(_ body: (Element) throws -> Void) rethrows {
         jsTracker?.track()
+        if let nf = table.numFast {
+            let cursor = nf.makeCursor()
+            while true {
+                let pos = nf.nextIndex(cursor)
+                if pos < 0 { break }
+                try body(unsafeBitCast(nf.keys[pos], to: Element.self))
+            }
+            return
+        }
+        if let sf = table.strFast {
+            let cursor = sf.makeCursor()
+            while true {
+                let pos = sf.nextIndex(cursor)
+                if pos < 0 { break }
+                try body(unsafeBitCast(sf.keys[pos], to: Element.self))
+            }
+            return
+        }
         let cursor = table.makeCursor()
         while let entry = table.next(cursor) { try body(read(entry.key)) }
     }
@@ -818,6 +1407,22 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
 
     open func values() -> JSIterator<Element> {
         jsTracker?.track()
+        if let nf = table.numFast {
+            let cursor = nf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = nf.nextIndex(cursor)
+                return pos >= 0 ? unsafeBitCast(nf.keys[pos], to: Element.self) : nil
+            }
+        }
+        if let sf = table.strFast {
+            let cursor = sf.makeCursor()
+            return JSIterator { [self] in
+                self.jsTracker?.track()
+                let pos = sf.nextIndex(cursor)
+                return pos >= 0 ? unsafeBitCast(sf.keys[pos], to: Element.self) : nil
+            }
+        }
         let cursor = table.makeCursor()
         return JSIterator { [self] in
             self.jsTracker?.track()
@@ -842,11 +1447,31 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
 
     open var jsAnyValues: [Any?] {
         jsTracker?.track()
+        if let nf = table.numFast {
+            var out: [Any?] = []
+            out.reserveCapacity(nf.live)
+            for i in 0..<nf.keys.count where nf.deleted[i] == 0 { out.append(nf.keys[i]) }
+            return out
+        }
+        if let sf = table.strFast {
+            var out: [Any?] = []
+            out.reserveCapacity(sf.live)
+            for i in 0..<sf.keys.count where sf.deleted[i] == 0 { out.append(sf.keys[i]) }
+            return out
+        }
         return table.entries.map { jsFlat(read($0.key)) }
     }
 
     open func jsAnyHas(_ value: Any?) -> Bool {
         jsTracker?.track()
+        if let nf = table.numFast {
+            guard let flat = jsFlat(value), let d = jsNumeric(flat) else { return false }
+            return nf.find(d) >= 0
+        }
+        if let sf = table.strFast {
+            guard let s = jsFlat(value) as? String else { return false }
+            return sf.find(s) >= 0
+        }
         return table.findAny(value) != nil
     }
 
@@ -863,6 +1488,16 @@ open class JSSet<Element>: Sequence, JSSetProtocol, JSReactiveConvertible, Custo
     }
 
     open func jsAnyDelete(_ value: Any?) -> Bool {
+        if let nf = table.numFast {
+            guard let flat = jsFlat(value), let d = jsNumeric(flat), nf.remove(d) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
+        if let sf = table.strFast {
+            guard let s = jsFlat(value) as? String, sf.remove(s) else { return false }
+            jsTracker?.trigger()
+            return true
+        }
         guard table.removeAny(value) else { return false }
         jsTracker?.trigger()
         return true

@@ -213,6 +213,15 @@ extension ViewBase {
         jsReport { self.className = tokens.joined(separator: " ") }
     }
 
+    /// Batches consecutive static template attributes on one view to keep generated template methods compact.
+    public func kitAttrs(_ pairs: String...) {
+        var i = 0
+        while i + 1 < pairs.count {
+            kitSet(pairs[i], pairs[i + 1])
+            i += 2
+        }
+    }
+
     /// An attribute's value, as a renderer sets it: `android:` attributes are for the other platform,
     /// `ios:` ones for this; a dotted name sets the path's last member (`ios.position` sets `ios`'s
     /// `position`, as `set-value` does), making objects along a path that has none.

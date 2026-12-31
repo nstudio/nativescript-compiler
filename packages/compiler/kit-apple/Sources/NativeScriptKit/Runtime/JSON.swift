@@ -51,22 +51,48 @@ private func jsJSONInternalize(_ holder: Any, _ key: String, _ reviver: Any?) th
 /// A single pass over the text's UTF-8 bytes, without recursion: the values of the containers still open
 /// wait on one stack, and each container is built once, when it closes.
 private struct JSJSONParser {
+    private struct KeyCacheEntry {
+        let hash: UInt64
+        let offset: Int
+        let length: Int
+        let id: Int32
+        let key: String
+        let isSpecial: Bool
+    }
+    private struct ShapeCacheEntry {
+        let hash: UInt64
+        let shape: JSObjectShape
+    }
     private let bytes: UnsafeBufferPointer<UInt8>
     private var position = 0
     private var values: [Any?] = []
     private var keys: [String] = []
-    private var open: [(isObject: Bool, values: Int, keys: Int)] = []
+    private var keyIds: [Int32] = []
+    private var nextKeyId: Int32 = 1
+    private var open: [(isObject: Bool, values: Int, keys: Int, hasSpecial: Bool)] = []
     /// A string's bytes once an escape means they are no longer a slice of the input.
     private var unescaped: [UInt8] = []
+    /// Direct-mapped cache of unescaped UTF-8 property names (zero String allocation or retain on hit).
+    private var keyCache: ContiguousArray<KeyCacheEntry?> = ContiguousArray(repeating: nil, count: 256)
+    /// Direct-mapped cache of repeated `JSObjectShape` key layouts (eliminates Dictionary allocation per parsed object).
+    private var shapeCache: ContiguousArray<ShapeCacheEntry?> = ContiguousArray(repeating: nil, count: 32)
 
-    init(_ bytes: UnsafeBufferPointer<UInt8>) { self.bytes = bytes }
+    init(_ bytes: UnsafeBufferPointer<UInt8>) {
+        self.bytes = bytes
+        self.values.reserveCapacity(64)
+        self.keys.reserveCapacity(32)
+        self.keyIds.reserveCapacity(32)
+        self.open.reserveCapacity(16)
+    }
 
     mutating func parse() throws -> Any? {
         var value: Any?
+        let base = bytes.baseAddress
+        let limit = bytes.count
         parseValue: while true {
             skipWhitespace()
-            guard position < bytes.count else { throw unexpected() }
-            switch bytes[position] {
+            guard position < limit, let base else { throw unexpected() }
+            switch base[position] {
             case 0x22:
                 value = try scanString()
             case 0x2D, 0x30...0x39:
@@ -81,24 +107,27 @@ private struct JSJSONParser {
                 try scanLiteral("null")
                 value = jsNull
             case 0x7B:
-                position += 1
+                position &+= 1
                 skipWhitespace()
-                if peek() == 0x7D {
-                    position += 1
+                if position < limit && base[position] == 0x7D {
+                    position &+= 1
                     value = JSObject()
                 } else {
-                    open.append((true, values.count, keys.count))
-                    keys.append(try scanPropertyKey(message: "Expected property name or '}'"))
+                    let keyStart = keys.count
+                    let (k, kid, special) = try scanPropertyKey(message: "Expected property name or '}'")
+                    open.append((true, values.count, keyStart, special))
+                    keys.append(k)
+                    keyIds.append(kid)
                     continue parseValue
                 }
             case 0x5B:
-                position += 1
+                position &+= 1
                 skipWhitespace()
-                if peek() == 0x5D {
-                    position += 1
+                if position < limit && base[position] == 0x5D {
+                    position &+= 1
                     value = JSArray<Any?>()
                 } else {
-                    open.append((false, values.count, keys.count))
+                    open.append((false, values.count, keys.count, false))
                     continue parseValue
                 }
             default:
@@ -108,32 +137,89 @@ private struct JSJSONParser {
                 values.append(value)
                 skipWhitespace()
                 if container.isObject {
-                    if peek() == 0x2C {
-                        position += 1
+                    if position < limit && base[position] == 0x2C {
+                        position &+= 1
                         skipWhitespace()
-                        keys.append(try scanPropertyKey(message: "Expected double-quoted property name"))
+                        let (k, kid, special) = try scanPropertyKey(message: "Expected double-quoted property name")
+                        if special && !container.hasSpecial { open[open.count &- 1].hasSpecial = true }
+                        keys.append(k)
+                        keyIds.append(kid)
                         continue parseValue
                     }
-                    guard peek() == 0x7D else { throw unexpected(message: "Expected ',' or '}' after property value") }
-                    position += 1
-                    value = JSObject(keys: keys[container.keys...], values: values[container.values...])
-                    keys.removeSubrange(container.keys...)
+                    guard position < limit && base[position] == 0x7D else { throw unexpected(message: "Expected ',' or '}' after property value") }
+                    position &+= 1
+                    let keyCount = keys.count &- container.keys
+                    value = buildObject(keysStart: container.keys, valuesStart: container.values, hasSpecial: container.hasSpecial)
+                    keys.removeLast(keyCount)
+                    keyIds.removeLast(keyCount)
                 } else {
-                    if peek() == 0x2C {
-                        position += 1
+                    if position < limit && base[position] == 0x2C {
+                        position &+= 1
                         continue parseValue
                     }
-                    guard peek() == 0x5D else { throw unexpected(message: "Expected ',' or ']' after array element") }
-                    position += 1
+                    guard position < limit && base[position] == 0x5D else { throw unexpected(message: "Expected ',' or ']' after array element") }
+                    position &+= 1
                     value = JSArray<Any?>(Array(values[container.values...]))
                 }
-                values.removeSubrange(container.values...)
+                values.removeLast(values.count &- container.values)
                 open.removeLast()
             }
             skipWhitespace()
-            if position < bytes.count { throw JSJSONSyntax(bytes, position).error("Unexpected non-whitespace character after JSON") }
+            if position < limit { throw JSJSONSyntax(bytes, position).error("Unexpected non-whitespace character after JSON") }
             return value
         }
+    }
+
+    private mutating func buildObject(keysStart: Int, valuesStart: Int, hasSpecial: Bool) -> JSObject {
+        let count = keys.count &- keysStart
+        if !hasSpecial && count > 0 {
+            var shapeHash: UInt64 = UInt64(count) &* 0x9E37_79B9_7F4A_7C15
+            var allInterned = true
+            for i in 0..<count {
+                let kid = keyIds[keysStart &+ i]
+                if kid == 0 { allInterned = false; break }
+                shapeHash = (shapeHash ^ UInt64(bitPattern: Int64(kid))) &* 0x100_0000_01B3
+            }
+            if allInterned {
+                let slot = Int(shapeHash & 31)
+                if let cached = shapeCache[slot], cached.hash == shapeHash, cached.shape.keys.count == count {
+                    let s = cached.shape
+                    var matched = true
+                    for i in 0..<count {
+                        if s.keyIds[i] != keyIds[keysStart &+ i] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return JSObject(shape: s, values: values[valuesStart...])
+                    }
+                }
+                var hasDuplicate = false
+                if count <= 16 {
+                    outer: for i in 0..<count {
+                        let ki = keyIds[keysStart &+ i]
+                        for j in (i &+ 1)..<count {
+                            if keyIds[keysStart &+ j] == ki {
+                                hasDuplicate = true
+                                break outer
+                            }
+                        }
+                    }
+                } else {
+                    var seen = Set<Int32>(minimumCapacity: count)
+                    for i in 0..<count {
+                        if !seen.insert(keyIds[keysStart &+ i]).inserted { hasDuplicate = true; break }
+                    }
+                }
+                if !hasDuplicate {
+                    let shape = JSObjectShape(keys: Array(keys[keysStart...]), keyIds: Array(keyIds[keysStart...]))
+                    shapeCache[slot] = ShapeCacheEntry(hash: shapeHash, shape: shape)
+                    return JSObject(shape: shape, values: values[valuesStart...])
+                }
+            }
+        }
+        return JSObject(keys: keys[keysStart...], values: values[valuesStart...])
     }
 
     @inline(__always) private func peek() -> UInt8? { position < bytes.count ? bytes[position] : nil }
@@ -144,22 +230,63 @@ private struct JSJSONParser {
         return d < 10 ? d : nil
     }
 
-    private mutating func skipWhitespace() {
-        while position < bytes.count {
-            switch bytes[position] {
-            case 0x20, 0x09, 0x0A, 0x0D: position += 1
-            default: return
-            }
+    @inline(__always) private mutating func skipWhitespace() {
+        let limit = bytes.count
+        guard position < limit, let base = bytes.baseAddress else { return }
+        var p = position
+        while p < limit {
+            let b = base[p]
+            if b == 0x20 || b == 0x0A || b == 0x0D || b == 0x09 { p &+= 1 } else { break }
         }
+        position = p
     }
 
-    private mutating func scanPropertyKey(message: String) throws -> String {
-        guard peek() == 0x22 else { throw unexpected(message: message) }
-        let key = try scanString()
+    private mutating func scanPropertyKey(message: String) throws -> (String, Int32, Bool) {
+        let limit = bytes.count
+        guard position < limit, let base = bytes.baseAddress, base[position] == 0x22 else { throw unexpected(message: message) }
+        var p = position &+ 1
+        let start = p
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        var escaped = false
+        while p < limit {
+            let c = base[p]
+            if c == 0x22 {
+                let len = p &- start
+                p &+= 1
+                position = p
+                let slot = Int(hash & 255)
+                if let cached = keyCache[slot], cached.hash == hash, cached.length == len,
+                   (len == 0 || memcmp(base + cached.offset, base + start, len) == 0) {
+                    skipWhitespace()
+                    guard position < limit && base[position] == 0x3A else { throw unexpected(message: "Expected ':' after property name") }
+                    position &+= 1
+                    return (cached.key, cached.id, cached.isSpecial)
+                }
+                let key = String(decoding: UnsafeBufferPointer(start: base + start, count: len), as: UTF8.self)
+                let first = len > 0 ? base[start] : 0xFF
+                let special = first == 0 || (first >= 0x30 && first <= 0x39)
+                let kid = nextKeyId
+                nextKeyId &+= 1
+                keyCache[slot] = KeyCacheEntry(hash: hash, offset: start, length: len, id: kid, key: key, isSpecial: special)
+                skipWhitespace()
+                guard position < limit && base[position] == 0x3A else { throw unexpected(message: "Expected ':' after property name") }
+                position &+= 1
+                return (key, kid, special)
+            }
+            if c == 0x5C { escaped = true; break }
+            if c < 0x20 { position = p; throw error("Bad control character in string literal") }
+            hash = (hash ^ UInt64(c)) &* 0x100_0000_01B3
+            p &+= 1
+        }
+        position = p
+        guard escaped else { throw error("Unterminated string") }
+        let key = try scanEscapedString(from: start)
+        let first = key.utf8.first ?? 0xFF
+        let special = first == 0 || (first >= 0x30 && first <= 0x39)
         skipWhitespace()
-        guard peek() == 0x3A else { throw unexpected(message: "Expected ':' after property name") }
-        position += 1
-        return key
+        guard position < limit && base[position] == 0x3A else { throw unexpected(message: "Expected ':' after property name") }
+        position &+= 1
+        return (key, 0, special)
     }
 
     private mutating func scanLiteral(_ literal: StaticString) throws {
@@ -172,72 +299,89 @@ private struct JSJSONParser {
     /// Up to 19 significant digits accumulate exactly; with a power of ten within ±22 the result is then one
     /// correctly rounded multiplication or division (Clinger's fast path). Any other number is read by `Double(_:)`.
     private mutating func scanNumber() throws -> Double {
-        let start = position
-        let negative = bytes[position] == 0x2D
+        let base = bytes.baseAddress!
+        let limit = bytes.count
+        var p = position
+        let start = p
+        let negative = base[p] == 0x2D
         if negative {
-            position += 1
-            guard digit(at: position) != nil else { throw error("No number after minus sign") }
+            p &+= 1
+            guard p < limit && (base[p] &- 0x30) < 10 else { position = p; throw error("No number after minus sign") }
         }
         var mantissa: UInt64 = 0
         var significant = 0
         var exponent = 0
         var exact = true
-        if bytes[position] == 0x30 {
-            position += 1
-            if digit(at: position) != nil { throw unexpected() }
+        if base[p] == 0x30 {
+            p &+= 1
+            if p < limit && (base[p] &- 0x30) < 10 { position = p; throw unexpected() }
         } else {
-            while let d = digit(at: position) {
-                if significant < 19 { mantissa = mantissa &* 10 &+ UInt64(d); significant += 1 } else { exact = false }
-                position += 1
+            while p < limit {
+                let d = base[p] &- 0x30
+                if d >= 10 { break }
+                if significant < 19 { mantissa = mantissa &* 10 &+ UInt64(d); significant &+= 1 } else { exact = false }
+                p &+= 1
             }
         }
-        if peek() == 0x2E {
-            position += 1
-            guard digit(at: position) != nil else { throw error("Unterminated fractional number") }
-            while let d = digit(at: position) {
+        if p < limit && base[p] == 0x2E {
+            p &+= 1
+            guard p < limit && (base[p] &- 0x30) < 10 else { position = p; throw error("Unterminated fractional number") }
+            while p < limit {
+                let d = base[p] &- 0x30
+                if d >= 10 { break }
                 if significant < 19 {
                     mantissa = mantissa &* 10 &+ UInt64(d)
-                    if mantissa != 0 { significant += 1 }
-                    exponent -= 1
+                    if mantissa != 0 { significant &+= 1 }
+                    exponent &-= 1
                 } else {
                     exact = false
                 }
-                position += 1
+                p &+= 1
             }
         }
-        if peek() == 0x65 || peek() == 0x45 {
-            position += 1
-            if peek() == 0x2B || peek() == 0x2D { position += 1 }
-            guard digit(at: position) != nil else { throw error("Exponent part is missing a number") }
-            let minus = bytes[position - 1] == 0x2D
+        if p < limit && (base[p] == 0x65 || base[p] == 0x45) {
+            p &+= 1
+            var minus = false
+            if p < limit && (base[p] == 0x2B || base[p] == 0x2D) {
+                minus = base[p] == 0x2D
+                p &+= 1
+            }
+            guard p < limit && (base[p] &- 0x30) < 10 else { position = p; throw error("Exponent part is missing a number") }
             var e = 0
-            while let d = digit(at: position) {
-                if e < 100_000 { e = e * 10 + Int(d) }
-                position += 1
+            while p < limit {
+                let d = base[p] &- 0x30
+                if d >= 10 { break }
+                if e < 100_000 { e = e &* 10 &+ Int(d) }
+                p &+= 1
             }
             exponent += minus ? -e : e
         }
+        position = p
         if mantissa == 0 { return negative ? -0.0 : 0 }
         if exact, mantissa <= 1 << 53, (-22...22).contains(exponent) {
             let magnitude = exponent < 0 ? Double(mantissa) / jsPowersOfTen[-exponent] : Double(mantissa) * jsPowersOfTen[exponent]
             return negative ? -magnitude : magnitude
         }
-        return Double(String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<position]), as: UTF8.self)) ?? .nan
+        return Double(String(decoding: UnsafeBufferPointer(start: base + start, count: p &- start), as: UTF8.self)) ?? .nan
     }
 
     private mutating func scanString() throws -> String {
-        position += 1
-        let start = position
-        while position < bytes.count {
-            let c = bytes[position]
+        let base = bytes.baseAddress!
+        let limit = bytes.count
+        var p = position &+ 1
+        let start = p
+        while p < limit {
+            let c = base[p]
             if c == 0x22 {
-                defer { position += 1 }
-                return String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<position]), as: UTF8.self)
+                let len = p &- start
+                position = p &+ 1
+                return String(decoding: UnsafeBufferPointer(start: base + start, count: len), as: UTF8.self)
             }
-            if c == 0x5C { return try scanEscapedString(from: start) }
-            if c < 0x20 { throw error("Bad control character in string literal") }
-            position += 1
+            if c == 0x5C { position = p; return try scanEscapedString(from: start) }
+            if c < 0x20 { position = p; throw error("Bad control character in string literal") }
+            p &+= 1
         }
+        position = p
         throw error("Unterminated string")
     }
 
@@ -509,6 +653,8 @@ private struct JSJSONWriter {
     private var stack: [AnyObject] = []
     private var frames: [Frame] = []
     private var kinds: [ObjectIdentifier: JSJSONClassKind] = [:]
+    private var lastKindId: ObjectIdentifier? = nil
+    private var lastKind: JSJSONClassKind = .other
     var replacer: Any?
     var allowed: [String]?
 
@@ -533,6 +679,10 @@ private struct JSJSONWriter {
             switch kind {
             case .plainObject:
                 let plain = unsafeDowncast(object, to: JSObject.self)
+                if let shape = plain.parsedShape, replacer == nil, allowed == nil, shape.index(of: "toJSON") == nil {
+                    try membersShapeDirect(plain, shape)
+                    return true
+                }
                 if let f = jsFlat(plain["toJSON"]), jsIsFunction(f) {
                     v = try jsInvoke(f, plain, [key()])
                 } else if replacer == nil {
@@ -611,7 +761,11 @@ private struct JSJSONWriter {
             output.append("null")
         case .plainObject:
             let plain = unsafeDowncast(object, to: JSObject.self)
-            try membersDirect(plain, plain.keys) { plain[$0] }
+            if let shape = plain.parsedShape, allowed == nil {
+                try membersShapeDirect(plain, shape)
+            } else {
+                try membersDirect(plain, plain.keys) { plain[$0] }
+            }
         case .fastObject:
             if replacer == nil && allowed == nil && gap.isEmpty {
                 let fast = object as! JSJSONFastSerializable
@@ -652,8 +806,7 @@ private struct JSJSONWriter {
             try elementsDirect(values, values.storage.count) { values.storage[$0] }
         case .values, .array:
             let array = object as! JSArrayProtocol
-            let values = array.jsAnyElements
-            try elementsDirect(array, values.count) { values[$0] }
+            try elementsDirectFromArray(array)
         case .date:
             guard let iso = unsafeDowncast(object, to: JSDate.self).toJSON() else { output.append("null"); break }
             output.appendJSONString(iso)
@@ -678,6 +831,29 @@ private struct JSJSONWriter {
         default: output.append("{}")
         }
         return true
+    }
+
+    private mutating func elementsDirectFromArray(_ array: JSArrayProtocol) throws {
+        try enter(array)
+        defer { leave(array) }
+        let count = array.jsLength
+        guard count > 0 else { return output.append("[]") }
+        output.append(0x5B)
+        depth += 1
+        var i = 0
+        let fastMode = replacer == nil && allowed == nil && gap.isEmpty && depth < 64
+        try array.jsForEachJSONElement { elem in
+            if i > 0 { self.output.append(0x2C) }
+            if fastMode, let fast = elem as? JSJSONFastSerializable, fast.jsCanFastJSON {
+                if try self.writeFastDirect(fast) { i &+= 1; return }
+            }
+            self.newline()
+            if try !self.property(array, String(i), elem) { self.output.append("null") }
+            i &+= 1
+        }
+        depth -= 1
+        newline()
+        output.append(0x5D)
     }
 
     private mutating func elementsDirect(_ object: AnyObject?, _ count: Int, _ element: (Int) -> Any?) throws {
@@ -705,12 +881,38 @@ private struct JSJSONWriter {
         if try fast.jsWriteJSONFast(to: output, writeField: { prefix, key, value in
             let fieldMark = self.output.count
             self.output.append(prefix)
+            if self.depth < 64, let nestedFast = value as? JSJSONFastSerializable, nestedFast.jsCanFastJSON {
+                if try self.writeFastDirect(nestedFast) { return }
+            }
             if try !self.property(fast, key, value) { self.output.truncate(to: fieldMark) }
         }) {
             return true
         }
         output.truncate(to: mark)
         return false
+    }
+
+    private mutating func membersShapeDirect(_ plain: JSObject, _ shape: JSObjectShape) throws {
+        try enter(plain)
+        defer { leave(plain) }
+        output.append(0x7B)
+        depth += 1
+        var empty = true
+        let ks = shape.keys
+        let vs = plain.parsedValues
+        for i in 0..<ks.count {
+            let key = ks[i]
+            let start = output.count
+            if !empty { output.append(0x2C) }
+            newline()
+            output.appendJSONString(key)
+            output.append(0x3A)
+            if !gap.isEmpty { output.append(0x20) }
+            if try property(plain, key, vs[i]) { empty = false } else { output.truncate(to: start) }
+        }
+        depth -= 1
+        if !empty { newline() }
+        output.append(0x7D)
     }
 
     private mutating func membersDirect(_ object: AnyObject, _ keys: [String], _ member: (String) -> Any?) throws {
@@ -823,7 +1025,12 @@ private struct JSJSONWriter {
 
     private mutating func kind(of object: AnyObject) -> JSJSONClassKind {
         let type = ObjectIdentifier(Swift.type(of: object))
-        if let known = kinds[type] { return known }
+        if type == lastKindId { return lastKind }
+        if let known = kinds[type] {
+            lastKindId = type
+            lastKind = known
+            return known
+        }
         let kind: JSJSONClassKind = switch object {
         case is JSNull: .null
         case is JSObject: .plainObject
@@ -842,6 +1049,8 @@ private struct JSJSONWriter {
         default: .other
         }
         kinds[type] = kind
+        lastKindId = type
+        lastKind = kind
         return kind
     }
 
@@ -1095,7 +1304,8 @@ public extension JSUTF8Buffer {
     func appendJSONString(_ s: String) {
         append(0x22)
         if s.utf8.withContiguousStorageIfAvailable({ jsJSONEscape($0, into: self) }) == nil {
-            Array(s.utf8).withUnsafeBufferPointer { jsJSONEscape($0, into: self) }
+            var copy = s
+            copy.withUTF8 { jsJSONEscape($0, into: self) }
         }
         append(0x22)
     }
@@ -1193,20 +1403,43 @@ public nonisolated final class JSUTF8Buffer {
 
     /// `n` divided by 10^`decimals`, in JavaScript's form: no trailing zeros after the point, and a zero before it.
     func append(decimal n: Int64, decimals: Int) {
-        if n < 0 { append(0x2D) }
+        if count + 24 > capacity { grow(to: count + 24) }
+        if n < 0 {
+            base[count] = 0x2D
+            count += 1
+        }
         var magnitude = n.magnitude
-        var digits = 0
-        let start = count
         var fraction = decimals
         while fraction > 0, magnitude % 10 == 0 { magnitude /= 10; fraction -= 1 }
-        repeat {
-            if digits == fraction && fraction > 0 { append(0x2E) }
-            append(UInt8(truncatingIfNeeded: 0x30 + magnitude % 10))
-            magnitude /= 10
-            digits += 1
-        } while magnitude > 0 || digits <= fraction
-        var written = UnsafeMutableBufferPointer(start: base + start, count: count - start)
-        written.reverse()
+        let start = count
+        if fraction == 0 {
+            repeat {
+                base[count] = UInt8(truncatingIfNeeded: 0x30 &+ magnitude % 10)
+                count += 1
+                magnitude /= 10
+            } while magnitude > 0
+        } else {
+            var digits = 0
+            repeat {
+                if digits == fraction {
+                    base[count] = 0x2E
+                    count += 1
+                }
+                base[count] = UInt8(truncatingIfNeeded: 0x30 &+ magnitude % 10)
+                count += 1
+                magnitude /= 10
+                digits += 1
+            } while magnitude > 0 || digits <= fraction
+        }
+        var lo = start
+        var hi = count - 1
+        while lo < hi {
+            let tmp = base[lo]
+            base[lo] = base[hi]
+            base[hi] = tmp
+            lo += 1
+            hi -= 1
+        }
     }
 
     func truncate(to n: Int) { count = n }

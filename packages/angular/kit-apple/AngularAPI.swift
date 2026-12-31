@@ -15,6 +15,17 @@ public final class ComponentFactory: JSTokenKeyed {
     }
 }
 
+/// Single-closure Angular template binding shorthands: reduces Swift type-checker load and closure boilerplate per binding.
+public func CheckSet<T>(_ view: ViewBase, _ name: String, _ read: @escaping () throws -> T) {
+    Check(read) { view.kitSet(name, $0) }
+}
+public func CheckClass<T>(_ view: ViewBase, slot: String = "self", _ read: @escaping () throws -> T) {
+    Check(read) { view.kitSetClass($0, slot: slot) }
+}
+public func CheckProxy<T>(_ region: Region, _ name: String, _ read: @escaping () throws -> T) {
+    Check(read) { region.kitProxy(name, $0) }
+}
+
 /// `NativeDialogRef`: the open dialog a component was created in.
 public final class NativeDialogRef: JSDynamic {
     nonisolated deinit {}

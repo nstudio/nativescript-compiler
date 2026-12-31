@@ -380,14 +380,24 @@ function paramOfNode(n: ts.Node, checker: ts.TypeChecker): ts.ParameterDeclarati
 	return p && ts.isParameter(p) && ts.isIdentifier(p.name) && !p.getSourceFile().isDeclarationFile ? p : undefined;
 }
 
+const bindsReceiverCache = new WeakMap<ts.ParameterDeclaration, boolean>();
+
 /** Whether a parameter `p` (or reference to it) is given a receiver via `.bind(thisArg)` in its function body, so it must stay an untyped JS function/method rather than a receiverless closure. */
 export function bindsReceiverParam(n: ts.Node, checker: ts.TypeChecker): boolean {
 	const p = paramOfNode(n, checker);
 	if (!p) return false;
+	const cached = bindsReceiverCache.get(p);
+	if (cached !== undefined) return cached;
 	const fn = p.parent;
-	if (!ts.isFunctionLike(fn) || !('body' in fn) || !fn.body) return false;
+	if (!ts.isFunctionLike(fn) || !('body' in fn) || !fn.body) {
+		bindsReceiverCache.set(p, false);
+		return false;
+	}
 	const sym = checker.getSymbolAtLocation(p.name);
-	if (!sym) return false;
+	if (!sym) {
+		bindsReceiverCache.set(p, false);
+		return false;
+	}
 	let found = false;
 	const visit = (x: ts.Node) => {
 		if (found) return;
@@ -398,6 +408,7 @@ export function bindsReceiverParam(n: ts.Node, checker: ts.TypeChecker): boolean
 		ts.forEachChild(x, visit);
 	};
 	visit(fn.body);
+	bindsReceiverCache.set(p, found);
 	return found;
 }
 

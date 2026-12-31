@@ -919,7 +919,7 @@ function builtinName(decl: ts.Declaration): string | null {
 
 /**
  * Whether `callee` is `<m>.call` or `<m>.apply` for `Object.prototype.hasOwnProperty`, `propertyIsEnumerable` or
- * `toString`, directly or through a constant holding it (`const HAS_OWN = Object.prototype.hasOwnProperty`).
+ * `toString`, directly or through a constant holding it (`const HAS_OWN = Object.prototype.hasOwnProperty`, `const TO_STR = {}.toString`).
  */
 function objectPrototypeMethod(callee: ts.Expression, c: ts.TypeChecker): boolean {
 	if (!ts.isPropertyAccessExpression(callee) || !['call', 'apply'].includes(callee.name.text)) return false;
@@ -929,8 +929,14 @@ function objectPrototypeMethod(callee: ts.Expression, c: ts.TypeChecker): boolea
 		if (!d || !ts.isVariableDeclaration(d) || !d.initializer || !(d.parent.flags & ts.NodeFlags.Const)) return false;
 		target = d.initializer;
 	}
+	target = skipParens(target);
 	if (ts.isPropertyAccessExpression(target) && ['hasOwnProperty', 'propertyIsEnumerable'].includes(target.name.text) && ts.isIdentifier(target.expression) && target.expression.text === 'Object') return true;
-	return ts.isPropertyAccessExpression(target) && ['hasOwnProperty', 'propertyIsEnumerable', 'toString'].includes(target.name.text) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'prototype' && ts.isIdentifier(target.expression.expression) && target.expression.expression.text === 'Object';
+	if (ts.isPropertyAccessExpression(target) && ['hasOwnProperty', 'propertyIsEnumerable', 'toString'].includes(target.name.text)) {
+		const base = skipParens(target.expression);
+		if (ts.isObjectLiteralExpression(base) && base.properties.length === 0) return true;
+		if (ts.isPropertyAccessExpression(base) && base.name.text === 'prototype' && ts.isIdentifier(base.expression) && base.expression.text === 'Object') return true;
+	}
+	return false;
 }
 
 /** Whether the library parameter a call's argument `i` goes to takes an iterable (`Iterable<T> | ArrayLike<T>`). */

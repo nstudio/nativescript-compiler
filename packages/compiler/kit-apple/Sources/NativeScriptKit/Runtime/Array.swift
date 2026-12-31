@@ -6,6 +6,8 @@ public protocol JSArrayProtocol: AnyObject {
     /// The elements boxed as JavaScript values (nested optionals collapsed).
     var jsAnyElements: [Any?] { get }
     func jsElement(at index: Int) -> Any?
+    /// Iterates every element in order without copying into `[Any?]`; used by `JSON.stringify`.
+    func jsForEachJSONElement(_ body: (Any?) throws -> Void) throws
     /// Whether `index` is a slot holding a value, not past the end or empty (`new Array(n)`).
     func jsHasElement(at index: Int) -> Bool
     /// `array[index] = value`; throws a TypeError when `value` is not an `Element`.
@@ -1469,6 +1471,17 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
             return sparseElements?[index].flatMap { JSArray.untyped(jsTracker != nil ? jsReactive($0) : $0) }
         }
         return index >= 0 && index < storage.count && !JSArray.isHole(storage[index]) && jsHoles?.contains(index) != true ? JSArray.untyped(read(index)) : nil
+    }
+
+    public final func jsForEachJSONElement(_ body: (Any?) throws -> Void) throws {
+        if let source = shared { return try source.jsForEachJSONElement(body) }
+        track()
+        if sparseLength == nil && jsHoles == nil && !mayHaveHoles && jsTracker == nil {
+            for item in held { try body(JSArray.untyped(item)) }
+            return
+        }
+        let total = count
+        for i in 0..<total { try body(jsElement(at: i)) }
     }
 
     public final func jsHasElement(at index: Int) -> Bool {

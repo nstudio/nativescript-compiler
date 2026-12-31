@@ -21,6 +21,8 @@ export interface ShapeUsage {
 	readonly noted: Set<string>;
 	/** Shapes whose instances may escape into `JSDynamic` / `Any?` / dynamic runtime operations (cannot be Plain DTOs). */
 	readonly dynamic: Set<string>;
+	/** Shapes that require reference semantics (mutated fields, identity comparisons, signal storage, array identity lookups, or recursive direct fields) and cannot lower to value-type `struct` DTOs. */
+	readonly referenceRequired: Set<string>;
 }
 
 export interface ShapeUsageSeed {
@@ -217,26 +219,36 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 	const ordered = new Set<string>();
 	const noted = new Set<string>();
 	const dynamic = new Set<string>();
+	const referenceRequired = new Set<string>();
 
+	const addRefReq = (s: string) => {
+		if (candidates.has(s)) referenceRequired.add(s);
+	};
 	const addDyn = (s: string) => {
-		if (candidates.has(s)) dynamic.add(s);
+		if (candidates.has(s)) {
+			dynamic.add(s);
+			referenceRequired.add(s);
+		}
 	};
 	const addDeser = (s: string) => {
 		if (candidates.has(s)) {
 			deserialized.add(s);
 			dynamic.add(s);
+			referenceRequired.add(s);
 		}
 	};
 	const addOrdered = (s: string) => {
 		if (candidates.has(s)) {
 			ordered.add(s);
 			dynamic.add(s);
+			referenceRequired.add(s);
 		}
 	};
 	const addNoted = (s: string) => {
 		if (candidates.has(s)) {
 			noted.add(s);
 			dynamic.add(s);
+			referenceRequired.add(s);
 		}
 	};
 
@@ -360,6 +372,39 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 			walk(fn.body);
 		};
 
+		const markRefReqNode = (n: ts.Node | undefined) => {
+			if (!n) return;
+			for (const s of shapesOfTsType(checker.getTypeAtLocation(n))) addRefReq(s);
+			if (ts.isExpression(n)) {
+				for (const s of shapesOfTsType(checker.getContextualType(n))) addRefReq(s);
+			}
+		};
+
+		const markWriteTarget = (target: ts.Node) => {
+			const t = ts.isExpression(target) ? ts.skipParentheses(target) : target;
+			if (ts.isPropertyAccessExpression(t) || ts.isElementAccessExpression(t)) {
+				markRefReqNode(t.expression);
+			} else if (ts.isObjectLiteralExpression(t)) {
+				for (const p of t.properties) {
+					if (ts.isPropertyAssignment(p)) markWriteTarget(p.initializer);
+					else if (ts.isSpreadAssignment(p)) markWriteTarget(p.expression);
+				}
+			} else if (ts.isArrayLiteralExpression(t)) {
+				for (const el of t.elements) {
+					if (ts.isSpreadElement(el)) markWriteTarget(el.expression);
+					else if (ts.isBinaryExpression(el) && el.operatorToken.kind === ts.SyntaxKind.EqualsToken) markWriteTarget(el.left);
+					else if (!ts.isOmittedExpression(el)) markWriteTarget(el);
+				}
+			}
+		};
+
+		const isAssignmentOp = (op: ts.SyntaxKind) => op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment;
+
+		const isNullishOperand = (e: ts.Expression) => {
+			const t = checker.getTypeAtLocation(e);
+			return !!(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void));
+		};
+
 		const isWide = (t: ts.Type) => isWideOrUntypedTs(t, checker, resolveType);
 
 		const checkFlow = (expr: ts.Expression | undefined, targetType: ts.Type | undefined) => {
@@ -405,7 +450,9 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 				else markNode(target);
 			} else if (ts.isForInStatement(n)) {
 				markNode(n.expression);
+				if (!ts.isVariableDeclarationList(n.initializer)) markWriteTarget(n.initializer);
 			} else if (ts.isForOfStatement(n)) {
+				if (!ts.isVariableDeclarationList(n.initializer)) markWriteTarget(n.initializer);
 				if (ts.isObjectLiteralExpression(n.initializer) || ts.isArrayLiteralExpression(n.initializer)) {
 					markNode(n.expression);
 				} else if (ts.isVariableDeclarationList(n.initializer)) {
@@ -449,8 +496,15 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 						markNode(n.expression);
 					}
 				}
+			} else if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) {
+				if (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) {
+					markWriteTarget(n.operand);
+				}
+			} else if (ts.isSwitchStatement(n)) {
+				markRefReqNode(n.expression);
 			} else if (ts.isBinaryExpression(n)) {
 				const op = n.operatorToken.kind;
+				if (isAssignmentOp(op)) markWriteTarget(n.left);
 				if (op === ts.SyntaxKind.InKeyword) {
 					markNode(n.right);
 				} else if (op === ts.SyntaxKind.InstanceOfKeyword) {
@@ -463,17 +517,16 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 						checkFlow(n.right, checker.getTypeAtLocation(n.left));
 					}
 				} else if (op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) {
-					const isNullishOperand = (e: ts.Expression) => {
-						const t = checker.getTypeAtLocation(e);
-						return !!(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void));
-					};
 					if (!isNullishOperand(n.left) && !isNullishOperand(n.right)) {
 						markNode(n.left);
 						markNode(n.right);
 					}
+				} else if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
+					if (!isNullishOperand(n.left) && !isNullishOperand(n.right)) {
+						markRefReqNode(n.left);
+						markRefReqNode(n.right);
+					}
 				} else if (
-					op !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
-					op !== ts.SyntaxKind.ExclamationEqualsEqualsToken &&
 					op !== ts.SyntaxKind.AmpersandAmpersandToken &&
 					op !== ts.SyntaxKind.BarBarToken &&
 					op !== ts.SyntaxKind.QuestionQuestionToken &&
@@ -522,6 +575,22 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 			} else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
 				const sig = checker.getResolvedSignature(n);
 				const args = n.arguments ?? [];
+				// Identity-based array searches and signal equality (`jsSameValue`) require reference identity.
+				if (ts.isPropertyAccessExpression(n.expression)) {
+					const method = n.expression.name.text;
+					const recv = checker.getNonNullableType(checker.getTypeAtLocation(n.expression.expression));
+					if ((checker.isArrayType(recv) || checker.isTupleType(recv)) && (method === 'indexOf' || method === 'lastIndexOf' || method === 'includes')) {
+						markRefReqNode(n.expression.expression);
+						for (const a of args) markRefReqNode(a);
+					} else if (isSignalType(recv) && SAFE_SIGNAL_CALLEES.has(method)) {
+						markRefReqNode(n.expression.expression);
+						markRefReqNode(n);
+						for (const a of args) markRefReqNode(a);
+					}
+				} else if (ts.isIdentifier(n.expression) && (SAFE_SIGNAL_CALLEES.has(n.expression.text) || isSignalType(checker.getTypeAtLocation(n.expression)))) {
+					markRefReqNode(n);
+					for (const a of args) markRefReqNode(a);
+				}
 				if (!sig) {
 					for (const a of args) markNode(a, true);
 					markNode(n, true);
@@ -597,12 +666,14 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 			}
 		}
 		for (const s of [...dynamic]) {
+			referenceRequired.add(s);
 			const fields = fieldsByShape.get(s);
 			if (!fields) continue;
 			for (const f of fields) {
 				for (const c of referencedShapes(f.type, candidates)) {
 					if (!dynamic.has(c)) {
 						dynamic.add(c);
+						referenceRequired.add(c);
 						changed = true;
 					}
 					if (!deserialized.has(c)) {
@@ -614,7 +685,37 @@ export function computeShapeUsage(input: ShapeUsageInput): ShapeUsage {
 		}
 	}
 
-	return { deserialized, ordered, noted, dynamic };
+	// 5. Direct value-type cycle detection: a Swift `struct` cannot directly or optionally contain itself (cycles through reference types like `JSArray<S>` are fine).
+	const directValueDeps = new Map<string, string[]>();
+	for (const [name, fields] of fieldsByShape) {
+		if (!candidates.has(name) || referenceRequired.has(name)) continue;
+		const deps: string[] = [];
+		for (const f of fields) {
+			const stripped = f.type.replace(/[?!]+$/, '');
+			if (candidates.has(stripped)) {
+				deps.push(stripped);
+			} else if (stripped.startsWith('(') && stripped.endsWith(')') && !stripped.includes('->')) {
+				for (const c of referencedShapes(stripped, candidates)) deps.push(c);
+			}
+		}
+		if (deps.length) directValueDeps.set(name, deps);
+	}
+	for (const start of directValueDeps.keys()) {
+		const stack = [...(directValueDeps.get(start) ?? [])];
+		const visited = new Set<string>();
+		while (stack.length) {
+			const cur = stack.pop()!;
+			if (cur === start) {
+				referenceRequired.add(start);
+				break;
+			}
+			if (visited.has(cur) || referenceRequired.has(cur)) continue;
+			visited.add(cur);
+			for (const next of directValueDeps.get(cur) ?? []) stack.push(next);
+		}
+	}
+
+	return { deserialized, ordered, noted, dynamic, referenceRequired };
 }
 
 function findEnclosingFunction(n: ts.Node): ts.SignatureDeclaration | undefined {

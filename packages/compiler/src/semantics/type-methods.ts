@@ -44,6 +44,47 @@ const ITERATED = new Set(['JSArray', 'JSSet', 'JSIterator', 'JSGenerator', 'JSIt
 
 const interfaceLists = new WeakMap<object, { name: string; type: ts.Type }[]>();
 
+interface AppInterfaceEntry {
+	readonly name: string;
+	readonly type: ts.Type;
+	readonly allNames: ReadonlySet<string>;
+	readonly reqNames: readonly string[];
+}
+
+interface AppInterfaceIndex {
+	readonly byProp: Map<string, AppInterfaceEntry[]>;
+	readonly cache: WeakMap<ts.Type, string | null>;
+}
+
+const interfaceIndexes = new WeakMap<object, AppInterfaceIndex>();
+
+function getInterfaceIndex(list: { name: string; type: ts.Type }[]): AppInterfaceIndex {
+	let index = interfaceIndexes.get(list);
+	if (!index) {
+		const byProp = new Map<string, AppInterfaceEntry[]>();
+		for (const item of list) {
+			const props = item.type.getProperties();
+			if (!props.length) continue;
+			const allNames = new Set<string>();
+			const reqNames: string[] = [];
+			for (const p of props) {
+				const pn = p.name;
+				allNames.add(pn);
+				if (!(p.flags & ts.SymbolFlags.Optional)) reqNames.push(pn);
+			}
+			const entry: AppInterfaceEntry = { name: item.name, type: item.type, allNames, reqNames };
+			for (const pn of allNames) {
+				let bucket = byProp.get(pn);
+				if (!bucket) byProp.set(pn, (bucket = []));
+				bucket.push(entry);
+			}
+		}
+		index = { byProp, cache: new WeakMap() };
+		interfaceIndexes.set(list, index);
+	}
+	return index;
+}
+
 export const typeMethods = {
 	/**
 	 * A type met again while it is being spelled (a recursive alias, `type Markup = [string, ...Markup[]]`) is spelled
@@ -219,15 +260,56 @@ export const typeMethods = {
 			if (ts.isSatisfiesExpression(up.parent) && up.parent.expression === up) return null;
 		}
 		this.appInterfaces ??= this.appInterfaceList();
+		const index = getInterfaceIndex(this.appInterfaces);
+		const cached = index.cache.get(t);
+		if (cached !== undefined) return cached;
 		const own = t.getProperties();
-		if (!own.length) return null;
-		const matches = this.appInterfaces.filter(({ type }) => {
-			const fields = type.getProperties();
-			if (!own.every((p) => fields.some((f) => f.name === p.name))) return false;
-			if (!fields.every((f) => own.some((p) => p.name === f.name) || f.flags & ts.SymbolFlags.Optional)) return false;
-			return (c as ts.TypeChecker & { isTypeAssignableTo?(a: ts.Type, b: ts.Type): boolean }).isTypeAssignableTo?.(t, type) ?? false;
-		});
-		return matches.length === 1 ? matches[0].name : null;
+		if (!own.length) {
+			index.cache.set(t, null);
+			return null;
+		}
+		const ownNames = new Set<string>();
+		let smallest: AppInterfaceEntry[] | undefined;
+		for (const p of own) {
+			const pn = p.name;
+			ownNames.add(pn);
+			const bucket = index.byProp.get(pn);
+			if (!bucket) {
+				index.cache.set(t, null);
+				return null;
+			}
+			if (!smallest || bucket.length < smallest.length) smallest = bucket;
+		}
+		let match: string | null = null;
+		const assignable = (c as ts.TypeChecker & { isTypeAssignableTo?(a: ts.Type, b: ts.Type): boolean }).isTypeAssignableTo;
+		if (smallest && assignable) {
+			for (const entry of smallest) {
+				if (entry.allNames.size < ownNames.size || entry.reqNames.length > ownNames.size) continue;
+				let ok = true;
+				for (const pn of ownNames) {
+					if (!entry.allNames.has(pn)) {
+						ok = false;
+						break;
+					}
+				}
+				if (!ok) continue;
+				for (const rn of entry.reqNames) {
+					if (!ownNames.has(rn)) {
+						ok = false;
+						break;
+					}
+				}
+				if (!ok) continue;
+				if (!assignable.call(c, t, entry.type)) continue;
+				if (match !== null) {
+					match = null;
+					break;
+				}
+				match = entry.name;
+			}
+		}
+		index.cache.set(t, match);
+		return match;
 	},
 
 	/**

@@ -17,11 +17,18 @@ export const TARGET = 'arm64-apple-ios17.0-simulator';
 
 let sdkInfo: { path: string; version: string; build: string } | undefined;
 export function sdk() {
-	return (sdkInfo ??= {
-		path: execFileSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], { encoding: 'utf8' }).trim(),
-		version: execFileSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version'], { encoding: 'utf8' }).trim(),
-		build: execFileSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-build-version'], { encoding: 'utf8' }).trim(),
-	});
+	if (sdkInfo) return sdkInfo;
+	const path = execFileSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], { encoding: 'utf8' }).trim();
+	let version = '';
+	let build = '';
+	try {
+		const plist = readFileSync(join(path, 'System', 'Library', 'CoreServices', 'SystemVersion.plist'), 'utf8');
+		version = /<key>ProductVersion<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1]?.trim() ?? '';
+		build = /<key>ProductBuildVersion<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1]?.trim() ?? '';
+	} catch {}
+	if (!version) version = execFileSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version'], { encoding: 'utf8' }).trim();
+	if (!build) build = execFileSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-build-version'], { encoding: 'utf8' }).trim();
+	return (sdkInfo = { path, version, build });
 }
 /** A framework the SDK ships only for its umbrella to re-export (`UIUtilities` by UIKit): imported, it auto-links nothing. */
 export function isSubframework(module: string): boolean {

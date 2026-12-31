@@ -482,7 +482,7 @@ export class C { on = signal(true); w = signal(10); name = 'Ada'; }
   const infos = new Map([['Badge', { name: 'Badge', props: ['count'], outputs: ['picked'] }], ['Status', { name: 'Status', props: [] }]]);
   for (const [backend, code] of [['Swift', render(page, infos, () => false, angular.behaviour).join('\n')], ['Kotlin', renderKotlin(page, infos, { behaviour: angular.behaviour }).join('\n')]] as const) {
     const effects = code.match(/^\s*Effect \{.*$/gm) ?? [];
-    check(!effects.length && (code.match(/Check\(\{ (self|this)\._b\d+\(\) \}\)/g) ?? []).length === 2, `a zoneless template's bindings, a view's and a component input's, are checks of its view, re-read when it is checked (${backend})`);
+    check(!effects.length && (code.match(/(?:Check\(\{ (self|this)\._b\d+\(\) \}\)|Check(?:Set|Class|Proxy)\([^)]+\) \{ (self|this)\._b\d+\(\) \})/g) ?? []).length === 2, `a zoneless template's bindings, a view's and a component input's, are checks of its view, re-read when it is checked (${backend})`);
     const listeners = code.split('\n').filter((l) => /\.kitOn\("tap"\)|\.on \{/.test(l));
     const marks = backend === 'Swift' ? /\[__dv = EffectOrder\.current\.view\] .* in Reactivity\.event\(dirty: __dv\)/ : /^\s*EffectOrder\.current\.view\.let \{ __dv -> .* -> Reactivity\.event\(__dv\) \{/;
     check(listeners.length === 2 && listeners.every((l) => marks.test(l)), `a zoneless template's listeners, a view's and a component output's, mark the view they were added in dirty (${backend})`);
@@ -618,7 +618,7 @@ export class Panel {
     check(!!m1 && !!m2 && inOrder(code, [
       `${decl} ${c1} = AngularView.construct { K1() }`, `${c1}.b.value = "lit1"`, `${tryIt}${c1}.__create()`, `${decl} ${c2} = AngularView.construct { K2() }`, `${tryIt}${c2}.__create()`,
       `Check({ ${own}._b0() }) { ${c1}.a.value = ${value}`, `${c1}._flushChanges()`, `${c1}.__init()`,
-      `Check({ ${own}._b1() }) { v`,
+      `CheckSet(v`,
       `Check({ ${own}._b2() }) { ${c2}.a.value = ${value}`, `${c2}._flushChanges()`, `${c2}.__init()`,
       `${tryIt}${u1}()`, `${tryIt}${u2}()`, `${c1}.__afterView()`, `${c2}.__afterView()`,
     ]), `Angular's two passes: each child made with its static inputs and its template; then in template order its bound inputs, change and init hooks; then each child's update; then their after-view hooks (${backend})`);
@@ -824,7 +824,7 @@ export class Host {
       writeFileSync(join(out, 'app.swift'), `import Foundation\nimport NativeScriptKit\n${translateModules(sw, program, [kid, host]).map((m) => m.code).join('\n')}`);
       irs.forEach((ir, i) => writeFileSync(join(out, `${ir.name}.swift`), `import Foundation\nimport NativeScriptKit\nfinal class ${ir.name} {\n${[...sw.componentMembers(classes[i], ir.props), ...render(ir, infos, () => false, angular.behaviour)].join('\n')}\n}\n`));
       // The two views the templates make, as far as their code uses them.
-      writeFileSync(join(out, 'views.swift'), 'class View { init() throws {}\n  func kitSet(_ key: String, _ value: Any?) {}\n  func kitAddChild(_ view: View) {} }\nfinal class Label: View {}\nfinal class StackLayout: View {}\n');
+      writeFileSync(join(out, 'views.swift'), 'import NativeScriptKit\nclass View { init() throws {}\n  func kitSet(_ key: String, _ value: Any?) {}\n  func kitAttrs(_ pairs: String...) {}\n  func kitAddChild(_ view: View) {} }\nfunc CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }\nfinal class Label: View {}\nfinal class StackLayout: View {}\n');
       writeFileSync(join(out, 'main.swift'), `import NativeScriptKit\n_ = try Host().${infos.get('Host')!.members.render}()\nfor line in seen { print(line) }\n`);
       const errors = swiftc(readdirSync(out).map((f) => join(out, f)), join(dir, 'main'), nativeBuild, '-Onone');
       got = errors ? errors.join('\n').slice(0, 1500) : run(join(dir, 'main'), []);
@@ -845,7 +845,7 @@ export class Host {
         const { params, lines } = kt.componentMembers(classes[i], ir.props);
         writeFileSync(join(out, `${ir.name}.kt`), `${head}class ${ir.name}(${params.join(', ')}) {\n${[...lines, ...renderKotlin(ir, infos, { behaviour: angular.behaviour })].join('\n')}\n}\n`);
       });
-      writeFileSync(join(out, 'Views.kt'), 'package org.example.app\nopen class View {\n  fun kitSet(key: String, value: Any?) {}\n  fun kitAddChild(view: View) {}\n}\nclass Label : View()\nclass StackLayout : View()\n');
+      writeFileSync(join(out, 'Views.kt'), 'package org.example.app\nimport org.nativescript.kit.*\nopen class View {\n  fun kitSet(key: String, value: Any?) {}\n  fun kitAttrs(vararg pairs: String) {}\n  fun kitAddChild(view: View) {}\n}\nfun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }\nclass Label : View()\nclass StackLayout : View()\n');
       writeFileSync(join(out, 'Main.kt'), `import org.example.app.*\nfun main() {\n    Host().${infos.get('Host')!.members.render}()\n    for (line in seen) println(line)\n}\n`);
       const runtime = buildKotlinRuntime(nativeBuild);
       const errors = kotlinc(readdirSync(out).map((f) => join(out, f)), join(dir, 'classes'), [runtime]);
@@ -927,8 +927,10 @@ export class Outer {
       writeFileSync(join(out, 'views.swift'), `import NativeScriptKit
 class View { init() throws {}
   func kitSet(_ key: String, _ value: Any?) {}
+  func kitAttrs(_ pairs: String...) {}
   func kitAddChild(_ view: View) {}
   func kitAddRegion() -> Region { Region() } }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 typealias ViewBase = View
 final class Label: View {}
 final class StackLayout: View {}
@@ -969,9 +971,11 @@ func ForEach<Item>(_ region: Region, _ items: @escaping () throws -> [Item], key
       });
       writeFileSync(join(out, 'Views.kt'), `${head}open class View {
   fun kitSet(key: String, value: Any?) {}
+  fun kitAttrs(vararg pairs: String) {}
   fun kitAddChild(view: View) {}
   fun kitAddRegion(): Region = Region()
 }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 class StackLayout : View()
 class Region { fun attach(view: View) {} }
@@ -1078,8 +1082,10 @@ export class Outer {
       writeFileSync(join(out, 'views.swift'), `import NativeScriptKit
 class View { init() throws {}
   func kitSet(_ key: String, _ value: Any?) {}
+  func kitAttrs(_ pairs: String...) {}
   func kitAddChild(_ view: View) {}
   func kitAddRegion() -> Region { Region() } }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 typealias ViewBase = View
 final class Label: View {}
 final class StackLayout: View {}
@@ -1120,9 +1126,11 @@ func ForEach<Item>(_ region: Region, _ items: @escaping () throws -> [Item], key
       });
       writeFileSync(join(out, 'Views.kt'), `${head}open class View {
   fun kitSet(key: String, value: Any?) {}
+  fun kitAttrs(vararg pairs: String) {}
   fun kitAddChild(view: View) {}
   fun kitAddRegion(): Region = Region()
 }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 class StackLayout : View()
 class Region { fun attach(view: View) {} }
@@ -1925,7 +1933,7 @@ export function openSheet(dialogs: NativeDialogService, cmp: any, config?: Nativ
     const c = angularComponent('/app/l.component.ts', "import { Component } from '@angular/core';\n@Component({ selector: 'L', template: `<StackLayout><Label [text]=\"a\"></Label><ListView [items]=\"rows\"><ng-template let-r=\"item\"><Label [text]=\"r\"></Label></ng-template></ListView></StackLayout>` })\nexport class L { a = 'a'; rows = ['x']; }\n", new Map());
     const swift = render(c, new Map(), () => false, angular.behaviour).join('\n');
     const kotlin = renderKotlin(c, new Map(), { behaviour: angular.behaviour }).join('\n');
-    check(/EffectOrder\.resume\(__scope\)[^]*Check\(\{ self\._b0\(\) \}\)[^]*\.bind\(items: /.test(swift) && /EffectOrder\.resume\(__scope\) \{[^]*Check\(\{ this\._b0\(\) \}\)[^]*\.bind\(items = /.test(kotlin), "a ListView's items are bound in the update pass, after the bindings before it (Swift, Kotlin)");
+    check(/EffectOrder\.resume\(__scope\)[^]*CheckSet\([^)]+\) \{ self\._b0\(\) \}[^]*\.bind\(items: /.test(swift) && /EffectOrder\.resume\(__scope\) \{[^]*CheckSet\([^)]+\) \{ this\._b0\(\) \}[^]*\.bind\(items = /.test(kotlin), "a ListView's items are bound in the update pass, after the bindings before it (Swift, Kotlin)");
   }
   for (const [fields, members, text] of [
     ['providers: SHARED', '', "@Component's providers are read as an array literal in a release build"],
@@ -2673,8 +2681,10 @@ final class EventData {}
 var taps: [(EventData) -> Void] = []
 class View { init() throws {}
   func kitSet(_ key: String, _ value: Any?) {}
+  func kitAttrs(_ pairs: String...) {}
   func kitAddChild(_ view: View) {}
   func kitOn(_ name: String, _ handler: @escaping (EventData) -> Void) { taps.append(handler) } }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 final class Label: View {}
 final class StackLayout: View {}
 `);
@@ -2702,9 +2712,11 @@ final class StackLayout: View {}
 val taps = mutableListOf<(EventData) -> Unit>()
 open class View {
   fun kitSet(key: String, value: Any?) {}
+  fun kitAttrs(vararg pairs: String) {}
   fun kitAddChild(view: View) {}
   fun kitOn(name: String, handler: (EventData) -> Unit) { taps.add(handler) }
 }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 class StackLayout : View()
 `);
@@ -2792,8 +2804,10 @@ func show(_ label: String) { print(label + ": " + log.joined(separator: ",")); l
 func fire(_ name: String, _ nth: Int) { listeners.filter { $0.0 == name }[nth].1(EventData()) }
 class View { init() throws {}
   func kitSet(_ key: String, _ value: Any?) { if key == "text" { log.append("text \\(value as? String ?? "?")") } }
+  func kitAttrs(_ pairs: String...) { var i = 0; while i + 1 < pairs.count { kitSet(pairs[i], pairs[i + 1]); i += 2 } }
   func kitAddChild(_ view: View) {}
   func kitOn(_ name: String, _ handler: @escaping (EventData) -> Void) { listeners.append((name, handler)) } }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 final class Label: View {}
 final class Button: View {}
 final class StackLayout: View {}
@@ -2842,9 +2856,11 @@ fun show(label: String) { println(label + ": " + log.joinToString(",")); log.cle
 fun fire(name: String, nth: Int) { listeners.filter { it.first == name }[nth].second(EventData()) }
 open class View {
   fun kitSet(key: String, value: Any?) { if (key == "text") log.add("text $value") }
+  fun kitAttrs(vararg pairs: String) { var i = 0; while (i + 1 < pairs.size) { kitSet(pairs[i], pairs[i + 1]); i += 2 } }
   fun kitAddChild(view: View) {}
   fun kitOn(name: String, handler: (EventData) -> Unit) { listeners.add(name to handler) }
 }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 class Button : View()
 class StackLayout : View()
@@ -3113,7 +3129,8 @@ export class Parent {
       writeFileSync(join(out, 'app.swift'), `import Foundation\nimport NativeScriptKit\n${translateModules(sw, program, files).map((m) => m.code).join('\n')}`);
       irs.forEach((ir, i) => writeFileSync(join(out, `${ir.name}.swift`), `import Foundation\nimport NativeScriptKit\nfinal class ${ir.name} {\n${[...sw.componentMembers(classes[i], ir.props), ...render(ir, infos, () => false, angular.behaviour)].join('\n')}\n}\n`));
       writeFileSync(join(out, 'views.swift'), `import NativeScriptKit
-class View { init() throws {}; func kitSet(_ k: String, _ v: Any?) {}; func kitAddChild(_ v: View) {} }
+class View { init() throws {}; func kitSet(_ k: String, _ v: Any?) {}; func kitAttrs(_ p: String...) {}; func kitAddChild(_ v: View) {} }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 final class Label: View {}
 final class StackLayout: View {}
 `);
@@ -3167,7 +3184,8 @@ root.dispose()
         const { params, lines } = kt.componentMembers(classes[i], ir.props);
         writeFileSync(join(out, `${ir.name}.kt`), `${head}class ${ir.name}(${params.join(', ')}) {\n${[...lines, ...renderKotlin(ir, infos, { behaviour: angular.behaviour })].join('\n')}\n}\n`);
       });
-      writeFileSync(join(out, 'Views.kt'), `${head}open class View { fun kitSet(k: String, v: Any?) {}; fun kitAddChild(v: View) {} }
+      writeFileSync(join(out, 'Views.kt'), `${head}open class View { fun kitSet(k: String, v: Any?) {}; fun kitAttrs(vararg p: String) {}; fun kitAddChild(v: View) {} }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 class StackLayout : View()
 `);
@@ -3348,7 +3366,8 @@ export class Order {
       writeFileSync(join(out, 'app.swift'), `import Foundation\nimport NativeScriptKit\n${translateModules(sw, program, files).map((m) => m.code).join('\n')}`);
       writeFileSync(join(out, 'Order.swift'), `import Foundation\nimport NativeScriptKit\nfinal class Order {\n${[...sw.componentMembers(cls, ir.props), ...render(ir, infos, () => false, angular.behaviour)].join('\n')}\n}\n`);
       writeFileSync(join(out, 'views.swift'), `import NativeScriptKit
-class View { init() throws {}; func kitSet(_ k: String, _ v: Any?) {} }
+class View { init() throws {}; func kitSet(_ k: String, _ v: Any?) {}; func kitAttrs(_ p: String...) {} }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 final class Label: View {}
 `);
       writeFileSync(join(out, 'main.swift'), `import NativeScriptKit
@@ -3389,7 +3408,8 @@ root.dispose()
       writeFileSync(join(out, 'App.kt'), head + translateKotlinModules(kt, program, files).map((m) => m.code).join('\n'));
       const { params, lines } = kt.componentMembers(cls, ir.props);
       writeFileSync(join(out, 'Order.kt'), `${head}class Order(${params.join(', ')}) {\n${[...lines, ...renderKotlin(ir, infos, { behaviour: angular.behaviour })].join('\n')}\n}\n`);
-      writeFileSync(join(out, 'Views.kt'), `${head}open class View { fun kitSet(k: String, v: Any?) {} }
+      writeFileSync(join(out, 'Views.kt'), `${head}open class View { fun kitSet(k: String, v: Any?) {}; fun kitAttrs(vararg p: String) {} }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 `);
       writeFileSync(join(out, 'Main.kt'), `import org.example.app.*
@@ -3470,7 +3490,8 @@ export class Sub extends Base {
       writeFileSync(join(out, 'Sub.swift'), `import Foundation\nimport NativeScriptKit\nfinal class Sub {\n${[...sw.componentMembers(cls, ir.props), ...render(ir, infos, () => false, angular.behaviour)].join('\n')}\n}\n`);
       writeFileSync(join(out, 'views.swift'), `import NativeScriptKit
 var lastText = ""
-class View { init() throws {}; func kitSet(_ k: String, _ v: Any?) { if k == "text" { lastText = v as? String ?? "" } } }
+class View { init() throws {}; func kitSet(_ k: String, _ v: Any?) { if k == "text" { lastText = v as? String ?? "" } }; func kitAttrs(_ p: String...) { var i = 0; while i + 1 < p.count { kitSet(p[i], p[i + 1]); i += 2 } } }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 final class Label: View {}
 `);
       writeFileSync(join(out, 'main.swift'), `import NativeScriptKit
@@ -3529,7 +3550,8 @@ r1.dispose(); r2.dispose(); r3.dispose()
       const { params, lines } = kt.componentMembers(cls, ir.props);
       writeFileSync(join(out, 'Sub.kt'), `${head}class Sub(${params.join(', ')}) {\n${[...lines, ...renderKotlin(ir, infos, { behaviour: angular.behaviour })].join('\n')}\n}\n`);
       writeFileSync(join(out, 'Views.kt'), `${head}var lastText = ""
-open class View { fun kitSet(k: String, v: Any?) { if (k == "text") lastText = v?.toString() ?: "" } }
+open class View { fun kitSet(k: String, v: Any?) { if (k == "text") lastText = v?.toString() ?: "" }; fun kitAttrs(vararg p: String) { var i = 0; while (i + 1 < p.size) { kitSet(p[i], p[i + 1]); i += 2 } } }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 `);
       writeFileSync(join(out, 'Main.kt'), `import org.example.app.*
@@ -4140,6 +4162,7 @@ class View {
   var slots: [Any] = []
   init() throws {}
   func kitSet(_ key: String, _ value: Any?) { attrs[key] = value.map { jsToString($0) } ?? "" }
+  func kitAttrs(_ pairs: String...) { var i = 0; while i + 1 < pairs.count { kitSet(pairs[i], pairs[i + 1]); i += 2 } }
   func kitAddChild(_ view: View) { slots.append(view) }
   func kitAddRegion() -> Region { let r = Region(); slots.append(r); return r }
   func allViews() -> [View] {
@@ -4151,6 +4174,7 @@ class View {
     return out
   }
 }
+func CheckSet<T>(_ v: View, _ k: String, _ read: @escaping () throws -> T) { Check(read) { v.kitSet(k, $0) } }
 final class Label: View {}
 final class StackLayout: View {}
 enum RegionPart { case view(View); case region(Region) }
@@ -4229,6 +4253,7 @@ print("role=\\(cardView.attrs["role"] ?? "")|data-level=\\(cardView.attrs["data-
   val attrs = mutableMapOf<String, String>()
   val slots = mutableListOf<Any>()
   fun kitSet(key: String, value: Any?) { attrs[key] = if (value == null) "" else jsToString(value) }
+  fun kitAttrs(vararg pairs: String) { var i = 0; while (i + 1 < pairs.size) { kitSet(pairs[i], pairs[i + 1]); i += 2 } }
   fun kitAddChild(view: View) { slots.add(view) }
   fun kitAddRegion(): Region { val r = Region(); slots.add(r); return r }
   fun allViews(): List<View> {
@@ -4240,6 +4265,7 @@ print("role=\\(cardView.attrs["role"] ?? "")|data-level=\\(cardView.attrs["data-
     return out
   }
 }
+fun <T> CheckSet(v: View, k: String, read: () -> T) = Check(read) { v.kitSet(k, it) }
 class Label : View()
 class StackLayout : View()
 sealed class RegionPart { class Child(val v: View) : RegionPart(); class Nested(val r: Region) : RegionPart() }

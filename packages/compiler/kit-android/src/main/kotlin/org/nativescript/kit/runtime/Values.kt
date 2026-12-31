@@ -264,20 +264,64 @@ fun jsArrayIndex(key: String): Long? {
 /** An object literal `{ k: v, … }`: its keys defined in the order given. */
 fun jsObjectOf(vararg entries: Pair<String, Any?>): JSObject = JSObject(*entries)
 
+/** Shared hidden-class key layout for plain objects parsed by `JSON.parse`: avoids allocating a HashMap and ArrayList per object. */
+internal class JSObjectShape(
+    @JvmField val keys: Array<String>,
+    @JvmField val keyIds: IntArray,
+) {
+    private var table: HashMap<String, Int>? = null
+
+    fun index(key: String): Int {
+        val ks = keys
+        val n = ks.size
+        if (n <= 12) {
+            for (i in 0 until n) {
+                val k = ks[i]
+                if (k === key || k == key) return i
+            }
+            return -1
+        }
+        val map = table ?: HashMap<String, Int>(n * 2).also { m ->
+            for (i in 0 until n) m[ks[i]] = i
+            table = m
+        }
+        return map[key] ?: -1
+    }
+}
+
 /**
  * A plain JavaScript object. Own keys enumerate in JavaScript order: array-index keys
  * ascending, then the other keys in insertion order.
  */
-class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConvertible {
+class JSObject private constructor(private val initialCapacity: Int) : JSDynamic, JSSymbolKeyed, JSAccessorKeyed, JSReactiveConvertible {
     constructor() : this(8)
-    internal val storage = HashMap<String, Any?>(capacity)
+    internal constructor(shape: JSObjectShape, values: Array<Any?>) : this(shape.keys.size) {
+        this.parsedShape = shape
+        this.parsedValues = values
+    }
+    @JvmField internal var parsedShape: JSObjectShape? = null
+    @JvmField internal var parsedValues: Array<Any?>? = null
+    private var _storage: HashMap<String, Any?>? = null
+    private var _namedKeys: ArrayList<String>? = null
+    internal val storage: HashMap<String, Any?>
+        get() {
+            if (parsedShape != null) materializeShape()
+            return _storage ?: HashMap<String, Any?>(initialCapacity).also { _storage = it }
+        }
+    internal val namedKeys: ArrayList<String>
+        get() {
+            if (parsedShape != null) materializeShape()
+            return _namedKeys ?: ArrayList<String>().also { _namedKeys = it }
+        }
     private var indexKeys: ArrayList<Long>? = null
-    // Default capacity: an object with no named keys shares the empty array instead of allocating eight slots.
-    internal val namedKeys = ArrayList<String>()
     /** Properties that are accessors or not plain writable, enumerable, configurable data. */
     private var slots: HashMap<String, JSPropertySlot>? = null
     internal var hasSymbols = false
     internal var isPrototype = false
+        set(value) {
+            if (value && parsedShape != null) materializeShape()
+            field = value
+        }
     /** The prototype of an object `Object.setPrototypeOf` gave it (`JSSymbolData.prototypeSet`). */
     @JvmField internal var heldAsPrototype = false
     /** On a kit object's expando: the prototype `Object.setPrototypeOf` gave the object, whose chain it reads before its class's. */
@@ -285,6 +329,10 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
     var extensible = true
         private set
     var jsTracker: JSTracker? = null
+        set(value) {
+            if (value != null && parsedShape != null) materializeShape()
+            field = value
+        }
 
     /** Created without a prototype (`Object.create(null)`, a match's `groups`): inspect prints `[Object: null prototype]`. */
     var jsNullPrototype = false
@@ -296,6 +344,23 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
     internal val isPlainFast: Boolean
         get() = indexKeys == null && !hasSymbols && slots == null && jsPrototype == null && jsTracker == null
 
+    internal fun materializeShape() {
+        val shape = parsedShape ?: return
+        val vals = parsedValues ?: return
+        parsedShape = null
+        parsedValues = null
+        val n = shape.keys.size
+        val map = HashMap<String, Any?>(maxOf(8, (n * 4) / 3 + 1))
+        val list = ArrayList<String>(n)
+        for (i in 0 until n) {
+            val k = shape.keys[i]
+            map[k] = vals[i]
+            list.add(k)
+        }
+        _storage = map
+        _namedKeys = list
+    }
+
     constructor(entries: List<Pair<String, Any?>>) : this() {
         for ((k, v) in entries) define(k, v)
     }
@@ -306,32 +371,50 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
 
     /** The prototype `Object.create(proto)` gave: a key the object lacks is read from it. */
     var jsPrototype: Any? = null
+        set(value) {
+            if (value != null && parsedShape != null) materializeShape()
+            field = value
+        }
 
     operator fun get(key: String): Any? {
+        val shape = parsedShape
+        val vals = parsedValues
+        if (shape != null && vals != null) {
+            val idx = shape.index(key)
+            return if (idx >= 0) vals[idx] else null
+        }
         val s = slots
         if (s != null && s.isNotEmpty()) s[key]?.get?.let { return it(this) }
+        val st = _storage
         jsPrototype?.let { proto ->
-            if (!storage.containsKey(key)) {
+            if (st == null || !st.containsKey(key)) {
                 val found = jsBox(proto).let { p -> if (p is JSObject) p.get(key, this) else jsGet(p, key) }
                 // A class's prototype reads the class's own method where nothing on its chain has the key (`JSPatches`).
                 return if (found == null && isPrototype) JSPrototypes.methodOf(this, key) else found
             }
         }
-        val tracker = jsTracker ?: return storage[key]
+        val tracker = jsTracker ?: return st?.get(key)
         tracker.track()
-        return jsReactiveAny(storage[key])
+        return jsReactiveAny(st?.get(key))
     }
 
     /** Own storage is all there is to the object: no tracker, accessor, prototype or restriction to consult (`jsGetSym`). */
-    internal val plainOnly: Boolean get() = jsTracker == null && jsPrototype == null && extensible && !isPrototype && slots.let { it == null || it.isEmpty() }
+    internal val plainOnly: Boolean get() = parsedShape == null && jsTracker == null && jsPrototype == null && extensible && !isPrototype && slots.let { it == null || it.isEmpty() }
     internal fun plainPut(key: String, value: Any?) = define(key, value)
 
     /** `object[key]` read for `receiver`, which an accessor sees as `this` (an instance reading its prototype's). */
     fun get(key: String, receiver: Any?): Any? {
+        val shape = parsedShape
+        val vals = parsedValues
+        if (shape != null && vals != null) {
+            val idx = shape.index(key)
+            return if (idx >= 0) vals[idx] else null
+        }
         val s = slots
         if (s != null && s.isNotEmpty()) s[key]?.let { if (it.isAccessor) return it.get?.invoke(receiver) }
         val proto = jsBox(jsPrototype)
-        if (proto is JSObject && !storage.containsKey(key)) return proto.get(key, receiver)
+        val st = _storage
+        if (proto is JSObject && (st == null || !st.containsKey(key))) return proto.get(key, receiver)
         return this[key]
     }
 
@@ -339,7 +422,8 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
     private fun inheritedHolder(key: String): JSObject? {
         var p = jsBox(jsPrototype)
         while (p is JSObject) {
-            if (p.storage.containsKey(key)) return p
+            val ps = p.parsedShape
+            if (if (ps != null) ps.index(key) >= 0 else p._storage?.containsKey(key) == true) return p
             p = jsBox(p.jsPrototype)
         }
         return null
@@ -369,6 +453,16 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
      * or a new key on an object that is not extensible throws a TypeError.
      */
     fun put(key: String, value: Any?) {
+        val shape = parsedShape
+        val vals = parsedValues
+        if (shape != null && vals != null) {
+            val idx = shape.index(key)
+            if (idx >= 0 && extensible && slots == null && jsPrototype == null && jsTracker == null) {
+                vals[idx] = value
+                return
+            }
+            materializeShape()
+        }
         val slot = slots?.get(key)
         if (slot != null) {
             if (slot.isAccessor) {
@@ -439,6 +533,7 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
 
     /** `Object.freeze`, `Object.seal`, `Object.preventExtensions`. */
     fun restrict(sealed: Boolean, frozen: Boolean) {
+        if (parsedShape != null) materializeShape()
         extensible = false
         if (!sealed && !frozen) return
         val s = slots ?: HashMap<String, JSPropertySlot>(storage.size).also { slots = it }
@@ -460,8 +555,18 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
         }
     }
 
-    val isSealed: Boolean get() = !extensible && storage.keys.all { !(slots?.get(it) ?: JSPropertySlot()).configurable }
-    val isFrozen: Boolean get() = !extensible && storage.keys.all { val s = slots?.get(it) ?: JSPropertySlot(); !s.configurable && (s.isAccessor || !s.writable) }
+    val isSealed: Boolean
+        get() {
+            val shape = parsedShape
+            if (shape != null) return !extensible && shape.keys.isEmpty()
+            return !extensible && (_storage?.keys?.all { !(slots?.get(it) ?: JSPropertySlot()).configurable } ?: true)
+        }
+    val isFrozen: Boolean
+        get() {
+            val shape = parsedShape
+            if (shape != null) return !extensible && shape.keys.isEmpty()
+            return !extensible && (_storage?.keys?.all { val s = slots?.get(it) ?: JSPropertySlot(); !s.configurable && (s.isAccessor || !s.writable) } ?: true)
+        }
 
     override fun jsAccessorKind(key: String): String? {
         val slot = slots?.get(key) ?: return null
@@ -472,9 +577,12 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
     /** `Object.getOwnPropertyNames(object)`: string keys, enumerable or not. */
     val ownPropertyNames: List<String>
         get() {
+            val shape = parsedShape
+            if (shape != null) return shape.keys.asList()
             val idx = indexKeys
-            if (idx == null && !hasSymbols) return namedKeys
-            val names = if (hasSymbols) namedKeys.filter { !jsIsSymbolKey(it) } else namedKeys
+            val nk = _namedKeys ?: emptyList<String>()
+            if (idx == null && !hasSymbols) return nk
+            val names = if (hasSymbols) nk.filter { !jsIsSymbolKey(it) } else nk
             return if (idx == null || idx.isEmpty()) names else idx.map { it.toString() } + names
         }
 
@@ -502,18 +610,22 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
 
     /** `key in object` for own keys. */
     fun has(key: String): Boolean {
+        val shape = parsedShape
+        if (shape != null) return shape.index(key) >= 0
         jsTracker?.track()
-        return storage.containsKey(key)
+        return _storage?.containsKey(key) == true
     }
 
     /** `delete object[key]`. */
     fun delete(key: String): Boolean {
+        if (parsedShape != null) materializeShape()
         slots?.get(key)?.let { if (!it.configurable) return false }
         slots?.remove(key)
-        if (!storage.containsKey(key)) return true
-        storage.remove(key)
+        val st = _storage ?: return true
+        if (!st.containsKey(key)) return true
+        st.remove(key)
         val index = if (key.isNotEmpty() && key[0] in '0'..'9') jsArrayIndex(key) else null
-        if (index != null) indexKeys?.remove(index) else namedKeys.remove(key)
+        if (index != null) indexKeys?.remove(index) else _namedKeys?.remove(key)
         if (isPrototype) JSPrototypes.onPrototypeMutated()
         jsTracker?.trigger()
         return true
@@ -521,11 +633,14 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
 
     val keys: List<String>
         get() {
+            val shape = parsedShape
+            if (shape != null) return shape.keys.asList()
             jsTracker?.track()
             val idx = indexKeys
             val s = slots
-            if ((idx == null || idx.isEmpty()) && !hasSymbols && (s == null || s.isEmpty())) return namedKeys.toList()
-            val names = if (hasSymbols) namedKeys.filter { !jsIsSymbolKey(it) } else namedKeys
+            val nk = _namedKeys ?: emptyList<String>()
+            if ((idx == null || idx.isEmpty()) && !hasSymbols && (s == null || s.isEmpty())) return nk.toList()
+            val names = if (hasSymbols) nk.filter { !jsIsSymbolKey(it) } else nk
             val all = if (idx == null || idx.isEmpty()) names else idx.map { it.toString() } + names
             return if (s == null || s.isEmpty()) all else all.filter { s[it]?.enumerable ?: true }
         }
@@ -533,13 +648,14 @@ class JSObject private constructor(capacity: Int) : JSDynamic, JSSymbolKeyed, JS
     override val jsSymbolKeys: List<String>
         get() {
             jsTracker?.track()
-            return if (!hasSymbols) emptyList() else namedKeys.filter { jsIsSymbolKey(it) }
+            return if (!hasSymbols) emptyList() else (_namedKeys ?: emptyList<String>()).filter { jsIsSymbolKey(it) }
         }
 
     override fun jsCollectSymbolKeys(out: MutableList<String>) {
         jsTracker?.track()
         if (!hasSymbols) return
-        for (k in namedKeys) if (jsIsSymbolKey(k)) out.add(k)
+        val nk = _namedKeys ?: return
+        for (k in nk) if (jsIsSymbolKey(k)) out.add(k)
     }
 
     override fun jsHasDeclaredSymbol(key: String): Boolean = has(key)

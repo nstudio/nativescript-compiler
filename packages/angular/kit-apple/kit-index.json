@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"core": "9.2.0-next.20",
+	"core": "9.2.2",
 	"types": {
 		"ActivatedRoute": {
 			"kind": "class",
@@ -409,12 +409,6 @@
 				"shared": [{"kind":"var","static":true,"type":"Injector"}],
 				"standalone": [{"kind":"func","static":true,"type":"T","params":[{"label":"_","name":"type","type":"Any.Type"},{"label":"_","name":"imports","type":"Any?"},{"label":"_","name":"make","type":"() throws -> T"}]}]
 			}
-		},
-		"JSArrayBuffer": {
-			"kind": "extension",
-			"origin": "runtime",
-			"members": {},
-			"names": ["add","slice","subtract"]
 		},
 		"JSInjectableType": {
 			"kind": "protocol",
@@ -873,6 +867,9 @@
 		"APP_BASE_HREF": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"APP_INITIALIZER": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"Check": [{"kind":"func","static":true,"type":"Void","params":[{"label":"abortOnThrow","name":"abortOnThrow","type":"Bool","default":"false"},{"label":"_","name":"read","type":"@escaping () throws -> T"},{"label":"_","name":"apply","type":"@escaping (T) -> Void"}],"origin":"runtime"}],
+		"CheckClass": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"view","type":"ViewBase"},{"label":"slot","name":"slot","type":"String","default":"\"self\""},{"label":"_","name":"read","type":"@escaping () throws -> T"}],"origin":"runtime"}],
+		"CheckProxy": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"region","type":"Region"},{"label":"_","name":"name","type":"String"},{"label":"_","name":"read","type":"@escaping () throws -> T"}],"origin":"runtime"}],
+		"CheckSet": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"view","type":"ViewBase"},{"label":"_","name":"name","type":"String"},{"label":"_","name":"read","type":"@escaping () throws -> T"}],"origin":"runtime"}],
 		"ContentChecked": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"hook","type":"@escaping () -> Void"}],"origin":"runtime"}],
 		"ENVIRONMENT_INITIALIZER": [{"kind":"var","static":true,"type":"InjectionToken","origin":"runtime"}],
 		"EveryCheck": [{"kind":"func","static":true,"type":"Void","params":[{"label":"_","name":"hook","type":"@escaping () -> Void"}],"origin":"runtime"}],

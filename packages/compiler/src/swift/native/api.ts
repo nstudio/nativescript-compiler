@@ -41,6 +41,7 @@ export class NativeAPI {
 		// in a .d.ts of its own): the SDK module whose table has a type of that name (only when the Apple SDK is present).
 		if (process.platform !== 'darwin') return null;
 		const file = decl.getSourceFile();
+		if (/[\\/]lib\.[\w.]*\.d\.ts$/.test(file.fileName)) return null;
 		const ambientStmt = ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) ? decl.parent.parent : decl;
 		const isAmbient = file.isDeclarationFile || (ts.canHaveModifiers(ambientStmt) && !!ts.getModifiers(ambientStmt)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword));
 		if (!isAmbient) return null;

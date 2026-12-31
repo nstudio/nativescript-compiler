@@ -39,10 +39,16 @@ private fun jsKeyFunction(f: Any): Any {
 }
 
 /** A hash agreeing with jsSameKey. */
+private fun doubleKeyHash(d: Double): Int {
+    if (d == 0.0) return 0
+    val bits = if (d.isNaN()) 0x7ff8000000000000L else java.lang.Double.doubleToRawLongBits(d)
+    return (bits xor (bits ushr 32)).toInt()
+}
+
 private fun jsKeyHash(key: Any?): Int = when (key) {
     null -> 0
     is String -> key.hashCode()
-    is Double -> { val d: Double = key; if (d == 0.0) 0 else d.hashCode() }
+    is Double -> doubleKeyHash(key)
     else -> jsOtherKeyHash(key)
 }
 
@@ -50,7 +56,7 @@ private fun jsOtherKeyHash(key: Any): Int = when (key) {
     is JSNullish<*> -> jsKeyHash(key.jsAny)
     is JSAdapted, is JSFunction, is kotlin.reflect.KCallable<*> -> jsKeyFunction(key).let { if (it is kotlin.reflect.KCallable<*>) it.hashCode() else System.identityHashCode(it) }
     is Boolean, is JSBigInt -> key.hashCode()
-    else -> jsNumeric(key)?.let { if (it == 0.0) 0 else it.hashCode() } ?: System.identityHashCode(jsIdentity(key))
+    else -> jsNumeric(key)?.let { doubleKeyHash(it) } ?: System.identityHashCode(jsIdentity(key))
 }
 
 internal class JSCollectionCursor {
@@ -85,10 +91,13 @@ internal class JSOrderedTable(private val withValues: Boolean) {
     fun find(key: Any?): Int {
         if (used == 0) return -1
         val hash = jsKeyHash(key)
+        val ks = keys
+        val h = hashes
+        val ch = chain
         var e = buckets[bucket(hash)]
         while (e >= 0) {
-            if (hashes[e] == hash && jsSameKey(keys[e], key)) return e
-            e = chain[e]
+            if (h[e] == hash && jsSameKey(ks[e], key)) return e
+            e = ch[e]
         }
         return -1
     }
@@ -97,18 +106,57 @@ internal class JSOrderedTable(private val withValues: Boolean) {
     fun value(entry: Int): Any? = values[entry]
     fun setValue(entry: Int, value: Any?) { values[entry] = value }
 
-    /** Adds `key`, which the table does not hold. */
-    fun append(key: Any?, value: Any?) {
-        if (used == keys.size) rebuild()
+    /** Single-hash insert/update for `Map.set`. Returns true if the entry changed (or when `checkSame` is false). */
+    fun put(key: Any?, value: Any?, checkSame: Boolean): Boolean {
         val hash = jsKeyHash(key)
+        if (used > 0) {
+            val ks = keys
+            val h = hashes
+            val ch = chain
+            var e = buckets[bucket(hash)]
+            while (e >= 0) {
+                if (h[e] == hash && jsSameKey(ks[e], key)) {
+                    if (checkSame && jsSameValue(values[e], value)) return false
+                    values[e] = value
+                    return true
+                }
+                e = ch[e]
+            }
+        }
+        if (used == keys.size) rebuild()
         val e = used++
-        keys[e] = key
-        if (withValues) values[e] = value
+        keys[e] = jsNormalizedKey(key)
+        values[e] = value
         hashes[e] = hash
         val b = bucket(hash)
         chain[e] = buckets[b]
         buckets[b] = e
         live++
+        return true
+    }
+
+    /** Single-hash insert for `Set.add`. Returns true if `key` was newly added. */
+    fun addKey(key: Any?): Boolean {
+        val hash = jsKeyHash(key)
+        if (used > 0) {
+            val ks = keys
+            val h = hashes
+            val ch = chain
+            var e = buckets[bucket(hash)]
+            while (e >= 0) {
+                if (h[e] == hash && jsSameKey(ks[e], key)) return false
+                e = ch[e]
+            }
+        }
+        if (used == keys.size) rebuild()
+        val e = used++
+        keys[e] = jsNormalizedKey(key)
+        hashes[e] = hash
+        val b = bucket(hash)
+        chain[e] = buckets[b]
+        buckets[b] = e
+        live++
+        return true
     }
 
     fun remove(key: Any?): Boolean {
@@ -143,9 +191,10 @@ internal class JSOrderedTable(private val withValues: Boolean) {
     /** The next live entry for `cursor`, or -1 when it is done. */
     fun next(cursor: JSCollectionCursor): Int {
         if (cursor.done) return -1
+        val ks = keys
         while (cursor.position < used) {
             val e = cursor.position++
-            if (keys[e] !== DELETED) return e
+            if (ks[e] !== DELETED) return e
         }
         cursor.done = true
         // A finished iteration needs no repositioning: dropped now, not at the next GC.
@@ -227,12 +276,8 @@ open class JSMap<K, V>() : Iterable<Pair<K, V>>, JSReactiveConvertible {
     }
 
     open fun set(key: K, value: V): JSMap<K, V> {
-        val e = table.find(key)
-        if (e >= 0) {
-            if (jsSameValue(table.value(e), value)) return this
-            table.setValue(e, value)
-        } else table.append(jsNormalizedKey(key), value)
-        jsTracker?.trigger()
+        val tracker = jsTracker
+        if (table.put(key, value, tracker != null)) tracker?.trigger()
         return this
     }
 
@@ -310,9 +355,7 @@ open class JSSet<T>() : Iterable<T>, JSReactiveConvertible {
     }
 
     open fun add(value: T): JSSet<T> {
-        if (table.find(value) >= 0) return this
-        table.append(jsNormalizedKey(value), null)
-        jsTracker?.trigger()
+        if (table.addKey(value)) jsTracker?.trigger()
         return this
     }
 

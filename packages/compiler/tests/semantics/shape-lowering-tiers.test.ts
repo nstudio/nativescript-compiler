@@ -41,6 +41,12 @@ function compileBoth(source: string) {
 	return { sw, kt, swAll, ktAll };
 }
 
+function extractSwiftShape(code: string, name: string): string {
+	const m = new RegExp(`(?:final class|struct) ${name}\\b[\\s\\S]*?\\n\\}`, 'm').exec(code);
+	assert.ok(m, `Expected Swift shape ${name} in output`);
+	return m[0];
+}
+
 function extractSwiftClass(code: string, name: string): string {
 	const m = new RegExp(`final class ${name}\\b[\\s\\S]*?\\n\\}`, 'm').exec(code);
 	assert.ok(m, `Expected Swift class ${name} in output`);
@@ -55,12 +61,18 @@ function extractKotlinClass(code: string, name: string): string {
 	return block[0];
 }
 
-test('Tier B Plain DTO: non-escaping interface and anonymous shape omit JSDynamic and Companion/fromJS on Swift & Kotlin', () => {
+test('Tier C Value Struct DTO & Tier B Plain DTO: immutable non-identity shapes lower to Swift struct, mutated/identity shapes stay final class', () => {
 	const { swAll, ktAll } = compileBoth(`
 		interface SpacerVM {
 			id: string;
 			height: number;
 			note?: string;
+		}
+		interface MutableBox {
+			count: number;
+		}
+		interface IdentNode {
+			label: string;
 		}
 		function makeRows(): SpacerVM[] {
 			const rows: SpacerVM[] = [{ id: 'a', height: 12 }, { id: 'b', height: 24, note: 'hi' }];
@@ -72,23 +84,37 @@ test('Tier B Plain DTO: non-escaping interface and anonymous shape omit JSDynami
 			let sum = 0;
 			for (const r of rows) sum += r.height;
 			const pt = { x: sum, y: 2 };
-			return pt.x + pt.y;
+			const box: MutableBox = { count: 1 };
+			box.count += 2;
+			const n1: IdentNode = { label: 'a' };
+			const n2: IdentNode = { label: 'b' };
+			return pt.x + pt.y + box.count + (n1 === n2 ? 1 : 0);
 		}
 	`);
 
-	const swSpacer = extractSwiftClass(swAll, 'SpacerVM');
-	assert.doesNotMatch(swSpacer, /JSDynamic|JSObjectConvertible|subscript\(jsKey|jsKeys|jsOrder|jsWriteJSONFast|jsWriteThrough/);
-	assert.match(swSpacer, /final class SpacerVM \{/);
-	assert.match(swSpacer, /var id: String/);
-	assert.match(swSpacer, /var height: Double/);
-	assert.match(swSpacer, /var note: String\?/);
+	const swSpacer = extractSwiftShape(swAll, 'SpacerVM');
+	assert.doesNotMatch(swSpacer, /JSDynamic|JSObjectConvertible|subscript\(jsKey|jsKeys|jsOrder|jsWriteJSONFast|jsWriteThrough|nonisolated deinit/);
+	assert.match(swSpacer, /^struct SpacerVM \{/);
+	assert.match(swSpacer, /let id: String/);
+	assert.match(swSpacer, /let height: Double/);
+	assert.match(swSpacer, /let note: String\?/);
+
+	const swPt = extractSwiftShape(swAll, 'Object_x_y');
+	assert.doesNotMatch(swPt, /JSDynamic|JSObjectConvertible|subscript\(jsKey|nonisolated deinit/);
+	assert.match(swPt, /^struct Object_x_y \{/);
+
+	// Mutated DTO and identity-compared DTO stay Tier B `final class` (preserve reference semantics & `===`).
+	const swBox = extractSwiftClass(swAll, 'MutableBox');
+	assert.doesNotMatch(swBox, /JSDynamic|JSObjectConvertible/);
+	assert.match(swBox, /var count: Double/);
+
+	const swIdent = extractSwiftClass(swAll, 'IdentNode');
+	assert.doesNotMatch(swIdent, /JSDynamic|JSObjectConvertible/);
 
 	const ktSpacer = extractKotlinClass(ktAll, 'SpacerVM');
 	assert.doesNotMatch(ktSpacer, /JSDynamic|companion object|fromJS|jsGet|jsSet|jsKeys|jsOrder|jsWriteJSONFast|jsWriteThrough/);
 	assert.match(ktSpacer, /^class SpacerVM\(var id: String, var height: Double, var note: String\? = null\)$/);
 
-	const swPt = extractSwiftClass(swAll, 'Object_x_y');
-	assert.doesNotMatch(swPt, /JSDynamic|JSObjectConvertible|subscript\(jsKey/);
 	const ktPt = extractKotlinClass(ktAll, 'Object_x_y');
 	assert.match(ktPt, /^class Object_x_y\(var x: Double, var y: Double\)$/);
 });

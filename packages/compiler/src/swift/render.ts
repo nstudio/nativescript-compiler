@@ -1,6 +1,6 @@
 import type { ComponentIR } from '../api/ir.ts';
 import { DEFAULT_BEHAVIOUR, kitName, type ComponentInfo } from '../template/model.ts';
-import { regionHost, renderPlan, rootViewType, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
+import { forEachStep, regionHost, renderCheckAttr, renderCheckProxy, renderPlan, rootViewType, type Arg, type Block, type Call, type ComponentArg, type PropWrite, type Scope, type Step, type RootHook } from '../template/plan.ts';
 import type { TemplateBehaviour, TemplateKit } from '../api/adapter-api.ts';
 import { SWIFT_LEDGER } from '../semantics/ledger.ts';
 import { ident, swiftString, RT } from './syntax.ts';
@@ -74,9 +74,8 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 		return [`${ident(a.prop)}: try ${RT.untrack} { try ${RT.jsReadOrZero} { ${conv ? read : call(a.read)} } }`];
 	};
 
-	const steps = (list: Step[], depth: number) => {
-		for (const s of list) step(s, depth);
-	};
+	const steps = (list: Step[], depth: number) =>
+		forEachStep(list, (view, pairs) => say(depth, `${view}.kitAttrs(${pairs.flatMap(([k, v]) => [swiftString(k), swiftString(v)]).join(', ')})`), (s) => step(s, depth));
 	/** A branch's or row's steps; under `passes`, its update pass held until its region's template has run its bindings. */
 	const body = (b: Block, d: number) => {
 		steps(b.steps, d);
@@ -126,14 +125,14 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 			}
 			case 'bindAttr': {
 				const slotArg = s.classSlot ? `, slot: ${swiftString(s.classSlot)}` : '';
-				if (s.mode === 'check') return say(depth, check(s.call, s.name === 'class' ? `${s.view}.kitSetClass($0${slotArg})` : `${s.view}.kitSet(${swiftString(s.name)}, $0)`));
+				if (s.mode === 'check') return say(depth, renderCheckAttr(behaviour, s.view, s.name, call(s.call), swiftString, (a) => check(s.call, a), '$0', s.classSlot, 'slot: '));
 				if (s.name === 'class') return say(depth, `Effect { ${reported(s.call.method, `${s.view}.kitSetClass(${s.slots ? `${kit('className')}(${call(s.call)})` : call(s.call)}${slotArg})`)} }`);
 				return say(depth, `Effect { ${reported(s.call.method, `${s.view}.kitSet(${swiftString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)})`)} }`);
 			}
 			case 'proxyAttr':
 				return say(depth, `${s.region}.kitProxy(${swiftString(s.name)}, ${swiftString(s.value)})`);
 			case 'bindProxyAttr':
-				if (s.mode === 'check') return say(depth, check(s.call, `${s.region}.kitProxy(${swiftString(s.name)}, $0)`));
+				if (s.mode === 'check') return say(depth, renderCheckProxy(behaviour, s.region, s.name, call(s.call), swiftString, (a) => check(s.call, a), '$0'));
 				return say(depth, `Effect { ${reported(s.call.method, `${s.region}.kitProxy(${swiftString(s.name)}, ${s.slots ? `${kit('attributeValue')}(${call(s.call)})` : call(s.call)})`)} }`);
 			case 'ifPassed':
 				say(depth, `if self._passed.contains(${swiftString(s.prop)}) {`);
@@ -147,10 +146,8 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				return say(depth, `${kit('check')}({ ${call(s.read)} }) { ${throws(s.run.method) ? `let __v = $0; ${run(s.run, '__v')}` : run(s.run)} }`);
 			case 'flushChanges':
 				return say(depth, `${kit('check')}({ ${s.target}._changed.value }) { _ in ${RT.jsReport} { try ${s.target}._flushChanges() } }`);
-			case 'checkSet': {
-				const slotArg = s.classSlot ? `, slot: ${swiftString(s.classSlot)}` : '';
-				return say(depth, check(s.call, s.prop === 'class' || s.prop === 'className' ? `${s.view}.kitSetClass($0${slotArg})` : `${s.view}.kitSet(${swiftString(s.prop)}, $0)`));
-			}
+			case 'checkSet':
+				return say(depth, renderCheckAttr(behaviour, s.view, s.prop, call(s.call), swiftString, (a) => check(s.call, a), '$0', s.classSlot, 'slot: '));
 			case 'listen': {
 				const listen = `${s.view}.kitOn(${swiftString(s.event)}) { ${captures}event in ${handler(s.call)} }`;
 				const guarded = s.when ? `if ${cond(s.when, true)} { ${listen} }` : listen;
