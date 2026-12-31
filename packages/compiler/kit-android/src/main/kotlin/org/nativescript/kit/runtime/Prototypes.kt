@@ -307,6 +307,7 @@ object JSPrototypes {
     fun prototypeOf(o: JSObject): Any? {
         if (o === objectPrototype || o.jsNullPrototype) return jsNull
         if (customPrototypes.containsKey(o)) return customPrototypes[o]
+        if (o.jsPrototype != null) return o.jsPrototype
         val superclass = owners[o]?.superclass
         if (superclass != null && superclass != Any::class.java) return of(superclass)
         return objectPrototype

@@ -3011,8 +3011,21 @@ public func jsImplicit<T>(_ value: T?) -> T? { value }
 /// take from core): an object of a kit class of the name, or of a subclass of one. A class whose name another
 /// of core's took is named `Name__file`.
 public func jsInstanceOfNamed(_ value: Any?, _ name: String) -> Bool {
-    guard let object = jsIdentity(jsFlat(value)), Mirror(reflecting: object).displayStyle == .class else { return false }
-    var cls: AnyClass? = type(of: object as AnyObject)
+    guard let v = jsIdentity(jsFlat(value)), !(v is JSNull), !(v is JSPrimitiveRoot) else { return false }
+    if name == "Function" {
+        let kind = jsTypeof(v)
+        guard kind == "object" || kind == "function" else { return false }
+        var cur: Any? = try? jsGetPrototypeOf(v)
+        var hops = 0
+        while let c = cur, !(c is JSNull), hops < 64 {
+            if let obj = c as AnyObject?, obj === jsFunctionPrototype { return true }
+            cur = try? jsGetPrototypeOf(c)
+            hops += 1
+        }
+        return false
+    }
+    guard Mirror(reflecting: v).displayStyle == .class else { return false }
+    var cls: AnyClass? = type(of: v as AnyObject)
     while let c = cls {
         if String(describing: c).components(separatedBy: "__")[0] == name { return true }
         cls = class_getSuperclass(c)

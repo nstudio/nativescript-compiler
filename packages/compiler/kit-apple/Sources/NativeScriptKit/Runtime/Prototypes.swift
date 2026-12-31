@@ -366,6 +366,7 @@ public enum JSPrototypes {
         }
         let cls: AnyClass? = owners[ObjectIdentifier(o)]
         tableLock.unlock()
+        if let proto = o.jsPrototype { return proto }
         if let cls, let superclass = class_getSuperclass(cls), !isRoot(superclass) { return of(superclass) }
         return objectPrototype
     }

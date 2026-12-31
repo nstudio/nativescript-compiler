@@ -332,6 +332,18 @@ fun jsInstanceOf(value: Any?, type: Any?): Boolean {
 fun jsInstanceOfNamed(value: Any?, name: String): Boolean {
     val v = jsIdentity(jsBox(value))
     if (v == null || v === JSNull || v is JSPrimitiveRoot) return false
+    if (name == "Function") {
+        val kind = jsTypeof(v)
+        if (kind != "object" && kind != "function") return false
+        var cur = try { jsGetPrototypeOf(v) } catch (_: Throwable) { null }
+        var hops = 0
+        while (cur != null && cur !== JSNull && hops < 64) {
+            if (cur === jsFunctionPrototype) return true
+            cur = try { jsGetPrototypeOf(cur) } catch (_: Throwable) { null }
+            hops++
+        }
+        return false
+    }
     if (v is JSDynamic && v.jsClassName == name) return true
     var c: Class<*>? = v.javaClass
     while (c != null && c != Any::class.java) {
