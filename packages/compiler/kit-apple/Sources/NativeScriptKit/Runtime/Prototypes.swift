@@ -85,7 +85,7 @@ public enum JSPrototypes {
         owners[ObjectIdentifier(p)] = cls
         let declaredSymbols = p.ownSymbolIds
         tableLock.unlock()
-        p.jsPrototype = class_getSuperclass(cls).map { of($0) } ?? objectPrototype
+        p.jsPrototype = class_getSuperclass(cls).flatMap { isRoot($0) ? nil : of($0) } ?? objectPrototype
         markHasEntries(symbolIds: declaredSymbols)
         return p
     }
@@ -366,8 +366,8 @@ public enum JSPrototypes {
         }
         let cls: AnyClass? = owners[ObjectIdentifier(o)]
         tableLock.unlock()
+        if let cls { return class_getSuperclass(cls).flatMap { isRoot($0) ? nil : of($0) } ?? objectPrototype }
         if let proto = o.jsPrototype { return proto }
-        if let cls, let superclass = class_getSuperclass(cls), !isRoot(superclass) { return of(superclass) }
         return objectPrototype
     }
 
