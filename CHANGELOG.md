@@ -4,6 +4,16 @@ All notable changes to `@nstudio/nativescript-compiler` and its framework adapte
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [9.2.2] - 2026-12-31
+
+Re-release of `9.2.1` with Swift and Kotlin kits built against the official `@nativescript/core@9.2.2` (`9.2.2-core`) release tag.
+
+Built with `NativeScriptKit` generated from `@nativescript/core@9.2.2`.
+
+### Fixed
+- **Core kit version alignment (`@nativescript/core@9.2.2`)**: `9.2.1` built kits against `NativeScript/NativeScript@main` after it had advanced to `9.2.3-next.0`, causing a core version mismatch check on apps using `@nativescript/core@9.2.2`. `9.2.2` rebuilds all kits against the `9.2.2-core` tag.
+- **Release workflow guard**: `.github/workflows/publish.yml` now defaults `core_ref` to `latest` (auto-resolving `@nativescript/core@latest` to its `<version>-core` git tag) and refuses to publish a stable `latest` release against a prerelease `@nativescript/core` version.
+
 ## [9.2.1] - 2026-12-31
 
 Performance, runtime conformance, and cross-backend parity release for `@nstudio/nativescript-compiler` and all 7 framework adapters.
@@ -75,5 +85,6 @@ Built with `NativeScriptKit` generated from `@nativescript/core@9.2.2`.
 - **14/14 End-to-End template matrix**: All 7 framework templates (`ts`, `ng`, `vue`, `svelte`, `octane`, `solid`, `react`) compiled, launched, and verified on both iOS Simulator and Android Emulator.
 - **Production app qualification**: Verified end-to-end across `openjs-app`, `ns-duo-guitar`, `ns-myfender`, and `heykiddo-talk-angular` on both iOS and Android (`--shrink`).
 
+[9.2.2]: https://github.com/nstudio/nativescript-compiler/compare/v9.2.1...v9.2.2
 [9.2.1]: https://github.com/nstudio/nativescript-compiler/compare/v9.2.0...v9.2.1
 [9.2.0]: https://github.com/nstudio/nativescript-compiler/releases/tag/v9.2.0

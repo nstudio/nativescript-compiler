@@ -28,9 +28,9 @@ on:
         required: true
         type: string
       core_ref:
-        description: 'NativeScript/NativeScript git ref to generate kits from (branch, tag, or SHA)'
+        description: 'NativeScript/NativeScript git ref ("latest" resolves to the published @nativescript/core@latest git tag, e.g. 9.2.2-core; or pass a branch, tag, or SHA)'
         required: true
-        default: 'main'
+        default: 'latest'
         type: string
       dist_tag:
         description: 'Primary npm dist-tag (defaults to latest while pre-1.0 so compiler + all 7 adapters stay in sync)'
@@ -70,6 +70,7 @@ jobs:
     runs-on: offstage-macos
     outputs:
       core_version: ${{ steps.core_meta.outputs.version }}
+      core_ref: ${{ steps.resolve_core.outputs.ref }}
     steps:
       - name: Verify Xcode toolchain (iOS 27 SDK required for kit generation)
         run: |
@@ -79,11 +80,26 @@ jobs:
       - name: Checkout nativescript-compiler
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Checkout NativeScript/NativeScript (${{ inputs.core_ref }})
+      - name: Resolve NativeScript/NativeScript ref (${{ inputs.core_ref }})
+        id: resolve_core
+        shell: bash
+        run: |
+          set -euo pipefail
+          REQ="${{ inputs.core_ref }}"
+          if [[ "$REQ" == "latest" ]]; then
+            LATEST_CORE="$(curl -fsSL https://registry.npmjs.org/@nativescript/core/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")"
+            RESOLVED="${LATEST_CORE}-core"
+            echo "Resolved core_ref=latest -> ${RESOLVED} (@nativescript/core@${LATEST_CORE})"
+          else
+            RESOLVED="$REQ"
+          fi
+          echo "ref=${RESOLVED}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout NativeScript/NativeScript (${{ steps.resolve_core.outputs.ref }})
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NativeScript/NativeScript
-          ref: ${{ inputs.core_ref }}
+          ref: ${{ steps.resolve_core.outputs.ref }}
           path: core
           persist-credentials: false
 
@@ -128,9 +144,14 @@ jobs:
         id: core_meta
         shell: bash
         run: |
+          set -euo pipefail
           CORE_VER=$(node -p "JSON.parse(require('fs').readFileSync('core/packages/core/package.json', 'utf8')).version")
           echo "version=$CORE_VER" >> "$GITHUB_OUTPUT"
-          echo "Core version: $CORE_VER"
+          echo "Core version: $CORE_VER (ref: ${{ steps.resolve_core.outputs.ref }})"
+          if [[ "${{ inputs.dist_tag }}" == "latest" && "${{ inputs.version }}" != *-* && "$CORE_VER" == *-* ]]; then
+            echo "::error::Refusing to publish stable latest compiler (${{ inputs.version }}) against prerelease @nativescript/core@${CORE_VER} (ref: ${{ steps.resolve_core.outputs.ref }}). Pass core_ref=latest or an explicit stable core tag (e.g. 9.2.2-core)."
+            exit 1
+          fi
 
       - name: Install workspace dependencies
         run: |
@@ -489,7 +510,7 @@ jobs:
           node scripts/generate-changelog.mjs \
             --version "$VERSION" \
             --core-version "${{ needs.build-kits.outputs.core_version }}" \
-            --core-ref "${{ inputs.core_ref }}" \
+            --core-ref "${{ needs.build-kits.outputs.core_ref }}" \
             --dist-tag "${{ inputs.dist_tag }}" \
             --published "${{ steps.npm_publish.outputs.published }}" \
             --skipped "${{ steps.npm_publish.outputs.skipped }}" \
@@ -518,6 +539,6 @@ jobs:
           node scripts/generate-changelog.mjs \
             --version "${{ inputs.version }}" \
             --core-version "${{ needs.build-kits.outputs.core_version }}" \
-            --core-ref "${{ inputs.core_ref }}" \
+            --core-ref "${{ needs.build-kits.outputs.core_ref }}" \
             --dist-tag "${{ inputs.dist_tag }}" \
             --published "@nstudio/nativescript-compiler,@nstudio/nativescript-compiler-angular,@nstudio/nativescript-compiler-vue,@nstudio/nativescript-compiler-svelte,@nstudio/nativescript-compiler-react,@nstudio/nativescript-compiler-solid,@nstudio/nativescript-compiler-octane,@nstudio/nativescript-compiler-effect-ui"
