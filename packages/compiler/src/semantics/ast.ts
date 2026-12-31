@@ -77,6 +77,12 @@ export function extendsHeritage(cls: ts.ClassLikeDeclaration): ts.ExpressionWith
 	return cls.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
 }
 
+/** Whether `e` is the ambient `global` or `globalThis` identifier (declared only in `.d.ts` files, or undeclared in JS fallback modules). */
+export function isGlobalObjectIdentifier(e: ts.Node, sym: ts.Symbol | undefined): boolean {
+	if (!ts.isIdentifier(e) || (e.text !== 'global' && e.text !== 'globalThis')) return false;
+	return (sym?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile);
+}
+
 /**
  * `o.k = (o = other)`, `o.k += (o = other).k`: an assignment to a member of the variable `o` whose value assigns `o`.
  * Script evaluates the target's object before the value, so the member is written on the object `o` held first.

@@ -4,7 +4,7 @@ import { LIB_FUNCTION_VALUES } from './library.ts';
 import { ident, identPath, scriptLength, swiftString, RT, SWIFT_NATIVE_TYPES } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { runtimeTypeName, isArguments, canReadArguments, objectMethod } from '../semantics/lang.ts';
-import { hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isLibDeclaration, isWriteTarget, declaresThis } from '../semantics/ast.ts';
+import { hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isGlobalObjectIdentifier, isLibDeclaration, isWriteTarget, declaresThis } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { clashingFunctionObjectTypes, collectNamespaceTypes, collectTopDecls, declarationsNamedWith, keptDeclaration, moduleSuffixedName, recordNamespaceClasses } from '../semantics/top-names.ts';
 import { moduleOfDeclaration, nativeTable, swiftTypeNames } from './native/sdk.ts';
@@ -48,9 +48,8 @@ export const namesMethods = {
 		if (name === 'JSON' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) return 'jsJSON';
 		if (name === 'globalThis' && this.isGlobalThis(e)) return 'jsGlobalThis';
 		const libDecl = this.resolve(e)?.declarations?.[0];
-		// Library mode: core's `global` is the program's global object; the Android SDK's namespaces exist only there.
-		// A name nothing declares for iOS (`android`, `java`, Node's `__dirname`) is a value whose use throws.
-		if (name === 'global' && (this.library ? !libDecl || libDecl.getSourceFile().isDeclarationFile : !!libDecl && libDecl.getSourceFile().isDeclarationFile)) return 'jsGlobalThis';
+		// `global` (declared in typings or undeclared in JS-only fallback packages) is the program's global object.
+		if (name === 'global' && isGlobalObjectIdentifier(e, this.resolve(e))) return 'jsGlobalThis';
 		// A timer or microtask function held as a value (`const clear = clearTimeout`, `requestAnimationFrame`, `queueMicrotask`), core's declaration of it too.
 		const held = !!libDecl && libDecl.getSourceFile().isDeclarationFile && Object.hasOwn(LIB_FUNCTION_VALUES, name) && !(ts.isCallExpression(e.parent) && e.parent.expression === e) ? LIB_FUNCTION_VALUES[name] : undefined;
 		if (held) return this.convert(held.code, held.type, this.typeOf(e));

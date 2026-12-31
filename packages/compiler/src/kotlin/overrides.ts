@@ -7,7 +7,7 @@ import type { Translator } from './translator.ts';
 import { KOTLIN_NATIVE_TYPES } from './syntax.ts';
 import { ambientAddedMemberOf, augmentedPropertyRead, isDomGlobalDeclaration, mergedInterfaceMemberOf, runtimeTypeName, tokenClassBase, undeclaredMemberOf, undeclaredReadOf, isArguments } from '../semantics/lang.ts';
 import { THREAD_ANNOTATIONS } from '../semantics/threading.ts';
-import { hasModifier, isLibDeclaration, moduleBlockVars, withoutDefault } from '../semantics/ast.ts';
+import { hasModifier, isGlobalObjectIdentifier, isLibDeclaration, moduleBlockVars, withoutDefault } from '../semantics/ast.ts';
 import { isCoreDeclaration, isShimDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { runtimeKitIndex } from './core-index.ts';
@@ -100,7 +100,7 @@ export const overridesMethods = {
 	/** `global` or `globalThis` as declarations give them: the program's global object. */
 	isGlobalObject(this: Translator, e: ts.Expression): boolean {
 		while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
-		return ts.isIdentifier(e) && (e.text === 'global' || e.text === 'globalThis') && (this.resolve(e)?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile);
+		return isGlobalObjectIdentifier(e, ts.isIdentifier(e) ? this.resolve(e) : undefined);
 	},
 
 	/* setNativeOf and mixinOf are installed from semantics/lowering-methods.ts */

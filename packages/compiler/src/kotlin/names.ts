@@ -5,7 +5,7 @@ import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES, ERRORS, isBuiltinValueRef, w
 import { IOS_TYPINGS, ident, isThisParameter, kotlinString, lambda, optionalType, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { accessedDeclaration, builtinConstructorSlot, canReadArguments, isArguments, objectMethod } from '../semantics/lang.ts';
-import { hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
+import { hasModifier, isAppDeclarationFile, isBuildFlagGlobal, isGlobalObjectIdentifier, isLibDeclaration, isWriteTarget } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { isStatic } from '../semantics/throws.ts';
 import { isUntyped, spelledType } from '../semantics/types.ts';
@@ -170,11 +170,9 @@ export const namesMethods = {
 		if (this.library && name === 'console' && isLibDeclaration(this.resolve(e)?.declarations?.[0]) && !(ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)) return '(true as Any?)';
 		if (this.library && name === 'Reflect' && isLibDeclaration(this.resolve(e)?.declarations?.[0])) return `${RT.jsGetIfPresent}(jsGlobalThis, "Reflect")`;
 		// `global` and `globalThis` are the program's global object, whatever declares them.
-		if ((name === 'global' || name === 'globalThis') && (this.resolve(e)?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return this.marks.pureCode('jsGlobalThis');
+		if (isGlobalObjectIdentifier(e, this.resolve(e))) return this.marks.pureCode('jsGlobalThis');
 		// Library mode: a name nothing declares (an iOS global, `NSSearchPathDirectory`) is the global object's, undefined.
 		if (this.library && !this.resolve(e)?.declarations?.length && !isArguments(e, this.checker)) return `${RT.jsGetIfPresent}(jsGlobalThis, ${kotlinString(name)})`;
-		// Library mode: core's `global` and `globalThis` are the program's global object.
-		if (this.library && (name === 'global' || name === 'globalThis') && (this.resolve(e)?.declarations ?? []).every((d) => d.getSourceFile().isDeclarationFile)) return this.marks.pureCode('jsGlobalThis');
 		const native = this.native?.identifier(e);
 		if (native) return native;
 		const sym = this.resolve(e);

@@ -104,8 +104,8 @@ jobs:
               react: "@nstudio/nativescript-compiler-react",
             };
             const pkgs = ["@nstudio/nativescript-compiler", ...templates.map((t) => adapterFor[t]).filter(Boolean)];
-            const maxAttempts = 18;
-            const delayMs = 10_000;
+            const maxAttempts = 45;
+            const delayMs = 15_000;
             const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             (async () => {
               for (let attempt = 1; attempt <= maxAttempts; attempt++) {

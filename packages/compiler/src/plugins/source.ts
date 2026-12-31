@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, lstatSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, lstatSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { ActiveAdapter } from '../adapters/active.ts';
 import { releaseOptions } from '../targets/resources.ts';
@@ -286,23 +286,24 @@ function acquire(dir: string, options: SourceOptions): PluginSource {
 		const relBase = relative(root, patchBase);
 		// The copy keeps the repository's layout below the patch's base; its name changes with that layout.
 		const copy = join(override ? join(options.cache ?? DEFAULT_CACHE, 'overrides', name.replace(/\//g, '+')) : dirname(root), `patched-${createHash('sha1').update(`repo-layout\0${relBase}\0`).update(text).digest('hex').slice(0, 12)}`);
-		const targetDir = relBase ? join(copy, relBase) : copy;
 		if (!existsSync(join(copy, '.applied'))) {
-			rmSync(copy, { recursive: true, force: true });
-			mkdirSync(targetDir, { recursive: true });
-			cpSync(patchBase, targetDir, { recursive: true, filter: (f) => !f.includes(`${sep}node_modules`) && !f.includes(`${sep}.git`) });
-			if (relBase) {
-				for (const f of readdirSync(root, { withFileTypes: true }).sort(byName)) {
-					if (f.isFile() && (/^tsconfig.*\.json$/.test(f.name) || f.name.endsWith('.d.ts'))) cpSync(join(root, f.name), join(copy, f.name));
+			publishDirAtomically(copy, '.applied', (stageCopy) => {
+				const stageTargetDir = relBase ? join(stageCopy, relBase) : stageCopy;
+				mkdirSync(stageTargetDir, { recursive: true });
+				cpSync(patchBase, stageTargetDir, { recursive: true, filter: (f) => !f.includes(`${sep}node_modules`) && !f.includes(`${sep}.git`) });
+				if (relBase) {
+					for (const f of readdirSync(root, { withFileTypes: true }).sort(byName)) {
+						if (f.isFile() && (/^tsconfig.*\.json$/.test(f.name) || f.name.endsWith('.d.ts'))) cpSync(join(root, f.name), join(stageCopy, f.name));
+					}
 				}
-			}
-			try {
-				execFileSync('git', ['apply', '--ignore-space-change', '--ignore-whitespace', '-p1', resolve(patch)], { cwd: targetDir, stdio: 'pipe' });
-			} catch (e) {
-				const err = e as { stderr?: Buffer; stdout?: Buffer };
-				throw new Error(`${name}: ${relative(options.app, patch)} does not apply to the source at ${rev ?? override}:\n${err.stderr?.toString() || err.stdout?.toString() || e}`);
-			}
-			writeFileSync(join(copy, '.applied'), patch);
+				try {
+					execFileSync('git', ['apply', '--ignore-space-change', '--ignore-whitespace', '-p1', resolve(patch)], { cwd: stageTargetDir, stdio: 'pipe' });
+				} catch (e) {
+					const err = e as { stderr?: Buffer; stdout?: Buffer };
+					throw new Error(`${name}: ${relative(options.app, patch)} does not apply to the source at ${rev ?? override}:\n${err.stderr?.toString() || err.stdout?.toString() || e}`);
+				}
+				writeFileSync(join(stageCopy, '.applied'), patch);
+			});
 		}
 		unpatchedFiles = files;
 		files = new Map([...files].map(([js, src]) => [js, src?.startsWith(root + sep) ? join(copy, relative(root, src)) : src]));
@@ -381,18 +382,18 @@ function extractSourcesContent(dir: string, checkout: string, name: string, vers
 	for (const entry of collected) hasher.update(`${relative(dir, entry.map)}\0${entry.raw}\0`);
 	const extracted = join(checkout, `extracted-${hasher.digest('hex').slice(0, 12)}`);
 	if (!existsSync(join(extracted, '.extracted'))) {
-		rmSync(extracted, { recursive: true, force: true });
-		mkdirSync(extracted, { recursive: true });
-		for (const entry of collected) {
-			for (const f of entry.files) {
-				const dest = resolve(extracted, f.rel);
-				if (!dest.startsWith(extracted + sep)) continue;
-				mkdirSync(dirname(dest), { recursive: true });
-				writeFileSync(dest, f.content);
+		publishDirAtomically(extracted, '.extracted', (stageExtracted) => {
+			for (const entry of collected) {
+				for (const f of entry.files) {
+					const dest = resolve(stageExtracted, f.rel);
+					if (!dest.startsWith(stageExtracted + sep)) continue;
+					mkdirSync(dirname(dest), { recursive: true });
+					writeFileSync(dest, f.content);
+				}
 			}
-		}
-		writeFileSync(join(extracted, 'package.json'), JSON.stringify({ name, version }));
-		writeFileSync(join(extracted, '.extracted'), 'ok');
+			writeFileSync(join(stageExtracted, 'package.json'), JSON.stringify({ name, version }));
+			writeFileSync(join(stageExtracted, '.extracted'), 'ok');
+		});
 	}
 	return extracted;
 }
@@ -603,6 +604,40 @@ function defaultBranch(dir: string): string {
 	}
 }
 
+/**
+ * Populates a cache directory in a process-private sibling staging folder and atomically renames it into `target`.
+ * Concurrent `ns compile ios` / `ns compile android` builds sharing `~/.cache/nativescript/compiled/plugins` never
+ * clobber each other mid-clone, mid-patch, or mid-extract; if another process wins the rename, `marker` is already
+ * present and our staging folder is discarded cleanly.
+ */
+export function publishDirAtomically(target: string, marker: string, build: (stage: string) => void): void {
+	if (existsSync(join(target, marker))) return;
+	mkdirSync(dirname(target), { recursive: true });
+	const stage = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+	mkdirSync(stage, { recursive: true });
+	try {
+		build(stage);
+		try {
+			renameSync(stage, target);
+		} catch {
+			// Either another process published `target` first, or `target` is an incomplete leftover without `marker`.
+			if (!existsSync(join(target, marker))) {
+				rmSync(target, { recursive: true, force: true });
+				try {
+					renameSync(stage, target);
+				} catch {
+					/* another concurrent process published `target` between rmSync and renameSync */
+				}
+			}
+			if (!existsSync(join(target, marker))) {
+				throw new Error(`failed to publish cache directory ${target}`);
+			}
+		}
+	} finally {
+		if (existsSync(stage)) rmSync(stage, { recursive: true, force: true });
+	}
+}
+
 /** Clones (blobless) into `checkout/repo` at the package's revision, once; returns the repository and revision. */
 function fetch(checkout: string, primaryRepo: string, pkg: any, pkgDir: string, say: (m: string) => void): { repo: string; rev: string } {
 	const meta = join(checkout, 'source.json');
@@ -610,155 +645,167 @@ function fetch(checkout: string, primaryRepo: string, pkg: any, pkgDir: string, 
 		const parsed = JSON.parse(readFileSync(meta, 'utf8'));
 		return { repo: parsed.repo ?? primaryRepo, rev: parsed.rev };
 	}
-	const dir = join(checkout, 'repo');
 	const head = pkg['git' + 'Head'];
 	const short = pkg.name.split('/').pop();
 	const wantedTags = [`${pkg.version}-${short}`, `v${pkg.version}`, `${pkg.version}`, `${pkg.name}@${pkg.version}`, `${short}@${pkg.version}`, `${short}-v${pkg.version}`, `${short}-${pkg.version}`];
 	const fallbacks: { repo: string; own: string; commits: string[] }[] = [];
 
-	for (const repo of [primaryRepo]) {
-		rmSync(checkout, { recursive: true, force: true });
-		mkdirSync(dir, { recursive: true });
-		say(`${pkg.name}@${pkg.version}: fetching ${repo}`);
-		git(dir, ['init', '-q']);
-		git(dir, ['remote', 'add', 'origin', repo]);
-		let rev: string | null = null;
-		let how = '';
-		if (typeof head === 'string' && /^[0-9a-f]{40}$/.test(head)) {
-			try {
-				git(dir, ['fetch', '-q', '--filter=blob:none', '--depth', '1', 'origin', head]);
-				if (treeHasPackage(dir, head, pkg)) {
-					rev = head;
-					how = 'package.json gitHead';
-				}
-			} catch {
-				/* not a directly fetchable ref on this remote */
-			}
-		}
-		if (!rev) {
-			try {
-				const tags = git(dir, ['ls-remote', '--tags', 'origin'])
-					.split('\n')
-					.map((l) => l.split('\t')[1]?.replace(/^refs\/tags\//, ''))
-					.filter(Boolean);
-				const tag = wantedTags.find((t) => tags.includes(t));
-				if (tag) {
-					git(dir, ['fetch', '-q', '--filter=blob:none', '--depth', '1', 'origin', `refs/tags/${tag}:refs/tags/${tag}`]);
-					const tagRev = git(dir, ['rev-list', '-n', '1', tag]);
-					if (treeHasPackage(dir, tagRev, pkg)) {
-						rev = tagRev;
-						how = `tag ${tag}`;
+	let resolved: { repo: string; rev: string; how: string } | null = null;
+	publishDirAtomically(checkout, 'source.json', (stage) => {
+		const dir = join(stage, 'repo');
+		const stageMeta = join(stage, 'source.json');
+		for (const repo of [primaryRepo]) {
+			rmSync(dir, { recursive: true, force: true });
+			mkdirSync(dir, { recursive: true });
+			say(`${pkg.name}@${pkg.version}: fetching ${repo}`);
+			git(dir, ['init', '-q']);
+			git(dir, ['remote', 'add', 'origin', repo]);
+			let rev: string | null = null;
+			let how = '';
+			if (typeof head === 'string' && /^[0-9a-f]{40}$/.test(head)) {
+				try {
+					git(dir, ['fetch', '-q', '--filter=blob:none', '--depth', '1', 'origin', head]);
+					if (treeHasPackage(dir, head, pkg)) {
+						rev = head;
+						how = 'package.json gitHead';
 					}
+				} catch {
+					/* not a directly fetchable ref on this remote */
 				}
-			} catch {
-				/* remote unreachable or no tags */
 			}
-		}
-		if (!rev) {
-			try {
-				git(dir, ['fetch', '-q', '--filter=blob:none', 'origin']);
-				if (typeof head === 'string' && /^[0-9a-f]{40}$/.test(head)) {
-					try {
-						git(dir, ['cat-file', '-e', `${head}^{commit}`]);
-						if (treeHasPackage(dir, head, pkg)) {
-							rev = head;
-							how = 'package.json gitHead';
+			if (!rev) {
+				try {
+					const tags = git(dir, ['ls-remote', '--tags', 'origin'])
+						.split('\n')
+						.map((l) => l.split('\t')[1]?.replace(/^refs\/tags\//, ''))
+						.filter(Boolean);
+					const tag = wantedTags.find((t) => tags.includes(t));
+					if (tag) {
+						git(dir, ['fetch', '-q', '--filter=blob:none', '--depth', '1', 'origin', `refs/tags/${tag}:refs/tags/${tag}`]);
+						const tagRev = git(dir, ['rev-list', '-n', '1', tag]);
+						if (treeHasPackage(dir, tagRev, pkg)) {
+							rev = tagRev;
+							how = `tag ${tag}`;
 						}
-					} catch {
-						/* not in fetched branches */
 					}
+				} catch {
+					/* remote unreachable or no tags */
 				}
-				const branch = defaultBranch(dir);
-				const ref = `origin/${branch}`;
-				const own = treeHasPackage(dir, ref, pkg);
-				if (!rev && own) {
-					// Read recent package.json diffs in a single git invocation (avoids per-commit network fetches on blobless clones).
-					const versionNeedle = `"version": "${pkg.version}"`;
-					for (const scope of [ref, '--all']) {
-						const log = git(dir, ['log', '-n', '100', '-p', '--format=__COMMIT__%H', scope, '--', own]);
-						const matches: string[] = [];
-						let current = '';
-						for (const line of log.split('\n')) {
-							if (line.startsWith('__COMMIT__')) current = line.slice('__COMMIT__'.length).trim();
-							else if (current && line.startsWith('+') && line.includes(versionNeedle)) matches.push(current);
-						}
-						for (const c of matches.reverse()) {
-							try {
-								if (JSON.parse(git(dir, ['show', `${c}:${own}`])).version === pkg.version) {
-									rev = c;
-									how = `the commit that set version ${pkg.version} in ${own}`;
-									break;
-								}
-							} catch {
-								/* manifest did not parse at that commit */
+			}
+			if (!rev) {
+				try {
+					git(dir, ['fetch', '-q', '--filter=blob:none', 'origin']);
+					if (typeof head === 'string' && /^[0-9a-f]{40}$/.test(head)) {
+						try {
+							git(dir, ['cat-file', '-e', `${head}^{commit}`]);
+							if (treeHasPackage(dir, head, pkg)) {
+								rev = head;
+								how = 'package.json gitHead';
 							}
+						} catch {
+							/* not in fetched branches */
 						}
-						if (rev) break;
 					}
-					if (!rev) {
-						const pkgSubdir = dirname(own);
-						const major = String(pkg.version).split('.')[0];
-						const candidates = git(dir, ['log', '-n', '25', '--format=%H', ref, '--', pkgSubdir === '.' ? own : pkgSubdir])
-							.split('\n')
-							.filter(Boolean)
-							.filter((c) => {
+					const branch = defaultBranch(dir);
+					const ref = `origin/${branch}`;
+					const own = treeHasPackage(dir, ref, pkg);
+					if (!rev && own) {
+						// Read recent package.json diffs in a single git invocation (avoids per-commit network fetches on blobless clones).
+						const versionNeedle = `"version": "${pkg.version}"`;
+						for (const scope of [ref, '--all']) {
+							const log = git(dir, ['log', '-n', '100', '-p', '--format=__COMMIT__%H', scope, '--', own]);
+							const matches: string[] = [];
+							let current = '';
+							for (const line of log.split('\n')) {
+								if (line.startsWith('__COMMIT__')) current = line.slice('__COMMIT__'.length).trim();
+								else if (current && line.startsWith('+') && line.includes(versionNeedle)) matches.push(current);
+							}
+							for (const c of matches.reverse()) {
 								try {
-									const v = String(JSON.parse(git(dir, ['show', `${c}:${own}`])).version ?? '');
-									return v.split('.')[0] === major && compareVersions(v, pkg.version) <= 0;
+									if (JSON.parse(git(dir, ['show', `${c}:${own}`])).version === pkg.version) {
+										rev = c;
+										how = `the commit that set version ${pkg.version} in ${own}`;
+										break;
+									}
 								} catch {
-									return false;
+									/* manifest did not parse at that commit */
 								}
-							});
-						if (candidates.length) fallbacks.push({ repo, own, commits: candidates });
+							}
+							if (rev) break;
+						}
+						if (!rev) {
+							const pkgSubdir = dirname(own);
+							const major = String(pkg.version).split('.')[0];
+							const candidates = git(dir, ['log', '-n', '25', '--format=%H', ref, '--', pkgSubdir === '.' ? own : pkgSubdir])
+								.split('\n')
+								.filter(Boolean)
+								.filter((c) => {
+									try {
+										const v = String(JSON.parse(git(dir, ['show', `${c}:${own}`])).version ?? '');
+										return v.split('.')[0] === major && compareVersions(v, pkg.version) <= 0;
+									} catch {
+										return false;
+									}
+								});
+							if (candidates.length) fallbacks.push({ repo, own, commits: candidates });
+						}
 					}
+				} catch {
+					/* the remote unreachable or its default branch unknown */
 				}
-			} catch {
-				/* the remote unreachable or its default branch unknown */
+			}
+			if (rev) {
+				git(dir, ['checkout', '-q', rev]);
+				writeFileSync(stageMeta, JSON.stringify({ repo, rev, how }, null, 2));
+				resolved = { repo, rev, how };
+				return;
 			}
 		}
-		if (rev) {
-			git(dir, ['checkout', '-q', rev]);
-			writeFileSync(meta, JSON.stringify({ repo, rev, how }, null, 2));
-			say(`${pkg.name}@${pkg.version}: ${repo} @ ${rev.slice(0, 7)} (${how})`);
-			return { repo, rev };
-		}
-	}
 
-	// A package published from a monorepo without pushing its version bump: the commit of the same major version whose
-	// TypeScript matches the installed JavaScript.
-	for (const fb of fallbacks) {
-		rmSync(checkout, { recursive: true, force: true });
-		mkdirSync(dir, { recursive: true });
-		git(dir, ['init', '-q']);
-		git(dir, ['remote', 'add', 'origin', fb.repo]);
-		git(dir, ['fetch', '-q', '--filter=blob:none', 'origin']);
-		const pkgSubdir = dirname(fb.own);
-		const jsFiles = ['index.ios.js', 'index.android.js', 'common.js', 'index.js'].map((f) => join(pkgDir, f)).filter(existsSync);
-		for (const c of fb.commits) {
-			const ok =
-				jsFiles.length > 0 &&
-				jsFiles.every((js) => {
-					const tsRel = (pkgSubdir === '.' ? '' : pkgSubdir + '/') + basename(js).replace(/\.js$/, '.ts');
-					try {
-						const srcText = git(dir, ['show', `${c}:${tsRel}`]);
-						const jsText = readFileSync(js, 'utf8');
-						const lowered = /@NativeClass\b/.test(srcText) ? lowerNativeClasses(srcText, tsRel) : srcText;
-						return unexplained(normalize(lowered, tsRel, jsText), normalize(jsText, js, jsText)).length === 0;
-					} catch {
-						return false;
-					}
-				});
-			if (ok) {
-				const how = `commit matching published files in ${pkgSubdir}`;
-				git(dir, ['checkout', '-q', c]);
-				writeFileSync(meta, JSON.stringify({ repo: fb.repo, rev: c, how }, null, 2));
-				say(`${pkg.name}@${pkg.version}: ${fb.repo} @ ${c.slice(0, 7)} (${how})`);
-				return { repo: fb.repo, rev: c };
+		// A package published from a monorepo without pushing its version bump: the commit of the same major version whose
+		// TypeScript matches the installed JavaScript.
+		for (const fb of fallbacks) {
+			rmSync(dir, { recursive: true, force: true });
+			mkdirSync(dir, { recursive: true });
+			git(dir, ['init', '-q']);
+			git(dir, ['remote', 'add', 'origin', fb.repo]);
+			git(dir, ['fetch', '-q', '--filter=blob:none', 'origin']);
+			const pkgSubdir = dirname(fb.own);
+			const jsFiles = ['index.ios.js', 'index.android.js', 'common.js', 'index.js'].map((f) => join(pkgDir, f)).filter(existsSync);
+			for (const c of fb.commits) {
+				const ok =
+					jsFiles.length > 0 &&
+					jsFiles.every((js) => {
+						const tsRel = (pkgSubdir === '.' ? '' : pkgSubdir + '/') + basename(js).replace(/\.js$/, '.ts');
+						try {
+							const srcText = git(dir, ['show', `${c}:${tsRel}`]);
+							const jsText = readFileSync(js, 'utf8');
+							const lowered = /@NativeClass\b/.test(srcText) ? lowerNativeClasses(srcText, tsRel) : srcText;
+							return unexplained(normalize(lowered, tsRel, jsText), normalize(jsText, js, jsText)).length === 0;
+						} catch {
+							return false;
+						}
+					});
+				if (ok) {
+					const how = `commit matching published files in ${pkgSubdir}`;
+					git(dir, ['checkout', '-q', c]);
+					writeFileSync(stageMeta, JSON.stringify({ repo: fb.repo, rev: c, how }, null, 2));
+					resolved = { repo: fb.repo, rev: c, how };
+					return;
+				}
 			}
 		}
-	}
 
-	throw new Error(`${pkg.name}@${pkg.version}: no revision of ${primaryRepo} matches the published package (no gitHead, no release tag, no commit setting the version); point release.pluginSources['${pkg.name}'] at a checkout of its source`);
+		throw new Error(`${pkg.name}@${pkg.version}: no revision of ${primaryRepo} matches the published package (no gitHead, no release tag, no commit setting the version); point release.pluginSources['${pkg.name}'] at a checkout of its source`);
+	});
+
+	if (resolved) {
+		const { repo, rev, how } = resolved as { repo: string; rev: string; how: string };
+		say(`${pkg.name}@${pkg.version}: ${repo} @ ${rev.slice(0, 7)} (${how})`);
+		return { repo, rev };
+	}
+	const parsed = JSON.parse(readFileSync(meta, 'utf8'));
+	return { repo: parsed.repo ?? primaryRepo, rev: parsed.rev };
 }
 
 function listFiles(root: string): string[] {

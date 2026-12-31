@@ -7,7 +7,7 @@ import { comparedToNullish, functionParts, hasTopLevelArrow, ident, isOptional, 
 import type { Translator } from './translator.ts';
 import { assertedReceiverCell, nullishField } from '../semantics/placement.ts';
 import { hookedDynamicImport, intlConstructor, isBigIntTypedArrayWith, isDomGlobalDeclaration, isObjectToStringCall, isTypedArrayAnySearch, libObjectPrototypeCall, mergedInterfaceMemberOf, regExpTestOrExecCall, statementLevel, isArguments, isSelf, undefinedLiteral } from '../semantics/lang.ts';
-import { heterogeneousVar, implementationOf, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
+import { heterogeneousVar, implementationOf, isGlobalObjectIdentifier, isLibDeclaration, isLibPromiseMethodCall, isSymbolIterator } from '../semantics/ast.ts';
 import { digitsLiteral, isStatic } from '../semantics/throws.ts';
 import { callableSignal, mayBeUnset } from '../semantics/signals.ts';
 import { baseMethod, objectLiteralSuperCall } from '../semantics/classes.ts';
@@ -30,11 +30,10 @@ export const callsMethods = {
 		return decl.parameters.length;
 	},
 
-	/** `global`, as a declaration file declares it (`declare var global: typeof globalThis`): the global object, untyped. */
+	/** `global`, declared in a declaration file or undeclared in a JS fallback package: the global object, untyped. */
 	isAmbientGlobal(this: Translator, e: ts.Node): boolean {
 		if (!ts.isIdentifier(e) || e.text !== 'global') return this.isDomGlobal(e);
-		const decl = this.resolve(e)?.declarations?.[0];
-		return !!decl && decl.getSourceFile().isDeclarationFile;
+		return isGlobalObjectIdentifier(e, this.resolve(e));
 	},
 
 	/** A browser global only TypeScript's DOM library declares, or nothing does (`window`, `navigator`, `Blob`): the global object's property of that name, untyped. */

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
+import { publishDirAtomically } from '../../src/plugins/source.ts';
 import { Translator as SwiftTranslator } from '../../src/swift/translator.ts';
 import { translateModules, addInterfaces } from '../../src/swift/app-modules.ts';
 import { Translator as KotlinTranslator } from '../../src/kotlin/translator.ts';
@@ -274,4 +278,79 @@ test('Kotlin instanceof FormData lowers to jsInstanceOfNamed (never is Any) and 
 	);
 	assert.match(override, /jsReportHostCallback \{/, `expected jsReportHostCallback for void Java override:\n${override}`);
 	assert.doesNotMatch(override, /\bjsReport \{/, `void Java override must use jsReportHostCallback, not jsReport:\n${override}`);
+});
+
+test('Swift lowers undeclared global (e.g. JS-only fallback plugin modules) to jsGlobalThis matching Kotlin', () => {
+	const file = '/app/fallback.js';
+	const source = 'export function getMod() { return global.CanvasModule; }\n';
+	const opts: ts.CompilerOptions = {
+		target: ts.ScriptTarget.ES2022,
+		module: ts.ModuleKind.ESNext,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		allowJs: true,
+		strict: false,
+		noEmit: true,
+	};
+	const host = ts.createCompilerHost(opts);
+	const orig = host.getSourceFile.bind(host);
+	host.getSourceFile = (name, lang) => (name === file ? ts.createSourceFile(name, source, lang, true) : orig(name, lang));
+	host.fileExists = (f) => f === file || ts.sys.fileExists(f);
+	host.readFile = (f) => (f === file ? source : ts.sys.readFile(f));
+	const program = ts.createProgram([file], opts, host);
+	const swTranslator = new SwiftTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles(), { lenient: true, errors: [] });
+	const swMods = translateModules(swTranslator, program, [file]);
+	const sw = swMods.map((m) => m.code).join('\n');
+	assert.match(sw, /jsGet\(jsGlobalThis, "CanvasModule"\)/, `expected jsGlobalThis in Swift:\n${sw}`);
+	assert.doesNotMatch(sw, /\bjsGet\(global,/, `Swift must not emit bare 'global':\n${sw}`);
+
+	const ktTranslator = new KotlinTranslator(program.getTypeChecker(), new Map(), program.getSourceFiles(), { lenient: true, errors: [] });
+	const ktMods = translateKotlinModules(ktTranslator, program, [file]);
+	const kt = ktMods.map((m) => m.code).join('\n');
+	assert.match(kt, /jsGet\(jsGlobalThis, "CanvasModule"\)/, `expected jsGlobalThis in Kotlin:\n${kt}`);
+});
+
+test('publishDirAtomically stages privately, recovers stale partial dirs, preserves concurrent winners, and cleans up on error', () => {
+	const root = mkdtempSync(join(tmpdir(), 'ns-atomic-cache-'));
+	try {
+		// 1. Fresh atomic publish leaves no .tmp-* staging leftovers.
+		const target = join(root, 'pkg@1.0.0');
+		publishDirAtomically(target, 'source.json', (stage) => {
+			writeFileSync(join(stage, 'source.json'), JSON.stringify({ rev: 'aaa' }));
+		});
+		assert.equal(JSON.parse(readFileSync(join(target, 'source.json'), 'utf8')).rev, 'aaa');
+		assert.deepEqual(readdirSync(root), ['pkg@1.0.0']);
+
+		// 2. Stale incomplete directory without marker is cleanly replaced.
+		const stale = join(root, 'stale@1.0.0');
+		mkdirSync(join(stale, 'repo'), { recursive: true });
+		writeFileSync(join(stale, 'repo', 'partial.txt'), 'broken');
+		publishDirAtomically(stale, 'source.json', (stage) => {
+			writeFileSync(join(stage, 'source.json'), JSON.stringify({ rev: 'bbb' }));
+		});
+		assert.equal(JSON.parse(readFileSync(join(stale, 'source.json'), 'utf8')).rev, 'bbb');
+		assert.equal(existsSync(join(stale, 'repo', 'partial.txt')), false);
+
+		// 3. Concurrent winner publishing `target` mid-build is preserved without error or leftover stage.
+		const raced = join(root, 'raced@1.0.0');
+		publishDirAtomically(raced, 'source.json', (stage) => {
+			writeFileSync(join(stage, 'source.json'), JSON.stringify({ rev: 'loser' }));
+			mkdirSync(raced, { recursive: true });
+			writeFileSync(join(raced, 'source.json'), JSON.stringify({ rev: 'winner' }));
+		});
+		assert.equal(JSON.parse(readFileSync(join(raced, 'source.json'), 'utf8')).rev, 'winner');
+		assert.equal(readdirSync(root).filter((e) => e.includes('.tmp-')).length, 0);
+
+		// 4. Failed build cleans up its staging folder without touching target.
+		const failed = join(root, 'failed@1.0.0');
+		assert.throws(() => {
+			publishDirAtomically(failed, 'source.json', (stage) => {
+				writeFileSync(join(stage, 'partial'), 'x');
+				throw new Error('network error');
+			});
+		}, /network error/);
+		assert.equal(existsSync(failed), false);
+		assert.equal(readdirSync(root).filter((e) => e.includes('.tmp-')).length, 0);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
