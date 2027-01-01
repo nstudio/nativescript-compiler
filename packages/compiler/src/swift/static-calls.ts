@@ -31,6 +31,7 @@ export const staticCallsMethods = {
 				return `${t}.of(${e.arguments.map((x) => typedArrayOfArg(this, owner, x, (n) => this.restArgument(e, n, value), (c) => this.marks.tryCode(`${RT.jsToBigIntElement}(${c})`), (c) => this.marks.tryCode(`${RT.jsToNumberThrowing}(${c})`))).join(', ')})`;
 			}
 			if (e.arguments.length === 1) return this.typedArrayOf(t, arg(0));
+			this.marks.noteThrows();
 			return `${t}.from(try ${RT.jsArrayFromMapped}(${this.coerce(arg(0), 'Any?')}, ${this.coerce(arg(1), 'Any?')}${arg(2) ? `, ${this.coerce(arg(2), 'Any?')}` : ''}))`;
 		}
 		switch (owner) {
@@ -151,9 +152,7 @@ export const staticCallsMethods = {
 						srcEl = iterated === 'keys' ? heldK : iterated === 'values' ? heldV : `(${heldK}, ${heldV})`;
 					}
 					if (srcEl && srcEl !== el) {
-						const { result: mapped, throws: convThrows } = this.marks.trackThrows(() => this.convert('__e', srcEl, el));
-						const cellKind = this.marks.cellOf(mapped)?.kind;
-						const throws = convThrows || cellKind === 'fromScript' || cellKind === 'fromScriptOrNil';
+						const { result: mapped, throws } = this.marks.trackThrows(() => this.convert('__e', srcEl, el));
 						return `${T()}(${this.marks.tryIf(throws, `Array(${this.iterable(a0)}).map { (__e: ${srcEl}) ${throws ? 'throws ' : ''}-> ${el} in ${mapped} }`)})`;
 					}
 					return `${T()}.from(${this.iterable(a0)})`;

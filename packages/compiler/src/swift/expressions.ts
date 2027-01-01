@@ -164,7 +164,8 @@ export const expressionsMethods = {
 				return [w, rv] as const;
 			});
 			const retThrows = !!tp || retTh;
-			const iife = `({ () ${retThrows ? 'throws ' : ''}-> ${retType} in ${tp}${write}; return ${retVal} }())`;
+			const rawIife = `({ () ${retThrows ? 'throws ' : ''}-> ${retType} in ${tp}${write}; return ${retVal} }())`;
+			const iife = retThrows && !tp ? this.marks.tryCode(rawIife) : rawIife;
 			return retType === 'String' ? this.marks.presentString(iife) : iife;
 		}
 		if (ts.isParenthesizedExpression(e)) {
@@ -213,9 +214,9 @@ export const expressionsMethods = {
 				const re = tdzRaw ? target : this.marks.tryBefore(this.tryPrefix(e.left), read);
 				return [w, re] as const;
 			});
-			const cellKind = this.marks.cellOf(readExpr)?.kind;
-			const bodyThrows = !!tp || bodyTh || cellKind === 'fromScript' || cellKind === 'fromScriptOrNil';
-			const iife = `({ () ${bodyThrows ? 'throws ' : ''}-> ${retT} in ${this.marks.markOf(write)?.op === 'block' ? write : tp + write}; return ${readExpr} }())`;
+			const bodyThrows = !!tp || bodyTh;
+			const rawIife = `({ () ${bodyThrows ? 'throws ' : ''}-> ${retT} in ${this.marks.markOf(write)?.op === 'block' ? write : tp + write}; return ${readExpr} }())`;
+			const iife = bodyThrows && !tp ? this.marks.tryCode(rawIife) : rawIife;
 			return retT === 'String' ? this.marks.presentString(iife) : iife;
 		}
 		if (ts.isNumericLiteral(e)) return this.marks.pureCode(numberLiteral(e.text));

@@ -700,6 +700,21 @@ export const conversionMethods = {
 			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
 		}
 		if (record) return `${record[2] ? RT.jsRecordOrNull : RT.jsRecord}<${record[1]}>(${code})`;
+		const mapM = !this.library ? /^JSMap<(.*)>(\??)$/.exec(type) : null;
+		if (mapM) {
+			const [mk, mv] = splitTopLevel(mapM[1]);
+			if (mk && mv && (needsDeepRecordRead(parseNativeType(mk), (n) => this.isShapeType(n)) || needsDeepRecordRead(parseNativeType(mv), (n) => this.isShapeType(n)))) {
+				const read = (x: string) => `JSMap.fromJS(${x}, { ${this.fromAny('it', mk)} }, { ${this.fromAny('it', mv)} })`;
+				if (!mapM[2]) return read(code);
+				return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
+			}
+		}
+		const setM = !this.library ? /^JSSet<(.*)>(\??)$/.exec(type) : null;
+		if (setM && needsDeepRecordRead(parseNativeType(setM[1]), (n) => this.isShapeType(n))) {
+			const read = (x: string) => `JSSet.fromJS(${x}) { ${this.fromAny('it', setM[1])} }`;
+			if (!setM[2]) return read(code);
+			return this.marks.isPure(code) ? this.marks.nullableCode(`(if (${RT.jsIsNullish}(${code})) null else ${read(code)})`) : unlessNull(code, read('it'));
+		}
 		const pair = /^(Pair|Triple)<(.*)>(\??)$/.exec(type);
 		if (pair) {
 			const parts = splitTopLevel(pair[2]);

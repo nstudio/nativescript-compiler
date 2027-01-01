@@ -271,10 +271,10 @@ export const resultsMethods = {
 		return declared === actual || actual === 'Void' ? code : this.convert(code, declared, actual);
 	},
 
-	/** A method of an app's generic interface that is a Swift protocol, which holds the interface's type parameters as `Any?`. */
+	/** A method of an app's generic interface (protocol or object class), which holds the interface's or method's type parameters as `Any?`. */
 	erasingProtocol(this: Translator, m: ts.MethodSignature): boolean {
 		const iface = m.parent;
-		return ts.isInterfaceDeclaration(iface) && !!iface.typeParameters?.length && !iface.getSourceFile().isDeclarationFile && this.protocols.has(this.topName(iface, iface.name.text));
+		return ts.isInterfaceDeclaration(iface) && (!!iface.typeParameters?.length || !!m.typeParameters?.length) && !iface.getSourceFile().isDeclarationFile;
 	},
 
 	/** A call of a function whose type parameters Swift erases: the result's Swift type and the type the call gives it. */

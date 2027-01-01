@@ -261,6 +261,9 @@ class JSMatch internal constructor(
 
     val length: Double get() = values.storage.size.toDouble()
 
+    /** Matched strings as non-null `String` (undefined capture groups as `""`), matching Swift's `JSMatch.jsStrings`. */
+    val jsStrings: JSArray<String> get() = JSArray(values.storage.map { it ?: "" })
+
     /** What a replace callback is given: the match, each group, the index, the input, then `groups` where the pattern names any. */
     val replacerArguments: List<Any?> get() = values.storage + listOf<Any?>(index, input) + listOfNotNull(groups)
 

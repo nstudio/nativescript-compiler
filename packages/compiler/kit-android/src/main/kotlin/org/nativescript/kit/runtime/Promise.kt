@@ -856,8 +856,10 @@ class JSAsync<T> {
     val promise = JSPromise<T>()
     /** The promise's resolving functions' "already resolved", kept here rather than in a JSResolvers per call. */
     private var settled = false
-    /** Cached error handler shared across every `await` in this async function (avoids per-await lambda allocation). */
-    val onError: (Any?) -> Unit = { throwValue(it) }
+    /** Cached error handler shared across every `await` in this async function (lazily allocated so await-free async functions skip the closure). */
+    private var _onError: ((Any?) -> Unit)? = null
+    val onError: (Any?) -> Unit
+        get() = _onError ?: { e: Any? -> throwValue(e) }.also { _onError = it }
 
     fun returnValue(value: T) {
         if (settled) return

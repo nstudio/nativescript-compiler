@@ -79,15 +79,18 @@ export const conversionMethods = {
 		// Lenient code: the function's own declaration may give undefined for an object.
 		if (this.lenientRef(fn.result) !== fn.result) fn = functionParts(`(${fn.params.join(', ')}) throws -> ${optionalType(fn.result)}`)!;
 		// Inside the `try` of the call: an argument of a type the parameter cannot hold is a TypeError.
-		const args = fn.params.map((p, k) => (k === restAt ? `${p}(__a.dropFirst(${k}).map { ${this.fromAnyCode('$0', p.replace(/^JSArray<(.*)>$/, '$1'), true)} })` : this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p.replace(/^@escaping /, ''), true, true))));
-		const result = (call: string) => (fn.result === 'Void' ? `${call}; return nil` : `return ${this.convert(call, fn.result, 'Any?')}`);
-		// Called with fewer arguments, a function whose last parameters have defaults is called by name, which gives them.
-		const fewer = trailing
-			? Array.from({ length: fn.params.length - trailing.from }, (_, k) => trailing.from + k)
-					.map((n) => `if __a.count <= ${n} { ${result(this.marks.tryCode(`${trailing.ref}(${args.slice(0, n).join(', ')})`))} }; `)
-					.join('')
-			: '';
-		const body = fewer + result(this.marks.tryCode(`__f(${args.join(', ')})`));
+		// Generated inside `inClosure`: these `try`s run when the boxed closure is invoked, not at the boxing site.
+		const body = this.marks.inClosure(() => {
+			const args = fn.params.map((p, k) => (k === restAt ? `${p}(__a.dropFirst(${k}).map { ${this.fromAnyCode('$0', p.replace(/^JSArray<(.*)>$/, '$1'), true)} })` : this.throwingConverts(() => this.presentFromAny(`${RT.jsArg}(__a, ${k})`, p.replace(/^@escaping /, ''), true, true))));
+			const result = (call: string) => (fn.result === 'Void' ? `${call}; return nil` : `return ${this.convert(call, fn.result, 'Any?')}`);
+			// Called with fewer arguments, a function whose last parameters have defaults is called by name, which gives them.
+			const fewer = trailing
+				? Array.from({ length: fn.params.length - trailing.from }, (_, k) => trailing.from + k)
+						.map((n) => `if __a.count <= ${n} { ${result(this.marks.tryCode(`${trailing.ref}(${args.slice(0, n).join(', ')})`))} }; `)
+						.join('')
+				: '';
+			return fewer + result(this.marks.tryCode(`__f(${args.join(', ')})`));
+		});
 		const arity = length ?? (restAt >= 0 ? restAt : fn.params.length);
 		const nameCode = rawName ? name : swiftString(name);
 		const cell = this.functionCell(fn.text);
@@ -120,15 +123,17 @@ export const conversionMethods = {
 		const params = fn.params.map((p, k) => `__p${k}: ${p}`);
 		const escapingIdx = fn.params.map((p, k) => (!p.startsWith('@escaping ') && functionParts(p) && !isOptional(p) ? k : -1)).filter((k) => k >= 0);
 		const pname = (k: number) => (escapingIdx.includes(k) ? `__e${k}` : `__p${k}`);
-		const arg = (p: string, k: number) => this.convert(pname(k), p.replace(/^@escaping /, ''), 'Any?');
-		const call = fn.rest >= 0 ? this.marks.tryCode(`${RT.jsCall}(__f, spread: [${fn.params.slice(0, fn.rest).map(arg).join(', ')}] + __p${fn.rest}.storage.map { $0 as Any? })`) : this.marks.tryCode(`${RT.jsCall}(__f${fn.params.map((p, k) => `, ${arg(p, k)}`).join('')})`);
-		const body = fn.result === 'Void' ? `_ = ${call}` : `return ${this.presentFromAny(call, fn.result, true, true)}`;
 		const cell = this.functionCell(fn.text);
-		let inner = cell ? this.keeping('__i', body, fn.result) : body;
-		for (const k of [...escapingIdx].reverse()) {
-			inner = `${fn.result === 'Void' ? '' : 'return '}try withoutActuallyEscaping(__p${k}) { __e${k} in ${inner} }`;
-		}
-		const made = `{ (${params.join(', ')}) throws -> ${fn.result} in ${inner} }`;
+		const made = this.marks.inClosure(() => {
+			const arg = (p: string, k: number) => this.convert(pname(k), p.replace(/^@escaping /, ''), 'Any?');
+			const call = fn.rest >= 0 ? this.marks.tryCode(`${RT.jsCall}(__f, spread: [${fn.params.slice(0, fn.rest).map(arg).join(', ')}] + __p${fn.rest}.storage.map { $0 as Any? })`) : this.marks.tryCode(`${RT.jsCall}(__f${fn.params.map((p, k) => `, ${arg(p, k)}`).join('')})`);
+			const body = fn.result === 'Void' ? `_ = ${call}` : `return ${this.presentFromAny(call, fn.result, true, true)}`;
+			let inner = cell ? this.keeping('__i', body, fn.result) : body;
+			for (const k of [...escapingIdx].reverse()) {
+				inner = `${fn.result === 'Void' ? '' : 'return '}try withoutActuallyEscaping(__p${k}) { __e${k} in ${inner} }`;
+			}
+			return `{ (${params.join(', ')}) throws -> ${fn.result} in ${inner} }`;
+		});
 		// A closure of exactly this type passes through as it is.
 		if (!cell) return `{ (__f: Any?) -> ${fn.text} in (${RT.jsFlat}(__f) as? ${fn.text}) ?? ${made} }(${code})`;
 		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; if let __box = ${RT.jsFlat}(__f) as? JSFunctionObject, let __cell = __box.typedCell as? Self { return __cell.f }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
@@ -462,58 +467,59 @@ export const conversionMethods = {
 			// Skip packing when `g` already passes that exact `JSArray<...>` parameter at `f.rest`.
 			const sameRestArray = f.rest >= 0 && g.params.length === f.params.length && g.params[f.rest].replace(/^@escaping /, '') === f.params[f.rest].replace(/^@escaping /, '');
 			const element = f.rest >= 0 && g.rest < 0 && !sameRestArray ? /^JSArray<(.*)>$/.exec(f.params[f.rest])?.[1] : undefined;
-			// Each argument goes where the function's own parameter takes it, inside the call's `try`.
-			const saved = [this.optionalSlot, this.underTry];
-			this.optionalSlot = false;
-			this.underTry = true;
-			let args: string[];
-			try {
-				args = f.params.map((p, k) =>
-					element !== undefined && k === f.rest
-						? `JSArray<${element}>([${g.params
-								.slice(k)
-								.map((q, j) => this.convert(`__q${k + j}`, q.replace(/^@escaping /, ''), element))
-								.join(', ')}])`
-						: k >= g.params.length
-							? /^JSArray<Any\?>$/.test(p.replace(/^@escaping /, ''))
-								? 'JSArray<Any?>()'
-								: 'nil'
-							: (() => {
-									const qt = g.params[k].replace(/^@escaping /, '');
-									const pt = p.replace(/^@escaping /, '');
-									if (qt === 'Void' && pt !== 'Void') {
-										return isOptional(pt) || pt.endsWith('!') || isUntyped(spelledType(pt))
-											? 'nil'
-											: pt === 'Double'
-												? 'Double.nan'
-												: pt === 'String'
-													? '"undefined"'
-													: pt === 'Bool'
-														? 'false'
-														: this.marks.afterTry(this.presentFromAny('nil', pt)) ?? this.presentFromAny('nil', pt);
-									}
-									if (isUntyped(spelledType(qt)) && !isOptional(pt) && !isUntyped(spelledType(pt))) {
-										const v = this.presentFromAny(`__q${k}`, pt);
-										return this.marks.afterTry(v) ?? v;
-									}
-									return this.convert(`__q${k}`, qt, pt);
-								})(),
-				);
-			} finally {
-				[this.optionalSlot, this.underTry] = saved;
-			}
-			const called = this.marks.tried(`__h(${args.join(', ')})`),
-				call = called.code;
-			const outer = [this.optionalSlot, this.underTry];
-			this.optionalSlot = false;
-			this.underTry = true;
-			let body: string;
-			try {
-				const voidRet = isOptional(g.result) ? 'return nil' : g.result === 'Double' ? 'return Double.nan' : g.result === 'String' ? 'return "undefined"' : g.result === 'Bool' ? 'return false' : `throw JSException(JSTypeError("Cannot convert undefined to ${g.result}"))`;
-				body = g.result === 'Void' ? `_ = ${call}` : f.result === 'Void' ? `${call}; ${voidRet}` : `return ${this.convert(called, f.result, g.result)}`;
-			} finally {
-				[this.optionalSlot, this.underTry] = outer;
-			}
+			// Each argument goes where the function's own parameter takes it, inside the adapter closure's `try`.
+			const body = this.marks.inClosure(() => {
+				const saved = [this.optionalSlot, this.underTry];
+				this.optionalSlot = false;
+				this.underTry = true;
+				let args: string[];
+				try {
+					args = f.params.map((p, k) =>
+						element !== undefined && k === f.rest
+							? `JSArray<${element}>([${g.params
+									.slice(k)
+									.map((q, j) => this.convert(`__q${k + j}`, q.replace(/^@escaping /, ''), element))
+									.join(', ')}])`
+							: k >= g.params.length
+								? /^JSArray<Any\?>$/.test(p.replace(/^@escaping /, ''))
+									? 'JSArray<Any?>()'
+									: 'nil'
+								: (() => {
+										const qt = g.params[k].replace(/^@escaping /, '');
+										const pt = p.replace(/^@escaping /, '');
+										if (qt === 'Void' && pt !== 'Void') {
+											return isOptional(pt) || pt.endsWith('!') || isUntyped(spelledType(pt))
+												? 'nil'
+												: pt === 'Double'
+													? 'Double.nan'
+													: pt === 'String'
+														? '"undefined"'
+														: pt === 'Bool'
+															? 'false'
+															: this.marks.afterTry(this.presentFromAny('nil', pt)) ?? this.presentFromAny('nil', pt);
+										}
+										if (isUntyped(spelledType(qt)) && !isOptional(pt) && !isUntyped(spelledType(pt))) {
+											const v = this.presentFromAny(`__q${k}`, pt);
+											return this.marks.afterTry(v) ?? v;
+										}
+										return this.convert(`__q${k}`, qt, pt);
+									})(),
+					);
+				} finally {
+					[this.optionalSlot, this.underTry] = saved;
+				}
+				const called = this.marks.tried(`__h(${args.join(', ')})`),
+					call = called.code;
+				const outer = [this.optionalSlot, this.underTry];
+				this.optionalSlot = false;
+				this.underTry = true;
+				try {
+					const voidRet = isOptional(g.result) ? 'return nil' : g.result === 'Double' ? 'return Double.nan' : g.result === 'String' ? 'return "undefined"' : g.result === 'Bool' ? 'return false' : `throw JSException(JSTypeError("Cannot convert undefined to ${g.result}"))`;
+					return g.result === 'Void' ? `_ = ${call}` : f.result === 'Void' ? `${call}; ${voidRet}` : `return ${this.convert(called, f.result, g.result)}`;
+				} finally {
+					[this.optionalSlot, this.underTry] = outer;
+				}
+			});
 			// Lenient code's function held implicitly (`FunctionCell_X.implicit(callback)`) may be missing whatever its type says.
 			const held = this.marks.implicitInner(code);
 			const adapt = (orNil: boolean) => this.adapter(held ?? code, escapingFunction(f), g, params, body, orNil || held !== null);

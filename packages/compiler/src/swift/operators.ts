@@ -292,7 +292,7 @@ export const operatorsMethods = {
 						return ts.isPropertyAccessExpression(x) && this.lenientOptionalMember(x);
 					};
 					const rhs = missing(e.right) ? this.cond(e.right) : r();
-					return `${missing(e.left) ? this.cond(e.left) : l()} ${sym} ${rhs.startsWith('try ') ? `(${rhs})` : rhs}`;
+					return `${missing(e.left) ? this.cond(e.left) : l()} ${sym} ${this.marks.hasTry(rhs) ? `(${rhs})` : rhs}`;
 				}
 				// `a && a.m && …`: a method read only to test it is there whenever `a` is, so the test is `a`'s.
 				let left = e.left;
@@ -380,7 +380,7 @@ export const operatorsMethods = {
 				// `a || b` of objects of one class: an object is truthy exactly when it is there.
 				const leftShapeField = op === K.BarBarToken && ts.isPropertyAccessExpression(inner) ? this.shapeOrInterfaceFieldType(inner.expression, inner.name.text) : undefined;
 				const leftShapeBare = leftShapeField?.replace(/[?!]$/, '');
-				const sameObject = op === K.BarBarToken && this.isObjectRef(left) && this.isObjectRef(e.right) && !isFunctionType(t.replace(/^\((.*)\)[?!]$/, '$1')) && leftType.replace(/[?!]$/, '') === t.replace(/[?!]$/, '') && !leftCode.startsWith('try ');
+				const sameObject = op === K.BarBarToken && this.isObjectRef(left) && this.isObjectRef(e.right) && !isFunctionType(t.replace(/^\((.*)\)[?!]$/, '$1')) && leftType.replace(/[?!]$/, '') === t.replace(/[?!]$/, '') && !this.marks.hasTry(leftCode);
 				if (sameObject && leftShapeBare && t.replace(/[?!]$/, '') === optionalElementsType(leftShapeBare) && leftShapeBare !== t.replace(/[?!]$/, '')) {
 					if (ts.isArrayLiteralExpression(e.right) && !e.right.elements.length) return this.marks.leading(`(${leftCode} ?? ${leftShapeBare}())`, leftCode);
 					return this.marks.leading(`(${this.convert(leftCode, optionalType(leftShapeBare), optionalType(t.replace(/[?!]$/, '')))} ?? ${right})`, leftCode);

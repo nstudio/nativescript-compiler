@@ -81,8 +81,8 @@ export type Mark =
 	| { op: 'classRef'; receiver: string }
 	/** Swift `FunctionCell_X.*(...)` wrapper/adapter call. */
 	| { op: 'cell'; cell: string; kind: 'script' | 'scriptOrNil' | 'fromScript' | 'fromScriptOrNil' | 'adapting' | 'adaptingOrNil' | 'present' | 'declared' | 'local'; toCell?: string; rawName?: string }
-	/** Swift `JSPromise<T>.resolve/reject/race/any(...)` static construction. */
-	| { op: 'promiseStatic'; inner: string; method: 'resolve' | 'reject' | 'race' | 'any' }
+	/** Swift/Kotlin `JSPromise.resolve/reject/race/any/allAny(...)` static construction. */
+	| { op: 'promiseStatic'; inner: string; method: 'resolve' | 'reject' | 'race' | 'any' | 'allAny' }
 	/** Direct native value construction (`JSArray<T>(...)`, `JSSet<T>(...)`, `MyType(...)`). */
 	| { op: 'constructed'; type: string }
 	/** Swift TDZ setter call (`__tdz_set_<raw>(...)`). */
@@ -417,6 +417,7 @@ export function functionShaped(t: ts.TypeNode): boolean {
 export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick<Ledger, 'structuralGenericsErased'>, checker: ts.TypeChecker): boolean {
 	const fn = p.parent;
 	if (ts.isInterfaceDeclaration(fn) || ts.isTypeAliasDeclaration(fn) || ts.isMethodSignature(fn)) return true;
+	if (ts.isMethodDeclaration(fn) && ts.isObjectLiteralExpression(fn.parent)) return true;
 	const structural = ledger.structuralGenericsErased;
 	if (structural && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return true;
 	if (!ts.isFunctionDeclaration(fn) && !ts.isMethodDeclaration(fn)) return false;
@@ -426,9 +427,10 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 	}
 	if (structural && ts.isMethodDeclaration(fn) && ts.isClassLike(fn.parent) && fn.parent.typeParameters?.some((c) => c.name.text === p.name.text)) return true;
 	if (structural && p.constraint && (ts.isTypeLiteralNode(p.constraint) || (ts.isIntersectionTypeNode(p.constraint) && p.constraint.types.some(ts.isTypeLiteralNode)) || (ts.isTypeReferenceNode(p.constraint) && ts.isIdentifier(p.constraint.typeName) && p.constraint.typeName.text === 'Function') || declaredShape(p.constraint, checker))) return true;
-	// JVM generics are erased and recursive functions cannot be `inline reified`: if a recursive generic returns an untyped
-	// value (`deepClone<T>` returning `result: any`), erase its type parameters so call sites convert the result to their shape.
-	if (!structural && fn.body && fn.name && recursiveUntypedReturn(fn, checker)) return true;
+	// Recursive generic functions that construct and return untyped/asserted values (`deepClone<T>` returning `any`/`unknown`
+	// or `out as unknown as T`): erase their type parameters on both backends so call sites convert the result to their concrete
+	// shape/collection types instead of failing a generic cast (`as! T` / JVM checkcast).
+	if (fn.body && fn.name && recursiveUntypedReturn(fn, checker)) return true;
 	const named = new RegExp(`\\b${p.name.text}\\b`);
 	return !fn.parameters.some((q) => {
 		if (!q.type || !named.test(q.type.getText()) || !nativelyNames(q.type, p, checker)) return false;
@@ -438,18 +440,32 @@ export function erasesTypeParameter(p: ts.TypeParameterDeclaration, ledger: Pick
 	});
 }
 
-/** Whether a recursive function/method has a direct `return` of an `any`/`unknown` expression. */
+/** Whether a recursive function/method returns an untyped (`any`/`unknown`) value, directly or asserted (`x as unknown as T`). */
 function recursiveUntypedReturn(fn: ts.FunctionDeclaration | ts.MethodDeclaration, checker: ts.TypeChecker): boolean {
 	const sym = fn.name ? checker.getSymbolAtLocation(fn.name) : undefined;
 	if (!sym || !fn.body) return false;
+	const ownParams = new Set((fn.typeParameters ?? []).map((tp) => tp.name.text));
 	let recursive = false;
 	let untypedReturn = false;
+	const isAssertedToTypeParam = (e: ts.Expression): boolean => {
+		let cur = ts.skipParentheses(e);
+		let sawParamCast = false;
+		while (ts.isAsExpression(cur) || ts.isTypeAssertionExpression(cur)) {
+			const castT = checker.getTypeFromTypeNode(cur.type);
+			if (castT.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+			if (castT.flags & ts.TypeFlags.TypeParameter && ownParams.has(castT.symbol?.name ?? '')) sawParamCast = true;
+			cur = ts.skipParentheses(cur.expression);
+		}
+		if (!sawParamCast) return false;
+		const innerT = checker.getTypeAtLocation(cur);
+		return !(innerT.flags & ts.TypeFlags.TypeParameter && ownParams.has(innerT.symbol?.name ?? ''));
+	};
 	const walk = (n: ts.Node, inner: boolean): void => {
 		if (recursive && untypedReturn) return;
 		if (ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === sym) recursive = true;
 		if (!inner && ts.isReturnStatement(n) && n.expression) {
 			const flags = checker.getTypeAtLocation(n.expression).flags;
-			if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) untypedReturn = true;
+			if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || isAssertedToTypeParam(n.expression)) untypedReturn = true;
 		}
 		ts.forEachChild(n, (c) => walk(c, inner || ts.isFunctionLike(c)));
 	};

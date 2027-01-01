@@ -386,6 +386,7 @@ export const SWIFT_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	asyncBody: (cap) => [`${cap}.body {`, '}'],
 	// Undefined where the result has no undefined (a tuple, after branches that each return): reached only where the types are wrong.
 	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Void' ? '()' : result.endsWith('?') || result.endsWith('!') ? 'nil' : result === 'String' ? '""' : result === 'Double' ? 'Double.nan' : result === 'Bool' ? 'false' : `{ fatalError("undefined for ${result}") }()`})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
+	asyncResolve: (value, result, i) => (throwsOutside(value) ? [`${i}do { return JSPromise<${result}>.resolve(${value}) } catch { return JSPromise<${result}>.reject(${RT.jsCaught}(error)) }`] : [`${i}return JSPromise<${result}>.resolve(${value})`]),
 	// Cached rejection handler on the async/generator capability (`cap.onError`) so loops avoid allocating a new closure per await.
 	asyncError: (cap) => `${cap}.onError`,
 	loopRun: (iteration) => `JSAsyncLoop().run ${iteration}`,

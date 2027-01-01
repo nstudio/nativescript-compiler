@@ -268,7 +268,7 @@ export const nativeCallsMethods = {
 		// An optional requirement called through its protocol: the method where the object has one, a TypeError where not.
 		const optionalCall = m.kind === 'method' && (m as NativeMethod).optional && !r.isStatic && lookupClass(r.module, r.name)?.kind === 'protocol' ? '!' : '';
 		const called = m.kind === 'init' ? `${target}(${list})` : `${target}.${m.swift}${optionalCall}(${list})`;
-		const code = out ? withErrorOut(called, m.returns) : called;
+		const code = out ? withErrorOut(called, m.returns, m.throws || e.arguments.some((a) => this.t.throwsInfo.expr(a)) || this.t.marks.hasTry(called), this.t.marks.hasTry(called)) : called;
 		const result = this.errorCall(code, m, e);
 		// A chain that stops before the call gives undefined, as a number, string or boolean reads it.
 		const tsType = this.t.typeOf(e);
@@ -288,10 +288,10 @@ export const nativeCallsMethods = {
 		this.checkAvailable(m, e, `${native.name}.${name}()`);
 		if (m.errorParam !== undefined && args.length > m.errorParam) throw this.t.error(args[m.errorParam], 'an NSError out-parameter', 'native');
 		const out = this.errorOut(m, args.length);
-		const list = [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', ');
-		const receiver = this.t.marks.castCode(this.t.expr(object), cls.kind === 'protocol' ? `any ${this.className(cls)}` : this.className(cls), 'as!');
-		const called = `${receiver}.${m.swift}(${list})`;
-		const code = out ? withErrorOut(called, m.returns) : called;
+		const { result: protoList, throws: protoListThrows } = this.t.marks.trackThrows(() => [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', '));
+		const { result: receiver, throws: recvThrows } = this.t.marks.trackThrows(() => this.t.marks.castCode(this.t.expr(object), cls.kind === 'protocol' ? `any ${this.className(cls)}` : this.className(cls), 'as!'));
+		const called = `${receiver}.${m.swift}(${protoList})`;
+		const code = out ? withErrorOut(called, m.returns, protoListThrows || recvThrows || !!m.throws, this.t.marks.hasTry(called)) : called;
 		return this.fromSwift(code, m.returns, e);
 	},
 
@@ -345,9 +345,9 @@ export const nativeCallsMethods = {
 				if (args.length > m.errorParam) throw this.t.error(args[m.errorParam], 'an NSError out-parameter', 'native');
 			}
 			const out = this.errorOut(m, args.length);
-			const list = [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', ');
+			const { result: list, throws: listThrows } = this.t.marks.trackThrows(() => [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', '));
 			const called = `__o.${m.swift}(${list})`;
-			const code = out ? withErrorOut(called, m.returns) : called;
+			const code = out ? withErrorOut(called, m.returns, listThrows || argsThrow || !!m.throws, this.t.marks.hasTry(called)) : called;
 			return [{ cls: c.cls, value: this.fromSwift(code, m.returns, e), throws: argsThrow || !!out || !!m.throws }];
 		});
 		if (!cases.length) throw this.t.error(e, `${classes.map((c) => c.name).join(' & ')}.${name}() (no Swift method of these classes)`, 'native');

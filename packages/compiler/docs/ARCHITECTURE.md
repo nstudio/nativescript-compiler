@@ -356,12 +356,13 @@ entries until they become one (`untypedCastsStrictOnly`, `expandoDeclaredOnly`).
 
 The work left, in order:
 
-- **Expression- and statement-level decisions into the front.** Emitted-code text-matching (recognising helper names,
-  `try`/`throw`, casts, or suffixes in emitted text) has been eradicated and guarded by `tests/checks/no-text-matching.ts`,
-  with facts recorded structurally on `CodeMarks` / `SwiftMarks` / `TrackedSubst`. What remains is migrating backend
-  signatures from spelled type strings to `NativeType` and carrying `EmittedExpr` values directly across return types
-  instead of string-keyed `CodeMarks` lookups, plus extending the twins measure to functions returning code — the
-  precondition for a backend-neutral lowered representation that each backend only prints.
+- **Expression- and statement-level decisions into the front.** Regex and prefix/suffix text-matching over emitted code
+  (recognising helper names, `try`/`throw`, casts, runtime constructors, or suffixes) has been removed across the
+  backends and guarded by `tests/checks/no-text-matching.ts`, with facts recorded structurally on `CodeMarks` /
+  `SwiftMarks` / `TrackedSubst` (still indexed by emitted text). What remains is migrating backend signatures from
+  spelled type strings to `NativeType` and carrying `EmittedExpr` values directly across return types instead of
+  string-keyed `CodeMarks` lookups, plus extending the twins measure to functions returning code — the precondition
+  for a backend-neutral lowered representation that each backend only prints.
 - **The class emitters' remaining phases.** `ClassPlan` decides the base, constructor, parameter properties, `super`
   call, inherited members and accessors for both; the fields and statics phases are still dispatched by each emitter,
   and where a static initializer runs is still decided per backend.

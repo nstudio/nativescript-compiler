@@ -46,6 +46,16 @@ const RULES: readonly Rule[] = [
 		description: 'suffix/substring matching on emitted `.optional` / `::class.java` / `.self` / `::` / `.untyped(` (use `marks.nullishOptionalBase` / `marks.classRefOf` / `marks.isFnRef` / `subst.trackReads`)',
 		regex: /\.(?:endsWith\(\s*['"](?:\.optional|::class\.java|\.self|\?\))['"]\)|includes\(\s*(?:['"]::['"]|`\$\{\w+\}\.untyped\(`)\))/,
 	},
+	{
+		id: 'try-string-check',
+		description: 'string startsWith/includes or THROWING_CODE regex checking for `try ` on emitted Swift code (use `marks.hasTry` / `marks.trackThrows`)',
+		regex: /\.(?:startsWith|includes)\(\s*['"]try ['"]\s*\)|\bTHROWING_CODE\b/,
+	},
+	{
+		id: 'runtime-ctor-prefix',
+		description: 'prefix/substring matching on emitted `JS*(` / `JSPromise.*(` runtime calls (record a structured `Mark` on `CodeMarks`/`SwiftMarks`)',
+		regex: /\.(?:startsWith|includes)\(\s*['"`](?:JSPromise\.\w+\(|JS(?:Array|Set|Map|Object|Record|Match)\()/,
+	},
 ];
 
 /**

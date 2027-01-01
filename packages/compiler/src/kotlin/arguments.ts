@@ -30,6 +30,7 @@ export const argumentsMethods = {
 		const shapeFnType = !this.library && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) ? this.shapes.named(this.typeOf(e.expression.expression).replace(/\?$/, ''))?.fields.find((f) => f.name === (e.expression as ts.PropertyAccessExpression).name.text)?.type : undefined;
 		const shapeParam = shapeFnType ? functionTypeParts(shapeFnType.replace(/^\((.*)\)\?$/, '$1'))?.params[k] : undefined;
 		if (shapeParam && (shapeParam !== pt || shapeParam.includes('Any?') || !isNullable(shapeParam))) return argumentSlot(this.placement, shapeParam, decl, at);
+		if (!this.library && decl && ts.isParameter(decl) && ts.isMethodSignature(decl.parent) && this.erasingInterface(decl.parent)) return argumentSlot(this.placement, this.typeOf(decl.name), decl, at);
 		// An overloaded or held function value (`cancelAnimationFrame`, `invalidates?.(args)`, `this[setVal](x)`) takes its Kotlin function type's parameter.
 		const heldFnType = ts.isCallExpression(e) && (!appDeclared || this.isHeldFunctionValue(e.expression) || ts.isElementAccessExpression(e.expression)) ? (this.declaredTypeOf(e.expression) ?? this.typeOf(e.expression)).replace(/^\((.*)\)\?$/, '$1') : '';
 		const calleeParam = heldFnType ? functionTypeParts(heldFnType)?.params[k] : undefined;

@@ -656,9 +656,10 @@ export const builtinMethods = {
 
 	promiseMethod(this: Translator, name: string, target: ts.Expression, e: ts.CallExpression): string {
 		// A promise of an optional chain (`this.hud?.animate(…).catch(…)`): the chain's undefined passes through.
-		const t = `${this.expr(target)}${this.typeOf(target).endsWith('?') || (ts.isOptionalChain(e) && ts.isOptionalChain(target)) ? '?' : ''}`;
+		const rawTarget = this.expr(target);
+		const t = `${rawTarget}${this.typeOf(target).endsWith('?') || (ts.isOptionalChain(e) && ts.isOptionalChain(target)) ? '?' : ''}`;
 		const [f, g] = promiseArgs(this, e);
-		const directAllAny = ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'all' && t.startsWith('JSPromise.allAny(');
+		const directAllAny = ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === 'all' && this.marks.promiseStaticOf(rawTarget)?.method === 'allAny';
 		const value = directAllAny ? 'JSArray<Any?>' : this.typeOf(target).replace(/^JSPromise<(.*)>\??$/, '$1');
 		const result = this.typeOf(e).replace(/^JSPromise<(.*)>\??$/, '$1');
 		switch (promiseMember(name)?.op) {

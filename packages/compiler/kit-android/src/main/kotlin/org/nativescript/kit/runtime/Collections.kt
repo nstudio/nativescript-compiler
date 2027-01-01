@@ -342,6 +342,26 @@ open class JSMap<K, V>() : Iterable<Pair<K, V>>, JSReactiveConvertible {
     }
 
     override fun toString(): String = jsInspect(this)
+
+    companion object {
+        /** Reads an untyped value as `JSMap<K, V>`, converting entries when their runtime representation differs (preserving identity when unchanged). */
+        @Suppress("UNCHECKED_CAST")
+        fun <K, V> fromJS(value: Any?, key: (Any?) -> K, valueFn: (Any?) -> V): JSMap<K, V> {
+            val src = value as? JSMap<*, *> ?: throw JSException(JSTypeError("${jsTypeof(value)} is not a Map"))
+            var changed = false
+            val converted = ArrayList<Pair<K, V>>(src.size.toInt())
+            for ((k, v) in src.jsEntries) {
+                val ck = key(k)
+                val cv = valueFn(v)
+                if (ck !== k || cv !== v) changed = true
+                converted.add(Pair(ck, cv))
+            }
+            if (!changed) return src as JSMap<K, V>
+            val out = JSMap<K, V>()
+            for ((k, v) in converted) out.set(k, v)
+            return out
+        }
+    }
 }
 
 /** A JavaScript `Set`: insertion-ordered, reference semantics, SameValueZero values. */
@@ -416,6 +436,25 @@ open class JSSet<T>() : Iterable<T>, JSReactiveConvertible {
     }
 
     override fun toString(): String = jsInspect(this)
+
+    companion object {
+        /** Reads an untyped value as `JSSet<T>`, converting elements when their runtime representation differs (preserving identity when unchanged). */
+        @Suppress("UNCHECKED_CAST")
+        fun <T> fromJS(value: Any?, element: (Any?) -> T): JSSet<T> {
+            val src = value as? JSSet<*> ?: throw JSException(JSTypeError("${jsTypeof(value)} is not a Set"))
+            var changed = false
+            val converted = ArrayList<T>(src.size.toInt())
+            for (v in src.jsValues) {
+                val cv = element(v)
+                if (cv !== v) changed = true
+                converted.add(cv)
+            }
+            if (!changed) return src as JSSet<T>
+            val out = JSSet<T>()
+            for (v in converted) out.add(v)
+            return out
+        }
+    }
 }
 
 /**
@@ -424,6 +463,7 @@ open class JSSet<T>() : Iterable<T>, JSReactiveConvertible {
  */
 class JSRecord<V>(val obj: JSObject, val nilIsNull: Boolean = false) : JSDynamic, JSReactiveConvertible {
     internal var backing: JSDynamic? = null
+    internal var unwrapsNull: Boolean = nilIsNull
 
     constructor(nilIsNull: Boolean = false) : this(JSObject(), nilIsNull)
 
@@ -432,7 +472,7 @@ class JSRecord<V>(val obj: JSObject, val nilIsNull: Boolean = false) : JSDynamic
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun unwrapNull(raw: Any?): V? = (if (nilIsNull && raw === JSNull) null else raw) as V?
+    private fun unwrapNull(raw: Any?): V? = (if (unwrapsNull && raw === JSNull) null else raw) as V?
 
     @Suppress("UNCHECKED_CAST")
     operator fun get(key: String): V? = unwrapNull(if (obj.has(key) || backing == null) obj.jsGet(key) else backing?.jsGet(key))
@@ -488,6 +528,11 @@ fun <V> jsRecordFrom(value: Any?, element: (Any?) -> V): JSRecord<V> =
         for (k in from.jsKeys) {
             val raw = from.obj[k]
             val converted = element(raw)
-            r.obj[k] = if (raw === JSNull && converted == null) JSNull else converted
+            if (raw === JSNull && converted == null) {
+                r.unwrapsNull = true
+                r.obj[k] = JSNull
+            } else {
+                r.obj[k] = converted
+            }
         }
     }

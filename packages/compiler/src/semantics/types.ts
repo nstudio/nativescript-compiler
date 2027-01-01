@@ -255,7 +255,7 @@ export function nativeTypeOf(t: ts.Type, where: ts.Node | undefined, v: TypeView
 		if (t.types.some((u) => u.flags & F.Object && u.getSymbol()?.name === 'globalThis' && u.getSymbol()!.flags & ts.SymbolFlags.ValueModule)) return untyped(s);
 		const primitive = primitiveConstrainedIntersection(t);
 		if (primitive) return v.of(primitive, where);
-		const lib = typeParameterLibraryIntersection(t, v.ledger);
+		const lib = typeParameterLibraryIntersection(t, v.ledger, v.checker);
 		if (lib) return v.of(lib, where);
 		const held = v.intersection(t, where);
 		if (held) return held;
@@ -562,9 +562,9 @@ export function allDynamicShapes(t: ts.IntersectionType, isDynamic: (sym: ts.Sym
 }
 
 /** A type parameter narrowed by `instanceof RegExp` / `Date` / etc.: the library builtin arm, never an object shape. */
-export function typeParameterLibraryIntersection(t: ts.IntersectionType, ledger: Ledger): ts.Type | undefined {
+export function typeParameterLibraryIntersection(t: ts.IntersectionType, ledger: Ledger, checker?: ts.TypeChecker): ts.Type | undefined {
 	if (!t.types.some((u) => u.flags & ts.TypeFlags.TypeParameter)) return undefined;
-	return [...t.types].reverse().find((u) => !!libraryType(u.getSymbol()?.name ?? '', u.getSymbol(), ledger));
+	return [...t.types].reverse().find((u) => (checker?.isArrayType(u) ?? false) || (checker?.isTupleType(u) ?? false) || !!libraryType(u.getSymbol()?.name ?? '', u.getSymbol(), ledger));
 }
 
 /** Whether `e` has a type-parameter type (`T extends Record<...>` / `T extends readonly X[]` / unconstrained `T` narrowed to `T & {}`) indexed dynamically via `jsGet`/`jsSet`. */

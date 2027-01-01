@@ -56,32 +56,34 @@ export const literalsMethods = {
 			if (e.elements.some(ts.isSpreadElement)) {
 				const binds: string[] = [];
 				const items: string[] = [];
-				for (const x of e.elements) {
-					if (ts.isSpreadElement(x)) {
-						const args = tupleSpreadTypes(x, this.checker);
-						if (args) {
-							const spreadExpr = this.expr(x.expression);
-							const ref = ts.isIdentifier(x.expression) ? spreadExpr : this.fresh('__tup');
-							if (ref !== spreadExpr) binds.push(`let ${ref} = ${this.tryPrefix(x.expression)}${spreadExpr}`);
-							const stName = this.typeOf(x.expression);
-							for (let k = 0; k < args.length; k++) {
-								const elem = stName.startsWith('(') ? `${ref}.${k}` : `${ref}[${k}]`;
-								const from = this.type(args[k], x);
-								const to = tupleTypes[items.length];
-								items.push(to && to !== from ? this.convert(elem, from, to) : elem);
+				const { throws: bindThrows } = this.marks.trackThrows(() => {
+					for (const x of e.elements) {
+						if (ts.isSpreadElement(x)) {
+							const args = tupleSpreadTypes(x, this.checker);
+							if (args) {
+								const spreadExpr = this.expr(x.expression);
+								const ref = ts.isIdentifier(x.expression) ? spreadExpr : this.fresh('__tup');
+								if (ref !== spreadExpr) binds.push(`let ${ref} = ${this.tryPrefix(x.expression)}${spreadExpr}`);
+								const stName = this.typeOf(x.expression);
+								for (let k = 0; k < args.length; k++) {
+									const elem = stName.startsWith('(') ? `${ref}.${k}` : `${ref}[${k}]`;
+									const from = this.type(args[k], x);
+									const to = tupleTypes[items.length];
+									items.push(to && to !== from ? this.convert(elem, from, to) : elem);
+								}
+								continue;
 							}
-							continue;
+							throw this.error(x, `a non-tuple spread in tuple ${t}`);
 						}
-						throw this.error(x, `a non-tuple spread in tuple ${t}`);
+						const to = tupleTypes[items.length];
+						items.push(to ? this.coerce(x, to) : this.expr(x));
 					}
-					const to = tupleTypes[items.length];
-					items.push(to ? this.coerce(x, to) : this.expr(x));
-				}
+				});
 				const missing = tupleTypes.slice(items.length).map((x) => (isOptional(x) || isUntyped(spelledType(x)) ? 'nil' : null));
 				if (missing.some((x) => x === null)) throw this.error(e, `an array literal shorter than its tuple type ${t}`);
 				const made = `(${[...items, ...missing].join(', ')})`;
 				if (!binds.length) return made;
-				const throws = this.throwsInfo.expr(e) || binds.some((b) => b.includes('try '));
+				const throws = this.throwsInfo.expr(e) || bindThrows;
 				return `{ () ${throws ? 'throws ' : ''}-> ${t} in ${binds.join('; ')}; return ${made} }()`;
 			}
 			const types = want ? tupleTypes : [];
@@ -426,7 +428,7 @@ export const literalsMethods = {
 						// A field the class holds present takes lenient code's value as its zero, or checked where it has none: JavaScript's TypeError where it is missing.
 						const strict = this.lenient && this.shapeHeld(f) === f.type && !holdsNil(heldOf(spelledType(f.type)));
 						const present = strict && this.spreadChecked(f.type) ? this.presentFromAny(field, f.type, true) : null;
-						const read = present?.startsWith('try ') ? `(${present})` : (present ?? (strict ? this.fromAnyOrZero(field, f.type) : this.fromAnyCode(field, f.type, true)));
+						const read = present && this.marks.hasTry(present) ? `(${present})` : (present ?? (strict ? this.fromAnyOrZero(field, f.type) : this.fromAnyCode(field, f.type, true)));
 						const prev = given.get(f.name) ?? (spelledOptional(heldOf(spelledType(f.type))) ? 'nil' : this.zero(f.type));
 						// A field no other key gives and no zero fills (`device: GPUDevice`): only the spread can.
 						given.set(f.name, prev === null ? read : `(${RT.jsHasKey}(${tmp}, ${k}) ? ${read} : ${prev})`);
@@ -449,7 +451,8 @@ export const literalsMethods = {
 					}
 				} else if (spreadTracked.length && !ts.isIdentifier(ts.skipParentheses(p.expression))) {
 					const tmp = this.fresh('__spread');
-					spreadTemps.push(`let ${tmp} = ${this.tryPrefix(p.expression)}${src}`);
+					const spreadT = this.typeOf(p.expression);
+					spreadTemps.push(`let ${tmp}: ${spreadT} = ${this.tryPrefix(p.expression)}${src}`);
 					readSrc = tmp;
 				}
 				if (spreadTracked.length) {

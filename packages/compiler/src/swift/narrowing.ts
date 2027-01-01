@@ -130,7 +130,9 @@ export const narrowingMethods = {
 		if (/^JSArray<.+>[?!]?$/.test(declared) && /^\(.*\)[?!]?$/.test(actual) && !functionParts(actual.replace(/[?!]$/, ''))) return (code) => this.convert(code, declared, actual);
 		if (declared.replace(/\?$/, '') !== actual.replace(/\?$/, '') && this.isObjectRef(e)) return (code) => (this.marks.alreadyAs(code, actual) ? code : this.narrowCast(e, code, actual));
 		const held = sym ?? (ts.isPropertyAccessExpression(e) ? this.checker.getSymbolAtLocation(e.name) : undefined);
-		if (held && this.checker.getTypeOfSymbol(held).flags & ts.TypeFlags.TypeParameter) return (code) => this.forcedCast(code, actual);
+		if (held && this.checker.getTypeOfSymbol(held).flags & ts.TypeFlags.TypeParameter) {
+			return /^JS(?:Array|Map|Set|Record)</.test(actual) ? (code) => this.fromAny(code, actual) : (code) => this.forcedCast(code, actual);
+		}
 		return null;
 	},
 

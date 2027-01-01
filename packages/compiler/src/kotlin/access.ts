@@ -215,7 +215,8 @@ export const accessMethods = {
 			const value = this.typeOf(e)
 				.replace(/\?$/, '')
 				.replace(/^JSRecord<(.*)>$/, '$1');
-			return `${RT.jsRecordOrNull}<${value}>(${this.expr(target)}${e.questionDotToken || this.typeOf(target).endsWith('?') ? '?' : ''}.groups)`;
+			const opt = !!e.questionDotToken || this.typeOf(e).endsWith('?');
+			return `${opt ? RT.jsRecordOrNull : RT.jsRecord}<${value}>(${this.expr(target)}${e.questionDotToken || this.typeOf(target).endsWith('?') ? '?' : ''}.groups)`;
 		}
 		const isCoreTarget = ts.isIdentifier(target) && isCoreDeclaration(this.resolve(target)?.declarations?.[0]);
 		const targetDeclaredUntyped = !this.library && !isCoreTarget && !this.narrowing(target) && (['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?'));

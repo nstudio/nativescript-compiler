@@ -260,10 +260,10 @@ export const staticCallsMethods = {
 			if (n === 3 && /^JSPromise<Triple<.*>>\??$/.test(result)) return `${RT.jsPromiseAll}(${list.elements.map(promise).join(', ')})`;
 			const resultElem = /^JSPromise<JSArray<(.*)>>\??$/.exec(result)?.[1];
 			// One value of another type than the array's element TypeScript gives (an untyped thenable's): the dynamic combinator.
-			if (n === 1 && !isUntyped(spelledType(values[0])) && resultElem === 'Any?') return `JSPromise.allAny(listOf<Any?>(${this.expr(list.elements[0])}))`;
+			if (n === 1 && !isUntyped(spelledType(values[0])) && resultElem === 'Any?') return this.marks.promiseStaticCode(`JSPromise.allAny(listOf<Any?>(${this.expr(list.elements[0])}))`, 'JSArray<Any?>', 'allAny');
 			if (n === 1 && (!resultElem || values[0] === resultElem)) return `JSPromise.all<${values[0]}>(listOf(${promise(list.elements[0], 0)}))`;
 			if (same && (!resultElem || values[0] === resultElem)) return `JSPromise.all<${values[0]}>(listOf(${list.elements.map(promise).join(', ')}))`;
-			return `JSPromise.allAny(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`;
+			return this.marks.promiseStaticCode(`JSPromise.allAny(listOf<Any?>(${list.elements.map((x) => this.expr(x)).join(', ')}))`, 'JSArray<Any?>', 'allAny');
 		}
 		if (method === 'allSettled') {
 			if (n === 0 && result === 'JSPromise<JSArray<Any?>>') return 'JSPromise.resolve(JSArray<Any?>())';

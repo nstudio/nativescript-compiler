@@ -85,18 +85,11 @@ export class SwiftMarks extends CodeMarks {
 		return null;
 	}
 
-	/** Records a `JSPromise<inner>.(resolve|reject|race|any)(...)` static call. */
-	promiseStaticCode(code: string, inner: string, method: 'resolve' | 'reject' | 'race' | 'any'): string {
-		this.marked(code, { op: 'promiseStatic', inner, method });
+	/** Records a `JSPromise<inner>.(resolve|reject|race|any|allAny)(...)` static call. */
+	override promiseStaticCode(code: string, inner: string, method: Extract<Mark, { op: 'promiseStatic' }>['method']): string {
+		super.promiseStaticCode(code, inner, method);
 		this.shapes.set(code, { presence: 'present', kind: 'class', baseType: `JSPromise<${inner}>` });
 		return code;
-	}
-
-	/** Returns the structured `promiseStatic` mark of `code` (unwrapping `try`), if any. */
-	promiseStaticOf(code: string): Extract<Mark, { op: 'promiseStatic' }> | null {
-		let m = this.markOf(code);
-		if (m?.op === 'try') m = m.of.mark;
-		return m?.op === 'promiseStatic' ? m : null;
 	}
 
 	/** Notes that a throwing operation (`try` or `throw`) was emitted in the current lexical scope. */
@@ -354,6 +347,7 @@ export class SwiftMarks extends CodeMarks {
 		const out = this.marked(`${RT[name]}(${code}${rest})`, { op: 'helper', name, of: this.valueOf(code), rest });
 		if (name === 'jsUnwrap' || name === 'jsObjectRequired') {
 			this.throwingExprs.add(out);
+			this.noteThrows();
 			const prev = this.shapes.get(code);
 			this.shapes.set(out, { presence: 'present', kind: prev?.kind ?? 'value', ...(prev?.baseType ? { baseType: prev.baseType } : {}) });
 		} else if (name === 'jsArrayOrNil' || name === 'jsForeign') {

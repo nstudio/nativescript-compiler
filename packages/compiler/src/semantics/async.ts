@@ -81,6 +81,8 @@ export interface AsyncSyntax {
 	asyncStart(cap: string, result: string): string;
 	asyncBody(cap: string): [string, string];
 	asyncReturn(cap: string, value: string | null, isPromise: boolean, result: string): string;
+	/** Fast path for an await-free single-return async function returning a non-promise value. */
+	asyncResolve?(value: string, result: string, indent: string): string[];
 	asyncError(cap: string): string;
 	loopRun(iteration: string): string;
 	/** `undefined`. */
@@ -208,8 +210,22 @@ export class AsyncLowering {
 	body(fn: ts.FunctionLikeDeclaration, result: string): string[] {
 		const t = this.t;
 		const s = this.s;
-		const cap = t.fresh('__async');
 		const i = t.indent;
+		// Fast path: an await-free async function whose body is a single non-promise return (`async function step(i) { return i; }`).
+		// Skips allocating JSAsync + body/onError closures while keeping synchronous throws rejecting the returned promise.
+		if (s.asyncResolve && fn.body && !containsAwaitAnswer(fn.body) && result !== s.voidType && result !== 'Never' && result !== 'Nothing') {
+			const singleExpr = ts.isBlock(fn.body)
+				? fn.body.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]) && fn.body.statements[0].expression
+					? fn.body.statements[0].expression
+					: null
+				: fn.body;
+			if (singleExpr && !t.paramPrelude(fn).length && !isUntyped(parseNativeType(result))) {
+				const slot = resultSlot(result, fn, true);
+				const [value, isPromise] = t.loweredReturn(singleExpr, slot);
+				if (!isPromise) return s.asyncResolve(value, result, i);
+			}
+		}
+		const cap = t.fresh('__async');
 		const ctx: AsyncCtx = {
 			cap,
 			result,

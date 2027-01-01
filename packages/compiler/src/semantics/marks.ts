@@ -171,6 +171,18 @@ export class CodeMarks {
 		return m?.op === 'classRef' ? m.receiver : null;
 	}
 
+	/** Records a `JSPromise.(resolve|reject|race|any|allAny)(...)` static call. */
+	promiseStaticCode(code: string, inner: string, method: Extract<Mark, { op: 'promiseStatic' }>['method']): string {
+		return this.marked(code, { op: 'promiseStatic', inner, method });
+	}
+
+	/** Returns the structured `promiseStatic` mark of `code` (unwrapping `try`), if any. */
+	promiseStaticOf(code: string): Extract<Mark, { op: 'promiseStatic' }> | null {
+		let m = this.markOf(code);
+		if (m?.op === 'try') m = m.of.mark;
+		return m?.op === 'promiseStatic' ? m : null;
+	}
+
 	/** Records a direct native construction (`JSArray<T>(...)`, `JSSet<T>(...)`, `MyType(...)`). */
 	constructed(code: string, type: string): string {
 		return this.marked(code, { op: 'constructed', type });

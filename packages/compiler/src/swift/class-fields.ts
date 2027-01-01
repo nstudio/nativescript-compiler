@@ -192,8 +192,8 @@ export const classFieldsMethods = {
 		if (typeOnly && !typeOnly.same) {
 			const gt = this.lenient && this.lenientRef(t) !== t ? optionalType(t) : t;
 			const getExpr = this.convert(`self.${ident(m.name.getText())}`, typeOnly.type, gt);
-			const setExpr = this.convert('newValue', gt, typeOnly.type);
-			const setBody = setExpr.includes('try ') ? `${RT.jsReport} { self.${ident(m.name.getText())} = ${setExpr} }` : `self.${ident(m.name.getText())} = ${setExpr}`;
+			const { result: setExpr, throws: setThrows } = this.marks.trackThrows(() => this.convert('newValue', gt, typeOnly.type), false);
+			const setBody = setThrows ? `${RT.jsReport} { self.${ident(m.name.getText())} = ${setExpr} }` : `self.${ident(m.name.getText())} = ${setExpr}`;
 			lines.push(`    var ${ident(n)}: ${gt} {`, `        get { ${getExpr} }`, `        set { ${setBody} }`, '    }');
 			this.declare(n, { kind: 'var', type: gt });
 			return true;

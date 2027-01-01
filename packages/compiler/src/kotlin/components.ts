@@ -251,10 +251,10 @@ export const componentMethods = {
 		);
 	},
 
-	/** A method of an app's generic interface that is a Kotlin interface, which holds the interface's type parameters as `Any?`. */
+	/** A method of an app's generic interface (Kotlin interface or object class), which holds the interface's or method's type parameters as `Any?`. */
 	erasingInterface(this: Translator, m: ts.MethodSignature): boolean {
 		const iface = m.parent;
-		return ts.isInterfaceDeclaration(iface) && !!iface.typeParameters?.length && !iface.getSourceFile().isDeclarationFile && this.protocols.has(this.topName(iface, iface.name.text));
+		return ts.isInterfaceDeclaration(iface) && (!!iface.typeParameters?.length || !!m.typeParameters?.length) && !iface.getSourceFile().isDeclarationFile;
 	},
 
 	/* calleeName is installed from semantics/lowering-methods.ts */

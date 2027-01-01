@@ -3,7 +3,7 @@
 import ts from 'typescript';
 import { nativeTable, type SwiftType } from './sdk.ts';
 import type { SwiftMarks } from '../marks.ts';
-import { RT, THROWING_CODE } from '../syntax.ts';
+import { RT } from '../syntax.ts';
 import { callbackNeedsSync } from '../../semantics/threading.ts';
 
 /** A buffer, a view of one, or an untyped value that may be either. */
@@ -114,9 +114,9 @@ export function exportedByModule(decl: ts.Node): boolean {
 }
 
 /** A call given `&__nsError` (`errorOut`): the error it writes thrown, as the iOS runtime throws it. */
-export function withErrorOut(call: string, returns: SwiftType): string {
+export function withErrorOut(call: string, returns: SwiftType, throws = false, hasTry = false): string {
 	const ret = returns === 'Void' ? 'Void' : returns;
-	const prefix = !call.startsWith('try ') && THROWING_CODE.test(call) ? 'try ' : '';
+	const prefix = throws && !hasTry ? 'try ' : '';
 	const body = returns === 'Void' ? `${prefix}${call}; if let __nsError { throw __nsError }` : `let __r = ${prefix}${call}; if let __nsError { throw __nsError }; return __r`;
 	return `({ () throws -> ${ret} in var __nsError: NSError? = nil; ${body} }())`;
 }

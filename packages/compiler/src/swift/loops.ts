@@ -31,6 +31,7 @@ export const loopsMethods = {
 	 * iterator's methods are main-actor isolated.
 	 */
 	steppedLoop(this: Translator, s: ts.ForOfStatement): string {
+		this.marks.noteThrows();
 		const i = this.indent;
 		const list = s.initializer;
 		const item = ts.isVariableDeclarationList(list) ? null : this.fresh('__item');

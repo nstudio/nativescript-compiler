@@ -341,6 +341,7 @@ export const KOTLIN_SYNTAX: Omit<AsyncSyntax, 'unwrap'> = {
 	asyncStart: (cap, result) => `val ${cap} = JSAsync<${result}>()`,
 	asyncBody: (cap) => [`${cap}.body(fun() {`, '})'],
 	asyncReturn: (cap, value, isPromise, result) => (value === null ? `${cap}.returnValue(${result === 'Unit' ? 'Unit' : isNullable(result) ? 'null' : result === 'String' ? '""' : result === 'Double' ? 'Double.NaN' : result === 'Boolean' ? 'false' : `${RT.jsUncheckedNull}<${result}>()`})` : `${cap}.${isPromise ? 'returnPromise' : 'returnValue'}(${value})`),
+	asyncResolve: (value, result, i) => [`${i}return try { JSPromise.resolve<${result}>(${value}) } catch (__error: Throwable) { JSPromise.reject<${result}>(${RT.jsCaught}(__error)) }`],
 	asyncError: (cap) => `${cap}.onError`,
 	loopRun: (iteration) => `JSAsyncLoop().run(${iteration})`,
 	undefinedValue: 'null',

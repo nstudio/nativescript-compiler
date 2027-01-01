@@ -5,7 +5,7 @@ import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
 import { buildDefaultedBranches, formatLiteralParamDefault, nullishSlotTypeOf, place, planDefaultedCall, untypedVarRead } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
-import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, openSwiftChain, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
+import { escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, openSwiftChain, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { structural } from '../semantics/conversion.ts';
 import { heldOf, isKit, isNamed, isUntyped, iterableSlotMatch, parseNativeType, spelledType } from '../semantics/types.ts';
@@ -26,8 +26,8 @@ export const placementMethods = {
 			promise = `JSPromise<${slot.target}>`;
 		// The `try` marks the value: a return through a finally holds it in a block, which a `try` cannot mark.
 		if (!isKit(spelledType(own), 'JSPromise')) {
-			const placed = place(this.placement, e, slot);
-			return [this.marks.tryBefore(this.tryPrefix(e) || (THROWING_CODE.test(placed) ? 'try ' : ''), placed), false];
+			const { result: placed, throws: placedThrows } = this.marks.trackThrows(() => place(this.placement, e, slot));
+			return [this.marks.tryBefore(this.tryPrefix(e) || (placedThrows ? 'try ' : ''), placed), false];
 		}
 		// A promise of another type than the function's (`Promise<[Status, boolean]>` returned where `Promise<any>` is): its value converted.
 		const adopt = (code: string) => {
@@ -38,9 +38,9 @@ export const placementMethods = {
 		const read = this.typeOf(e);
 		if (!read.endsWith('?') && !(this.lenient && this.loose(e))) return [this.marks.tryBefore(this.tryPrefix(e), adopt(this.expr(e))), true];
 		// Lenient code's promise may be missing (a function that falls off its end): the async function then gives undefined.
-		const adopted = adopt('__p');
+		const { result: adopted, throws: adoptThrows } = this.marks.trackThrows(() => adopt('__p'));
 		const mapped = `(${this.expr(e)} as ${own}?).map { (__p: ${own}) -> ${promise} in ${adopted} } ?? ${promise}.resolve(${this.asyncUndefined(slot.target)})`;
-		return [this.marks.tryBefore(this.tryPrefix(e), THROWING_CODE.test(adopted) ? this.marks.tryCode(mapped) : mapped), true];
+		return [this.marks.tryBefore(this.tryPrefix(e), adoptThrows ? this.marks.tryCode(mapped) : mapped), true];
 	},
 
 	/** What an async function of result `t` resolves with where it gives undefined, as `asyncReturn` writes a bare `return`. */

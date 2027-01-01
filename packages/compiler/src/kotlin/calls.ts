@@ -403,7 +403,9 @@ export const callsMethods = {
 			if (isKit(spelledType(t), 'JSArray')) return this.arrayMethod(method, target, e, q);
 			if (t === 'JSMatch' && method !== 'toString') {
 				const chain = q === '?' || (q === '' && this.typeOf(target).endsWith('?'));
-				this.subst.set(target, `${q === '!!' ? this.present(this.expr(target), method, target) : `${this.expr(target)}${chain ? '?' : ''}`}.values`);
+				const matchEl = this.unsetMatch(target) || ['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin'].includes(method) ? 'String?' : 'String';
+				const prop = matchEl === 'String' ? 'jsStrings' : 'values';
+				this.subst.set(target, this.marks.marked(`${q === '!!' ? this.present(this.expr(target), method, target) : `${this.expr(target)}${chain ? '?' : ''}`}.${prop}`, { op: 'array', element: matchEl }));
 				try {
 					return this.arrayMethod(method, target, e, chain ? '?' : '');
 				} finally {
