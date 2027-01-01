@@ -685,6 +685,12 @@ export class Throws {
 					return isBig ? !(at.flags & ts.TypeFlags.BigIntLike) : !(at.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike));
 				})) return true;
 			}
+			if (owner && /^(?:Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64|BigInt64|BigUint64)Array\.join$/.test(owner) && !!args[0] && !(c.getTypeAtLocation(args[0]).flags & (ts.TypeFlags.StringLike | ts.TypeFlags.Undefined | ts.TypeFlags.Void))) return true;
+			if (owner && /^(?:Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|Float32|Float64|BigInt64|BigUint64)Array\.(?:copyWithin|fill)$/.test(owner) && args.slice(owner.endsWith('.fill') ? 1 : 0).some((a) => {
+				const at = c.getTypeAtLocation(a);
+				return !(at.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void));
+			})) return true;
+			if (owner && (owner === 'String.charAt' || owner === 'String.charCodeAt') && !!args[0] && this.untyped(args[0])) return true;
 			if (owner && (owner === 'Array.fill' || owner === 'Array.slice') && args.slice(owner === 'Array.fill' ? 1 : 0).some((a) => {
 				const at = c.getTypeAtLocation(a);
 				return !(at.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void));
@@ -693,6 +699,7 @@ export class Throws {
 				const cb = skipParens(args[0]);
 				if ((ts.isFunctionExpression(cb) || ts.isArrowFunction(cb)) && cb.parameters.length < 2) return true;
 				const sig = c.getTypeAtLocation(args[0]).getCallSignatures()[0];
+				if (!sig && !(ts.isIdentifier(cb) && cb.text === 'undefined')) return true;
 				if (sig && !numberLike(c.getReturnTypeOfSignature(sig))) return true;
 			}
 			if (owner && THROWING_BUILTINS.has(owner)) return /\.reduce(Right)?$/.test(owner) ? args.length < 2 || callbackThrows() : true;

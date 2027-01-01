@@ -1149,7 +1149,11 @@ fun jsToPrimitive(value: Any?, hint: String = "default"): Any? {
         null, is String, is Boolean, JSNull, is JSSymbol, is JSBigInt -> v
         is JSToPrimitive -> jsUserPrimitive(v, hint)
         is JSDate -> if (hint == "number") v.valueOf() else jsToString(v)
-        is JSObject -> jsOrdinaryToPrimitive(hint, jsMethodOf(v, "valueOf"), jsMethodOf(v, "toString") ?: { jsObjectToString(v) })
+        is JSObject -> {
+            val ownOrNullProto = v.has("toString") || v.jsNullPrototype || v.jsPrototype === JSNull
+            val toStr = jsMethodOf(v, "toString") ?: if (!ownOrNullProto) ({ jsObjectToString(v) }) else null
+            jsOrdinaryToPrimitive(hint, jsMethodOf(v, "valueOf"), toStr, fallbackToString = !ownOrNullProto)
+        }
         else -> jsNumeric(v) ?: (if (hint == "string") jsNotPrimitive else jsOwnValueOf(v)).let { if (it === jsNotPrimitive) jsToString(v) else it }
     }
 }
@@ -1170,8 +1174,8 @@ private fun jsExoticPrimitive(v: JSObject, hint: String): Any? {
  * OrdinaryToPrimitive over an object literal's own `valueOf` and `toString`, in the order the hint asks; null stands for
  * Object.prototype's (a `valueOf` giving the object itself, a `toString` giving "[object Object]").
  */
-fun jsOrdinaryToPrimitive(hint: String, valueOf: (() -> Any?)?, toString: (() -> Any?)?): Any? {
-    val inherited: () -> Any? = { "[object Object]" }
+fun jsOrdinaryToPrimitive(hint: String, valueOf: (() -> Any?)?, toString: (() -> Any?)?, fallbackToString: Boolean = true): Any? {
+    val inherited: (() -> Any?)? = if (fallbackToString) ({ "[object Object]" }) else null
     for (method in if (hint == "string") listOf(toString ?: inherited, valueOf) else listOf(valueOf, toString ?: inherited)) {
         val result = jsBox((method ?: continue)())
         if (result == null || result is String || result is Boolean || result === JSNull || result is JSSymbol || result is JSBigInt || jsNumeric(result) != null) return result

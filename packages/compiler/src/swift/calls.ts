@@ -388,7 +388,6 @@ export const callsMethods = {
 				const fillVal = fillEl === 'Double' ? this.toNumber(e.arguments[0]) : this.coerce(e.arguments[0], fillEl);
 				return `${at}(Array(repeating: ${fillVal}, count: ${this.arrayLength(target.arguments[0])}))`;
 			}
-			if (method === 'join' && isTypedArrayType(t) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
 			if (isTypedArrayType(t) && e.arguments[0] && isTypedArrayAnySearch(t, method, e.arguments, this.typeOf(e.arguments[0]))) {
 				const from = e.arguments[1] ? `, ${undefinedLiteral(e.arguments[1]) ? 'nil' : this.toNumber(e.arguments[1])}` : '';
 				return `${this.expr(target)}${q}.${method}(any: ${this.coerce(e.arguments[0], 'Any?')}${from})`;

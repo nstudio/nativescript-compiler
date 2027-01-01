@@ -373,7 +373,6 @@ export const callsMethods = {
 			const rawTyped = t.replace(/\?$/, '');
 			const bufCall = bufferMethodCall(this, () => `${this.expr(target)}${q}`, rawTyped, method, e, KOTLIN_BUFFER_SYNTAX);
 			if (bufCall) return bufCall;
-			if (method === 'join' && KOTLIN_BUFFER_SYNTAX.isTypedArray(rawTyped) && !q && e.arguments.length === 1 && !ts.isSpreadElement(e.arguments[0])) return `${this.expr(target)}.join(${this.joinSeparator(e.arguments[0])})`;
 			if (TYPED_ARRAYS.includes(rawTyped.replace(/^JS/, '')) && e.arguments[0] && isTypedArrayAnySearch(rawTyped, method, e.arguments, this.typeOf(e.arguments[0]))) {
 				const from = e.arguments[1] ? `, ${undefinedLiteral(e.arguments[1]) ? 'null' : this.toNumber(e.arguments[1])}` : '';
 				return `${this.expr(target)}${q}.${method}Any(${this.coerce(e.arguments[0], 'Any?')}${from})`;

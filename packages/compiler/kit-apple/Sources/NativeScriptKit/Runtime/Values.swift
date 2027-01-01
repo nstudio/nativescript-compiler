@@ -1502,7 +1502,10 @@ extension JSObject: JSToPrimitive {
         for name in hint == "string" ? ["toString", "valueOf"] : ["valueOf", "toString"] {
             guard let method = try self.get(name), jsIsFunction(method) else {
                 // Object.prototype's toString gives a primitive; its valueOf gives the object, so the next method runs.
-                if name == "toString" { return jsStringTag(self).map { "[object \($0)]" } ?? "[object Object]" }
+                // If an own `toString` is present (e.g. `toString: undefined`) or the prototype is `null`, do not fall back.
+                if name == "toString", !self.has("toString"), !(self.jsPrototype is JSNull) {
+                    return jsStringTag(self).map { "[object \($0)]" } ?? "[object Object]"
+                }
                 continue
             }
             let result = jsFlat(try jsInvoke(method, self, []))
@@ -2457,8 +2460,8 @@ public func jsLooseEquals(_ a: Any?, _ b: Any?) -> Bool {
 
 /// OrdinaryToPrimitive over an object literal's own `valueOf` and `toString`, in the order the hint asks; nil stands for
 /// Object.prototype's (a `valueOf` giving the object itself, a `toString` giving "[object Object]").
-public func jsOrdinaryToPrimitive(_ hint: String, valueOf: (() throws -> Any?)?, toString: (() throws -> Any?)?) throws -> Any? {
-    let inherited: () throws -> Any? = { "[object Object]" }
+public func jsOrdinaryToPrimitive(_ hint: String, valueOf: (() throws -> Any?)?, toString: (() throws -> Any?)?, fallbackToString: Bool = true) throws -> Any? {
+    let inherited: (() throws -> Any?)? = fallbackToString ? { "[object Object]" } : nil
     for method in hint == "string" ? [toString ?? inherited, valueOf] : [valueOf, toString ?? inherited] {
         guard let method else { continue }
         let result = jsFlat(try method())

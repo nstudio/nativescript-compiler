@@ -641,6 +641,7 @@ export const builtinMethods = {
 		const strArg = (k: number) => {
 			const raw = e.arguments[k];
 			if (!raw || undefinedLiteral(raw)) return '"undefined"';
+			if (ts.skipOuterExpressions(raw).kind === ts.SyntaxKind.NullKeyword) return '"null"';
 			if (this.isString(raw) || this.isAny(raw) || this.typeOf(raw) === 'Void') return a[k] ?? this.expr(raw);
 			return this.marks.tryCode(`${RT.jsToStringThrowing}(${this.coerce(raw, 'Any?')})`);
 		};
@@ -716,9 +717,9 @@ export const builtinMethods = {
 			case 'replaceAll':
 				return untyped && e.arguments[1] && this.isString(e.arguments[1]) ? `${RT.jsReplaceAll}(${t}, untyped: ${untyped}, ${this.str(e.arguments[1])})` : `${RT.jsReplaceAll}(${t}, ${a[0]}, ${e.arguments[1] ? this.str(e.arguments[1]) : '""'})`;
 			case 'charAt':
-				return `${RT.jsCharAt}(${t}, ${numArg(0, '0')})`;
+				return `${RT.jsCharAt}(${t}, ${first && this.isAny(first) ? this.marks.tryCode(`${RT.jsToNumberThrowing}(${this.coerce(first, 'Any?')})`) : numArg(0, '0')})`;
 			case 'charCodeAt':
-				return `${RT.jsCharCodeAt}(${t}, ${numArg(0, '0')})`;
+				return `${RT.jsCharCodeAt}(${t}, ${first && this.isAny(first) ? this.marks.tryCode(`${RT.jsToNumberThrowing}(${this.coerce(first, 'Any?')})`) : numArg(0, '0')})`;
 			case 'codePointAt':
 				return `${RT.jsCodePointAt}(${t}, ${numArg(0, '0')})`;
 			case 'at':

@@ -935,6 +935,7 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
                 if (callback == null) toSorted() else { jsCheckCallable(callback); toSorted { x, y -> jsToNumber(jsCall(callback, x, y)) } }
             }
             "at" -> JSMethod { _, a -> at(number(a, 0) ?: 0.0) }
+            "with" -> JSMethod { _, a -> with(number(a, 0) ?: 0.0, element.convert(arg(a, 1))) }
             "indexOf" -> JSMethod { _, a -> if (count == 0) -1.0 else { val from = number(a, 1); element.searched(arg(a, 0))?.let { indexOf(it, from) } ?: -1.0 } }
             "lastIndexOf" -> JSMethod { _, a -> if (count == 0) -1.0 else { val from = if (a.size > 1) (number(a, 1) ?: 0.0) else null; element.searched(arg(a, 0))?.let { lastIndexOf(it, from) } ?: -1.0 } }
             "includes" -> JSMethod { _, a -> if (count == 0) false else { val from = number(a, 1); element.searched(arg(a, 0))?.let { includes(it, from) } ?: false } }
@@ -1257,6 +1258,18 @@ class JSDataView(override val buffer: JSArrayBuffer, byteOffset: Double? = null,
     fun setUint32(byteOffset: Double, value: Double, littleEndian: Boolean? = null) { bytes.putInt(at(byteOffset, 4, littleEndian), jsToUint32(value).toInt()) }
     fun setFloat32(byteOffset: Double, value: Double, littleEndian: Boolean? = null) { bytes.putFloat(at(byteOffset, 4, littleEndian), value.toFloat()) }
     fun setFloat64(byteOffset: Double, value: Double, littleEndian: Boolean? = null) { bytes.putDouble(at(byteOffset, 8, littleEndian), value) }
+    private fun checkedNumber(byteOffset: Double, value: Any?): Double {
+        if (jsIndex(byteOffset) == null) throw JSException(JSRangeError("Offset is outside the bounds of the DataView"))
+        return jsToNumberThrowing(value)
+    }
+    fun setInt8(byteOffset: Double, value: Any?) { setInt8(byteOffset, checkedNumber(byteOffset, value)) }
+    fun setUint8(byteOffset: Double, value: Any?) { setUint8(byteOffset, checkedNumber(byteOffset, value)) }
+    fun setInt16(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) { setInt16(byteOffset, checkedNumber(byteOffset, value), littleEndian) }
+    fun setUint16(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) { setUint16(byteOffset, checkedNumber(byteOffset, value), littleEndian) }
+    fun setInt32(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) { setInt32(byteOffset, checkedNumber(byteOffset, value), littleEndian) }
+    fun setUint32(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) { setUint32(byteOffset, checkedNumber(byteOffset, value), littleEndian) }
+    fun setFloat32(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) { setFloat32(byteOffset, checkedNumber(byteOffset, value), littleEndian) }
+    fun setFloat64(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) { setFloat64(byteOffset, checkedNumber(byteOffset, value), littleEndian) }
     fun setBigInt64(byteOffset: Double, value: JSBigInt, littleEndian: Boolean? = null) { bytes.putLong(at(byteOffset, 8, littleEndian), value.value.toLong()) }
     fun setBigUint64(byteOffset: Double, value: JSBigInt, littleEndian: Boolean? = null) { bytes.putLong(at(byteOffset, 8, littleEndian), value.value.toLong()) }
     fun setBigInt64(byteOffset: Double, value: Any?, littleEndian: Boolean? = null) {
@@ -1285,8 +1298,7 @@ class JSDataView(override val buffer: JSArrayBuffer, byteOffset: Double? = null,
     private fun method(key: String): JSMethod? {
         if (!(key.startsWith("get") || key.startsWith("set"))) return null
         val little = { a: Array<out Any?> -> jsTruthy(arg(a, if (key.startsWith("get")) 1 else 2)) }
-        val at = { a: Array<out Any?> -> jsToNumber(arg(a, 0)) }
-        val number = { a: Array<out Any?> -> jsToNumber(arg(a, 1)) }
+        val at = { a: Array<out Any?> -> jsToNumberThrowing(arg(a, 0)) }
         return when (key) {
             "getInt8" -> JSMethod { _, a -> getInt8(at(a)) }
             "getUint8" -> JSMethod { _, a -> getUint8(at(a)) }
@@ -1298,16 +1310,16 @@ class JSDataView(override val buffer: JSArrayBuffer, byteOffset: Double? = null,
             "getFloat64" -> JSMethod { _, a -> getFloat64(at(a), little(a)) }
             "getBigInt64" -> JSMethod { _, a -> getBigInt64(at(a), little(a)) }
             "getBigUint64" -> JSMethod { _, a -> getBigUint64(at(a), little(a)) }
-            "setInt8" -> JSMethod { _, a -> setInt8(at(a), number(a)); null }
-            "setUint8" -> JSMethod { _, a -> setUint8(at(a), number(a)); null }
-            "setInt16" -> JSMethod { _, a -> setInt16(at(a), number(a), little(a)); null }
-            "setUint16" -> JSMethod { _, a -> setUint16(at(a), number(a), little(a)); null }
-            "setInt32" -> JSMethod { _, a -> setInt32(at(a), number(a), little(a)); null }
-            "setUint32" -> JSMethod { _, a -> setUint32(at(a), number(a), little(a)); null }
-            "setFloat32" -> JSMethod { _, a -> setFloat32(at(a), number(a), little(a)); null }
-            "setFloat64" -> JSMethod { _, a -> setFloat64(at(a), number(a), little(a)); null }
-            "setBigInt64" -> JSMethod { _, a -> setBigInt64(at(a), jsToBigIntElement(arg(a, 1)), little(a)); null }
-            "setBigUint64" -> JSMethod { _, a -> setBigUint64(at(a), jsToBigIntElement(arg(a, 1)), little(a)); null }
+            "setInt8" -> JSMethod { _, a -> setInt8(at(a), arg(a, 1)); null }
+            "setUint8" -> JSMethod { _, a -> setUint8(at(a), arg(a, 1)); null }
+            "setInt16" -> JSMethod { _, a -> setInt16(at(a), arg(a, 1), little(a)); null }
+            "setUint16" -> JSMethod { _, a -> setUint16(at(a), arg(a, 1), little(a)); null }
+            "setInt32" -> JSMethod { _, a -> setInt32(at(a), arg(a, 1), little(a)); null }
+            "setUint32" -> JSMethod { _, a -> setUint32(at(a), arg(a, 1), little(a)); null }
+            "setFloat32" -> JSMethod { _, a -> setFloat32(at(a), arg(a, 1), little(a)); null }
+            "setFloat64" -> JSMethod { _, a -> setFloat64(at(a), arg(a, 1), little(a)); null }
+            "setBigInt64" -> JSMethod { _, a -> setBigInt64(at(a), arg(a, 1), little(a)); null }
+            "setBigUint64" -> JSMethod { _, a -> setBigUint64(at(a), arg(a, 1), little(a)); null }
             else -> null
         }
     }

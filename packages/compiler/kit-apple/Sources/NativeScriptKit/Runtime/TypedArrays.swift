@@ -1145,6 +1145,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             try jsCheckCallable(callback)
             return try toSorted { a, b in try jsToNumberThrowing(try jsCall(callback, a, b)) }
         case "at": return .some(at(try number(0) ?? 0))
+        case "with": return try with(try number(0) ?? 0, try Kind.convert(jsArg(args, 1)))
         case "indexOf":
             guard count > 0 else { return -1.0 }
             let from = try number(1)
@@ -1415,6 +1416,18 @@ public final class JSDataView: JSArrayBufferView, JSToStringTag, JSHostObject {
     public func setUint32(_ byteOffset: Double, _ value: Double, _ littleEndian: Bool? = nil) throws { try store(byteOffset, jsToUint32(value), littleEndian) }
     public func setFloat32(_ byteOffset: Double, _ value: Double, _ littleEndian: Bool? = nil) throws { try store(byteOffset, Float(value).bitPattern, littleEndian) }
     public func setFloat64(_ byteOffset: Double, _ value: Double, _ littleEndian: Bool? = nil) throws { try store(byteOffset, value.bitPattern, littleEndian) }
+    private func checkedNumber(_ byteOffset: Double, _ value: Any?) throws -> Double {
+        guard jsIndex(byteOffset) != nil else { throw JSException(JSRangeError("Offset is outside the bounds of the DataView")) }
+        return try jsToNumberThrowing(value)
+    }
+    public func setInt8(_ byteOffset: Double, _ value: Any?) throws { try setInt8(byteOffset, try checkedNumber(byteOffset, value)) }
+    public func setUint8(_ byteOffset: Double, _ value: Any?) throws { try setUint8(byteOffset, try checkedNumber(byteOffset, value)) }
+    public func setInt16(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws { try setInt16(byteOffset, try checkedNumber(byteOffset, value), littleEndian) }
+    public func setUint16(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws { try setUint16(byteOffset, try checkedNumber(byteOffset, value), littleEndian) }
+    public func setInt32(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws { try setInt32(byteOffset, try checkedNumber(byteOffset, value), littleEndian) }
+    public func setUint32(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws { try setUint32(byteOffset, try checkedNumber(byteOffset, value), littleEndian) }
+    public func setFloat32(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws { try setFloat32(byteOffset, try checkedNumber(byteOffset, value), littleEndian) }
+    public func setFloat64(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws { try setFloat64(byteOffset, try checkedNumber(byteOffset, value), littleEndian) }
     public func setBigInt64(_ byteOffset: Double, _ value: JSBigInt, _ littleEndian: Bool? = nil) throws { try store(byteOffset, value.int64, littleEndian) }
     public func setBigUint64(_ byteOffset: Double, _ value: JSBigInt, _ littleEndian: Bool? = nil) throws { try store(byteOffset, value.uint64, littleEndian) }
     public func setBigInt64(_ byteOffset: Double, _ value: Any?, _ littleEndian: Bool? = nil) throws {
@@ -1445,9 +1458,9 @@ public final class JSDataView: JSArrayBufferView, JSToStringTag, JSHostObject {
 
     /// The methods untyped code calls by name, with JavaScript values.
     public func jsInvoke(_ key: String, _ args: [Any?]) throws -> Any?? {
-        let at = jsToNumber(jsArg(args, 0))
+        let at = try jsToNumberThrowing(jsArg(args, 0))
         let little = jsIsTruthy(jsArg(args, key.hasPrefix("get") ? 1 : 2))
-        let number = { jsToNumber(jsArg(args, 1)) }
+        let rawVal = jsArg(args, 1)
         switch key {
         case "getInt8": return try getInt8(at)
         case "getUint8": return try getUint8(at)
@@ -1459,16 +1472,16 @@ public final class JSDataView: JSArrayBufferView, JSToStringTag, JSHostObject {
         case "getFloat64": return try getFloat64(at, little)
         case "getBigInt64": return try getBigInt64(at, little)
         case "getBigUint64": return try getBigUint64(at, little)
-        case "setInt8": try setInt8(at, number())
-        case "setUint8": try setUint8(at, number())
-        case "setInt16": try setInt16(at, number(), little)
-        case "setUint16": try setUint16(at, number(), little)
-        case "setInt32": try setInt32(at, number(), little)
-        case "setUint32": try setUint32(at, number(), little)
-        case "setFloat32": try setFloat32(at, number(), little)
-        case "setFloat64": try setFloat64(at, number(), little)
-        case "setBigInt64": try setBigInt64(at, try jsToBigIntElement(jsArg(args, 1)), little)
-        case "setBigUint64": try setBigUint64(at, try jsToBigIntElement(jsArg(args, 1)), little)
+        case "setInt8": try setInt8(at, rawVal)
+        case "setUint8": try setUint8(at, rawVal)
+        case "setInt16": try setInt16(at, rawVal, little)
+        case "setUint16": try setUint16(at, rawVal, little)
+        case "setInt32": try setInt32(at, rawVal, little)
+        case "setUint32": try setUint32(at, rawVal, little)
+        case "setFloat32": try setFloat32(at, rawVal, little)
+        case "setFloat64": try setFloat64(at, rawVal, little)
+        case "setBigInt64": try setBigInt64(at, rawVal, little)
+        case "setBigUint64": try setBigUint64(at, rawVal, little)
         default: return nil
         }
         return .some(nil)

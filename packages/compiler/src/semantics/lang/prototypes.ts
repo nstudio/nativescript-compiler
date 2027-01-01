@@ -361,16 +361,16 @@ export function declaredFunctionMeta(e: ts.Identifier, checker: ts.TypeChecker):
 	return meta;
 }
 
-/** JS `Function.length` of a callable expression from its TS call signature (stops before first defaulted or rest parameter). */
+/** JS `Function.length` of a callable expression from its TS call signature (stops before first optional, defaulted, or rest parameter). */
 export function signatureLength(target: ts.Expression, checker: ts.TypeChecker): number | null {
 	const sig = checker.getNonNullableType(checker.getTypeAtLocation(target)).getCallSignatures()[0];
 	const decl = sig?.getDeclaration();
-	if (!sig || !decl || decl.getSourceFile().isDeclarationFile) return null;
+	if (!sig || !decl) return null;
 	let count = 0;
 	for (const p of sig.getParameters()) {
 		if (p.name === 'this') continue;
 		const d = p.valueDeclaration;
-		if (d && ts.isParameter(d) && (!!d.initializer || !!d.dotDotDotToken)) break;
+		if (d && ts.isParameter(d) && (!!d.questionToken || !!d.initializer || !!d.dotDotDotToken)) break;
 		count++;
 	}
 	return count;

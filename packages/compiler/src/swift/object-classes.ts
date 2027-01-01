@@ -344,7 +344,8 @@ export const objectClassesMethods = {
 				const invoke = this.lenient ? this.marks.tryCode(`${RT.jsCallable}(self.${n}, ${swiftString(n)})()`) : this.marks.tryCode(`self.${n}()`);
 				return functionParts(f.type)?.result === 'Void' ? `{ ${invoke}; return nil }` : `{ ${invoke} }`;
 			};
-			const body = this.marks.tryCode(`${RT.jsOrdinaryToPrimitive}(hint, valueOf: ${call('valueOf')}, toString: ${call('toString')})`);
+			const shadowedToString = !own('toString') && fields.some((f) => f.name === 'toString' && !f.accessor);
+			const body = this.marks.tryCode(`${RT.jsOrdinaryToPrimitive}(hint, valueOf: ${call('valueOf')}, toString: ${call('toString')}${shadowedToString ? ', fallbackToString: false' : ''})`);
 			out.push({ conformance: 'JSToPrimitive', lines: [`    func jsToPrimitive(_ hint: String) throws -> Any? { ${body} }`], members: [['jsToPrimitive', { kind: 'func', params: '_ hint: String', throws: true, type: 'Any?' }]] });
 		}
 		if (fields.some((f) => f.symbol && f.name === 'jsToStringTag' && !f.accessor && f.type === 'String')) out.push({ conformance: 'JSToStringTag', lines: [], members: [] });

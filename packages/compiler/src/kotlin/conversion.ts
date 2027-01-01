@@ -291,7 +291,8 @@ export const conversionMethods = {
 			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${toPrimitive.ret === 'Unit' ? `kotlin.run { ${call}; null }` : call}`] });
 		} else if ((toStr && !toStr.params) || (valueOf && !valueOf.params)) {
 			const own = (m: typeof toStr) => (m && !m.params ? `{ this.${m.member}.invoke() }` : 'null');
-			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${RT.jsOrdinaryToPrimitive}(hint, ${own(valueOf)}, ${own(toStr)})`] });
+			const shadowedToString = !(toStr && !toStr.params) && fields.some((f) => f.name === 'toString' && !f.accessor);
+			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${RT.jsOrdinaryToPrimitive}(hint, ${own(valueOf)}, ${own(toStr)}${shadowedToString ? ', false' : ''})`] });
 		}
 		if (fields.some((f) => f.symbol && f.name === 'jsToStringTag' && !f.accessor && f.type === 'String')) out.push({ conformance: 'JSToStringTag', lines: [] });
 		const symbolIter = fields.find((x) => x.name === 'jsSymbolIterator' && !x.accessor);

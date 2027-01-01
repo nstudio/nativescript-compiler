@@ -1100,3 +1100,26 @@ export function buildDefaultedBranches(
 	branches.push(isSwift ? `else { ${lastBody} }` : `else ${lastBody}`);
 	return branches.join(' ');
 }
+
+/** Returns the raw variable reference when `bare` is a mutable variable identifier already declared untyped (`Any?`), avoiding TS-narrowed casts (`as! T` / `jsCastTo<T>`) when placed into an `Any?` slot. */
+export function untypedVarRead(
+	b: {
+		library?: unknown;
+		subst: ReadonlyMap<ts.Node, unknown>;
+		resolvers: ReadonlyMap<ts.Symbol, unknown>;
+		resolve(n: ts.Node): ts.Symbol | undefined;
+		declaredTypeOf(e: ts.Expression): string | null | undefined;
+		isAny(e: ts.Expression): boolean;
+		globalAlias(e: ts.Identifier): string | null | undefined;
+		refName(e: ts.Identifier): string;
+	},
+	e: ts.Expression,
+	bare: ts.Expression,
+): string | null {
+	if (b.library || !ts.isIdentifier(bare) || b.subst.has(bare) || b.subst.has(e) || b.isAny(bare)) return null;
+	const declT = b.declaredTypeOf(bare);
+	if (!declT || !isUntyped(parseNativeType(declT))) return null;
+	const sym = b.resolve(bare);
+	if (!sym || b.resolvers.has(sym) || !sym.valueDeclaration || !ts.isVariableDeclaration(sym.valueDeclaration) || sym.valueDeclaration.parent.flags & ts.NodeFlags.Const) return null;
+	return b.globalAlias(bare) ?? b.refName(bare);
+}

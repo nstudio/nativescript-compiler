@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { convertedRead } from '../semantics/states/predicates.ts';
 import type { NulledRead } from '../semantics/states/value-states.ts';
-import { buildDefaultedBranches, formatLiteralParamDefault, nullishSlotTypeOf, place, planDefaultedCall } from '../semantics/placement.ts';
+import { buildDefaultedBranches, formatLiteralParamDefault, nullishSlotTypeOf, place, planDefaultedCall, untypedVarRead } from '../semantics/placement.ts';
 import type { ResultSlot, ReturnCell } from '../semantics/placement.ts';
 import { THROWING_CODE, escapingFunction, escapingParam, functionParts, hasTopLevelArrow, ident, isFunctionType, isNullish, isOptional, nullishType, numberLiteralBranch, numericLiteralOnly, openSwiftChain, optionalElementsType, optionalType, postfixChain, splitTopLevel, swiftString, unwrapFunction, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
@@ -632,6 +632,8 @@ export const placementMethods = {
 			// A Promise executor's resolve held untyped: a function resolving the promise.
 			const resolvers = ts.isIdentifier(bare) ? this.resolvers.get(this.resolve(bare)!) : undefined;
 			if (resolvers) return `({ (__a: [Any?]) throws -> Any? in ${resolvers.name}.resolve(${resolvers.type === 'Void' ? '' : this.fromAnyCode(`${RT.jsArg}(__a, 0)`, resolvers.type, true)}); return nil } as JSFunction)`;
+			const rawVar = untypedVarRead(this, e, bare);
+			if (rawVar) return rawVar;
 			if (ts.isConditionalExpression(bare) && ([bare.whenTrue, bare.whenFalse].some((x) => x.kind === ts.SyntaxKind.NullKeyword) || this.states.nullBranches(bare))) {
 				return `(${this.cond(bare.condition)} ? ${this.coerce(bare.whenTrue, 'Any?')} : ${this.coerce(bare.whenFalse, 'Any?')})`;
 			}

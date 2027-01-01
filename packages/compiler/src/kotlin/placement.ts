@@ -5,7 +5,7 @@ import type { NulledRead } from '../semantics/states/value-states.ts';
 import { anyArguments, branch, cast, functionTypeParts, ident, isDeclarationName, isFunctionType, isNullable, isThisParameter, kotlinString, lambda, negated, nullishType, optionalType, returnsNull, slotFunctionParts, wrapsWhole, RT, adaptOf } from './syntax.ts';
 import { substitutedExpr } from '../semantics/lang.ts';
 import type { Translator } from './translator.ts';
-import { buildDefaultedBranches, conditionCell, formatLiteralParamDefault, nullishSlotTypeOf, planDefaultedCall } from '../semantics/placement.ts';
+import { buildDefaultedBranches, conditionCell, formatLiteralParamDefault, nullishSlotTypeOf, planDefaultedCall, untypedVarRead } from '../semantics/placement.ts';
 import type { ConditionCell } from '../semantics/placement.ts';
 import { isFunctionHeld, notedField, spelledOptional } from '../semantics/shapes.ts';
 import { keepsIdentity } from '../semantics/conversion.ts';
@@ -381,6 +381,8 @@ export const placementMethods = {
 				}
 			}
 			if (!this.library) {
+				const directVar = untypedVarRead(this, e, bare);
+				if (directVar) return directVar;
 				const rest = this.restCallable(bare);
 				if (rest) return rest;
 			}

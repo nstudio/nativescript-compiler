@@ -45,7 +45,19 @@ export function dataViewMethodCall(receiver: string, method: string, args: reado
 	}
 	const isBig = method === 'setBigInt64' || method === 'setBigUint64';
 	const valArg = args[1];
-	const val = !valArg || undefinedLiteral(valArg) ? (isBig ? ops.nullLit : ops.zero) : isBig ? (ops.typeOf(valArg).replace(/[?!]$/, '') === 'JSBigInt' ? ops.expr(valArg) : ops.coerceAny(valArg)) : num(valArg);
+	const val = !valArg || undefinedLiteral(valArg)
+		? isBig
+			? ops.nullLit
+			: ops.zero
+		: isBig
+			? ops.typeOf(valArg).replace(/[?!]$/, '') === 'JSBigInt'
+				? ops.expr(valArg)
+				: ops.coerceAny(valArg)
+			: ts.skipOuterExpressions(valArg).kind === ts.SyntaxKind.NullKeyword
+				? ops.zero
+				: ops.typeOf(valArg) === 'Double'
+					? ops.expr(valArg)
+					: ops.coerceAny(valArg);
 	if (isSet2) return `${receiver}.${method}(${offset}, ${val})`;
 	const le = toLittleEndian(args[2]);
 	return `${receiver}.${method}(${le ? `${offset}, ${val}, ${le}` : `${offset}, ${val}`})`;
@@ -128,21 +140,52 @@ export function bufferMethodCall(
 	};
 	if (receiverType === 'JSDataView') return dataViewMethodCall(receiver(), method, args, ops);
 	if (method === 'set') return typedArraySetCall(receiver(), receiverType, args, ops);
-	if ((method === 'slice' || method === 'subarray') && !args.some(ts.isSpreadElement) && args.some((x) => { const k = optionalBufferArgKind(x, (n) => b.typeOf(n)); return k === 'zero' || k === 'omitted' || k === 'untyped' || (k === 'number' && b.typeOf(x).replace(/[?!]$/, '') !== 'Double'); })) {
-		const idx = (x: ts.Expression) => {
-			switch (optionalBufferArgKind(x, (n) => b.typeOf(n))) {
-				case 'zero': return syntax.zero;
-				case 'omitted': return syntax.nullLit;
-				case 'double': return b.expr(x);
-				default: return ops.toNumber(x);
-			}
-		};
-		return syntax.wrapCall(`${receiver()}.${method}(${args.slice(0, 2).map(idx).join(', ')})`);
+	const idxArg = (x: ts.Expression) => {
+		switch (optionalBufferArgKind(x, (n) => b.typeOf(n))) {
+			case 'zero': return syntax.zero;
+			case 'omitted': return syntax.nullLit;
+			case 'double': return b.expr(x);
+			default: return ops.toNumber(x);
+		}
+	};
+	const needsOptionalIdx = (xs: readonly ts.Expression[]) =>
+		xs.some((x) => {
+			const k = optionalBufferArgKind(x, (n) => b.typeOf(n));
+			return k === 'zero' || k === 'omitted' || k === 'untyped' || (k === 'number' && b.typeOf(x).replace(/[?!]$/, '') !== 'Double');
+		});
+	if ((method === 'slice' || method === 'subarray') && !args.some(ts.isSpreadElement) && needsOptionalIdx(args.slice(0, 2))) {
+		return syntax.wrapCall(`${receiver()}.${method}(${args.slice(0, 2).map(idxArg).join(', ')})`);
+	}
+	if (method === 'copyWithin' && !args.some(ts.isSpreadElement) && needsOptionalIdx(args.slice(0, 3))) {
+		const targetArg = !args[0] || undefinedLiteral(args[0]) ? syntax.zero : idxArg(args[0]);
+		const restArgs = args.slice(1, 3).map(idxArg);
+		return syntax.wrapCall(`${receiver()}.copyWithin(${[targetArg, ...restArgs].join(', ')})`);
+	}
+	if (method === 'fill' && args.length >= 2 && !args.some(ts.isSpreadElement) && needsOptionalIdx(args.slice(1, 3))) {
+		const isBig = receiverType.startsWith('JSBig');
+		const val0 = args[0];
+		const fillVal = isBig ? (b.typeOf(val0).replace(/[?!]$/, '') === 'JSBigInt' ? b.expr(val0) : b.coerce(val0, 'Any?')) : b.typeOf(val0) === 'Double' ? b.expr(val0) : ops.toNumber(val0);
+		return syntax.wrapCall(`${receiver()}.fill(${[fillVal, ...args.slice(1, 3).map(idxArg)].join(', ')})`);
+	}
+	if (method === 'join' && args.length === 1 && !ts.isSpreadElement(args[0])) {
+		if (undefinedLiteral(args[0])) return `${receiver()}.join()`;
+		if (b.typeOf(args[0]) !== 'String') {
+			const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver()}, "join", ${b.coerce(args[0], 'Any?')})`);
+			return b.fromAnyCode(call, 'String', true);
+		}
+	}
+	if (method === 'toSorted' && args.length >= 1 && !ts.isSpreadElement(args[0])) {
+		if (undefinedLiteral(args[0])) return `${receiver()}.toSorted()`;
+		if (isUntyped(spelledType(b.typeOf(args[0]))) || ts.skipOuterExpressions(args[0]).kind === ts.SyntaxKind.NullKeyword) {
+			const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver()}, "toSorted", ${b.coerce(args[0], 'Any?')})`);
+			const resT = b.typeOf(callExpr);
+			return isUntyped(spelledType(resT)) ? call : b.fromAnyCode(call, resT, true);
+		}
 	}
 	if ((method === 'indexOf' || method === 'lastIndexOf' || method === 'includes') && args.length >= 2 && !args.some(ts.isSpreadElement)) {
 		const fromT = b.typeOf(args[1]).replace(/[?!]$/, '');
 		const fromKind = optionalBufferArgKind(args[1], (n) => b.typeOf(n));
-		if (fromKind === 'untyped' || (fromKind === 'number' && !['Double', 'Bool', 'Boolean', 'String'].includes(fromT))) {
+		if ((method === 'lastIndexOf' && (fromKind === 'zero' || fromKind === 'omitted')) || fromKind === 'untyped' || (fromKind === 'number' && !['Double', 'Bool', 'Boolean', 'String'].includes(fromT))) {
 			const call = syntax.wrapCall(`${syntax.jsCallMethod}(${receiver()}, ${syntax.stringLit(method)}, ${b.coerce(args[0], 'Any?')}, ${b.coerce(args[1], 'Any?')})`);
 			const resT = b.typeOf(callExpr);
 			return isUntyped(spelledType(resT)) ? call : b.fromAnyCode(call, resT, true);
