@@ -42,6 +42,23 @@ export class SwiftMarks extends CodeMarks {
 		return code;
 	}
 
+	/** Records a `jsArrayFrom(...)` conversion as present so callers do not inspect emitted text. */
+	arrayFromCode(code: string, type = 'JSArray'): string {
+		this.shaped(this.marked(code, { op: 'helper', name: 'jsArrayFrom', of: this.valueOf(code), rest: '' }), { presence: 'present', kind: 'class', baseType: type });
+		return code;
+	}
+
+	/** Whether `code` was produced by `jsArrayFrom(...)` (guaranteed non-optional `JSArray`). */
+	isArrayFrom(code: string): boolean {
+		const m = this.markOf(code);
+		return (m?.op === 'helper' && m.name === 'jsArrayFrom') || (m?.op === 'try' && m.of.mark?.op === 'helper' && m.of.mark.name === 'jsArrayFrom');
+	}
+
+	/** Whether `code` carries a `try` marker at its root (without regex-matching emitted text). */
+	hasTry(code: string): boolean {
+		return this.leadsWithTry(code) || this.markOf(code)?.op === 'try';
+	}
+
 	/** Returns the recorded emitted Swift shape for `code`, if any. */
 	shapeOf(code: string): SwiftShape | undefined {
 		return this.shapes.get(code);
@@ -169,7 +186,7 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `code!`. */
 	unwrappedCode(code: string): string {
-		if (this.isUnwrap(code) || code.endsWith('!') || /\bas!\s+[^)]+\)$/.test(code) || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
+		if (this.isUnwrap(code) || code.endsWith('!') || /\bas!\s+[^)]+\)$/.test(code) || this.isArrayFrom(code) || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
 		heldLoss('unwrappedCode', '!');
 		const target = openSwiftChain(code) ? `(${code})` : code;
 		const out = this.leading(this.marked(`${target}!`, { op: 'unwrap', of: this.valueOf(code) }), code);

@@ -3,11 +3,24 @@ import Foundation
 // Promises and the microtask queue, following ECMA-262 §27.2 job for job so that the
 // interleaving of callbacks matches V8's exactly.
 
+@usableFromInline protocol JSPromiseRejectable: AnyObject {
+    func settleRejected(_ reason: Any?)
+}
+
+@usableFromInline enum JSMicrotaskJob {
+    case thunk(() -> Void)
+    case double((Double) -> Void, Double)
+    case any((Any?) -> Void, Any?)
+    case thenDouble((Double) throws -> Double, Double, JSPromise<Double>)
+    case reject(JSPromiseRejectable, Any?)
+}
+
 /// Per-realm microtask queue state.
-final class JSMicrotasks {
+@usableFromInline final class JSMicrotasks {
     nonisolated deinit {}
-    private var queue: [(() -> Void)?] = []
+    private var ring: [JSMicrotaskJob?] = Array(repeating: nil, count: 64)
     private var head = 0
+    private var count = 0
     private var draining = false
     var pendingRejections: [JSRejection] = []
     var kept: [AnyObject] = []
@@ -17,11 +30,29 @@ final class JSMicrotasks {
     /// Per-realm override for unhandled promise rejections (used by workers to forward to `worker.onerror`).
     var onUnhandledRejection: ((Any?) -> Void)?
 
-    func enqueue(_ job: @escaping () -> Void) {
-        let wasEmpty = head >= queue.count
-        queue.append(job)
+    @inline(__always)
+    func push(_ job: JSMicrotaskJob) {
+        let wasEmpty = count == 0
+        var cap = ring.count
+        if count == cap {
+            let newCap = cap * 2
+            var grown: [JSMicrotaskJob?] = Array(repeating: nil, count: newCap)
+            let mask = cap - 1
+            for k in 0..<cap { grown[k] = ring[(head + k) & mask] }
+            ring = grown
+            head = 0
+            cap = newCap
+        }
+        ring[(head + count) & (cap - 1)] = job
+        count += 1
         if wasEmpty && !draining { onEnqueue?() }
     }
+
+    @usableFromInline func enqueue(_ job: @escaping () -> Void) { push(.thunk(job)) }
+    @usableFromInline func enqueueDouble(_ fn: @escaping (Double) -> Void, _ value: Double) { push(.double(fn, value)) }
+    @usableFromInline func enqueueAny(_ fn: @escaping (Any?) -> Void, _ value: Any?) { push(.any(fn, value)) }
+    @usableFromInline func enqueueThenDouble(_ fn: @escaping (Double) throws -> Double, _ value: Double, _ derived: JSPromise<Double>) { push(.thenDouble(fn, value, derived)) }
+    @usableFromInline func enqueueReject(_ derived: JSPromiseRejectable, _ reason: Any?) { push(.reject(derived, reason)) }
 
     func taskRan() { turned = true }
 
@@ -33,18 +64,23 @@ final class JSMicrotasks {
             if !kept.isEmpty { kept.removeAll() }
         }
         while true {
-            while head < queue.count {
-                let job = queue[head]!
-                queue[head] = nil
-                head += 1
-                job()
-                turned = true
-                if head >= 1024 && head * 2 >= queue.count {
-                    queue.removeFirst(head)
-                    head = 0
+            while count > 0 {
+                let h = head
+                let job = ring[h]!
+                ring[h] = nil
+                head = (h + 1) & (ring.count - 1)
+                count -= 1
+                switch job {
+                case .thunk(let f): f()
+                case .double(let f, let v): f(v)
+                case .any(let f, let v): f(v)
+                case .thenDouble(let f, let v, let derived):
+                    do { derived.settleFulfilled(try f(v)) } catch { derived.settleRejected(jsCaught(error)) }
+                case .reject(let derived, let r):
+                    derived.settleRejected(r)
                 }
+                turned = true
             }
-            queue.removeAll(keepingCapacity: true)
             head = 0
             if pendingRejections.isEmpty {
                 guard turned, self === JSRealm.main.microtasks, let onStable = Microtasks.onStable else { return }
@@ -64,7 +100,7 @@ final class JSMicrotasks {
 
 /// The microtask queue (HTML "perform a microtask checkpoint", Node's `runMicrotasks`).
 public enum Microtasks {
-    private static var current: JSMicrotasks { JSRealm.current().microtasks }
+    @usableFromInline static var current: JSMicrotasks { JSRealm.current().microtasks }
 
     static var pendingRejections: [JSRejection] {
         get { current.pendingRejections }
@@ -175,15 +211,19 @@ final class JSPromiseReactions {
 }
 
 /// Whether a value is an object (a Swift or Objective-C class instance), read from its type's metadata.
-func jsIsObjectValue<T>(_ value: T) -> Bool {
+@inlinable func jsIsObjectValue<T>(_ value: T) -> Bool {
     if T.self == Double.self || T.self == String.self || T.self == Bool.self || T.self == Void.self { return false }
+    return jsIsObjectValueSlow(value)
+}
+
+@usableFromInline func jsIsObjectValueSlow(_ value: Any) -> Bool {
     guard let object = jsFlat(value) else { return false }
     let kind = jsTypeKind(object)
     return kind == .swiftClass || kind == .objCClass
 }
 
 /// A JavaScript `Promise` (ECMA-262 §27.2). Rejection reasons are any JavaScript value.
-public final class JSPromise<T>: JSThenable, CustomStringConvertible {
+public final class JSPromise<T>: JSThenable, JSPromiseRejectable, CustomStringConvertible {
     nonisolated deinit {}
     @usableFromInline var state = JSPromiseState.pending
     @usableFromInline var result: T?
@@ -192,6 +232,9 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
     /// already settled).
     private var fulfilledReaction: ((T) -> Void)?
     private var rejectedReaction: ((Any?) -> Void)?
+    /// Fast slot for a single `JSPromise<Double>.then { ... -> Double }` without wrapper closures or `JSResolvers`.
+    private var thenDoubleFn: ((Double) throws -> Double)?
+    private var thenDoubleTarget: JSPromise<Double>?
     private var moreReactions: JSPromiseReactions?
     @usableFromInline var isHandled = false
     private var rejection: JSRejection?
@@ -203,6 +246,11 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
     private var viewRead: ((Any?) throws -> T)?
 
     @usableFromInline init() {}
+
+    @usableFromInline init(fulfilled value: T) {
+        self.state = .fulfilled
+        self.result = value
+    }
 
     /// `source` read as a promise of `T`s, each value read by `read` as a reaction gets it.
     static func view(_ source: JSPromise<Any?>, _ read: @escaping (Any?) throws -> T) -> JSPromise<T> {
@@ -311,23 +359,37 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
     }
 
     /// FulfillPromise.
-    func settleFulfilled(_ value: T) {
+    @usableFromInline func settleFulfilled(_ value: T) {
         guard state == .pending else { return }
         state = .fulfilled
         result = value
-        guard let first = fulfilledReaction else { return }
+        let firstThen = thenDoubleFn
+        let firstTarget = thenDoubleTarget
+        let first = fulfilledReaction
+        guard firstThen != nil || first != nil else { return }
         let more = moreReactions
         clearReactions()
-        Microtasks.enqueue { first(value) }
+        let queue = Microtasks.current
+        if let firstThen, let firstTarget, let d = value as? Double {
+            queue.enqueueThenDouble(firstThen, d, firstTarget)
+        } else if let first {
+            if T.self == Double.self {
+                queue.enqueueDouble(unsafeBitCast(first, to: ((Double) -> Void).self), unsafeBitCast(value, to: Double.self))
+            } else {
+                queue.enqueue { first(value) }
+            }
+        }
         for reaction in more?.fulfilled ?? [] {
             let fulfilled = reaction as! (T) -> Void
-            Microtasks.enqueue { fulfilled(value) }
+            queue.enqueue { fulfilled(value) }
         }
     }
 
     private func clearReactions() {
         fulfilledReaction = nil
         rejectedReaction = nil
+        thenDoubleFn = nil
+        thenDoubleTarget = nil
         moreReactions = nil
     }
 
@@ -336,16 +398,19 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
         guard state == .pending else { return }
         state = .rejected
         self.reason = reason
+        let firstTarget = thenDoubleTarget
         let first = rejectedReaction
         let more = moreReactions
         clearReactions()
+        let queue = Microtasks.current
         if !isHandled {
             let record = JSRejection(reason)
             rejection = record
-            Microtasks.pendingRejections.append(record)
+            queue.pendingRejections.append(record)
         }
-        if let first { Microtasks.enqueue { first(reason) } }
-        for rejected in more?.rejected ?? [] { Microtasks.enqueue { rejected(reason) } }
+        if let firstTarget { queue.enqueueReject(firstTarget, reason) }
+        else if let first { queue.enqueueAny(first, reason) }
+        for rejected in more?.rejected ?? [] { queue.enqueueAny(rejected, reason) }
     }
 
     /// PerformPromiseThen. The callbacks are the whole reaction jobs: each runs as its own microtask.
@@ -354,7 +419,14 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
     @inlinable func performThen(_ onFulfilled: @escaping (T) -> Void, _ onRejected: @escaping (Any?) -> Void) {
         if state == .fulfilled, let value = result {
             isHandled = true
-            Microtasks.enqueue { onFulfilled(value) }
+            let queue = Microtasks.current
+            if T.self == Double.self {
+                queue.enqueueDouble(unsafeBitCast(onFulfilled, to: ((Double) -> Void).self), unsafeBitCast(value, to: Double.self))
+            } else if T.self == Any?.self {
+                queue.enqueueAny(unsafeBitCast(onFulfilled, to: ((Any?) -> Void).self), unsafeBitCast(value, to: Any?.self))
+            } else {
+                queue.enqueue { onFulfilled(value) }
+            }
             return
         }
         performThenSettling(onFulfilled, onRejected)
@@ -371,7 +443,7 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
         }
         switch state {
         case .pending:
-            if fulfilledReaction == nil {
+            if fulfilledReaction == nil && thenDoubleTarget == nil {
                 fulfilledReaction = onFulfilled
                 rejectedReaction = onRejected
             } else {
@@ -385,8 +457,7 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
             Microtasks.enqueue { onFulfilled(value) }
         case .rejected:
             if !isHandled { rejection?.handled = true }
-            let reason = self.reason
-            Microtasks.enqueue { onRejected(reason) }
+            Microtasks.current.enqueueAny(onRejected, self.reason)
         }
         isHandled = true
     }
@@ -395,20 +466,42 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
 
     @discardableResult
     public func then<U>(_ onFulfilled: @escaping (T) throws -> U) -> JSPromise<U> {
-        let (derived, resolvers) = JSPromise<U>.pending()
+        let derived = JSPromise<U>()
+        if T.self == Double.self && U.self == Double.self && viewed == nil {
+            let fn = unsafeBitCast(onFulfilled, to: ((Double) throws -> Double).self)
+            let target = unsafeDowncast(derived, to: JSPromise<Double>.self)
+            switch state {
+            case .pending:
+                if fulfilledReaction == nil && thenDoubleTarget == nil {
+                    thenDoubleFn = fn
+                    thenDoubleTarget = target
+                    isHandled = true
+                    return derived
+                }
+            case .fulfilled:
+                isHandled = true
+                Microtasks.current.enqueueThenDouble(fn, unsafeBitCast(result!, to: Double.self), target)
+                return derived
+            case .rejected:
+                if !isHandled { rejection?.handled = true }
+                isHandled = true
+                Microtasks.current.enqueueReject(target, reason)
+                return derived
+            }
+        }
         performThen({ value in
-            do { resolvers.resolve(try onFulfilled(value)) } catch { resolvers.reject(jsCaught(error)) }
-        }, { resolvers.reject($0) })
+            do { derived.resolveWith(try onFulfilled(value)) } catch { derived.settleRejected(jsCaught(error)) }
+        }, { derived.settleRejected($0) })
         return derived
     }
 
     @discardableResult
     public func then<U>(_ onFulfilled: @escaping (T) throws -> U, _ onRejected: @escaping (Any?) throws -> U) -> JSPromise<U> {
-        let (derived, resolvers) = JSPromise<U>.pending()
+        let derived = JSPromise<U>()
         performThen({ value in
-            do { resolvers.resolve(try onFulfilled(value)) } catch { resolvers.reject(jsCaught(error)) }
+            do { derived.resolveWith(try onFulfilled(value)) } catch { derived.settleRejected(jsCaught(error)) }
         }, { reason in
-            do { resolvers.resolve(try onRejected(reason)) } catch { resolvers.reject(jsCaught(error)) }
+            do { derived.resolveWith(try onRejected(reason)) } catch { derived.settleRejected(jsCaught(error)) }
         })
         return derived
     }
@@ -426,20 +519,20 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
 
     @discardableResult
     public func thenAdopt<U>(_ onFulfilled: @escaping (T) throws -> JSPromise<U>) -> JSPromise<U> {
-        let (derived, resolvers) = JSPromise<U>.pending()
+        let derived = JSPromise<U>()
         performThen({ value in
-            do { resolvers.resolve(promise: try onFulfilled(value)) } catch { resolvers.reject(jsCaught(error)) }
-        }, { resolvers.reject($0) })
+            do { derived.adopt(try onFulfilled(value)) } catch { derived.settleRejected(jsCaught(error)) }
+        }, { derived.settleRejected($0) })
         return derived
     }
 
     @discardableResult
     public func thenAdopt<U>(_ onFulfilled: @escaping (T) throws -> JSPromise<U>, _ onRejected: @escaping (Any?) throws -> JSPromise<U>) -> JSPromise<U> {
-        let (derived, resolvers) = JSPromise<U>.pending()
+        let derived = JSPromise<U>()
         performThen({ value in
-            do { resolvers.resolve(promise: try onFulfilled(value)) } catch { resolvers.reject(jsCaught(error)) }
+            do { derived.adopt(try onFulfilled(value)) } catch { derived.settleRejected(jsCaught(error)) }
         }, { reason in
-            do { resolvers.resolve(promise: try onRejected(reason)) } catch { resolvers.reject(jsCaught(error)) }
+            do { derived.adopt(try onRejected(reason)) } catch { derived.settleRejected(jsCaught(error)) }
         })
         return derived
     }
@@ -447,9 +540,9 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
     /// `catch` recovering with a value of the promise's own type.
     @discardableResult
     public func `catch`(_ onRejected: @escaping (Any?) throws -> T) -> JSPromise<T> {
-        let (derived, resolvers) = JSPromise<T>.pending()
-        performThen({ resolvers.resolve($0) }, { reason in
-            do { resolvers.resolve(try onRejected(reason)) } catch { resolvers.reject(jsCaught(error)) }
+        let derived = JSPromise<T>()
+        performThen({ derived.resolveWith($0) }, { reason in
+            do { derived.resolveWith(try onRejected(reason)) } catch { derived.settleRejected(jsCaught(error)) }
         })
         return derived
     }
@@ -463,18 +556,18 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
     /// `catch` recovering with another type (`p.catch(e => console.error(e))`): the result is dynamic.
     @discardableResult
     public func `catch`<U>(_ onRejected: @escaping (Any?) throws -> U) -> JSPromise<Any?> {
-        let (derived, resolvers) = JSPromise<Any?>.pending()
-        performThen({ resolvers.resolve(jsBox($0)) }, { reason in
-            do { resolvers.resolve(jsBox(try onRejected(reason))) } catch { resolvers.reject(jsCaught(error)) }
+        let derived = JSPromise<Any?>()
+        performThen({ derived.resolveWith(jsBox($0)) }, { reason in
+            do { derived.resolveWith(jsBox(try onRejected(reason))) } catch { derived.settleRejected(jsCaught(error)) }
         })
         return derived
     }
 
     @discardableResult
     public func catchAdopt(_ onRejected: @escaping (Any?) throws -> JSPromise<T>) -> JSPromise<T> {
-        let (derived, resolvers) = JSPromise<T>.pending()
-        performThen({ resolvers.resolve($0) }, { reason in
-            do { resolvers.resolve(promise: try onRejected(reason)) } catch { resolvers.reject(jsCaught(error)) }
+        let derived = JSPromise<T>()
+        performThen({ derived.resolveWith($0) }, { reason in
+            do { derived.adopt(try onRejected(reason)) } catch { derived.settleRejected(jsCaught(error)) }
         })
         return derived
     }
@@ -506,10 +599,11 @@ public final class JSPromise<T>: JSThenable, CustomStringConvertible {
 
     /// `Promise.resolve(value)`.
     @discardableResult
-    public static func resolve(_ value: T) -> JSPromise<T> {
+    @inlinable public static func resolve(_ value: T) -> JSPromise<T> {
+        if !jsIsObjectValue(value) { return JSPromise(fulfilled: value) }
         if let promise = value as? JSPromise<T> { return promise }
-        let (promise, resolvers) = pending()
-        resolvers.resolve(value)
+        let promise = JSPromise<T>()
+        promise.resolveWith(value)
         return promise
     }
 
@@ -842,13 +936,24 @@ public final class JSAsync<T> {
     public let promise = JSPromise<T>()
     /// The promise's resolving functions' already-resolved flag, which `JSResolvers` would hold.
     @usableFromInline var resolved = false
+    /// Cached error handler shared across every `await` in this async function; cleared on settle to avoid retain cycles.
+    @usableFromInline var _onError: ((Any?) -> Void)?
 
     @inlinable public init() {}
+
+    /// Cached rejection handler for lowered `await` continuations.
+    @inlinable public var onError: (Any?) -> Void {
+        if let existing = _onError { return existing }
+        let fn: (Any?) -> Void = { [self] in self.throwValue($0) }
+        _onError = fn
+        return fn
+    }
 
     /// `return value`.
     @inlinable public func returnValue(_ value: T) {
         guard !resolved else { return }
         resolved = true
+        _onError = nil
         promise.resolveWith(value)
     }
 
@@ -857,6 +962,7 @@ public final class JSAsync<T> {
     public func returnPromise(_ other: JSPromise<T>) {
         guard !resolved else { return }
         resolved = true
+        _onError = nil
         promise.adopt(other)
     }
 
@@ -864,6 +970,7 @@ public final class JSAsync<T> {
     public func throwValue(_ error: Any?) {
         guard !resolved else { return }
         resolved = true
+        _onError = nil
         promise.settleRejected(error)
     }
 

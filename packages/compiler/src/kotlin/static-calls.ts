@@ -9,7 +9,7 @@ import { arrayFromLengthInit, objectCoercibleArgMayBeNullish } from '../semantic
 import { assignsArrayIntoObject, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { arrayFromArgumentsCall, arrayOfCall, isZeroArgCallback } from '../semantics/apis/array.ts';
-import { checkedObjectHasOwn, checkDefinePropertiesDescriptors } from '../semantics/apis/object.ts';
+import { checkedObjectHasOwn, checkDefinePropertiesDescriptors, nulledFromEntriesCall } from '../semantics/apis/object.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
@@ -82,6 +82,8 @@ export const staticCallsMethods = {
 					const check = requireObj ? `${RT.jsRequireObjectCoercible}(__o); ` : '';
 					return `kotlin.run { val __o: Any? = ${recv}; ${check}JSArray<${method === 'values' ? value : `Pair<String, ${value}>`}>(${RT.jsKeysOf}(__o).mapNotNull { if (!${RT.jsPropertyIsEnumerable}(__o, it)) null else ${method === 'values' ? read : `Pair(it, ${read})`} }) }`;
 				}
+				const nulledFromEntries = method === 'fromEntries' ? nulledFromEntriesCall(e, this.checker, RT.jsObjectFromEntries, (a) => this.iterable(a), 'nilIsNull = true') : null;
+				if (nulledFromEntries) return nulledFromEntries;
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, ${method === 'seal'})`;
 				// A declared function by its reference, which every read of it gives (its properties are keyed by it).
 				const definedOn = (x: ts.Expression) => (ts.isIdentifier(x) && this.resolve(x)?.valueDeclaration && ts.isFunctionDeclaration(this.resolve(x)!.valueDeclaration!) ? this.functionValue(x) : this.coerce(x, 'Any?'));

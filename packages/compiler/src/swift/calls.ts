@@ -483,7 +483,7 @@ export const callsMethods = {
 				try {
 					const body = t === 'String' ? this.stringMethod(method, target, e) : this.numberMethod(method, target, e);
 					const bodyThrows = e.arguments.some((a) => this.throwsInfo.expr(a)) || /\btry\s/.test(body);
-					return `${bodyThrows ? 'try ' : ''}(${recv} as ${t}?).map { (${v}: ${t}) ${bodyThrows ? 'throws ' : ''}in ${bodyThrows && !/^\s*try\s/.test(body) ? `try ${body}` : body} }`;
+					return `${bodyThrows ? 'try ' : ''}(${recv} as ${t}?).map { (${v}: ${t}) ${bodyThrows ? 'throws ' : ''}in ${this.marks.tryBefore(bodyThrows ? 'try ' : '', body)} }`;
 				} finally {
 					this.subst.delete(target);
 				}

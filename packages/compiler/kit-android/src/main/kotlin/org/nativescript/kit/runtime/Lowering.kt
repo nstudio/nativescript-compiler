@@ -10,9 +10,6 @@ fun jsTupleList(tuple: Any?): List<Any?> = when (tuple) {
     else -> emptyList()
 }
 
-/** The function a lowered async body routes its errors to. */
-val <T> JSAsync<T>.onError: (Any?) -> Unit get() = { throwValue(it) }
-
 /** `Math.log2`: exact for powers of two, as V8's is. */
 fun jsLog2(x: Double): Double {
     if (x > 0 && !x.isInfinite()) {

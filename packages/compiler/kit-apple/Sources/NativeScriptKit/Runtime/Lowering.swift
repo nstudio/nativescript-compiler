@@ -90,7 +90,8 @@ public func jsArrayFrom<T>(_ value: Any?, _ element: (Any?) throws -> T) rethrow
     if let same = flat as? JSArray<T> { return same }
     if let view = flat as? JSArrayProtocol, let source = view.jsViewSource as? JSArray<T> { return source }
     if T.self == Any?.self, let typed = flat as? JSArrayProtocol { return unsafeDowncast(typed.jsUntyped, to: JSArray<T>.self) }
-    guard let array = value as? JSArrayProtocol else { return JSArray<T>() }
+    if let match = flat as? JSMatch { return JSArray(try match.values.jsAnyElements.map(element)) }
+    guard let array = flat as? JSArrayProtocol else { return JSArray<T>() }
     return JSArray(try array.jsAnyElements.map(element))
 }
 

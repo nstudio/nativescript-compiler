@@ -108,20 +108,53 @@ fun jsNotedNullish(value: Any?, nulls: Set<String>?, unset: Set<String>?, key: S
 class JSLiteralKeys(var nulls: MutableSet<String>? = null, var unset: MutableSet<String>? = null) {
     /** An untyped value, before it is converted to the field's type, which holds null and undefined both as Kotlin's null. */
     fun untyped(key: String, value: Any?): Any? {
-        if (value == null) unset = (unset ?: mutableSetOf()).also { it.add(key) } else if (value is JSNull) nulls = (nulls ?: mutableSetOf()).also { it.add(key) }
+        if (value == null) setUnset(key) else if (value is JSNull) setNull(key) else present(key)
         return value
     }
 
     /** A typed value, whose null is undefined. */
     fun <T> typed(key: String, value: T): T {
-        if (value == null) unset = (unset ?: mutableSetOf()).also { it.add(key) }
+        if (value == null) setUnset(key) else present(key)
         return value
     }
 
     /** A typed value, whose null is null. */
     fun <T> nulled(key: String, value: T): T {
-        if (value == null) nulls = (nulls ?: mutableSetOf()).also { it.add(key) }
+        if (value == null) setNull(key) else present(key)
         return value
+    }
+
+    /** Marks `key` as holding JavaScript `null`. */
+    fun setNull(key: String) {
+        unset?.remove(key)
+        if (unset?.isEmpty() == true) unset = null
+        nulls = (nulls ?: mutableSetOf()).also { it.add(key) }
+    }
+
+    /** Marks `key` as holding JavaScript `undefined`. */
+    fun setUnset(key: String) {
+        nulls?.remove(key)
+        if (nulls?.isEmpty() == true) nulls = null
+        unset = (unset ?: mutableSetOf()).also { it.add(key) }
+    }
+
+    /** Clears any prior null/unset note for `key` when overwritten with a present non-null value. */
+    fun present(key: String) {
+        nulls?.remove(key)
+        if (nulls?.isEmpty() == true) nulls = null
+        unset?.remove(key)
+        if (unset?.isEmpty() == true) unset = null
+    }
+
+    /** Copies null/unset status for optional `keys` present on a spread `source`. */
+    fun spread(source: Any?, keys: List<String>) {
+        val dynamic = jsBox(source) as? JSDynamic ?: return
+        val own = dynamic.jsKeys.toHashSet()
+        for (key in keys) {
+            if (key !in own) continue
+            val v = dynamic.jsGet(key)
+            if (v == null) setUnset(key) else if (v is JSNull) setNull(key) else present(key)
+        }
     }
 }
 
@@ -1332,7 +1365,7 @@ fun jsAssertedNumberOrUndefined(value: Any?): Double? = if (value == null || val
  * `element`, an empty state read as `jsArrayFrom` reads it, and any other value JavaScript's TypeError there.
  */
 fun <T> jsCheckedArray(value: Any?, element: (Any?) -> T): JSArray<T> {
-    if (value == null || value === JSNull || value === Unit || value is JSArray<*> || value.javaClass.isArray) return jsArrayFrom(value, element)
+    if (value == null || value === JSNull || value === Unit || value is JSArray<*> || value is JSMatch || value.javaClass.isArray) return jsArrayFrom(value, element)
     throw JSException(JSTypeError("${jsTypeof(value)} is not an array"))
 }
 

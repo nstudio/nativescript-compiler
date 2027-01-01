@@ -3,7 +3,7 @@ import { superNodes, thisNodes, untypedArrayDestructuringParam } from './ast.ts'
 import { BUFFER_TYPES, BUILTIN_CONSTRUCTOR_CLASSES } from './globals.ts';
 import { heldOf, isPrimitive, isUntyped, presentOf, spelledType } from './types.ts';
 import type { Form } from './forms/forms.ts';
-import { admitsUndefined, alwaysThrows, containsThis, hasStatic, intersectionAliasMembers, jsKeyOrder, literalKey, onlyUndefined, protocolMethodName } from './lang.ts';
+import { admitsUndefined, alwaysThrows, assertedOperand, containsThis, hasStatic, intersectionAliasMembers, jsKeyOrder, literalKey, onlyUndefined, protocolMethodName } from './lang.ts';
 import type { ValueStates } from './states/value-states.ts';
 import { programBase } from './classes.ts';
 import { assignsClassFields } from './class-plan.ts';
@@ -13,6 +13,7 @@ import { programSymbolKey } from '../program/stable-names.ts';
 export { accessorDefinable, declaredFieldOf, definedKeysOf, restrictsField, definedFieldOf, readByKey, definedKeysIn, definedNamesOf, definedFieldNames, definesDuringConstruction, assignsArrayIntoObject, literalOverArray, isDefinedObjectLiteral } from './shape-defined-keys.ts';
 export type { DefinedKeys } from './shape-defined-keys.ts';
 export { implementedOptionalMembers, instanceKeysOf, replaceableMethod, expandoRootsOf, definesRunTimeKey, classesGivenUndeclaredMembers, membersOverTypeParameter } from './shape-instance-keys.ts';
+import { resultShapeNamed } from './result-shapes.ts';
 export { holdsGenericResult, bindsByResult, namesKeptTypeParameter, boundRestParameter, classOverHeldResult, classOverHeldResultMessage, resultShapesOf, definedField, untypedResultField, untypedResultBinding, resultShapeNamed } from './result-shapes.ts';
 export type { ResultFields } from './result-shapes.ts';
 export { ShapeMap } from './shape-map.ts';
@@ -594,6 +595,72 @@ export function literalNotes(e: ts.ObjectLiteralExpression, states: ValueStates,
 		return untyped() || admitsUndefined(t) || (!!form?.undefined && !form.null) ? 'run' : null;
 	};
 	return new Map(values.map(({ p, key, value }) => [p, { null: nulls.has(p), unset: unset(key, value) }]));
+}
+
+/** Optional field names of `order` whose null/unset state must be tracked across spreads in `e`. */
+export function spreadTrackedFields(e: ts.ObjectLiteralExpression, order: readonly { name: string; type: string }[], tracks: boolean): string[] {
+	if (!tracks || !e.properties.some(ts.isSpreadAssignment)) return [];
+	return order.filter((f) => heldOf(spelledType(f.type)) === 'optional').map((f) => f.name);
+}
+
+/** Pushes a `JSLiteralKeys` update into `out` when a literal has spreads and `key` is a tracked optional field. */
+export function recordSpreadPropertyKey(out: string[], keysVar: string | null, key: string, note: KeyNoting | undefined, tracked: readonly string[], str: (s: string) => string, untypedExpr?: () => string): void {
+	if (!keysVar || !tracked.includes(key)) return;
+	if (note?.null) out.push(`${keysVar}.setNull(${str(key)})`);
+	else if (note?.unset === 'given') out.push(`${keysVar}.setUnset(${str(key)})`);
+	else if (note?.unset === 'untyped' && untypedExpr) out.push(`${keysVar}.untyped(${str(key)}, ${untypedExpr()})`);
+	else if (note?.unset !== 'run') out.push(`${keysVar}.present(${str(key)})`);
+}
+
+/** Library mode: records each optional key named in a result-interface literal as present (even when undefined). */
+export function addResultShapeUnsetKeys(b: Parameters<typeof resultShapeNamed>[0] & { readonly checker: ts.TypeChecker }, target: string, e: ts.ObjectLiteralExpression, order: readonly { name: string; type: string }[], unsetKeys: string[]): void {
+	if (!resultShapeNamed(b, target)) return;
+	for (const p of e.properties) {
+		const key = ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) ? (literalKey(p.name, b.checker) ?? p.name.getText()) : null;
+		const f = key !== null ? order.find((x) => x.name === key) : undefined;
+		if (key !== null && f && holdsNil(heldOf(spelledType(f.type))) && !unsetKeys.includes(key)) unsetKeys.push(key);
+	}
+}
+
+/** Classifies an object literal with an untyped spread (`{ ...anyVal, ... }`): dynamic object, refusal node, or none. */
+export function untypedSpreadPlan(
+	e: ts.ObjectLiteralExpression,
+	library: boolean,
+	lenient: boolean,
+	inPlugin: boolean,
+	isAny: (x: ts.Expression) => boolean,
+): 'none' | 'dynamic' | { refuse: ts.ObjectLiteralElementLike } {
+	if (library || !e.properties.some((p) => ts.isSpreadAssignment(p) && isAny(p.expression))) return 'none';
+	const own = e.properties.find((p) => ts.isMethodDeclaration(p) || ts.isAccessor(p) || (ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0));
+	if (!own) return 'dynamic';
+	return !lenient && !inPlugin ? { refuse: own } : 'none';
+}
+
+/** Resolves the declaration and optional intersection alias members for a typed object literal. */
+export function resolveObjectLiteralDecl(
+	checker: ts.TypeChecker,
+	type: ts.Type,
+	name: string,
+	appInterfaces?: readonly { name: string; type: ts.Type }[] | null,
+): { decl: ts.Declaration | undefined; joined: readonly ts.TypeElement[] | null } {
+	const nonNull = checker.getNonNullableType(type);
+	let decl = nonNull.getSymbol()?.declarations?.[0];
+	const conforming = appInterfaces?.find((i) => i.name === name);
+	if (conforming && !(decl && ts.isInterfaceDeclaration(decl) && decl.name.text === name)) decl = conforming.type.getSymbol()?.declarations?.[0];
+	const alias = nonNull.aliasSymbol?.declarations?.[0] ?? conforming?.type.aliasSymbol?.declarations?.[0];
+	const joined = alias && ts.isTypeAliasDeclaration(alias) ? intersectionAliasMembers(alias, checker) : null;
+	return { decl, joined };
+}
+
+/** Flattens the leaf expressions of a nested conditional expression. */
+export function conditionalLeaves(x: ts.Expression): ts.Expression[] {
+	const b = ts.skipParentheses(x);
+	return ts.isConditionalExpression(b) ? [...conditionalLeaves(b.whenTrue), ...conditionalLeaves(b.whenFalse)] : [x];
+}
+
+/** Returns the untyped asserted operand under `x` when `fieldType` is typed (not `Any?`), else null. */
+export function untypedAssertedUnder(fieldType: string, x: ts.Expression, isAny: (y: ts.Expression) => boolean): ts.Expression | null {
+	return heldOf(spelledType(fieldType)) === 'any' ? null : assertedOperand(x, isAny);
 }
 
 interface ClassKeysOf {

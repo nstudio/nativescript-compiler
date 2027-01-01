@@ -8,7 +8,7 @@ import { arrayFromLengthInit, objectCoercibleArgMayBeNullish } from '../semantic
 import { assignsArrayIntoObject, definesDuringConstruction, restrictsField, definedField, shapeArrayGuardAccess } from '../semantics/shapes.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { arrayFromArgumentsCall, arrayOfCall, isZeroArgCallback } from '../semantics/apis/array.ts';
-import { checkedObjectHasOwn, checkDefinePropertiesDescriptors } from '../semantics/apis/object.ts';
+import { checkedObjectHasOwn, checkDefinePropertiesDescriptors, nulledFromEntriesCall } from '../semantics/apis/object.ts';
 import { staticFunction } from '../semantics/apis/statics.ts';
 import { stringCodeArgs } from '../semantics/apis/string.ts';
 import { runtimeCall } from '../semantics/apis/api.ts';
@@ -80,6 +80,8 @@ export const staticCallsMethods = {
 					const made = `{ (__o: Any?) throws -> JSArray<${method === 'values' ? value : `(String, ${value})`}> in ${check}return JSArray(try ${RT.jsKeysOf}(__o).compactMap { guard ${RT.jsPropertyIsEnumerable}(__o, $0) else { return nil }; return ${method === 'values' ? read : `($0, ${read})`} }) }(${keyed(arg(0))})`;
 					return this.marks.ownTried(made);
 				}
+				const nulledFromEntries = method === 'fromEntries' ? nulledFromEntriesCall(e, this.checker, RT.jsObjectFromEntries, (a) => this.iterable(a), 'nilIsNull: true') : null;
+				if (nulledFromEntries) return nulledFromEntries;
 				if (method === 'seal' || method === 'preventExtensions') return `${RT.jsRestrict}(${this.expr(arg(0))}, sealed: ${method === 'seal'})`;
 				if (method === 'getOwnPropertyDescriptor') return `${RT.jsOwnPropertyDescriptor}(${this.restArgument(e, arg(0), 'Any?')}, ${this.propertyKey(arg(1))})`;
 				if (method === 'defineProperty' || method === 'defineProperties') this.refuseRunTimeDefine(e);

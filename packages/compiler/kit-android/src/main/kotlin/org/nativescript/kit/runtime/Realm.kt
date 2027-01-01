@@ -91,8 +91,10 @@ class JSRealm internal constructor() {
         /** The app's realm: its thread is the one that loads it until the host names its main looper's. */
         val main = JSRealm().also { it.thread = Thread.currentThread() }
         private val entered = ThreadLocal<JSRealm?>()
-        fun current(): JSRealm = entered.get() ?: main
+        @Volatile private var hasWorkers = false
+        fun current(): JSRealm = if (!hasWorkers) main else (entered.get() ?: main)
         internal fun enter(realm: JSRealm) {
+            hasWorkers = true
             realm.thread = Thread.currentThread()
             entered.set(realm)
         }

@@ -70,3 +70,17 @@ export function checkDefinePropertiesDescriptors(
 		check(target, ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) ? p.name : undefined, ts.isPropertyAssignment(p) ? p.initializer : p);
 	}
 }
+
+/** Whether a `Record<string, V>` / index-signature type's value admits `null` and not `undefined` (so `nil`/`null` entries represent JS `null`). */
+export function recordNilIsNull(checker: ts.TypeChecker, type: ts.Type): boolean {
+	const val = checker.getIndexTypeOfType(checker.getNonNullableType(type), ts.IndexKind.String);
+	if (!val || (val.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return false;
+	const parts = val.isUnion() ? val.types : [val];
+	return parts.some((u) => !!(u.flags & ts.TypeFlags.Null)) && !parts.some((u) => !!(u.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)));
+}
+
+/** Emits `jsObjectFromEntries(iterable, nilIsNull)` when the result record's value type is `T | null`, else null. */
+export function nulledFromEntriesCall(e: ts.CallExpression, checker: ts.TypeChecker, rtFn: string, iterable: (a: ts.Expression) => string, flag: string): string | null {
+	if (!e.arguments[0] || !recordNilIsNull(checker, checker.getTypeAtLocation(e))) return null;
+	return `${rtFn}(${iterable(e.arguments[0])}, ${flag})`;
+}

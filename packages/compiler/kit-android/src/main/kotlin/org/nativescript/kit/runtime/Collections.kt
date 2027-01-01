@@ -422,21 +422,25 @@ open class JSSet<T>() : Iterable<T>, JSReactiveConvertible {
  * An object used as a dictionary (`Record<string, V>`, `{ [key: string]: V }`): JavaScript's
  * key order (integer-like keys ascending, then insertion order) and reference semantics.
  */
-class JSRecord<V>(val obj: JSObject) : JSDynamic, JSReactiveConvertible {
+class JSRecord<V>(val obj: JSObject, val nilIsNull: Boolean = false) : JSDynamic, JSReactiveConvertible {
     internal var backing: JSDynamic? = null
 
-    constructor() : this(JSObject())
+    constructor(nilIsNull: Boolean = false) : this(JSObject(), nilIsNull)
 
-    constructor(entries: List<Pair<String, V>>) : this() {
-        for ((k, v) in entries) obj[k] = v
+    constructor(entries: List<Pair<String, V>>, nilIsNull: Boolean = false) : this(JSObject(), nilIsNull) {
+        for ((k, v) in entries) obj[k] = if (nilIsNull) jsNulled(v) else v
     }
 
     @Suppress("UNCHECKED_CAST")
-    operator fun get(key: String): V? = if (obj.has(key) || backing == null) obj.jsGet(key) as V? else backing?.jsGet(key) as V?
+    private fun unwrapNull(raw: Any?): V? = (if (nilIsNull && raw === JSNull) null else raw) as V?
+
+    @Suppress("UNCHECKED_CAST")
+    operator fun get(key: String): V? = unwrapNull(if (obj.has(key) || backing == null) obj.jsGet(key) else backing?.jsGet(key))
 
     operator fun set(key: String, value: V?) {
-        obj[key] = value
-        backing?.jsSet(key, value)
+        val stored = if (nilIsNull) jsNulled(value) else value
+        obj[key] = stored
+        backing?.jsSet(key, stored)
     }
 
     fun delete(key: String): Boolean = obj.delete(key)
@@ -444,9 +448,9 @@ class JSRecord<V>(val obj: JSObject) : JSDynamic, JSReactiveConvertible {
 
     val keys: JSArray<String> get() = JSArray(obj.jsKeys)
     @Suppress("UNCHECKED_CAST")
-    val values: JSArray<V> get() = JSArray(obj.jsKeys.map { obj[it] as V })
+    val values: JSArray<V> get() = JSArray(obj.jsKeys.map { unwrapNull(obj[it]) as V })
     @Suppress("UNCHECKED_CAST")
-    val entries: JSArray<Pair<String, V>> get() = JSArray(obj.jsKeys.map { Pair(it, obj[it] as V) })
+    val entries: JSArray<Pair<String, V>> get() = JSArray(obj.jsKeys.map { Pair(it, unwrapNull(obj[it]) as V) })
 
     override fun jsGet(key: String): Any? = if (obj.has(key) || backing == null) obj.jsGet(key) else backing?.jsGet(key)
     override fun jsSet(key: String, value: Any?) {

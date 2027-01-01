@@ -69,7 +69,7 @@ export const fromAnyMethods = {
 		if (!array || !this.lenient) return this.fromAnyCodeValue(code, type, true);
 		observers.keep?.('swift', 'untyped-read', 'Any?', type, this.currentFile, !!this.library);
 		const el = this.arrayElementFromAny(array[1]);
-		const made = `${RT.jsArrayFrom}(${code}${typedElement('JSArray', array[1])}, { ${el.code} })`;
+		const made = this.marks.arrayFromCode(`${RT.jsArrayFrom}(${code}${typedElement('JSArray', array[1])}, { ${el.code} })`, type);
 		return el.mark?.op === 'try' ? this.marks.tried(made) : this.marks.valued(made);
 	},
 
@@ -171,7 +171,8 @@ export const fromAnyMethods = {
 			if (balanced && depth === 0) return code;
 		}
 		const el = this.arrayElementFromAny(element);
-		return this.marks.tryIf(el.mark?.op === 'try', `${RT.jsArrayFrom}(${code}) { ${el.code} }`);
+		const made = this.marks.arrayFromCode(`${RT.jsArrayFrom}(${code}) { ${el.code} }`, `JSArray<${element}>`);
+		return this.marks.tryIf(el.mark?.op === 'try', made);
 	},
 
 	/** An untyped array's element read as `type` (`$0`): lenient code's object elements are checked present, as Swift's array holds no undefined. */
@@ -245,7 +246,7 @@ export const fromAnyMethods = {
 		if (m) {
 			observers.keep?.('swift', 'untyped-read', 'Any?', type, this.currentFile, !!this.library);
 			const el = this.arrayElementFromAny(m[1]);
-			const made = this.lenient ? this.marks.helper('jsArrayOrNil', code, `${typedElement('JSArray', m[1])}, { ${el.code} }`) : `${RT.jsArrayFrom}(${code}${typedElement('JSArray', m[1])}, { ${el.code} })`;
+			const made = this.lenient ? this.marks.helper('jsArrayOrNil', code, `${typedElement('JSArray', m[1])}, { ${el.code} }`) : this.marks.arrayFromCode(`${RT.jsArrayFrom}(${code}${typedElement('JSArray', m[1])}, { ${el.code} })`, type);
 			return el.mark?.op === 'try' ? this.marks.tried(made) : made;
 		}
 		const iter = /^JSIterable<(.*)>(\??)$/.exec(type);

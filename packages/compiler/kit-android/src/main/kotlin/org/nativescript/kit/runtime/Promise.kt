@@ -9,10 +9,14 @@ val Microtasks: JSMicrotasks get() = JSRealm.current().microtasks
 /** A microtask queue (HTML "perform a microtask checkpoint", Node's `runMicrotasks`). */
 class JSMicrotasks internal constructor() {
     /**
-     * Jobs FIFO in a ring of pairs: a callback and its argument, NO_ARGUMENT for a `() -> Unit` job. A reaction
-     * to a settled promise is queued as its callback and the value, without a closure around them.
+     * Jobs FIFO in parallel power-of-2 ring buffers: `(callback, argument, target)`.
+     * - Plain `() -> Unit`: `argument === NO_ARGUMENT`, `target == null`.
+     * - Reaction `(T) -> Unit`: `target == null`.
+     * - Direct 1-arg `then(fn)` settling `derived`: `target === derived`, `callback` is `fn` (or `REJECT_SENTINEL` to reject).
      */
-    private var ring = arrayOfNulls<Any?>(INITIAL_RING)
+    private var callbacks = arrayOfNulls<Any?>(INITIAL_RING)
+    private var args = arrayOfNulls<Any?>(INITIAL_RING)
+    private var targets = arrayOfNulls<JSPromise<Any?>?>(INITIAL_RING)
     private var head = 0
     private var jobs = 0
     private var draining = false
@@ -37,22 +41,44 @@ class JSMicrotasks internal constructor() {
     /** Called when a job is queued outside a checkpoint: the host arranges one once the current task returns. */
     var onEnqueue: (() -> Unit)? = null
 
-    fun enqueue(job: () -> Unit) = push(job, NO_ARGUMENT)
+    fun enqueue(job: () -> Unit) = push(job, NO_ARGUMENT, null)
 
     /** Queues `callback(argument)`. */
-    internal fun <T> enqueue(callback: (T) -> Unit, argument: T) = push(callback, argument)
+    internal fun <T> enqueue(callback: (T) -> Unit, argument: T) = push(callback, argument, null)
 
-    private fun push(callback: Any, argument: Any?) {
+    /** Queues a 1-arg `then` reaction directly without allocating wrapper closures or a `JSResolvers`. */
+    @Suppress("UNCHECKED_CAST")
+    internal fun enqueueThen(callback: Any, argument: Any?, derived: JSPromise<Any?>) = push(callback, argument, derived)
+
+    /** Queues a rejection pass-through to `derived` without allocating a wrapper closure. */
+    @Suppress("UNCHECKED_CAST")
+    internal fun enqueueReject(derived: JSPromise<*>, reason: Any?) = push(REJECT_SENTINEL, reason, derived as JSPromise<Any?>)
+
+    private fun push(callback: Any, argument: Any?, target: JSPromise<Any?>?) {
         val wasEmpty = jobs == 0
-        if (2 * jobs == ring.size) {
-            val grown = arrayOfNulls<Any?>(ring.size * 2)
-            for (k in 0 until 2 * jobs) grown[k] = ring[(head + k) and (ring.size - 1)]
-            ring = grown
+        var cap = callbacks.size
+        if (jobs == cap) {
+            val newCap = cap * 2
+            val newCbs = arrayOfNulls<Any?>(newCap)
+            val newArgs = arrayOfNulls<Any?>(newCap)
+            val newTargets = arrayOfNulls<JSPromise<Any?>?>(newCap)
+            val mask = cap - 1
+            for (k in 0 until cap) {
+                val idx = (head + k) and mask
+                newCbs[k] = callbacks[idx]
+                newArgs[k] = args[idx]
+                newTargets[k] = targets[idx]
+            }
+            callbacks = newCbs
+            args = newArgs
+            targets = newTargets
             head = 0
+            cap = newCap
         }
-        val tail = (head + 2 * jobs) and (ring.size - 1)
-        ring[tail] = callback
-        ring[tail + 1] = argument
+        val tail = (head + jobs) and (cap - 1)
+        callbacks[tail] = callback
+        args[tail] = argument
+        targets[tail] = target
         jobs++
         if (!draining && wasEmpty) onEnqueue?.invoke()
     }
@@ -60,13 +86,30 @@ class JSMicrotasks internal constructor() {
     /** Takes the oldest job off the ring and runs it. */
     @Suppress("UNCHECKED_CAST")
     private fun runNext() {
-        val callback = ring[head]
-        val argument = ring[head + 1]
-        ring[head] = null
-        ring[head + 1] = null
-        head = (head + 2) and (ring.size - 1)
+        val h = head
+        val callback = callbacks[h]
+        val argument = args[h]
+        val target = targets[h]
+        callbacks[h] = null
+        args[h] = null
+        targets[h] = null
+        head = (h + 1) and (callbacks.size - 1)
         jobs--
-        if (argument === NO_ARGUMENT) (callback as () -> Unit)() else (callback as (Any?) -> Unit)(argument)
+        if (target != null) {
+            if (callback === REJECT_SENTINEL) {
+                target.settleRejected(argument)
+            } else {
+                try {
+                    target.resolveWith((callback as (Any?) -> Any?)(argument))
+                } catch (e: Throwable) {
+                    target.settleRejected(jsCaught(e))
+                }
+            }
+        } else if (argument === NO_ARGUMENT) {
+            (callback as () -> Unit)()
+        } else {
+            (callback as (Any?) -> Unit)(argument)
+        }
     }
 
     /** Called when a checkpoint ends after a task (`taskRan`) or a job ran: the app turning stable. */
@@ -105,6 +148,7 @@ class JSMicrotasks internal constructor() {
     private companion object {
         const val INITIAL_RING = 64
         val NO_ARGUMENT = Any()
+        val REJECT_SENTINEL = Any()
     }
 }
 
@@ -161,9 +205,18 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
     /** The first reaction in fields, as most promises have one; the others in pairs after it. */
     private var firstFulfilled: ((T) -> Unit)? = null
     private var firstRejected: ((Any?) -> Unit)? = null
+    /** Fast slot for a single 1-arg `then(onFulfilled)` without wrapper closures or `JSResolvers`. */
+    private var firstThenFn: Any? = null
+    private var firstThenTarget: JSPromise<Any?>? = null
     private var laterReactions: ArrayList<Any>? = null
     private var isHandled = false
-    private var rejection: JSRejection? = null
+    private var rejection: JSRejection?
+        = null
+
+    internal constructor(fulfilledValue: T) : this() {
+        state = JSPromiseState.FULFILLED
+        result = fulfilledValue
+    }
     /** What `cancel()` does on a promise a library made cancelable (core's `AnimationPromise`). */
     var canceler: (() -> Unit)? = null
 
@@ -307,11 +360,15 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
         if (state != JSPromiseState.PENDING) return
         state = JSPromiseState.FULFILLED
         result = value
-        val first = firstFulfilled ?: return
+        val thenTarget = firstThenTarget
+        val thenFn = firstThenFn
+        val first = firstFulfilled
+        if (thenTarget == null && first == null) return
         val later = laterReactions
         clearReactions()
         val queue = Microtasks
-        queue.enqueue(first, value)
+        if (thenTarget != null && thenFn != null) queue.enqueueThen(thenFn, value, thenTarget)
+        else if (first != null) queue.enqueue(first, value)
         if (later != null) for (k in 0 until later.size step 2) queue.enqueue(later[k] as (T) -> Unit, value)
     }
 
@@ -320,6 +377,7 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
         if (state != JSPromiseState.PENDING) return
         state = JSPromiseState.REJECTED
         this.reason = reason
+        val thenTarget = firstThenTarget
         val first = firstRejected
         val later = laterReactions
         clearReactions()
@@ -329,14 +387,16 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
             rejection = record
             queue.pendingRejections.add(record)
         }
-        if (first == null) return
-        queue.enqueue(first, reason)
+        if (thenTarget != null) queue.enqueueReject(thenTarget, reason)
+        else if (first != null) queue.enqueue(first, reason)
         if (later != null) for (k in 1 until later.size step 2) queue.enqueue(later[k] as (Any?) -> Unit, reason)
     }
 
     private fun clearReactions() {
         firstFulfilled = null
         firstRejected = null
+        firstThenFn = null
+        firstThenTarget = null
         laterReactions = null
     }
 
@@ -352,7 +412,7 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
             return
         }
         when (state) {
-            JSPromiseState.PENDING -> if (firstFulfilled == null) {
+            JSPromiseState.PENDING -> if (firstFulfilled == null && firstThenTarget == null) {
                 firstFulfilled = onFulfilled
                 firstRejected = onRejected
             } else (laterReactions ?: ArrayList<Any>(4).also { laterReactions = it }).run {
@@ -370,47 +430,76 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
 
     // then / catch / finally
 
+    @Suppress("UNCHECKED_CAST")
     fun <U> then(onFulfilled: (T) -> U): JSPromise<U> {
         viaScript<U>(scriptThen, onFulfilled)?.let { return it }
         val derived = JSPromise<U>()
-        val resolvers = JSResolvers(derived)
+        if (viewed == null) {
+            when (state) {
+                JSPromiseState.PENDING -> if (firstFulfilled == null && firstThenTarget == null) {
+                    firstThenFn = onFulfilled
+                    firstThenTarget = derived as JSPromise<Any?>
+                    isHandled = true
+                    return derived
+                }
+                JSPromiseState.FULFILLED -> {
+                    isHandled = true
+                    Microtasks.enqueueThen(onFulfilled, result, derived as JSPromise<Any?>)
+                    return derived
+                }
+                JSPromiseState.REJECTED -> {
+                    if (!isHandled) rejection?.handled = true
+                    isHandled = true
+                    Microtasks.enqueueReject(derived, reason)
+                    return derived
+                }
+            }
+        }
         performThen({ v ->
-            try { resolvers.resolve(onFulfilled(v)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
-        }, { resolvers.reject(it) })
+            try { derived.resolveWith(onFulfilled(v)) } catch (e: Throwable) { derived.settleRejected(jsCaught(e)) }
+        }, { derived.settleRejected(it) })
         return derived
     }
 
     fun <U> then(onFulfilled: (T) -> U, onRejected: (Any?) -> U): JSPromise<U> {
         viaScript<U>(scriptThen, onFulfilled, onRejected)?.let { return it }
         val derived = JSPromise<U>()
-        val resolvers = JSResolvers(derived)
         performThen({ v ->
-            try { resolvers.resolve(onFulfilled(v)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
+            try { derived.resolveWith(onFulfilled(v)) } catch (e: Throwable) { derived.settleRejected(jsCaught(e)) }
         }, { r ->
-            try { resolvers.resolve(onRejected(r)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
+            try { derived.resolveWith(onRejected(r)) } catch (e: Throwable) { derived.settleRejected(jsCaught(e)) }
         })
         return derived
     }
 
     /** `then` whose callback returns a promise, which the derived promise adopts (two extra ticks). */
+    @Suppress("UNCHECKED_CAST")
     fun <U> thenAdopt(onFulfilled: (T) -> JSPromise<U>?): JSPromise<U> {
         viaScript<U>(scriptThen, onFulfilled)?.let { return it }
         val derived = JSPromise<U>()
-        val resolvers = JSResolvers(derived)
         performThen({ v ->
-            try { resolvers.resolvePromiseOrUndefined(onFulfilled(v)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
-        }, { resolvers.reject(it) })
+            try {
+                val other = onFulfilled(v)
+                if (other != null) derived.adopt(other) else derived.resolveWith(null as U)
+            } catch (e: Throwable) { derived.settleRejected(jsCaught(e)) }
+        }, { derived.settleRejected(it) })
         return derived
     }
 
+    @Suppress("UNCHECKED_CAST")
     fun <U> thenAdopt(onFulfilled: (T) -> JSPromise<U>?, onRejected: (Any?) -> JSPromise<U>?): JSPromise<U> {
         viaScript<U>(scriptThen, onFulfilled, onRejected)?.let { return it }
         val derived = JSPromise<U>()
-        val resolvers = JSResolvers(derived)
         performThen({ v ->
-            try { resolvers.resolvePromiseOrUndefined(onFulfilled(v)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
+            try {
+                val other = onFulfilled(v)
+                if (other != null) derived.adopt(other) else derived.resolveWith(null as U)
+            } catch (e: Throwable) { derived.settleRejected(jsCaught(e)) }
         }, { r ->
-            try { resolvers.resolvePromiseOrUndefined(onRejected(r)) } catch (e: Throwable) { resolvers.reject(jsCaught(e)) }
+            try {
+                val other = onRejected(r)
+                if (other != null) derived.adopt(other) else derived.resolveWith(null as U)
+            } catch (e: Throwable) { derived.settleRejected(jsCaught(e)) }
         })
         return derived
     }
@@ -528,8 +617,9 @@ class JSPromise<T> internal constructor() : JSThenable, JSDynamic {
 
         /** `Promise.resolve(value)`. */
         fun <T> resolve(value: T): JSPromise<T> {
+            if (value !is JSThenable && value !is JSDynamic) return JSPromise(value)
             val p = JSPromise<T>()
-            JSResolvers(p).resolve(value)
+            p.resolveWith(value)
             return p
         }
 
@@ -755,7 +845,7 @@ fun <T> jsAwaitValue(value: T, onFulfilled: (T) -> Unit, onRejected: (Any?) -> U
         JSPromise.resolve(value).performThen(onFulfilled, onRejected)
         return
     }
-    Microtasks.enqueue { onFulfilled(value) }
+    Microtasks.enqueue(onFulfilled, value)
 }
 
 /**
@@ -766,6 +856,8 @@ class JSAsync<T> {
     val promise = JSPromise<T>()
     /** The promise's resolving functions' "already resolved", kept here rather than in a JSResolvers per call. */
     private var settled = false
+    /** Cached error handler shared across every `await` in this async function (avoids per-await lambda allocation). */
+    val onError: (Any?) -> Unit = { throwValue(it) }
 
     fun returnValue(value: T) {
         if (settled) return

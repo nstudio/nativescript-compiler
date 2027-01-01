@@ -88,9 +88,12 @@ public final class JSRealm: @unchecked Sendable {
         return unsafeBitCast(make, to: (() -> JSRealm).self)()
     }()
 
+    private nonisolated(unsafe) static var hasWorkers = false
+
     /// The realm of the calling thread: a worker's own on a worker thread, else `main`.
     @inline(__always)
     public nonisolated static func current() -> JSRealm {
+        if !hasWorkers { return main }
         if let raw = pthread_getspecific(jsRealmTLS.key) {
             return Unmanaged<JSRealm>.fromOpaque(raw).takeUnretainedValue()
         }
@@ -98,6 +101,7 @@ public final class JSRealm: @unchecked Sendable {
     }
 
     nonisolated static func enter(_ realm: JSRealm) {
+        hasWorkers = true
         pthread_setspecific(jsRealmTLS.key, Unmanaged.passUnretained(realm).toOpaque())
     }
 

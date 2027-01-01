@@ -366,13 +366,18 @@ export function signatureLength(target: ts.Expression, checker: ts.TypeChecker):
 	const sig = checker.getNonNullableType(checker.getTypeAtLocation(target)).getCallSignatures()[0];
 	const decl = sig?.getDeclaration();
 	if (!sig || !decl) return null;
+	const isDts = decl.getSourceFile().isDeclarationFile;
 	let count = 0;
+	let total = 0;
 	for (const p of sig.getParameters()) {
 		if (p.name === 'this') continue;
+		total++;
 		const d = p.valueDeclaration;
-		if (d && ts.isParameter(d) && (!!d.questionToken || !!d.initializer || !!d.dotDotDotToken)) break;
+		if (d && ts.isParameter(d) && (!!d.initializer || !!d.dotDotDotToken || (isDts && !!d.questionToken))) break;
 		count++;
 	}
+	// In lib `.d.ts`, methods like `Promise.prototype.then(f?, r?)` or `reject(r?)` mark every param `?` even though ES262 `length` counts them.
+	if (isDts && count === 0 && total > 0) return null;
 	return count;
 }
 

@@ -767,7 +767,7 @@ export const placementMethods = {
 		if (/^JSArray<Any\?>[?!]?$/.test(target) && /^JSArray<.+>[?!]?$/.test(source) && !isNamed(spelledType(source), 'JSArray<Any?>')) {
 			if (ts.isArrayLiteralExpression(bare) && !bare.elements.some(ts.isSpreadElement)) return this.array(bare, 'JSArray<Any?>');
 			const code = this.expr(e);
-			const nonOpt = ts.isNonNullExpression(bare) || ts.isArrayLiteralExpression(bare) || code.startsWith(`${RT.jsArrayFrom}(`) || code.endsWith('!');
+			const nonOpt = ts.isNonNullExpression(bare) || ts.isArrayLiteralExpression(bare) || this.marks.isArrayFrom(code) || this.marks.shapeOf(code)?.presence === 'present' || code.endsWith('!');
 			const paramDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
 			const actualFrom =
 				!nonOpt &&

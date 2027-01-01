@@ -215,16 +215,17 @@ Measured in alternating 5-round A/B runs (`ns compile` vs `--release --no-compil
 | **`nav-round-trip`** | 16.0 ms | 24.9 ms | 1.56× | 84.3 ms | **85.6 ms** | **parity** |
 | **`json-parse` / `json-stringify`** | 3.8 / 1.9 ms | 12.9 / 11.4 ms | 3.4× / 5.9× | 3.4 / 1.3 ms | 6.1 / 11.1 ms | 1.8× / 8.9× |
 
-**Latest host runtime & compiler benchmarks (`tests/perf/run.ts`, 24/24 workloads passing with matching checksums on Swift & Kotlin):**
+**Latest host runtime & compiler benchmarks (`tests/perf/run.ts`, 24/24 workloads passing with matching checksums on Swift & Kotlin; note these are macOS/host-JVM measurements, separate from the earlier iOS simulator / Android ART emulator A/B table above):**
 - **CSS-property & symbol hot paths (`jsGetSym`/`jsGetSymOr`/`jsSetSym`/`jsHasSym`/`jsDeleteSym`, `JSSymbolData`, `JSObject.plainOnly`, `JSReadSite`):** Swift `views-500-build` **15.10 ms → 9.70 ms** (**1.56× faster**, −35.8%) and `relayout-200` **326.6 ms → 153.0 ms** (**2.13× faster**, −53.2%); Kotlin `relayout-200` **25.2 ms → 22.3 ms** (**1.13× faster**, beating Node `--jitless` `25.3 ms` by 12%).
-- **Swift compute & JSON (`-Osize -wmo -lto=llvm-full` vs Node `--jitless`, iOS reference):** `class-methods` **0.80 ms vs 80.3 ms** (**100× faster**; **7.0× faster** than Node JIT), `nbody` **9.65 ms vs 120 ms** (**12.4× faster**; **1.06×** vs Node JIT), `class-alloc` **8.90 ms vs 39.8 ms** (**4.5× faster**), `object-literal` **10.2 ms vs 42.1 ms** (**4.1× faster**), `num-sort` **60.4 ms vs 243 ms** (**4.0× faster**; **2.9× faster** than Node JIT), `virtual-calls` **6.80 ms vs 20.0 ms** (**2.9× faster**), `matmul` **40.4 ms vs 48.5 ms** (**1.20× faster**), and `json-stringify` (`JSJSONFastSerializable` + UTF-8 buffer) **24.8 ms → 4.41 ms** (**5.6× faster**).
-- **Kotlin compute, collections & JSON (JVM C2 vs Node JIT):** `class-methods` **0.80 ms vs 5.64 ms** (**7.1× faster**), `nbody` **2.70 ms vs 9.20 ms** (**3.4× faster**), `map-number` **3.33 ms vs 7.30 ms** (**2.19× faster**), `obj-map-filter-reduce` **1.18 ms vs 2.25 ms** (**1.91× faster**), `set-number` **2.84 ms vs 4.24 ms** (**1.49× faster**), `map-string` **2.55 ms vs 3.60 ms** (**1.41× faster**), `closures` **4.63 ms vs 6.27 ms** (**1.35× faster**), `obj-sort` **36.7 ms vs 40.8 ms** (**1.11× faster**), and `json-stringify` (`JSJSONFastSerializable`) **11.1 ms → 2.27 ms** (**4.9× faster**, `1.26×` vs Node JIT).
+- **Async / Promise microtask queue & `.then` fast paths (`JSPromise` pre-fulfilled constructor, zero-wrapper `.then` ring buffer, cached `JSAsync.onError`, lock-free `JSRealm.current()`):** Kotlin (host JVM) 200k `p.then(x => x + 1)` **70 ms → 13 ms** (**5.4× faster**, ahead of Node V8's `21 ms`) and 200k `await Promise.resolve` **32 ms → 16 ms** (**2.0× faster**); Swift (`-O`) 200k `p.then` **76 ms → 55 ms** (**1.38× faster**) and `await Promise.resolve` **62 ms → 53 ms** (**1.17× faster**).
+- **Swift compute & JSON (`-Osize -wmo -lto=llvm-full` vs Node `--jitless`, reflecting iOS's no-JIT environment):** full iOS CPU suite is **1.49× faster** overall (`4,045 ms` vs `6,017 ms`), with individual tight loops ranging from `matmul` (**1.20×**), `virtual-calls` (**2.9×**), `num-sort` (**4.0×**; **2.9×** vs Node JIT), `object-literal` (**4.1×**), `class-alloc` (**4.5×**), and `nbody` (**12.4×**) up to an inlinable `class-methods` loop (**99×–100×** vs `--jitless`, **7.0×** vs Node JIT); `json-stringify` (`JSJSONFastSerializable` + UTF-8 buffer) **24.8 ms → 4.41 ms** (**5.6× faster**).
+- **Kotlin compute, collections & JSON (host JVM C2 vs Node JIT; Android ART numbers depend on device and AOT profile):** `class-methods` **0.80 ms vs 5.64 ms**, `nbody` **2.70 ms vs 9.20 ms** (**3.4× faster**), `map-number` **3.33 ms vs 7.30 ms** (**2.19× faster**), `obj-map-filter-reduce` **1.18 ms vs 2.25 ms** (**1.91× faster**), `set-number` **2.84 ms vs 4.24 ms** (**1.49× faster**), `map-string` **2.55 ms vs 3.60 ms** (**1.41× faster**), `closures` **4.63 ms vs 6.27 ms** (**1.35× faster**), `obj-sort` **36.7 ms vs 40.8 ms** (**1.11× faster**), and `json-stringify` (`JSJSONFastSerializable`) **11.1 ms → 2.27 ms** (**4.9× faster**, `1.26×` vs Node JIT).
 
-**Where compiled wins today:** dropping the JavaScript engine cuts package size dramatically (**2.5 MB vs 94.5 MB** universal Android APK; **29.9 MB vs 55.9 MB** iOS `.app`), cuts memory roughly in half on iOS and by **61%** under load on Android (80 MB flat vs 205 MB), speeds up cold launch on both platforms, and — because iOS forbids JIT — runs the full iOS compute suite **1.5× faster overall** (up to **99×–103× faster** on typed class methods and **13×–16× faster** on `nbody`, with **0.00%** list jank). On Android, UI benchmarks (`list-open`, `views-500-to-frame`, `nav-round-trip`) are at parity or faster, and recent runtime fast paths (specialized `JSMap`/`JSSet`, dense `JSArray`, unboxed `DoubleArray`, and `JSJSONFastSerializable`) put Kotlin ahead of or near V8 JIT across compute, collection, and `JSON.stringify` workloads.
+**Where compiled wins today:** dropping the JavaScript engine cuts package size dramatically (**2.5 MB vs 94.5 MB** universal Android APK — ~38× smaller universal, roughly ~10× smaller per-ABI via Play App Bundle delivery — and **29.9 MB vs 55.9 MB** iOS `.app`), cuts memory roughly in half on iOS and by **61%** under load on Android (80 MB flat vs 205 MB), speeds up cold launch on both platforms, and — because iOS forbids JIT — runs the full iOS compute suite **1.49× faster overall** with **0.00%** list jank. On Android, UI benchmarks (`list-open`, `views-500-to-frame`, `nav-round-trip`) are at parity or faster, while the earlier pre-optimization Android emulator CPU suite was **3.48× slower** than V8 JIT (pending a refreshed physical-device ART run with the newer Kotlin `DoubleArray`, `JSMap`/`JSSet`, `JSJSONFastSerializable`, and `JSPromise` fast paths).
 
 **Where V8 is still faster (active optimization targets):**
 - **iOS dynamic CSS-property reads:** building 500 views and 200-row relayouts (already cut by ~50% via per-class `jsClassShape`, fast symbol slots in `JSObject`, cached `JSHolding.setter`, and 32-slot `jsRecentShapes`) still pay dynamic expando lookups where V8 uses inline caches. Generating typed slots for core's CSS properties is the next targeted optimization.
-- **JIT-heavy string scanning, async & numeric pipelines:** V8 TurboFan JIT still leads on tight string-scanning (`string-scan-*`), `async-await` microbenchmarks, and `num-map-filter-reduce`, and the simulator/emulator A/B table above precedes the latest Kotlin `DoubleArray`, specialized `JSMap`/`JSSet`, and `JSJSONFastSerializable` fast paths.
+- **JIT-heavy string scanning, nested async & numeric pipelines:** V8 TurboFan JIT still leads on tight string-scanning (`string-scan-*`), nested `async` function call overhead (`nestedAsync`), and `num-map-filter-reduce`, and physical-device Android ART CPU numbers remain to be re-measured after the latest Kotlin runtime fast paths.
 - **`JSON.parse` (and Swift `JSON.stringify`):** V8's C++ JSON engine is currently ~2.2× faster than Kotlin on `json-parse` and ~2.3×–5.3× faster than Swift (`json-stringify`/`json-parse`), while Kotlin `json-stringify` has narrowed to `1.26×` of V8 JIT.
 
 ## Correctness, Node Parity & ECMA-262 (test262) Coverage
@@ -249,28 +250,33 @@ Every case runs under Node.js and as a compiled native binary (Swift on macOS, K
 
 ### 2. ECMA-262 `tc39/test262` Native Conformance
 
-`test262` is untyped JavaScript mechanically adapted to TypeScript modules (`18,817` selected tests, `3,657` rejected by TypeScript's own type checker and `~2,930–3,070` intentionally refused for out-of-scope constructs like `eval`, `Proxy`, `Reflect`, and `with`). Across accepted tests, **6,455 Swift (85.3% accepted)** and **6,681 Kotlin (86.8% accepted)** official ECMAScript conformance tests pass natively with no JavaScript engine (**0 crashes or timeouts** across both backends) — with standout accepted pass rates across core built-ins:
+`test262` is untyped JavaScript mechanically adapted to TypeScript modules (`18,817` selected tests; `14,289` counted on Swift / `14,290` on Kotlin after excluding out-of-scope features like `eval`/`Proxy`/`Reflect`/`with` and unported harnesses). Of counted tests, `3,657` are rejected by TypeScript's own type checker and `2,892` (Swift) / `2,784` (Kotlin) are explicitly refused by the compiler so builds stop rather than misbehave:
 
-| test262 Area | Swift Accepted Pass Rate | Kotlin Accepted Pass Rate | Notes |
+- **Overall pass rate (all counted tests, including type-check rejections & compiler refusals):** **50.6% Swift** (`7,226 / 14,289`) · **51.8% Kotlin** (`7,401 / 14,290`)
+- **Accepted pass rate (tests the compiler accepts):** **93.4% Swift** (`7,226 / 7,740`) · **94.3% Kotlin** (`7,401 / 7,849`) · **0 compile errors** on both backends
+
+| test262 Area | Swift Accepted (Overall) | Kotlin Accepted (Overall) | Notes |
 | --- | ---: | ---: | --- |
-| **Date** | **97.4%** *(184 pass)* | **99.5%** *(189 pass)* | — |
-| **Math** | **96.1%** *(148 pass)* | **96.8%** *(149 pass)* | — |
-| **Destructuring** | **95.6%** *(197 pass)* | **95.4%** *(208 pass)* | — |
-| **JSON** | **92.4%** *(73 pass)* | **95.0%** *(76 pass)* | 0 compile errors on both |
-| **Set** | **93.4%** *(57 pass)* | **93.4%** *(57 pass)* | 0 wrong outputs on Kotlin |
-| **BigInt** | **93.3%** *(28 pass)* | **93.3%** *(28 pass)* | 0 wrong outputs on both |
-| **RegExp** | **93.5%** *(244 pass)* | **92.2%** *(247 pass)* | — |
-| **Array** | **91.6%** *(1,168 pass)* | **91.5%** *(1,194 pass)* | — |
-| **String** | **90.2%** *(304 pass)* | **91.2%** *(309 pass)* | — |
-| **Exceptions** | **90.5%** *(133 pass)* | **90.3%** *(139 pass)* | — |
-| **Global functions** | **89.1%** *(229 pass)* | **94.9%** *(244 pass)* | — |
-| **Number** | **88.2%** *(157 pass)* | **92.4%** *(158 pass)* | 0 compile errors on both |
-| **Map** | **87.2%** *(41 pass)* | **89.4%** *(42 pass)* | — |
-| **Async functions** | **88.0%** *(1,132 pass)* | **89.4%** *(1,168 pass)* | — |
-| **Object** | **86.1%** *(322 pass)* | **86.9%** *(326 pass)* | — |
-| **Typed arrays & buffers** | **81.9%** *(894 pass)* | **84.2%** *(909 pass)* | — |
-| **Iterators & generators** | **82.4%** *(588 pass)* | **85.2%** *(628 pass)* | — |
-| **Weak references** | **89.4%** *(42 pass)* | **89.4%** *(42 pass)* | 0 wrong outputs on both |
+| **Weak references** | **100.0%** *(28.0% · 47 pass)* | **100.0%** *(28.0% · 47 pass)* | 0 wrong outputs on both |
+| **Map** | **98.0%** *(37.1% · 49 pass)* | **100.0%** *(37.9% · 50 pass)* | 0 wrong outputs on Kotlin |
+| **Set** | **98.4%** *(38.0% · 60 pass)* | **100.0%** *(38.6% · 61 pass)* | 0 wrong outputs on Kotlin |
+| **BigInt** | **93.8%** *(55.6% · 30 pass)* | **100.0%** *(59.3% · 32 pass)* | 0 wrong outputs on Kotlin |
+| **Date** | **97.9%** *(58.2% · 185 pass)* | **99.5%** *(59.2% · 189 pass)* | — |
+| **Number** | **98.3%** *(61.0% · 178 pass)* | **98.8%** *(58.2% · 170 pass)* | 0 compile errors on both |
+| **Global functions** | **95.3%** *(85.7% · 245 pass)* | **99.2%** *(89.2% · 255 pass)* | — |
+| **Destructuring** | **98.5%** *(41.9% · 203 pass)* | **97.7%** *(44.0% · 213 pass)* | — |
+| **Math** | **96.8%** *(93.8% · 152 pass)* | **96.8%** *(93.8% · 152 pass)* | — |
+| **String** | **96.5%** *(36.9% · 330 pass)* | **97.1%** *(37.3% · 334 pass)* | — |
+| **Array** | **95.6%** *(49.3% · 1,237 pass)* | **97.1%** *(50.7% · 1,270 pass)* | — |
+| **Async functions** | **95.7%** *(55.1% · 1,233 pass)* | **97.2%** *(56.7% · 1,269 pass)* | — |
+| **RegExp** | **95.1%** *(35.7% · 254 pass)* | **95.3%** *(36.7% · 261 pass)* | — |
+| **Object** | **93.6%** *(74.2% · 350 pass)* | **95.2%** *(75.6% · 357 pass)* | — |
+| **Typed arrays & buffers** | **94.0%** *(79.6% · 1,135 pass)* | **94.6%** *(79.7% · 1,137 pass)* | — |
+| **Iterators & generators** | **93.2%** *(54.5% · 667 pass)* | **94.0%** *(56.6% · 693 pass)* | — |
+| **JSON** | **91.4%** *(67.9% · 74 pass)* | **93.9%** *(70.6% · 77 pass)* | 0 compile errors on both |
+| **Exceptions** | **91.5%** *(72.5% · 140 pass)* | **94.8%** *(76.2% · 147 pass)* | — |
+
+*(Note: correctness on typed slots relies on runtime values matching their TypeScript annotations; see [LIMITS.md](packages/compiler/docs/LIMITS.md) for documented type-violation fuzzing results and intentional exclusions.)*
 
 See the full per-area report and reproduction instructions in [packages/compiler/tests/test262/README.md](packages/compiler/tests/test262/README.md#results).
 

@@ -2,9 +2,10 @@
 import ts from 'typescript';
 import { functionParts, ident, identPath, implicitType, initOrder, isNullish, isOptional, label, optionalType, splitTopLevel, swiftString, withoutThenables, spell, RT } from './syntax.ts';
 import type { ShapeField, Translator } from './translator.ts';
-import { assertedOperand, evolvingElementContext, intersectionAliasMembers, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
+import { evolvingElementContext, isTypeParameterType, literalKey, openSpreadType, spreadOperand, unquoted } from '../semantics/lang.ts';
 import { place } from '../semantics/placement.ts';
-import { contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, isUntypedDestructuringArg, literalNotes, objectLiteralNeedsSelf, objectLiteralType, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, resultShapeNamed } from '../semantics/shapes.ts';
+import { addResultShapeUnsetKeys, conditionalLeaves, contextualArrayType, contextualLiteralType, holdsNil, isConcreteObjectReturn, isUntypedDestructuringArg, literalNotes, objectLiteralNeedsSelf, objectLiteralType, recordSpreadPropertyKey, resolveObjectLiteralDecl, scriptIterableLiteral, signatureField, shapePlanOfLiteral, spelledOptional, spreadElementNeedsMap, spreadProperties, spreadTrackedFields, untypedAssertedUnder, untypedSpreadPlan } from '../semantics/shapes.ts';
+import { recordNilIsNull } from '../semantics/apis/object.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
 import { declaresThis, hasModifier, invalidIteratorMember, thisNodes, tupleSpreadTypes, withoutDefault } from '../semantics/ast.ts';
 import { classOfType, literalClassOf } from '../semantics/classes.ts';
@@ -180,19 +181,38 @@ export const literalsMethods = {
 		if (isKit(held, 'JSRecord')) {
 			if (e.properties.some(ts.isAccessor)) return this.fromAnyCode(this.dynamicObject(e), name);
 			const v = spell(held.args[0]);
+			const nilNull = recordNilIsNull(this.checker, type);
 			if (e.properties.some(ts.isSpreadAssignment) || e.properties.length > 64) {
 				const r = this.fresh('__r');
-				const targetSlot = !isOptional(v) && !isUntyped(spelledType(v)) ? r : `${r}.object`;
+				const targetSlot = nilNull || (!isOptional(v) && !isUntyped(spelledType(v))) ? r : `${r}.object`;
+				let stepThrows = this.throwsInfo.expr(e);
+				const track = (code: string) => {
+					if (this.marks.hasTry(code)) stepThrows = true;
+					return code;
+				};
 				const steps = e.properties.map((p) => {
-					if (ts.isSpreadAssignment(p)) return `${this.tryPrefix(p.expression)}${RT.jsObjectSpread}(${r}.object, ${this.coerce(p.expression, 'Any?')})`;
-					if (ts.isPropertyAssignment(p)) return `${targetSlot}[${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.marks.tryBefore(this.tryPrefix(p.initializer), this.stored(p.initializer, p, v))}`;
-					if (ts.isShorthandPropertyAssignment(p)) return `${targetSlot}[${swiftString(p.name.text)}] = ${this.shorthandEntry(p, v)}`;
-					if (ts.isMethodDeclaration(p)) return `${r}.object[${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.untypedMethod(p)}`;
+					if (ts.isSpreadAssignment(p)) {
+						const tp = this.tryPrefix(p.expression);
+						if (tp) stepThrows = true;
+						return `${tp}${RT.jsObjectSpread}(${r}.object, ${track(this.coerce(p.expression, 'Any?'))})`;
+					}
+					if (ts.isPropertyAssignment(p)) {
+						const kTp = ts.isComputedPropertyName(p.name) ? this.tryPrefix(p.name.expression) : '';
+						const vTp = this.tryPrefix(p.initializer);
+						if (kTp || vTp) stepThrows = true;
+						const keyCode = ts.isComputedPropertyName(p.name) ? `${kTp}${track(this.propertyKey(p.name.expression))}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText());
+						return `${targetSlot}[${keyCode}] = ${track(this.marks.tryBefore(vTp, this.stored(p.initializer, p, v)))}`;
+					}
+					if (ts.isShorthandPropertyAssignment(p)) return `${targetSlot}[${swiftString(p.name.text)}] = ${track(this.shorthandEntry(p, v))}`;
+					if (ts.isMethodDeclaration(p)) {
+						const kTp = ts.isComputedPropertyName(p.name) ? this.tryPrefix(p.name.expression) : '';
+						if (kTp) stepThrows = true;
+						return `${r}.object[${ts.isComputedPropertyName(p.name) ? `${kTp}${track(this.propertyKey(p.name.expression))}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}] = ${this.untypedMethod(p)}`;
+					}
 					throw this.error(p, 'this member in a dictionary literal');
 				});
-				const throws = this.throwsInfo.expr(e) || steps.some((x) => x.startsWith('try ') || /^__r_\d+(?:\.object)?\[try\s/.test(x) || /^__r_\d+(?:\.object)?\[[^\]]+\] = try\s/.test(x));
-				const iife = `{ () ${throws ? 'throws ' : ''}-> ${name} in let ${r} = ${name}(); ${steps.join('; ')}; return ${r} }()`;
-				return throws && !this.throwsInfo.expr(e) ? this.marks.tryCode(iife) : iife;
+				const iife = `{ () ${stepThrows ? 'throws ' : ''}-> ${name} in let ${r} = ${name}(${nilNull ? 'nilIsNull: true' : ''}); ${steps.join('; ')}; return ${r} }()`;
+				return stepThrows && !this.throwsInfo.expr(e) ? this.marks.tryCode(iife) : iife;
 			}
 			const entries = e.properties.map((p) => {
 				if (ts.isPropertyAssignment(p)) return `(${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.stored(p.initializer, p, v)})`;
@@ -200,7 +220,7 @@ export const literalsMethods = {
 				if (ts.isMethodDeclaration(p)) return `(${ts.isComputedPropertyName(p.name) ? `${this.tryPrefix(p.name.expression)}${this.propertyKey(p.name.expression)}` : swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.untypedMethod(p)})`;
 				throw this.error(p, 'this member in a dictionary literal');
 			});
-			return entries.length ? `${name}([${entries.join(', ')}])` : `${name}()`;
+			return entries.length ? `${name}([${entries.join(', ')}]${nilNull ? ', nilIsNull: true' : ''})` : `${name}(${nilNull ? 'nilIsNull: true' : ''})`;
 		}
 		// Library mode: an event's literal is core's EventData over it, its other keys read by name.
 		if (name === 'EventData' && this.library) return `EventData(jsObject: ${this.dynamicObject(e)})`;
@@ -211,20 +231,11 @@ export const literalsMethods = {
 		if (iterableObj) return iterableObj;
 		// A spread of an open type (`{ ...state, x }` with `state: T`) carries keys no shape declares; the shape keeps them as extras.
 		if (e.properties.some((p) => ts.isSpreadAssignment(p) && openSpreadType(this.checker.getTypeAtLocation(p.expression)))) return this.fromAnyCode(this.dynamicObject(e), name);
-		// So does an untyped spread, with keys holding undefined or null besides, in its order.
-		if (!this.library && e.properties.some((p) => ts.isSpreadAssignment(p) && this.isAny(p.expression))) {
-			// Members reading `this` would read the untyped object, not the one made of it.
-			const own = e.properties.find((p) => ts.isMethodDeclaration(p) || ts.isAccessor(p) || (ts.isPropertyAssignment(p) && ts.isFunctionExpression(p.initializer) && thisNodes(p.initializer).length > 0));
-			if (!own) return this.fromAnyCode(this.dynamicObject(e), name);
-			if (!this.lenient && !this.library && !this.pluginFiles.has(e.getSourceFile().fileName)) throw this.error(own, 'a method beside an untyped spread in a typed object literal');
-		}
-		let decl = this.checker.getNonNullableType(type).getSymbol()?.declarations?.[0];
-		// A literal that conforms to an app interface it is not declared as.
-		const conforming = this.appInterfaces?.find((i) => i.name === name);
-		if (conforming && !(decl && ts.isInterfaceDeclaration(decl) && decl.name.text === name)) decl = conforming.type.getSymbol()?.declarations?.[0];
+		const spreadPlan = untypedSpreadPlan(e, !!this.library, !!this.lenient, this.pluginFiles.has(e.getSourceFile().fileName), (x) => this.isAny(x));
+		if (spreadPlan === 'dynamic') return this.fromAnyCode(this.dynamicObject(e), name);
+		if (spreadPlan !== 'none') throw this.error(spreadPlan.refuse, 'a method beside an untyped spread in a typed object literal');
+		const { decl, joined } = resolveObjectLiteralDecl(this.checker, type, name, this.appInterfaces);
 		const shape = this.shapes.named(name);
-		const alias = this.checker.getNonNullableType(type).aliasSymbol?.declarations?.[0] ?? conforming?.type.aliasSymbol?.declarations?.[0];
-		const joined = alias && ts.isTypeAliasDeclaration(alias) ? intersectionAliasMembers(alias, this.checker) : null;
 		let order: { name: string; type: string }[];
 		let target = name;
 		// An interface classes implement (the program's, or core's the kit made a protocol of): the protocol's object class.
@@ -251,9 +262,10 @@ export const literalsMethods = {
 		const notesKeys = !this.lenient && !this.library && !this.pluginFiles.has(e.getSourceFile().fileName) && (target === name || (target === `${name}Object` && this.protocols.has(name) && !isCoreDeclaration(decl!))) && !order.some((f) => (f as ShapeField).accessor || (f as ShapeField).symbol);
 		const tracks = !order.some((f) => (f as ShapeField).accessor || (f as ShapeField).symbol);
 		const notes = literalNotes(e, this.states, this.shapeFacts(), { fields: order.map((f) => ({ name: f.name, type: f.type, holds: this.shapeHeld(f) })), tracks, notes: notesKeys, wholeLiterals: true });
+		const spreadTracked = spreadTrackedFields(e, order, tracks);
 		const unsetKeys: string[] = [],
 			keyNotes: string[] = [];
-		let keysVar: string | null = null;
+		let keysVar: string | null = spreadTracked.length ? this.fresh('__keys') : null;
 		const noteKey = (p: ts.ObjectLiteralElementLike, key: string, value: ts.Expression, code: () => string): string => {
 			const noting = notes.get(p)?.unset;
 			if (noting !== 'run' && noting !== 'given') return code();
@@ -265,7 +277,7 @@ export const literalsMethods = {
 				return this.ternary(split.cond, want, (x) => (split.nulls.includes(x) ? `${k}.nulled(${swiftString(key)}, ${this.coerce(x, want)})` : this.coerce(x, want)));
 			}
 			if (noting === 'given') {
-				unsetKeys.push(key);
+				if (!spreadTracked.length) unsetKeys.push(key);
 				return code();
 			}
 			const k = (keysVar ??= this.fresh('__keys'));
@@ -273,13 +285,9 @@ export const literalsMethods = {
 				const inner = this.marks.afterTry(x);
 				return inner !== null ? this.marks.tryCode(`${k}.${how}(${swiftString(key)}, ${inner})`) : `${k}.${how}(${swiftString(key)}, ${x})`;
 			};
-			const untypedUnder = (x: ts.Expression) => (heldOf(spelledType(f.type)) === 'any' ? null : assertedOperand(x, (y) => this.isAny(y)));
+			const untypedUnder = (x: ts.Expression) => untypedAssertedUnder(f.type, x, (y) => this.isAny(y));
 			// A conditional's branches may give null, undefined or an untyped value: each is noted as it runs.
-			const leaves = (x: ts.Expression): ts.Expression[] => {
-				const b = ts.skipParentheses(x);
-				return ts.isConditionalExpression(b) ? [...leaves(b.whenTrue), ...leaves(b.whenFalse)] : [x];
-			};
-			if (ts.isConditionalExpression(ts.skipParentheses(value)) && leaves(value).some(untypedUnder)) {
+			if (ts.isConditionalExpression(ts.skipParentheses(value)) && conditionalLeaves(value).some(untypedUnder)) {
 				const want = loose(f.type) ? optionalType(f.type) : f.type;
 				const branch = (x: ts.Expression): string => {
 					const b = ts.skipParentheses(x);
@@ -300,7 +308,7 @@ export const literalsMethods = {
 			const how = under ? 'untyped' : 'typed';
 			// The value as the field takes it: `expr` would hold it to its checker type (`?? .nan`), never nil.
 			if (ts.isIdentifier(value)) {
-				keyNotes.push(`${k}.${how}(${swiftString(key)}, ${how === 'typed' && heldOf(spelledType(f.type)) !== 'any' ? this.coerce(value, optionalType(f.type)) : this.expr(value)})`);
+				(spreadTracked.length ? spreadTemps : keyNotes).push(`${k}.${how}(${swiftString(key)}, ${how === 'typed' && heldOf(spelledType(f.type)) !== 'any' ? this.coerce(value, optionalType(f.type)) : this.expr(value)})`);
 				return code();
 			}
 			const wrap = (x: string) => noted(how, x);
@@ -350,6 +358,7 @@ export const literalsMethods = {
 				} else {
 					given.set(key, self && thisFunction(p) ? this.withThis(p.initializer as ts.FunctionExpression, this.marks.unwrappedCode(self), false, () => this.stored(p.initializer, p, want)) : noteKey(p, key, p.initializer, () => this.stored(p.initializer, p, want)));
 				}
+				recordSpreadPropertyKey(spreadTemps, keysVar, key, notes.get(p), spreadTracked, swiftString, () => this.expr(p.initializer));
 			} else if (ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) {
 				const key = literalKey(p.name, this.checker) ?? p.name.getText();
 				const f = order.find((x) => x.name === key) as ShapeField | undefined;
@@ -367,6 +376,7 @@ export const literalsMethods = {
 				}
 			} else if (ts.isShorthandPropertyAssignment(p)) {
 				noteKey(p, p.name.text, p.name, () => '');
+				recordSpreadPropertyKey(spreadTemps, keysVar, p.name.text, notes.get(p), spreadTracked, swiftString, () => this.expr(p.name));
 				const held = this.checker.getShorthandAssignmentValueSymbol(p);
 				const fn = (held && held.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(held) : held)?.valueDeclaration;
 				const want = order.find((f) => f.name === p.name.text)?.type;
@@ -417,6 +427,7 @@ export const literalsMethods = {
 						// A field no other key gives and no zero fills (`device: GPUDevice`): only the spread can.
 						given.set(f.name, prev === null ? read : `(${RT.jsHasKey}(${tmp}, ${k}) ? ${read} : ${prev})`);
 					}
+					if (spreadTracked.length) spreadTemps.push(`${keysVar}.spread(${tmp}, [${spreadTracked.map(swiftString).join(', ')}])`);
 					continue;
 				}
 				const spreadProps = spreadProperties(this.checker.getTypeAtLocation(p.expression), this.checker);
@@ -432,6 +443,14 @@ export const literalsMethods = {
 					} else {
 						readSrc = rawSrc;
 					}
+				} else if (spreadTracked.length && !ts.isIdentifier(ts.skipParentheses(p.expression))) {
+					const tmp = this.fresh('__spread');
+					spreadTemps.push(`let ${tmp} = ${this.tryPrefix(p.expression)}${src}`);
+					readSrc = tmp;
+				}
+				if (spreadTracked.length) {
+					if (!this.library) this.shapeDynamicTypes.add(this.typeOf(p.expression));
+					spreadTemps.push(`${keysVar}.spread(${readSrc}, [${spreadTracked.map(swiftString).join(', ')}])`);
 				}
 				for (const f of order) {
 					const sp = spreadProps.get(f.name);
@@ -478,14 +497,7 @@ export const literalsMethods = {
 				given.set(key, adapt ? this.convert(fn, `(${params.join(', ')}) throws -> ${ret}`, want!.text) : fn);
 			} else throw this.error(p, 'object member');
 		}
-		// Library mode: a literal of a result interface (`resultShapesOf`) has each key it names, undefined or not.
-		if (resultShapeNamed(this, target)) {
-			for (const p of e.properties) {
-				const key = ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) ? (literalKey(p.name, this.checker) ?? p.name.getText()) : null;
-				const f = key !== null ? order.find((x) => x.name === key) : undefined;
-				if (key !== null && f && holdsNil(heldOf(spelledType(f.type))) && !unsetKeys.includes(key)) unsetKeys.push(key);
-			}
-		}
+		addResultShapeUnsetKeys(this, target, e, order, unsetKeys);
 		this.used.add(name);
 		if (!this.library && !order.some((f) => !!(f as ShapeField).accessor) && order.some((f) => !given.has(f.name) && !holdsNil(heldOf(spelledType(f.type))))) {
 			return `${target}(jsObject: ${this.dynamicObject(e)})`;
@@ -512,7 +524,7 @@ export const literalsMethods = {
 		// An untyped value may be null, which only the run can tell.
 		const untypedKeys = e.properties.filter((p): p is ts.PropertyAssignment | ts.ShorthandPropertyAssignment => notes.get(p)?.unset === 'untyped').map((p) => `(${swiftString(literalKey(p.name, this.checker) ?? p.name.getText())}, ${this.expr(ts.isPropertyAssignment(p) ? p.initializer : p.name)})`);
 		const holdsNulls = order.some((f) => heldOf(spelledType(f.type)) === 'optional');
-		if (keysVar) spreadTemps.unshift(`var ${keysVar} = JSLiteralKeys(${[...(nullKeys.length ? [`nulls: [${nullKeys.map(swiftString).join(', ')}]`] : []), ...(unsetKeys.length ? [`unset: [${unsetKeys.map(swiftString).join(', ')}]`] : [])].join(', ')})`, ...keyNotes);
+		if (keysVar) spreadTemps.unshift(spreadTracked.length ? `var ${keysVar} = JSLiteralKeys()` : `var ${keysVar} = JSLiteralKeys(${[...(nullKeys.length ? [`nulls: [${nullKeys.map(swiftString).join(', ')}]`] : []), ...(unsetKeys.length ? [`unset: [${unsetKeys.map(swiftString).join(', ')}]`] : [])].join(', ')})`, ...keyNotes);
 		const nulled = keysVar ? `${holdsNulls ? `, jsNulls: ${keysVar}.nulls` : ''}, jsUnset: ${keysVar}.unset` : (untypedKeys.length ? `, jsNulls: ${RT.jsNullKeysOf}([${nullKeys.map(swiftString).join(', ')}], [${untypedKeys.join(', ')}])` : nullKeys.length ? `, jsNulls: [${nullKeys.map(swiftString).join(', ')}]` : '') + (unsetKeys.length ? `, jsUnset: [${unsetKeys.map(swiftString).join(', ')}]` : '');
 		if (nulled) this.shapeNoted.add(target);
 		const made = `${target}(${args}${args && reorder ? reorder : reorder.slice(2)}${args || reorder ? nulled : nulled.slice(2)})`;

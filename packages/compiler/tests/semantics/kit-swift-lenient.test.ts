@@ -159,7 +159,7 @@ test('Swift async iteration closes its iterator and throws without a closure lit
 			}
 		}
 	`);
-	assert.ok(swift.includes('({ __async1.throwValue($0) })(__e_1)'), `the error is thrown through the parenthesized handler:\n${swift}`);
+	assert.ok(swift.includes('__async1.onError(__e_1)'), `the error is thrown through the cached onError handler:\n${swift}`);
 	assert.doesNotMatch(swift, /^\s*\{ __async\d+\.throwValue\(\$0\) \}\(/m, 'no closure literal called at the start of a line');
 	assert.doesNotMatch(swift, /[(,]\s*__async\d+\.throwValue\s*[,)]/, 'no bare method reference passed as the error handler');
 });

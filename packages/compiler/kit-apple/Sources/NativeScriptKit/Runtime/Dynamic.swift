@@ -239,6 +239,9 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
         if key == "init", arguments.isEmpty, let cls = allocation.cls as? NSObject.Type { return cls.init() }
         throw JSException(JSTypeError("\(allocation.cls).alloc().\(key) is not a function"))
     }
+    if let match = flat as? JSMatch, key != "index", key != "input", key != "groups", key != "indices" {
+        return try callMethod(match.values, key, arguments)
+    }
     var f = try jsGet(object, key)
     // What every object inherits (`hasOwnProperty`), where the object has nothing of that name.
     if jsFlat(f) == nil, let obj = jsFlat(object), !(obj is JSNull), !((obj as? JSObject)?.jsPrototype is JSNull), JSPrototypes.objectPrototype.has(key) { f = JSPrototypes.objectPrototype[key] }
@@ -594,8 +597,8 @@ public func jsIsSealed(_ value: Any?) -> Bool { (jsLevel(value) ?? 3) >= 2 }
 public func jsIsExtensible(_ value: Any?) -> Bool { (jsLevel(value) ?? 1) == 0 }
 
 /// `Object.fromEntries(entries)`.
-public func jsObjectFromEntries<S: Sequence, V>(_ entries: S) -> JSRecord<V> where S.Element == (String, V) {
-    let record = JSRecord<V>()
+public func jsObjectFromEntries<S: Sequence, V>(_ entries: S, nilIsNull: Bool = false) -> JSRecord<V> where S.Element == (String, V) {
+    let record = JSRecord<V>(nilIsNull: nilIsNull)
     for (k, v) in entries { record[k] = v }
     return record
 }

@@ -270,8 +270,12 @@ class JSMatch internal constructor(
         "input" -> if (isExecResult) input else null
         "groups" -> if (isExecResult) groups else null
         "indices" -> indices
-        else -> jsArrayIndex(key)?.let { if (it < values.storage.size) values.storage[it.toInt()] else null }
+        "constructor" -> jsArrayBuiltin
+        else -> jsArrayIndex(key)?.let { if (it < values.storage.size) values.storage[it.toInt()] else null } ?: jsGet(values, key)
     }
+
+    override fun jsInvoke(key: String, args: Array<out Any?>): Any? =
+        if (key == "index" || key == "input" || key == "groups" || key == "indices") jsNoMethod else jsCallMethod(values, key, *args)
 
     override fun jsSet(key: String, value: Any?) {
         jsArrayIndex(key)?.let { if (it < values.storage.size) values.storage[it.toInt()] = value as? String }

@@ -179,21 +179,54 @@ public struct JSLiteralKeys {
     /// An untyped value, before it is converted to the field's type, which holds null and undefined both as nil.
     @discardableResult
     public mutating func untyped(_ key: String, _ value: Any?) -> Any? {
-        if value == nil { unset = (unset ?? []).union([key]) } else if value is JSNull { nulls = (nulls ?? []).union([key]) }
+        if value == nil { setUnset(key) } else if value is JSNull { setNull(key) } else { present(key) }
         return value
     }
 
     /// A typed value, whose nil is undefined.
     @discardableResult
     public mutating func typed<V>(_ key: String, _ value: V?) -> V? {
-        if value == nil { unset = (unset ?? []).union([key]) }
+        if value == nil { setUnset(key) } else { present(key) }
         return value
     }
 
     /// A typed value, whose nil is null.
     public mutating func nulled<V>(_ key: String, _ value: V?) -> V? {
-        if value == nil { nulls = (nulls ?? []).union([key]) }
+        if value == nil { setNull(key) } else { present(key) }
         return value
+    }
+
+    /// Marks `key` as holding JavaScript `null`.
+    public mutating func setNull(_ key: String) {
+        unset?.remove(key)
+        if unset?.isEmpty == true { unset = nil }
+        nulls = (nulls ?? []).union([key])
+    }
+
+    /// Marks `key` as holding JavaScript `undefined`.
+    public mutating func setUnset(_ key: String) {
+        nulls?.remove(key)
+        if nulls?.isEmpty == true { nulls = nil }
+        unset = (unset ?? []).union([key])
+    }
+
+    /// Clears any prior null/unset note for `key` when overwritten with a present non-null value.
+    public mutating func present(_ key: String) {
+        nulls?.remove(key)
+        if nulls?.isEmpty == true { nulls = nil }
+        unset?.remove(key)
+        if unset?.isEmpty == true { unset = nil }
+    }
+
+    /// Copies null/unset status for optional `keys` present on a spread `source`.
+    public mutating func spread(_ source: Any?, _ keys: [String]) {
+        let flat = jsFlat(source)
+        guard !(flat is Any.Type), let dynamic = flat as? JSDynamic else { return }
+        let own = Set(dynamic.jsKeys)
+        for key in keys where own.contains(key) {
+            let v = dynamic[jsKey: key]
+            if v == nil { setUnset(key) } else if v is JSNull { setNull(key) } else { present(key) }
+        }
     }
 }
 
@@ -1678,8 +1711,9 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
         if key == "input" { return match.isExecResult ? match.input : nil }
         if key == "groups" { return match.isExecResult ? match.groups : nil }
         if key == "indices" { return match.indices }
+        if key == "constructor" { return jsArrayBuiltin }
         if let index = jsArrayIndex(key) { return match.values.element(Double(index)) ?? nil }
-        return nil
+        return jsArrayMethod(match.values, key) ?? jsArrayGenericMethod(key)
     case let map as JSMapProtocol:
         return key == "size" ? Double(map.jsSize) : jsMapMethod(map, key)
     case let set as JSSetProtocol:
@@ -2620,7 +2654,7 @@ func jsIsEmptyMarker(_ value: Any?) -> Bool {
 /// `element`, an empty state read as `jsArrayFrom` reads it, and any other value JavaScript's TypeError there.
 public func jsCheckedArray<T>(_ value: Any?, _ element: (Any?) throws -> T) throws -> JSArray<T> {
     let v = jsFlat(value)
-    if jsIsNullish(v) || v is JSArrayProtocol { return try jsArrayFrom(v, element) }
+    if jsIsNullish(v) || v is JSArrayProtocol || v is JSMatch { return try jsArrayFrom(v, element) }
     throw JSException(JSTypeError("\(jsTypeof(v)) is not an array"))
 }
 

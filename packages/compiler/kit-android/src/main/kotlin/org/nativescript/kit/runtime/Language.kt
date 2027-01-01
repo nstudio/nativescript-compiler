@@ -775,15 +775,15 @@ fun jsIsSealed(value: Any?): Boolean = (level(value) ?: 3) >= 2
 fun jsIsExtensible(value: Any?): Boolean = (level(value) ?: 1) == 0
 
 /** `Object.fromEntries(entries)`. */
-fun <V> jsObjectFromEntries(entries: Iterable<Pair<String, V>>): JSRecord<V> {
-    val record = JSRecord<V>()
+fun <V> jsObjectFromEntries(entries: Iterable<Pair<String, V>>, nilIsNull: Boolean = false): JSRecord<V> {
+    val record = JSRecord<V>(nilIsNull = nilIsNull)
     for ((k, v) in entries) record[k] = v
     return record
 }
 
 @JvmName("jsObjectFromAnyEntries")
-fun <K, V> jsObjectFromEntries(entries: Iterable<Pair<K, V>>): JSRecord<V> {
-    val record = JSRecord<V>()
+fun <K, V> jsObjectFromEntries(entries: Iterable<Pair<K, V>>, nilIsNull: Boolean = false): JSRecord<V> {
+    val record = JSRecord<V>(nilIsNull = nilIsNull)
     for ((k, v) in entries) record[jsPropertyKey(k)] = v
     return record
 }

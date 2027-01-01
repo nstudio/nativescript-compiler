@@ -12,30 +12,41 @@ public final class JSRecord<Value>: JSDynamic, JSRecordWrapper, JSReactiveConver
     nonisolated deinit {}
     public let object: JSObject
     internal var backing: JSDynamic?
+    public let nilIsNull: Bool
     var jsRecordObject: JSObject { object }
     var jsRecordBacking: JSDynamic? { backing }
 
     public init(object: JSObject = JSObject()) {
         self.object = object
         self.backing = nil
+        self.nilIsNull = false
+    }
+
+    public init(nilIsNull: Bool) {
+        self.object = JSObject()
+        self.backing = nil
+        self.nilIsNull = nilIsNull
     }
 
     public init(dictionaryLiteral elements: (String, Value)...) {
         self.object = JSObject()
         self.backing = nil
+        self.nilIsNull = false
         for (key, value) in elements { object[key] = value }
     }
 
-    public init(_ entries: [(String, Value)]) {
+    public init(_ entries: [(String, Value)], nilIsNull: Bool = false) {
         self.object = JSObject()
         self.backing = nil
-        for (key, value) in entries { object[key] = value }
+        self.nilIsNull = nilIsNull
+        for (key, value) in entries { object[key] = nilIsNull ? jsNulled(jsFlat(value)) : value }
     }
 
-    public init(_ dictionary: [String: Value]) {
+    public init(_ dictionary: [String: Value], nilIsNull: Bool = false) {
         self.object = JSObject()
         self.backing = nil
-        for key in dictionary.keys.sorted() { object[key] = dictionary[key] }
+        self.nilIsNull = nilIsNull
+        for key in dictionary.keys.sorted() { object[key] = nilIsNull ? jsNulled(jsFlat(dictionary[key])) : dictionary[key] }
     }
 
     public subscript(key: String) -> Value? {
@@ -45,8 +56,12 @@ public final class JSRecord<Value>: JSDynamic, JSRecordWrapper, JSReactiveConver
         }
         set {
             if let newValue {
-                object[key] = newValue
-                backing?[jsKey: key] = newValue
+                let stored: Any? = nilIsNull ? jsNulled(jsFlat(newValue)) : newValue
+                object[key] = stored
+                backing?[jsKey: key] = stored
+            } else if nilIsNull {
+                object[key] = jsNull
+                backing?[jsKey: key] = jsNull
             } else {
                 _ = object.delete(key)
                 backing?[jsKey: key] = nil

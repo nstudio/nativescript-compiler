@@ -1115,7 +1115,7 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
         fun <T> from(items: Iterable<T>): JSArray<T> = JSArray(ArrayList(items.toList()))
         fun <T> from(items: Iterable<T>, f: (T, Double) -> T): JSArray<T> = JSArray(ArrayList(items.mapIndexed { i, v -> f(v, i.toDouble()) }))
         fun <T> fromLength(length: Double, f: (Double) -> T): JSArray<T> = JSArray(ArrayList((0 until jsToIntegerOrInfinity(length).clampToInt()).map { f(it.toDouble()) }))
-        fun isArray(value: Any?): Boolean = value is JSArray<*>
+        fun isArray(value: Any?): Boolean = value is JSArray<*> || value is JSMatch
     }
 }
 
@@ -1492,6 +1492,7 @@ fun <T> jsArrayFilled(length: Double, value: T): JSArray<T> {
 fun <T> jsArrayFrom(value: Any?, element: (Any?) -> T): JSArray<T> {
     // A Java array (`Array.create(…)`): its elements, copied.
     if (value != null && value.javaClass.isArray) return JSArray(ArrayList((0 until java.lang.reflect.Array.getLength(value)).map { element(fromJavaValue(java.lang.reflect.Array.get(value, it))) }))
+    if (value is JSMatch) return JSArray(ArrayList(value.values.storage.map(element)))
     if (value !is JSArray<*>) return JSArray()
     val mapped = value.storage.map(element)
     // Elements that are already of the type: the same array, so what is written through either is in both.

@@ -1561,7 +1561,7 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         let kind = jsTypeKind(v)
         if kind == .tuple { return true }
         guard kind == .swiftClass || kind == .objCClass else { return false }
-        return v is JSArrayProtocol
+        return v is JSArrayProtocol || v is JSMatch
     }
 
     // MARK: JSArrayProtocol, JSReactiveConvertible

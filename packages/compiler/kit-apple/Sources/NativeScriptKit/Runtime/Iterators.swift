@@ -408,6 +408,9 @@ public final class JSGeneratorContext {
 
     init() {}
 
+    /// Rejection handler for lowered generator continuations.
+    public var onError: (Any?) -> Void { { self.throwValue($0) } }
+
     /// `yield value`, the code after it continuing in `next`.
     public func yield(_ value: Any?, _ next: @escaping (Any?) -> Void, _ onThrow: @escaping (Any?) -> Void, _ onReturn: @escaping (Any?) -> Void) {
         resumption = JSResumption(next: next, onThrow: onThrow, onReturn: onReturn)
@@ -766,6 +769,9 @@ public final class JSAsyncGeneratorContext {
     /// The generator while its body runs or awaits: pending jobs keep it alive, as in JavaScript.
     var running: JSAsyncGeneratorCore?
     init() {}
+
+    /// Rejection handler for lowered async-generator continuations.
+    public var onError: (Any?) -> Void { { self.throwValue($0) } }
 
     /// `yield value`: awaited first, then handed to the request at the head of the queue.
     public func yield(_ value: Any?, _ next: @escaping (Any?) -> Void, _ onThrow: @escaping (Any?) -> Void, _ onReturn: @escaping (Any?) -> Void) {

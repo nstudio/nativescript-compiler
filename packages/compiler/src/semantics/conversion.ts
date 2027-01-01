@@ -48,7 +48,7 @@ export type Mark =
 	/** Swift's `jsImplicit(x)`, or a function cell's own (`cell`: `FunctionCell_X.implicit(x)`; `via`: another static, `fromScriptOrNil`; `chained`: `jsImplicit(x)?`, a chain going on). */
 	| { op: 'implicit'; of: Value; cell?: string; via?: string; chained?: boolean }
 	/** Swift's `jsForeign(x, …)`, `jsArrayOrNil(x, …)`, `jsObjectRequired(x)`, `jsUnwrap(x, …)`: the kit's helper around the value, its other arguments `rest`. */
-	| { op: 'helper'; name: 'jsForeign' | 'jsArrayOrNil' | 'jsObjectRequired' | 'jsUnwrap'; of: Value; rest: string }
+	| { op: 'helper'; name: 'jsForeign' | 'jsArrayOrNil' | 'jsArrayFrom' | 'jsObjectRequired' | 'jsUnwrap'; of: Value; rest: string }
 	/** The kit's lenient read of a string, number or boolean (`jsLenientNumber(x)`). */
 	| { op: 'lenient'; of: Value }
 	| { op: 'unwrap' | 'asserted' | 'converted'; of: Value }

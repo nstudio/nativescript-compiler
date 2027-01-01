@@ -33,9 +33,9 @@ export const resultsMethods = {
 		let found = this.widenedResults.get(fn);
 		if (found !== undefined) return found;
 		found = false;
-		// A literal given for a library's callback whose result is a type parameter (`map`'s `U`).
+		// A literal given for a callback whose declared result mentions a type parameter (`map`'s `U`, `groupBy`'s `K`).
 		const context = ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? this.checker.getContextualType(fn)?.getNonNullableType().getCallSignatures()[0]?.getDeclaration() : undefined;
-		const contextResult = context && !ts.isJSDocSignature(context) && context.getSourceFile().isDeclarationFile ? this.checker.getSignatureFromDeclaration(context)?.getReturnType() : undefined;
+		const contextResult = context && !ts.isJSDocSignature(context) ? this.checker.getSignatureFromDeclaration(context)?.getReturnType() : undefined;
 		if (contextResult && mentionsTypeParameter(this.checker, contextResult)) {
 			this.widenedResults.set(fn, false);
 			return false;
