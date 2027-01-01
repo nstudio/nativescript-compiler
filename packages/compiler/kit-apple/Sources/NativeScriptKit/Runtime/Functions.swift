@@ -20,8 +20,10 @@ public let jsFunctionApplyMethod = JSFunctionObject("apply", 2) { __this, __a in
 public let jsFunctionBindMethod = JSFunctionObject("bind", 1) { __this, __a in
     let boundThis = jsArg(__a, 0)
     let boundArgs = Array(__a.dropFirst())
-    let name = (try? jsGet(__this, "name")) as? String ?? ""
-    let length = max(0, ((jsFlat(__this) as? JSFunctionObject)?.length ?? 0) - boundArgs.count)
+    let rawLen = try jsGet(__this, "length")
+    let targetLen: Double = (jsFlat(rawLen) as? Double).map { jsToIntegerOrInfinity($0) } ?? 0
+    let length = targetLen.isFinite ? max(0, jsClampedInt(targetLen) - boundArgs.count) : (targetLen > 0 ? Int.max : 0)
+    let name = jsFlat(try jsGet(__this, "name")) as? String ?? ""
     return JSFunctionObject("bound \(name)", length, isBound: true) { _, rest in
         try jsCallValue(__this, this: boundThis, optional: false, boundArgs + rest)
     }
@@ -90,7 +92,14 @@ public final class JSFunctionObject: JSDynamic, CustomStringConvertible {
     }
 
     func deleteOwn(_ key: String) -> Bool {
-        if let own, own.has(key) { return own.delete(key) }
+        if let own, own.has(key) {
+            guard own.delete(key) else { return false }
+            if key == "name" || key == "length" {
+                if deletedBuiltins == nil { deletedBuiltins = [] }
+                deletedBuiltins?.insert(key)
+            }
+            return true
+        }
         if key == "name" || key == "length" {
             if deletedBuiltins == nil { deletedBuiltins = [] }
             deletedBuiltins?.insert(key)
@@ -196,7 +205,7 @@ public func jsArgumentList(_ list: Any?) throws -> [Any?] {
     case nil, is JSNull: return []
     case let array as JSArrayProtocol: return array.jsAnyElements
     case let v?:
-        guard jsIsObject(v) else { throw JSException(JSTypeError("CreateListFromArrayLike called on non-object")) }
+        guard jsIsObject(v), !(v is JSSymbol), !(v is JSBigInt) else { throw JSException(JSTypeError("CreateListFromArrayLike called on non-object")) }
         let length = jsToNumber(try jsGet(v, "length"))
         let n = length.isFinite ? max(0, jsClampedInt(length)) : 0
         return try (0..<n).map { try jsGet(v, String($0)) }

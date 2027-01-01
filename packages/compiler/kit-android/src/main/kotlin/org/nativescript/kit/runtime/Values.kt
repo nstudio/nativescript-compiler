@@ -1738,6 +1738,17 @@ internal fun jsFunctionIsDeleted(f: Any, key: String): Boolean = synchronized(js
     jsDeletedFunctionBuiltins[f]?.contains(key) == true
 }
 
+internal fun jsDefineFunctionProperty(f: Any, key: String, d: JSPropertyDescriptor) {
+    val u = jsUnadapted(f)
+    val props = jsEnsureFunctionProperties(u)
+    if ((key == "name" || key == "length") && !props.has(key) && !jsFunctionIsDeleted(u, key)) {
+        val initial = jsFunctionGet(u, key)
+        props.defineProperty(key, JSPropertyDescriptor(value = initial, hasValue = true, writable = false, enumerable = false, configurable = true))
+    }
+    synchronized(jsDeletedFunctionBuiltins) { jsDeletedFunctionBuiltins[u]?.remove(key) }
+    props.defineProperty(key, d)
+}
+
 internal fun jsFunctionDelete(f: Any, key: String): Boolean {
     val props = jsFunctionProperties(f, false)
     if (props != null && props.has(key)) {

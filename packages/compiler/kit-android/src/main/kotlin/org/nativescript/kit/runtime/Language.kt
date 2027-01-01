@@ -485,6 +485,18 @@ fun jsCallMethod(target: Any?, key: String, a0: Any?, a1: Any?, a2: Any?): Any? 
     return jsCall(f, a0, a1, a2)
 }
 
+/** The elements `f.apply(this, list)` passes: an array's, an array-like's, none for undefined or null. */
+fun jsArgumentList(list: Any?): List<Any?> {
+    val v = jsBox(list)
+    if (v == null || v === Unit || v === jsNull) return emptyList()
+    if (v is JSArray<*>) return v.elements
+    val t = jsTypeof(v)
+    if (t != "object" && t != "function") throw JSException(JSTypeError("CreateListFromArrayLike called on non-object"))
+    val len = jsToNumber(jsGet(v, "length"))
+    val n = if (len.isFinite()) maxOf(0, jsToIntegerOrInfinity(len).clampToInt()) else 0
+    return List(n) { i -> jsGet(v, i.toString()) }
+}
+
 /** `object.method(args)` on an untyped object: a method sees the object as `this`. */
 fun jsCallMethod(target: Any?, key: String, vararg args: Any?): Any? {
     // `fn.call(thisArg, …)`, `fn.apply(thisArg, list)` of a function value: a method sees `thisArg`, any other function ignores it.
@@ -494,19 +506,16 @@ fun jsCallMethod(target: Any?, key: String, vararg args: Any?): Any? {
         val given = args.drop(1)
         val orig = (target as? JSFunction)?.original
         val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method ?: orig as? JSMethod ?: (orig as? JSMethodHolder)?.method
-        val targetName = (try { jsGet(target, "name") } catch (_: Throwable) { null }) as? String ?: ""
-        val rawLen = when (val f = target?.let { jsUnadapted(it) }) {
-            is JSFunction -> f.length
-            is JSMethod -> f.length
-            is Function<*> -> jsFunctionArity(f) ?: 0
-            else -> 0
-        }
-        return JSMethod(length = maxOf(0, rawLen - given.size), name = "bound $targetName") { _, a ->
+        val rawLenVal = jsBox(jsGet(target, "length"))
+        val targetLen = if (rawLenVal is Double) jsToIntegerOrInfinity(rawLenVal) else 0.0
+        val boundLen = if (targetLen.isFinite()) maxOf(0, targetLen.clampToInt() - given.size) else if (targetLen > 0) Int.MAX_VALUE else 0
+        val targetName = jsBox(jsGet(target, "name")) as? String ?: ""
+        return JSMethod(length = boundLen, name = "bound $targetName") { _, a ->
             if (method != null) jsBox(method.call(self, (given + a).toTypedArray())) else jsCall(target, *(given + a).toTypedArray())
         }.also { it.constructible = false; it.isBound = true }
     }
     if ((key == "call" || key == "apply") && jsIsFunction(target)) {
-        val rest = if (key == "call") args.drop(1) else (jsBox(args.getOrNull(1)) as? JSArray<*>)?.storage?.toList() ?: listOf()
+        val rest = if (key == "call") args.drop(1) else jsArgumentList(args.getOrNull(1))
         val orig = (target as? JSFunction)?.original
         val method = target as? JSMethod ?: (target as? JSMethodHolder)?.method ?: orig as? JSMethod ?: (orig as? JSMethodHolder)?.method
         return if (method != null) jsBox(method.call(args.getOrNull(0), rest.toTypedArray())) else jsCall(target, *rest.toTypedArray())
@@ -555,7 +564,7 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
             if (made && v is JSKeyOrdered && v.jsOrder != null && !jsIsSymbolKey(key)) v.jsKeyMade(key)
             if (made && v is JSKeysMade && v.jsMade != null && !jsIsSymbolKey(key)) jsMadeAgain(v, key)
         }
-        is Function<*>, is JSFunction -> jsEnsureFunctionProperties(v).defineProperty(key, d)
+        is Function<*>, is JSFunction -> jsDefineFunctionProperty(v, key, d)
         is JSError -> v.defineOwn(key, d)
         is JSArray<*> -> when {
             key == "length" -> {

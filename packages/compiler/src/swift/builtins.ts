@@ -268,11 +268,12 @@ export const builtinMethods = {
 				return `${t}.${name}()`;
 			case 'flat': {
 				const plan = typedFlatPlan(e, el, isUntyped(spelledType(el)));
-				if (plan.kind === 'default') return isUntyped(spelledType(el)) || /^JSArray</.test(el) ? `${t}.flat()` : this.convert(`JSArray<Any?>(${t}.jsAnyElements).flat()`, 'JSArray<Any?>', this.typeOf(e));
+				if (plan.kind === 'default') return isUntyped(spelledType(el)) || /^JSArray</.test(el) ? `${t}.flat()` : this.convert(`${t}.jsUntyped.flat()`, 'JSArray<Any?>', this.typeOf(e));
 				if (plan.kind === 'chain') return t + plan.suffix;
-				if (plan.untyped) return `${t}.flat(${this.coerce(plan.arg, 'Double')})`;
+				const depthArg = this.typeOf(plan.arg) === 'Double' ? this.expr(plan.arg) : `anyDepth: ${this.coerce(plan.arg, 'Any?')}`;
+				if (plan.untyped) return `${t}.flat(${depthArg})`;
 				if (q) throw this.error(e, 'flat with a depth on an optional array');
-				return this.convert(`JSArray<Any?>(${t}.jsAnyElements).flat(${this.coerce(plan.arg, 'Double')})`, 'JSArray<Any?>', this.typeOf(e));
+				return this.convert(`${t}.jsUntyped.flat(${depthArg})`, 'JSArray<Any?>', this.typeOf(e));
 			}
 			case 'toLocaleString':
 				if (!e.arguments.length) return `${t}.toLocaleString()`;

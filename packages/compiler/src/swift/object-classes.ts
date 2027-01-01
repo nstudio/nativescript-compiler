@@ -227,7 +227,8 @@ export const objectClassesMethods = {
 	 */
 	accessorClass(this: Translator, name: string, fields: ShapeField[]): string {
 		const protocols = this.shapeProtocols(fields);
-		const lines = [`final class ${name}: ${['JSDynamic', 'JSAccessorKeyed', 'JSViewing', ...protocols.map((x) => x.conformance)].join(', ')} {`, NONISOLATED_DEINIT];
+		const hasThrowingGet = fields.some((f) => f.accessor?.throws && !f.accessor.set);
+		const lines = [`final class ${name}: ${['JSDynamic', 'JSAccessorKeyed', 'JSViewing', ...(hasThrowingGet ? ['JSThrowingKeyed'] : []), ...protocols.map((x) => x.conformance)].join(', ')} {`, NONISOLATED_DEINIT];
 		const params: string[] = [];
 		const inits: string[] = [];
 		const viewArgs: string[] = [];
@@ -306,6 +307,12 @@ export const objectClassesMethods = {
 		lines.push('            default: return nil', '            }', '        }', '        set {', '            if let __r = jsRoot { __r[jsKey: key] = newValue; return }', '            switch key {');
 		for (const f of fields) if (!f.accessor || f.accessor.set) lines.push(`            case ${swiftString(f.name)}: ${this.storeFromAny(`self.${ident(f.name)}`, f.type, f.name)}`);
 		lines.push('            default: break', '            }', '        }', '    }');
+		if (hasThrowingGet) {
+			lines.push('    func jsGetThrowing(_ key: String) throws -> Any? {', `        if let __r = jsRoot { return try ${RT.jsGet}(__r, key) }`, '        switch key {');
+			for (const f of fields) lines.push(`        case ${swiftString(f.name)}: return ${f.accessor?.throws && !f.accessor.set ? this.boxedField(`try self.${ident(f.name)}`, f.type) : this.boxedField(`self.${ident(f.name)}`, f.type)}`);
+			lines.push('        default: return nil', '        }', '    }');
+			this.declare('jsGetThrowing', { kind: 'func', params: '_ key: String', throws: true, type: 'Any?' });
+		}
 		lines.push('    func jsAccessorKind(_ key: String) -> String? {', '        switch key {');
 		for (const f of fields) if (f.accessor) lines.push(`        case ${swiftString(f.name)}: return ${swiftString(f.accessor.get && f.accessor.set ? 'Getter/Setter' : f.accessor.get ? 'Getter' : 'Setter')}`);
 		lines.push('        default: return nil', '        }', '    }', '}');

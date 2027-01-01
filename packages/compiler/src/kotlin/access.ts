@@ -12,7 +12,7 @@ import { ERRORS, TYPED_ARRAYS, isLibGlobal } from '../semantics/globals.ts';
 import { functionTypeParts, ident, isCompared, isFunctionType, isNullable, isThisParameter, kotlinString, numberLiteral, optionalType, testsMissing, scriptPrimitive, RT, assertedReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
-import { accessedDeclaration, augmentedPropertyRead, functionProperty, isDescriptorAccessorRead, signatureLength, wellKnownMember, isSelf, literalKey, literalMethod, uncheckedMatch } from '../semantics/lang.ts';
+import { accessedDeclaration, augmentedPropertyRead, bindCallPropertyRead, functionProperty, isDescriptorAccessorRead, signatureLength, wellKnownMember, isSelf, literalKey, literalMethod, uncheckedMatch } from '../semantics/lang.ts';
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { enumMemberConstant, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isStatic } from '../semantics/throws.ts';
@@ -162,6 +162,8 @@ export const accessMethods = {
 		const fnMeta = functionProperty(e, this.checker);
 		if (fnMeta) return fnMeta.kind === 'length' ? `${fnMeta.value}.0` : kotlinString(fnMeta.value);
 		if (name === 'length' && !isWriteTarget(e)) {
+			const bindProp = !e.questionDotToken ? bindCallPropertyRead(this, target, 'length', this.checker, RT) : null;
+			if (bindProp) return bindProp;
 			if (ts.isIdentifier(target) && this.createdArrays.has(this.resolve(target)!)) return `${this.expr(target)}.size.toDouble()`;
 			const ft = this.typeOf(target);
 			const inner = /^\(.*\)\?$/.test(ft) && isFunctionType(ft.slice(1, -2)) ? ft.slice(1, -2) : ft;
@@ -197,6 +199,8 @@ export const accessMethods = {
 				if (ts.isOptionalChain(e)) return `(${targetCode})?.let { ${RT.jsConstructorName}(it) }`;
 				return `${RT.jsConstructorName}(${targetCode})`;
 			}
+			const bindProp = !e.questionDotToken ? bindCallPropertyRead(this, target, 'name', this.checker, RT) : null;
+			if (bindProp) return bindProp;
 			const descAcc = !e.questionDotToken ? isDescriptorAccessorRead(target, this.checker) : null;
 			if (descAcc) return `${RT.jsToString}(${RT.jsGet}(${RT.jsGet}(${this.coerce(descAcc.expression, 'Any?')}, ${kotlinString(descAcc.name.text)}), "name"))`;
 			const targetT = this.typeOf(target).replace(/^\((.*)\)\?$/, '$1');

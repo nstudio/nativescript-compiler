@@ -738,17 +738,33 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     }
 
     /// `array.sort()`: in place and stable, by the string form of each element in UTF-16 code
-    /// unit order, undefined elements last.
+    /// unit order, undefined elements last, holes after undefined.
     @discardableResult
     public final func sort() -> JSArray<Element> {
+        let current = storage
+        let holes = jsHoles
+        let checkSentinel = mayHaveHoles && (JSArray.holdsNumbers || JSArray.holdsStrings)
         var keyed: [(String, Element)] = []
         var undefined: [Element] = []
-        for element in storage {
+        var holeCount = 0
+        for i in 0..<current.count {
+            if holes?.contains(i) == true { holeCount += 1; continue }
+            let element = current[i]
+            if checkSentinel && JSArray.isHole(element) { holeCount += 1; continue }
             if jsIsUndefined(element) { undefined.append(element) } else { keyed.append((jsSortKey(element), element)) }
         }
+        if let total = sparseLength {
+            var present = current.count - holeCount
+            if let sp = sparseElements {
+                for (_, element) in sp {
+                    present += 1
+                    if jsIsUndefined(element) { undefined.append(element) } else { keyed.append((jsSortKey(element), element)) }
+                }
+            }
+            holeCount = total - present
+        }
         jsMergeSort(&keyed) { jsStringLess($0.0, $1.0) }
-        storage = keyed.map { $0.1 } + undefined
-        trigger()
+        replaceSorted(keyed.map { $0.1 }, undefined, holeCount)
         return self
     }
 
@@ -758,23 +774,75 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     }
 
     /// `array.sort(compare)`: in place and stable; undefined elements go last without being compared,
-    /// and a NaN comparison result counts as 0. The array is unchanged when `compare` throws.
+    /// holes go after undefined, and a NaN comparison result counts as 0. The array is unchanged when `compare` throws.
     @inlinable @discardableResult
     public final func sort(_ compare: (Element, Element) throws -> Double) rethrows -> JSArray<Element> {
+        let current = storage
+        let holes = jsHoles
+        let checkSentinel = mayHaveHoles && (JSArray.holdsNumbers || JSArray.holdsStrings)
         var defined: [Element]
         var undefined: [Element] = []
-        if JSArray.canHoldUndefined {
+        var holeCount = 0
+        if JSArray.canHoldUndefined || holes != nil || checkSentinel || sparseLength != nil {
             defined = []
-            for element in storage {
-                if JSArray.isUndefined(element) { undefined.append(element) } else { defined.append(element) }
+            for i in 0..<current.count {
+                if holes?.contains(i) == true { holeCount += 1; continue }
+                let element = current[i]
+                if checkSentinel && JSArray.isHole(element) { holeCount += 1; continue }
+                if JSArray.canHoldUndefined && JSArray.isUndefined(element) { undefined.append(element) } else { defined.append(element) }
+            }
+            if let total = sparseLength {
+                var present = current.count - holeCount
+                if let sp = sparseElements {
+                    for (_, element) in sp {
+                        present += 1
+                        if JSArray.canHoldUndefined && JSArray.isUndefined(element) { undefined.append(element) } else { defined.append(element) }
+                    }
+                }
+                holeCount = total - present
             }
         } else {
-            defined = storage
+            defined = current
         }
         try jsMergeSort(&defined) { try compare($0, $1) < 0 }
-        storage = undefined.isEmpty ? defined : defined + undefined
-        trigger()
+        replaceSorted(defined, undefined, holeCount)
         return self
+    }
+
+    @usableFromInline final func replaceSorted(_ defined: [Element], _ undefined: [Element], _ holeCount: Int) {
+        let nonHoles = defined.count + undefined.count
+        if holeCount == 0 {
+            sparseLength = nil
+            sparseElements = nil
+            jsHoles = nil
+            mayHaveHoles = false
+            storage = undefined.isEmpty ? defined : defined + undefined
+        } else if sparseLength != nil || holeCount > 65_536 {
+            held = undefined.isEmpty ? defined : defined + undefined
+            sparseLength = nonHoles + holeCount
+            sparseElements = nil
+            jsHoles = nil
+            mayHaveHoles = false
+        } else if let hole = JSArray.hole {
+            sparseLength = nil
+            sparseElements = nil
+            var out = undefined.isEmpty ? defined : defined + undefined
+            out.append(contentsOf: repeatElement(hole, count: holeCount))
+            storage = out
+            if JSArray.holdsNumbers || JSArray.holdsStrings {
+                mayHaveHoles = true
+                jsHoles = nil
+            } else {
+                jsHoles = Set(nonHoles..<(nonHoles + holeCount))
+            }
+        } else {
+            held = undefined.isEmpty ? defined : defined + undefined
+            sparseLength = nonHoles + holeCount
+            sparseElements = nil
+            jsHoles = nil
+            mayHaveHoles = false
+        }
+        trigger()
     }
 
     /// `array.sort(compare)` with a comparator that may be undefined: undefined sorts as `sort()`.
@@ -1228,34 +1296,73 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
         }
     }
 
-    @inlinable public final func map<U>(_ transform: (Element) throws -> U) rethrows -> JSArray<U> {
+    @inlinable final func mapIndexed<U>(_ transform: (Element, Int) throws -> U) rethrows -> JSArray<U> {
+        let initialCount = heldCount
         var out: [U] = []
-        out.reserveCapacity(heldCount)
-        try each(skipHoles: true) { v, _ in
-            out.append(try transform(v))
+        if sparseLength == nil { out.reserveCapacity(initialCount) }
+        var holes: Set<Int>?
+        var sparseOut: [Int: U]?
+        let holeVal = JSArray<U>.hole
+        let sentinel = JSArray<U>.holdsNumbers || JSArray<U>.holdsStrings
+        try each(skipHoles: true) { v, i in
+            let mapped = try transform(v, i)
+            if sparseOut == nil && i == out.count {
+                out.append(mapped)
+            } else if let holeVal {
+                while out.count < i {
+                    if !sentinel {
+                        if holes == nil { holes = Set<Int>() }
+                        holes!.insert(out.count)
+                    }
+                    out.append(holeVal)
+                }
+                out.append(mapped)
+            } else {
+                if sparseOut == nil { sparseOut = [:] }
+                sparseOut![i] = mapped
+            }
             return true
         }
-        return JSArray<U>(out)
+        if sparseOut != nil {
+            let result = JSArray<U>(out)
+            result.sparseLength = initialCount
+            result.sparseElements = sparseOut
+            return result
+        }
+        if out.count < initialCount {
+            if let holeVal, initialCount - out.count <= 65_536 {
+                let start = out.count
+                out.append(contentsOf: repeatElement(holeVal, count: initialCount - start))
+                let result = JSArray<U>(out)
+                if sentinel {
+                    result.mayHaveHoles = true
+                } else {
+                    var h = holes ?? Set<Int>()
+                    for idx in start..<initialCount { h.insert(idx) }
+                    result.jsHoles = h
+                }
+                return result
+            }
+            let result = JSArray<U>(out)
+            result.sparseLength = initialCount
+            if let holes { result.jsHoles = holes }
+            return result
+        }
+        let result = JSArray<U>(out)
+        if let holes { result.jsHoles = holes } else if sentinel && holeVal != nil && (jsHoles != nil || mayHaveHoles) { result.mayHaveHoles = true }
+        return result
+    }
+
+    @inlinable public final func map<U>(_ transform: (Element) throws -> U) rethrows -> JSArray<U> {
+        try mapIndexed { v, _ in try transform(v) }
     }
 
     @inlinable public final func map<U>(_ transform: (Element, Double) throws -> U) rethrows -> JSArray<U> {
-        var out: [U] = []
-        out.reserveCapacity(heldCount)
-        try each(skipHoles: true) { v, i in
-            out.append(try transform(v, Double(i)))
-            return true
-        }
-        return JSArray<U>(out)
+        try mapIndexed { v, i in try transform(v, Double(i)) }
     }
 
     @inlinable public final func map<U>(_ transform: (Element, Double, JSArray<Element>) throws -> U) rethrows -> JSArray<U> {
-        var out: [U] = []
-        out.reserveCapacity(heldCount)
-        try each(skipHoles: true) { v, i in
-            out.append(try transform(v, Double(i), self))
-            return true
-        }
-        return JSArray<U>(out)
+        try mapIndexed { v, i in try transform(v, Double(i), self) }
     }
 
     @inlinable public final func filter(_ predicate: (Element) throws -> Bool) rethrows -> JSArray<Element> {
@@ -1464,7 +1571,10 @@ open class JSArray<Element>: JSArrayProtocol, JSStandIn, JSReactiveConvertible, 
     public final var jsAnyElements: [Any?] {
         if let source = shared { return source.jsAnyElements }
         track()
-        return storage.indices.map { JSArray.isHole(storage[$0]) ? nil : JSArray.untyped(read($0)) }
+        if let total = sparseLength {
+            return (0..<total).map { jsElement(at: $0) }
+        }
+        return storage.indices.map { (JSArray.isHole(storage[$0]) || jsHoles?.contains($0) == true) ? nil : JSArray.untyped(read($0)) }
     }
 
     public final func jsElement(at index: Int) -> Any? {
@@ -1770,8 +1880,11 @@ extension JSArray {
     /// `array.flat()` for an array of arrays.
     public func flat<T>() -> JSArray<T> where Element == JSArray<T> {
         var out: [T] = []
-        each { v, _ in
-            out += v.elements
+        each(skipHoles: true) { v, _ in
+            v.each(skipHoles: true) { item, _ in
+                out.append(item)
+                return true
+            }
             return true
         }
         return JSArray<T>(out)
@@ -1779,8 +1892,15 @@ extension JSArray {
     /// `array.flat()` for an array of optional arrays (`[undefined, [a]].flat()` -> `[undefined, a]`).
     public func flat<T>() -> JSArray<T?> where Element == JSArray<T>? {
         var out: [T?] = []
-        each { v, _ in
-            if let v { out += v.elements.map { $0 as T? } } else { out.append(nil) }
+        each(skipHoles: true) { v, _ in
+            if let v {
+                v.each(skipHoles: true) { item, _ in
+                    out.append(item)
+                    return true
+                }
+            } else {
+                out.append(nil)
+            }
             return true
         }
         return JSArray<T?>(out)
@@ -1788,20 +1908,29 @@ extension JSArray {
 }
 
 extension JSArray where Element == Any? {
-    /// `array.flat(depth)` for dynamic arrays: nested arrays are spread `depth` levels.
+    /// `array.flat(depth)` for dynamic arrays: nested arrays are spread `depth` levels, skipping holes.
     public func flat(_ depth: Double = 1) -> JSArray<Any?> {
-        func spread(_ values: [Any?], _ depth: Double, into out: inout [Any?]) {
-            for value in values {
+        func spread(_ array: JSArrayProtocol, _ depth: Double, into out: inout [Any?]) {
+            let n = array.jsLength
+            for i in 0..<n {
+                guard array.jsHasElement(at: i) else { continue }
+                let value = array.jsElement(at: i)
                 if depth >= 1, let nested = value as? JSArrayProtocol {
-                    spread(nested.jsAnyElements, depth - 1, into: &out)
+                    spread(nested, depth - 1, into: &out)
                 } else {
                     out.append(value)
                 }
             }
         }
         var out: [Any?] = []
-        spread(jsAnyElements, jsToIntegerOrInfinity(depth), into: &out)
+        spread(self, jsToIntegerOrInfinity(depth), into: &out)
         return JSArray(out)
+    }
+
+    /// `array.flat(depth)` with an untyped depth: `undefined` defaults to `1`, non-numeric values convert to `0`.
+    public func flat(anyDepth depth: Any?) -> JSArray<Any?> {
+        let d: Double = jsFlat(depth) == nil ? 1 : jsToIntegerOrInfinity(jsToNumber(depth))
+        return flat(d)
     }
 }
 
@@ -2028,7 +2157,7 @@ func jsArrayMethod(_ array: JSArrayProtocol, _ key: String) -> JSMethod? {
             }
         }
     case "flat":
-        return { _, args in JSArray<Any?>(array.jsAnyElements).flat(number(args, 0) ?? 1) }
+        return { _, args in array.jsUntyped.flat(anyDepth: jsArg(args, 0)) }
     case "push":
         return { _, args in
             try array.jsSetElements(array.jsAnyElements + args)

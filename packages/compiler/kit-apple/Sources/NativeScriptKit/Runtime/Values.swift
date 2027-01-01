@@ -30,6 +30,12 @@ public protocol JSDynamic: AnyObject {
     var jsClassName: String? { get }
 }
 
+/// A `JSDynamic` object with throwing getters whose exceptions must propagate from `jsGet`.
+@MainActor
+public protocol JSThrowingKeyed: AnyObject {
+    func jsGetThrowing(_ key: String) throws -> Any?
+}
+
 /// An optional field read untyped: null where the object holds the key as set to null (`jsNulls`), else its value.
 @inline(__always)
 public func jsNullable(_ value: Any?, _ nulls: Set<String>?, _ key: String) -> Any? {
@@ -434,6 +440,7 @@ struct JSClassShape {
     var expando = false
     var valueOf = false
     var toPrimitive = false
+    var throwingKeyed = false
     /// The class as the protocol type, cast once: `jsDynamic(_:as:)` reaches an instance through it without a cast per access.
     var dynamicType: JSDynamic.Type?
     var expandoType: JSExpando.Type?
@@ -493,6 +500,7 @@ private func jsMakeShape(_ object: AnyObject, _ cls: AnyClass) -> JSClassShape {
         shape.expando = cls is JSExpando.Type && !(cls is JSError.Type)
         shape.valueOf = cls is JSValueOfConvertible.Type
         shape.toPrimitive = cls is JSToPrimitive.Type
+        shape.throwingKeyed = cls is JSThrowingKeyed.Type
         shape.dynamicType = cls as? JSDynamic.Type
         if shape.expando, let expando = cls as? JSExpando.Type {
             shape.expandoType = expando
@@ -1553,17 +1561,6 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
             return nil
         }
         let dyn = jsDynamic(instance, as: shape.dynamicType!)
-            if shape.function {
-                let fn = unsafeDowncast(instance, to: JSFunctionObject.self)
-                if fn.isBound && (key == "caller" || key == "arguments") {
-                    throw JSException(JSTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
-                }
-                if let own = try fn.ownGet(key, receiver: fn) { return own }
-                if let v = fn[jsKey: key] { return v }
-                if fn !== jsFunctionPrototype, let inherited = try jsFunctionPrototype.ownGet(key, receiver: fn) { return inherited }
-                if key == "constructor" { return jsFunctionConstructor }
-                return nil
-            }
             if let view = instance as? JSArrayBufferView, view.jsElementKind != nil {
                 if let side = jsSideProperties(instance, create: false), side.has(key) { return try side.get(key, receiver: instance) }
                 if key == "constructor", let proto = jsTypedArrayPrototype(view.jsElementKind!) as AnyObject?, proto !== instance, let pside = jsSideProperties(proto, create: false) {
@@ -1571,7 +1568,9 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
                     if pside.has("__deleted_constructor") { return nil }
                 }
             }
-            if let v = dyn[jsKey: key] { return v }
+            if shape.throwingKeyed, let throwing = instance as? JSThrowingKeyed {
+                if let v = try throwing.jsGetThrowing(key) { return v }
+            } else if let v = dyn[jsKey: key] { return v }
             if !shape.expando, let holder = JSPrototypes.holder(type(of: instance) as AnyClass, key) { return try holder.get(key, receiver: instance) }
             if key == "constructor" { return dyn is JSFunctionObject ? jsFunctionConstructor : (dyn.jsClassName == nil ? jsObjectBuiltin : (type(of: instance) as Any)) }
             return nil
@@ -1604,7 +1603,9 @@ public func jsGet(_ object: Any?, _ key: String) throws -> Any? {
             return nil
         }
         let dyn = jsDynamic(instance, as: shape.dynamicType!)
-        if let v = dyn[jsKey: key] { return v }
+        if shape.throwingKeyed, let throwing = instance as? JSThrowingKeyed {
+            if let v = try throwing.jsGetThrowing(key) { return v }
+        } else if let v = dyn[jsKey: key] { return v }
         if !shape.expando, let holder = JSPrototypes.holder(type(of: instance) as AnyClass, key) { return try holder.get(key, receiver: instance) }
         if key == "constructor" { return dyn is JSFunctionObject ? jsFunctionConstructor : (dyn.jsClassName == nil ? jsObjectBuiltin : (type(of: instance) as Any)) }
         return nil

@@ -272,6 +272,32 @@ export function isDescriptorAccessorRead(e: ts.Expression, checker: ts.TypeCheck
 	return rt.getSymbol()?.name === 'PropertyDescriptor' ? bare : null;
 }
 
+/** Whether `e` is a `fn.bind(...)` call resolved to `Function.prototype.bind` whose runtime `.length` / `.name` must not be folded. */
+export function isBindCallExpr(e: ts.Expression, checker: ts.TypeChecker): ts.CallExpression | null {
+	const bare = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses | ts.OuterExpressionKinds.NonNullAssertions);
+	if (!ts.isCallExpression(bare) || !ts.isPropertyAccessExpression(bare.expression) || bare.expression.name.text !== 'bind') return null;
+	const decls = checker.getSymbolAtLocation(bare.expression.name)?.declarations;
+	return decls?.length && decls.every(isLibDeclaration) ? bare : null;
+}
+
+/** Emits a runtime `.length` or `.name` read on a `fn.bind(...)` call without losing bound metadata through typed lambda conversion. */
+export function bindCallPropertyRead(
+	b: { coerce(e: ts.Expression, t: string): string; library?: unknown },
+	target: ts.Expression,
+	prop: 'length' | 'name',
+	checker: ts.TypeChecker,
+	rt: { jsCallMethod: string; jsGet: string; jsToNumber: string; jsToString: string },
+	wrap: (c: string) => string = (c) => c,
+): string | null {
+	if (b.library) return null;
+	const bind = isBindCallExpr(target, checker);
+	if (!bind) return null;
+	const recv = (bind.expression as ts.PropertyAccessExpression).expression;
+	const bound = wrap(`${rt.jsCallMethod}(${[b.coerce(recv, 'Any?'), '"bind"', ...bind.arguments.map((x) => b.coerce(x, 'Any?'))].join(', ')})`);
+	const read = wrap(`${rt.jsGet}(${bound}, "${prop}")`);
+	return prop === 'length' ? `${rt.jsToNumber}(${read})` : `${rt.jsToString}(${read})`;
+}
+
 /** Whether `e` is a `fn.bind(...)` call whose result is inspected as a JS function object (e.g. `.name`, `.length`, `.caller`, `.arguments`, `Object.defineProperty`, or stored into a `heterogeneousVar`). */
 export function isInspectedBindCall(e: ts.CallExpression, checker: ts.TypeChecker): boolean {
 	let cur: ts.Node = e;

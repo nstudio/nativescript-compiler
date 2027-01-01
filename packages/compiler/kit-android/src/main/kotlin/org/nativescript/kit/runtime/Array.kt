@@ -818,12 +818,10 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
         val n = size
         val out = ArrayList<U>(n)
         var i = 0
+        var holes: java.util.BitSet? = null
         if (jsTracker == null && jsHoles == null) {
             while (i < n && i < list.size) { out.add(f(list[i])); i++ }
-            return JSArray(out)
-        }
-        var holes: java.util.BitSet? = null
-        if (jsTracker == null) {
+        } else if (jsTracker == null) {
             while (i < n && i < list.size) {
                 if (jsHoles?.get(i) == true) { @Suppress("UNCHECKED_CAST") out.add(null as U); (holes ?: java.util.BitSet().also { holes = it }).set(i) } else out.add(f(list[i]))
                 i++
@@ -834,6 +832,10 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
                 i++
             }
         }
+        if (out.size < n) {
+            val h = holes ?: java.util.BitSet(n).also { holes = it }
+            for (k in out.size until n) { @Suppress("UNCHECKED_CAST") out.add(null as U); h.set(k) }
+        }
         return JSArray(out).also { it.jsHoles = holes }
     }
 
@@ -842,12 +844,10 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
         val n = size
         val out = ArrayList<U>(n)
         var i = 0
+        var holes: java.util.BitSet? = null
         if (jsTracker == null && jsHoles == null) {
             while (i < n && i < list.size) { out.add(f(list[i], i.toDouble())); i++ }
-            return JSArray(out)
-        }
-        var holes: java.util.BitSet? = null
-        if (jsTracker == null) {
+        } else if (jsTracker == null) {
             while (i < n && i < list.size) {
                 if (jsHoles?.get(i) == true) { @Suppress("UNCHECKED_CAST") out.add(null as U); (holes ?: java.util.BitSet().also { holes = it }).set(i) } else out.add(f(list[i], i.toDouble()))
                 i++
@@ -857,6 +857,10 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
                 if (jsHoles?.get(i) == true) { @Suppress("UNCHECKED_CAST") out.add(null as U); (holes ?: java.util.BitSet().also { holes = it }).set(i) } else out.add(f(read(i), i.toDouble()))
                 i++
             }
+        }
+        if (out.size < n) {
+            val h = holes ?: java.util.BitSet(n).also { holes = it }
+            for (k in out.size until n) { @Suppress("UNCHECKED_CAST") out.add(null as U); h.set(k) }
         }
         return JSArray(out).also { it.jsHoles = holes }
     }
@@ -871,6 +875,10 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
         while (i < n && i < list.size) {
             if (jsHoles?.get(i) == true) { @Suppress("UNCHECKED_CAST") out.add(null as U); (holes ?: java.util.BitSet().also { holes = it }).set(i) } else out.add(f(read(i), i.toDouble(), this))
             i++
+        }
+        if (out.size < n) {
+            val h = holes ?: java.util.BitSet(n).also { holes = it }
+            for (k in out.size until n) { @Suppress("UNCHECKED_CAST") out.add(null as U); h.set(k) }
         }
         return JSArray(out).also { it.jsHoles = holes }
     }
@@ -1053,14 +1061,27 @@ open class JSArray<T>(storage: ArrayList<T>) : Iterable<T>, JSReactiveConvertibl
 
     fun join(separator: String? = ","): String { track(); return jsJoin(storage, separator ?: ",", this) }
 
-    /** `array.flat(depth)` over untyped elements. */
+    /** `array.flat(depth)` over untyped elements, skipping holes. */
     fun flatAny(depth: Double = 1.0): JSArray<Any?> {
         val out = ArrayList<Any?>()
-        fun add(list: List<Any?>, d: Double) {
-            for (v in list) if (v is JSArray<*> && d >= 1) add(v.storage, d - 1) else out.add(v)
+        fun add(arr: JSArray<*>, d: Double) {
+            val list = arr.storage
+            val holes = arr.jsHoles
+            for (i in 0 until list.size) {
+                if (holes?.get(i) == true) continue
+                val v = list[i]
+                if (v is JSArray<*> && d >= 1) add(v, d - 1) else out.add(v)
+            }
         }
-        add(elements, depth)
+        add(this, jsToIntegerOrInfinity(depth))
         return JSArray(out)
+    }
+
+    /** `array.flat(depth)` with an untyped depth: `undefined` defaults to `1`, non-numeric values convert to `0`. */
+    fun flatAnyDepth(depth: Any?): JSArray<Any?> {
+        val v = jsBox(depth)
+        val d = if (v == null || v === Unit) 1.0 else jsToIntegerOrInfinity(jsToNumber(v))
+        return flatAny(d)
     }
 
     override fun jsMakeReactive() {
@@ -1139,12 +1160,20 @@ fun JSArray<Double>.pushDouble(value: Double): Double {
 
 /** Unboxed `number[].map((x) => ...): number[]`. */
 inline fun JSArray<Double>.mapDouble(f: (Double) -> Double): JSArray<Double> {
+    if (jsHoles != null) return map(f)
     val d = doubles
     if (d != null) {
         val n = dSize
         val out = DoubleArray(n)
         var i = 0
         while (i < n && i < dSize) { out[i] = f(d[i]); i++ }
+        if (i < n) {
+            val rawOut = ArrayList<Any?>(n)
+            for (k in 0 until i) rawOut.add(out[k])
+            val h = java.util.BitSet(n)
+            for (k in i until n) { rawOut.add(null); h.set(k) }
+            @Suppress("UNCHECKED_CAST") return JSArray(rawOut as ArrayList<Double>).also { it.jsHoles = h }
+        }
         return JSArray.ofDoubles(out, i)
     }
     val list = storage
@@ -1155,6 +1184,13 @@ inline fun JSArray<Double>.mapDouble(f: (Double) -> Double): JSArray<Double> {
         while (i < n && i < list.size) { out[i] = f(list[i]); i++ }
     } else {
         while (i < n && i < list.size) { out[i] = f(read(i)); i++ }
+    }
+    if (i < n) {
+        val rawRes = ArrayList<Any?>(n)
+        for (k in 0 until i) rawRes.add(out[k])
+        val h = java.util.BitSet(n)
+        for (k in i until n) { rawRes.add(null); h.set(k) }
+        @Suppress("UNCHECKED_CAST") return JSArray(rawRes as ArrayList<Double>).also { it.jsHoles = h }
     }
     return JSArray.ofDoubles(out, i)
 }
@@ -1316,7 +1352,7 @@ inline fun JSArray<Double>.filterReduceDouble(
 /** Unboxed in-place stable merge sort for `number[].sort((a, b) => ...)`. */
 inline fun JSArray<Double>.sortDouble(compare: (Double, Double) -> Double): JSArray<Double> {
     val d = doubles
-    if (d != null) {
+    if (d != null && jsHoles == null) {
         val n = dSize
         if (n >= 2) {
             var src: DoubleArray = d
@@ -1351,13 +1387,19 @@ inline fun JSArray<Double>.sortDouble(compare: (Double, Double) -> Double): JSAr
         return this
     }
     val list = storage
+    val holes = jsHoles
     val n = list.size
     val values = arrayOfNulls<Any?>(n)
-    var undefineds: ArrayList<Double>? = null
+    var undefineds: ArrayList<Any?>? = null
+    var holeCount = 0
     var defined = 0
-    for (e in list) {
-        if (e == null) (undefineds ?: ArrayList<Double>().also { undefineds = it }).add(e)
-        else values[defined++] = e
+    val raw: List<Any?> = list
+    for (i in 0 until n) {
+        if (holes?.get(i) == true) { holeCount++; continue }
+        val e = raw[i]
+        if (e == null || e === Unit) {
+            (undefineds ?: ArrayList<Any?>().also { undefineds = it }).add(e)
+        } else values[defined++] = e
     }
     if (defined >= 2) {
         var src = values
@@ -1389,12 +1431,22 @@ inline fun JSArray<Double>.sortDouble(compare: (Double, Double) -> Double): JSAr
         }
         if (src !== values) System.arraycopy(src, 0, values, 0, defined)
     }
+    val nonHoles = defined + (undefineds?.size ?: 0)
     val out = ArrayList<Double>(n)
-    for (k in 0 until defined) out.add(values[k] as Double)
-    if (undefineds != null) out.addAll(undefineds)
+    @Suppress("UNCHECKED_CAST") val rawOut = out as ArrayList<Any?>
+    for (k in 0 until defined) rawOut.add(values[k])
+    if (undefineds != null) rawOut.addAll(undefineds)
+    for (k in 0 until holeCount) rawOut.add(null)
     _storage = out
     doubles = null
     dSize = 0
+    if (holeCount > 0) {
+        val newHoles = java.util.BitSet(n)
+        newHoles.set(nonHoles, n)
+        jsHoles = newHoles
+    } else {
+        jsHoles = null
+    }
     jsTracker?.trigger()
     return this
 }
@@ -1405,7 +1457,18 @@ fun <T> jsArrayOf(vararg items: T): JSArray<T> = JSArray(items.toList())
 /** `[[1, 2], [3]].flat()`. */
 fun <U> JSArray<JSArray<U>>.flat(): JSArray<U> {
     val out = ArrayList<U>()
-    for (inner in elements) out.addAll(inner.elements)
+    val outerList = storage
+    val outerHoles = jsHoles
+    for (i in 0 until outerList.size) {
+        if (outerHoles?.get(i) == true) continue
+        val inner = outerList[i]
+        val innerList = inner.storage
+        val innerHoles = inner.jsHoles
+        for (j in 0 until innerList.size) {
+            if (innerHoles?.get(j) == true) continue
+            out.add(innerList[j])
+        }
+    }
     return JSArray(out)
 }
 

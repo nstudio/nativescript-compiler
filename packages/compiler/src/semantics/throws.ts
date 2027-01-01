@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isLibMethodWrite, isStrictFunctionPropWrite, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
+import { accessedDeclaration, boxedReplacement, readWrite, intlConstructor, isBindCallExpr, isLibMethodWrite, isStrictFunctionPropWrite, isStringRaw, iteratedType, iterationThrows, uncheckedMatch, unsafeReceiver } from './lang.ts';
 import { callableSignal, linkedSignalCall, linkedSignalRuns, mayBeUnset, signalEqual, signalWriteEqual } from './signals.ts';
 import { derivedConstructorPrimitiveReturn, inAssignmentPattern, isWriteTarget, objectCoercibleArgMayBeNullish } from './ast.ts';
 import { isIndexableTypeParameter } from './types.ts';
@@ -534,6 +534,7 @@ export class Throws {
 		if (ts.isTaggedTemplateExpression(n)) return !isStringRaw(n.tag, c) && this.tagThrows(n);
 		if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
 			if (ts.isCallExpression(n.parent) && n.parent.expression === n && objectPrototypeMethod(n, c)) return false;
+			if (ts.isPropertyAccessExpression(n) && !n.questionDotToken && (n.name.text === 'length' || n.name.text === 'name') && isBindCallExpr(n.expression, c)) return true;
 			// Reading a member of an untyped value throws on undefined and null.
 			if (this.untyped(n.expression)) return true;
 			if (this.dynamicMember(n)) return true;
@@ -900,7 +901,7 @@ function takesFunction(t: ts.TypeNode, c: ts.TypeChecker): boolean {
 	if (ts.isUnionTypeNode(t)) return t.types.some((u) => takesFunction(u, c));
 	// A value of the collection's element type (`set.delete(value: T)`) is stored or compared, never called.
 	if (ts.isTypeReferenceNode(t) && (c.getSymbolAtLocation(t.typeName)?.flags ?? 0) & ts.SymbolFlags.TypeParameter) return false;
-	if (ts.isFunctionTypeNode(t) || ts.isConstructorTypeNode(t) || ts.isTypeLiteralNode(t)) return true;
+	if (ts.isFunctionTypeNode(t) || ts.isConstructorTypeNode(t) || (ts.isTypeLiteralNode(t) && t.members.length > 0)) return true;
 	// A named type may be a function's (`CallableFunction`, a type parameter for one): not a primitive, array or keyword.
 	return ts.isTypeReferenceNode(t) && !/^(ReadonlyArray|Array|Promise|PromiseLike|Map|Set|RegExp|Date|ArrayLike|Iterable)$/.test(t.typeName.getText());
 }

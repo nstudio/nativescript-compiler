@@ -129,7 +129,7 @@ export const builtinMethods = {
 					case 'chain':
 						return `${t}${flat.suffix}`;
 					case 'depth': {
-						const expr = `${t}.flatAny(${this.toNumber(flat.arg)})`;
+						const expr = this.typeOf(flat.arg) === 'Double' ? `${t}.flatAny(${this.expr(flat.arg)})` : `${t}.flatAnyDepth(${this.coerce(flat.arg, 'Any?')})`;
 						return flat.untyped ? expr : this.convert(expr, 'JSArray<Any?>', this.typeOf(e));
 					}
 				}

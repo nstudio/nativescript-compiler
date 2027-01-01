@@ -206,17 +206,14 @@ private func callMethod(_ object: Any?, _ key: String, _ arguments: [Any?]) thro
         switch key {
         case "call": return try f.call(this, Array(arguments.dropFirst()))
         case "apply": return try f.call(this, try jsArgumentList(arguments.count > 1 ? arguments[1] : nil))
-        case "bind":
-            let bound = Array(arguments.dropFirst())
-            let targetName = (try? jsGet(f, "name")) as? String ?? ""
-            return JSFunctionObject("bound \(targetName)", max(0, f.length - bound.count), isBound: true) { _, rest in try f.call(this, bound + rest) }
+        case "bind": return try jsFunctionBindMethod.call(f, arguments)
         default: break
         }
     }
     // `f.call(thisArg, …)` and `f.apply(thisArg, args)` on a function value.
     if key == "call" || key == "apply", let f = jsFlat(object), f is JSMethod || f is JSFunction {
         let this = arguments.first ?? nil
-        let rest = key == "call" ? Array(arguments.dropFirst()) : (jsFlat(arguments.count > 1 ? arguments[1] : nil) as? JSArrayProtocol)?.jsAnyElements ?? []
+        let rest = key == "call" ? Array(arguments.dropFirst()) : try jsArgumentList(arguments.count > 1 ? arguments[1] : nil)
         if let method = f as? JSMethod { return try method(this, rest) }
         if let function = f as? JSFunction { return try function(rest) }
     }

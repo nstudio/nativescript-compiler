@@ -9,7 +9,7 @@ import { errorClassName, isLibGlobal } from '../semantics/globals.ts';
 import { balanced, escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
-import { ambientAddedMemberOf, augmentedPropertyRead, functionProperty, isDescriptorAccessorRead, signatureLength, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
+import { ambientAddedMemberOf, augmentedPropertyRead, bindCallPropertyRead, functionProperty, isDescriptorAccessorRead, signatureLength, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
 import { convertedRead, onlyNull } from '../semantics/states/predicates.ts';
 import { enumMemberConstant, isLibDeclaration, isWriteTarget, notIterable } from '../semantics/ast.ts';
 import { isCoreDeclaration } from '../program/core-facts.ts';
@@ -125,10 +125,14 @@ export const accessMethods = {
 		const callableName = declaredCallableName(e, this.checker);
 		if (callableName !== null) return swiftString(callableName);
 		if (name === 'length' && !isWriteTarget(e)) {
+			const bindProp = !e.questionDotToken ? bindCallPropertyRead(this, target, 'length', this.checker, RT, (c) => this.marks.tryCode(c)) : null;
+			if (bindProp) return bindProp;
 			const fnType = functionParts(this.typeOf(target).replace(/^\((.*)\)[?!]$/, '$1')) ?? functionParts(this.typeOf(target));
 			if (fnType) return `Double(${signatureLength(target, this.checker) ?? fnType.params.length})`;
 		}
 		if (name === 'name' && !isWriteTarget(e) && !e.questionDotToken) {
+			const bindProp = bindCallPropertyRead(this, target, 'name', this.checker, RT, (c) => this.marks.tryCode(c));
+			if (bindProp) return bindProp;
 			const descAcc = isDescriptorAccessorRead(target, this.checker);
 			if (descAcc) return this.marks.tryCode(`${RT.jsToString}(${RT.jsGet}(${RT.jsGet}(${this.coerce(descAcc.expression, 'Any?')}, ${swiftString(descAcc.name.text)}), "name"))`);
 			const targetT = this.typeOf(target);

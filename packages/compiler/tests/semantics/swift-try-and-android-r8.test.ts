@@ -354,3 +354,27 @@ test('publishDirAtomically stages privately, recovers stale partial dirs, preser
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('Swift try tightening & async loops: Object.keys(Record) omits redundant try and async while(true) omits dead !(true) check', () => {
+	const src = `
+type Mood = 'a' | 'b';
+export const MOODS: Record<Mood, { name: string }> = { a: { name: 'A' }, b: { name: 'B' } };
+export const ALL_MOODS: Mood[] = Object.keys(MOODS) as Mood[];
+export async function drain(next: () => Promise<{ done: boolean; value?: number }>): Promise<number> {
+	let sum = 0;
+	while (true) {
+		const r = await next();
+		if (r.done) break;
+		sum += r.value ?? 0;
+	}
+	return sum;
+}
+`;
+	const sw = compileSwift(src, false);
+	assert.match(sw, /ALL_MOODS = JSArray\(jsKeysOf\(MOODS\)\)/, `Object.keys(Record) must not emit try:\n${sw}`);
+	assert.doesNotMatch(sw, /try JSArray\(jsKeysOf\(MOODS\)\)/, `Object.keys(Record) must not emit try:\n${sw}`);
+	assert.doesNotMatch(sw, /if !\(true\)/, `Swift async while(true) must not emit dead if !(true):\n${sw}`);
+
+	const kt = compileKotlin(src);
+	assert.doesNotMatch(kt, /if \(!\(true\)\)/, `Kotlin async while(true) must not emit dead if (!(true)):\n${kt}`);
+});

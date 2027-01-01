@@ -625,7 +625,8 @@ export class AsyncLowering {
 				lines.push(...bind());
 				return lines;
 			}
-			const check = (rest: () => string[]) => (o.cond ? this.linearize([o.cond], ctx, () => [`${t.indent}${x.ifLine(`!(${t.tryPrefix(o.cond!)}${t.cond(o.cond!)})`, `${brk}(); return`)}`, ...rest()]) : rest());
+			const alwaysTrue = !!o.cond && ts.skipOuterExpressions(o.cond).kind === ts.SyntaxKind.TrueKeyword;
+			const check = (rest: () => string[]) => (o.cond && !alwaysTrue ? this.linearize([o.cond], ctx, () => [`${t.indent}${x.ifLine(`!(${t.tryPrefix(o.cond!)}${t.cond(o.cond!)})`, `${brk}(); return`)}`, ...rest()]) : rest());
 			const body = () => t.withLoweredLoop(() => this.list(ts.isBlock(o.body) ? [...o.body.statements] : [o.body], inner));
 			if (o.condAfter) {
 				if (containsAwait(o.cond!)) throw t.error(o.cond!, 'await in a do-while condition');
