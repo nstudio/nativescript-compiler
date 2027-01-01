@@ -566,3 +566,26 @@ export function pick<D extends Width>(args: Args<D>): (opts?: { width?: Width })
 	assert.ok(kt.includes('jsRegExpFrom(__v_'), `expected parenthesized jsAnd inside || to coerce __v via jsRegExpFrom:\n${kt}`);
 	assert.ok(!kt.includes('if (jsTruthy(__v_1)) __v_1 else'), `must not return raw Any __v_1 for JSRegExp:\n${kt}`);
 });
+
+test('Swift native withErrorOut IIFE prefixes throwing jsUnwrap receiver with try', { skip: !hasIosSdk || skipWithoutSwiftKit ? 'requires macOS iOS SDK and Swift kit' : false }, () => {
+	const sw = translateSwift(
+		{
+			'av.ts': `
+export function checkStatus(player: AVPlayer, key: string): AVKeyValueStatus {
+  const playerItem = player.currentItem;
+  return playerItem.asset.statusOfValueForKeyError(key);
+}
+`,
+		},
+		{
+			lenient: true,
+			extraDecls: [
+				...iosUiKitDecls,
+				join(modulesDir, '@nativescript/types-ios/lib/ios/objc-x86_64/objc!AVFoundation.d.ts'),
+				join(modulesDir, '@nativescript/types-ios/lib/ios/objc-x86_64/objc!CoreMedia.d.ts'),
+			],
+		},
+	);
+	assert.ok(sw.includes('let __r = try jsUnwrap('), `expected try before throwing jsUnwrap receiver inside withErrorOut IIFE:\n${sw}`);
+	assert.ok(!sw.includes('let __r = jsUnwrap('), `must not omit try on throwing receiver inside withErrorOut IIFE:\n${sw}`);
+});

@@ -203,23 +203,40 @@ export const nativeCallsMethods = {
 		const st = this.t.typeOf(callee.expression);
 		const bridged = !r.isStatic && !chained && ((r.name === 'NSDictionary' && /^\[.*:.*\][?!]?$/.test(st)) || (r.name === 'NSArray' && /^\[[^:]*\][?!]?$/.test(st)));
 		const untypedNative = !r.isStatic && !chained && isUntyped(spelledType(st)) && cls;
-		const recv = r.isStatic ? '' : bridged ? `(${this.unwrapped(callee.expression)} as ${r.name})` : untypedNative ? `${RT.jsNativeObject}(${this.t.expr(callee.expression)}, ${this.className(cls)}.self)` : !chained ? this.unwrapped(callee.expression) : this.t.typeOf(callee.expression).endsWith('?') ? `${this.t.expr(callee.expression)}?` : this.chainHead(callee.expression).slice(0, -1);
+		const { result: recv, throws: recvThrows } = this.t.marks.trackThrows(
+			() =>
+				r.isStatic
+					? ''
+					: bridged
+						? `(${this.unwrapped(callee.expression)} as ${r.name})`
+						: untypedNative
+							? `${RT.jsNativeObject}(${this.t.expr(callee.expression)}, ${this.className(cls)}.self)`
+							: !chained
+								? this.unwrapped(callee.expression)
+								: this.t.typeOf(callee.expression).endsWith('?')
+									? `${this.t.expr(callee.expression)}?`
+									: this.chainHead(callee.expression).slice(0, -1),
+			true,
+		);
 		if (m.kind === 'property') return this.fromSwift(`${r.isStatic ? this.className(lookupClass(r.module, r.name)!) : recv}.${m.swift}`, m.type, e);
 		const args = [...e.arguments];
 		if (m.errorParam !== undefined) args.splice(m.errorParam, 1);
 		const defaults = (m as NativeMethod & { defaults?: string[] }).defaults ?? [];
 		const out = this.errorOut(m, args.length);
 		const callParams = cls?.swift === 'CNLabeledValue' && m.swift === 'init' ? m.params.map((p) => (p === 'AnyObject' ? 'NSString' : p)) : m.params;
-		const callArgList =
-			cls?.swift === 'CNLabeledValue' && m.swift === 'init'
-				? args
-						.map((a, k) => {
-							const label = m.labels[k] ? `${m.labels[k]}: ` : '';
-							if (m.params[k] === 'AnyObject') return `${label}unsafeBitCast((${this.toSwift(a, 'AnyObject')}) as AnyObject, to: NSString.self)`;
-							return `${label}${this.toSwift(a, callParams[k])}`;
-						})
-						.join(', ')
-				: this.argList(e, args, m.labels, callParams);
+		const { result: callArgList, throws: argsThrows } = this.t.marks.trackThrows(
+			() =>
+				cls?.swift === 'CNLabeledValue' && m.swift === 'init'
+					? args
+							.map((a, k) => {
+								const label = m.labels[k] ? `${m.labels[k]}: ` : '';
+								if (m.params[k] === 'AnyObject') return `${label}unsafeBitCast((${this.toSwift(a, 'AnyObject')}) as AnyObject, to: NSString.self)`;
+								return `${label}${this.toSwift(a, callParams[k])}`;
+							})
+							.join(', ')
+					: this.argList(e, args, m.labels, callParams),
+			true,
+		);
 		const list = [callArgList, ...defaults, ...(out ? [out] : [])].filter(Boolean).join(', ');
 		const target = r.isStatic ? this.className(cls!) : recv;
 		// An Objective-C-only `@available(swift 1000.0)` shim on a Swift module: invoke its `@objc` selector via the Objective-C runtime.
@@ -238,7 +255,7 @@ export const nativeCallsMethods = {
 				const argThrows = this.t.throwsInfo.expr(a) || th || this.t.marks.isThrowingExpr(code);
 				return { code, argThrows };
 			});
-			const throws = argResults.some((r) => r.argThrows);
+			const throws = recvThrows || argResults.some((r) => r.argThrows);
 			const argBinds = argResults.map(({ code, argThrows }, k) => `let __a${k}: ${m.params[k]} = ${argThrows && !this.t.marks.hasTry(code) ? 'try ' : ''}${code}`);
 			const cParams = [r.isStatic ? 'AnyClass' : 'AnyObject', 'ObjectiveC.Selector', ...m.params.slice(0, args.length).map((p) => objcCType(p, false))];
 			const cRet = objcCType(m.returns, true);
@@ -251,7 +268,8 @@ export const nativeCallsMethods = {
 			const owns = /^(?:alloc|new|copy|mutableCopy)(?:[A-Z]|$)/.test(m.selector);
 			const retBase = base(m.returns);
 			const retOpt = optional(m.returns);
-			const recvBind = r.isStatic ? `let __recv: AnyClass = ${target}.self; let __imp = method_getImplementation(class_getClassMethod(__recv, __sel)!)` : `let __recv: AnyObject = ${target} as AnyObject; let __imp = method_getImplementation(class_getInstanceMethod(type(of: __recv), __sel)!)`;
+			const recvPrefix = recvThrows && !this.t.marks.hasTry(target) ? 'try ' : '';
+			const recvBind = r.isStatic ? `let __recv: AnyClass = ${target}.self; let __imp = method_getImplementation(class_getClassMethod(__recv, __sel)!)` : `let __recv: AnyObject = ${recvPrefix}${target} as AnyObject; let __imp = method_getImplementation(class_getInstanceMethod(type(of: __recv), __sel)!)`;
 			const invoke = `__fn(__recv, __sel${cArgs.length ? `, ${cArgs.join(', ')}` : ''})`;
 			const retStmt =
 				retBase === 'Void'
@@ -270,7 +288,8 @@ export const nativeCallsMethods = {
 		// An optional requirement called through its protocol: the method where the object has one, a TypeError where not.
 		const optionalCall = m.kind === 'method' && (m as NativeMethod).optional && !r.isStatic && lookupClass(r.module, r.name)?.kind === 'protocol' ? '!' : '';
 		const called = m.kind === 'init' ? `${target}(${list})` : `${target}.${m.swift}${optionalCall}(${list})`;
-		const code = out ? withErrorOut(called, m.returns, m.throws || e.arguments.some((a) => this.t.throwsInfo.expr(a)) || this.t.marks.hasTry(called), this.t.marks.hasTry(called)) : called;
+		const callThrows = recvThrows || argsThrows || m.throws || e.arguments.some((a) => this.t.throwsInfo.expr(a)) || this.t.marks.hasTry(called);
+		const code = out ? withErrorOut(callThrows ? this.t.marks.tryBefore('try ', called) : called, m.returns, false, true) : called;
 		const result = this.errorCall(code, m, e);
 		// A chain that stops before the call gives undefined, as a number, string or boolean reads it.
 		const tsType = this.t.typeOf(e);
@@ -293,7 +312,8 @@ export const nativeCallsMethods = {
 		const { result: protoList, throws: protoListThrows } = this.t.marks.trackThrows(() => [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', '));
 		const { result: receiver, throws: recvThrows } = this.t.marks.trackThrows(() => this.t.marks.castCode(this.t.expr(object), cls.kind === 'protocol' ? `any ${this.className(cls)}` : this.className(cls), 'as!'));
 		const called = `${receiver}.${m.swift}(${protoList})`;
-		const code = out ? withErrorOut(called, m.returns, protoListThrows || recvThrows || !!m.throws, this.t.marks.hasTry(called)) : called;
+		const protoThrows = protoListThrows || recvThrows || !!m.throws;
+		const code = out ? withErrorOut(protoThrows ? this.t.marks.tryBefore('try ', called) : called, m.returns, false, true) : called;
 		return this.fromSwift(code, m.returns, e);
 	},
 
@@ -349,7 +369,8 @@ export const nativeCallsMethods = {
 			const out = this.errorOut(m, args.length);
 			const { result: list, throws: listThrows } = this.t.marks.trackThrows(() => [this.argList(e, args, m.labels, m.params), ...(out ? [out] : [])].filter(Boolean).join(', '));
 			const called = `__o.${m.swift}(${list})`;
-			const code = out ? withErrorOut(called, m.returns, listThrows || argsThrow || !!m.throws, this.t.marks.hasTry(called)) : called;
+			const eitherThrows = listThrows || argsThrow || !!m.throws;
+			const code = out ? withErrorOut(eitherThrows ? this.t.marks.tryBefore('try ', called) : called, m.returns, false, true) : called;
 			return [{ cls: c.cls, value: this.fromSwift(code, m.returns, e), throws: argsThrow || !!out || !!m.throws }];
 		});
 		if (!cases.length) throw this.t.error(e, `${classes.map((c) => c.name).join(' & ')}.${name}() (no Swift method of these classes)`, 'native');
