@@ -110,7 +110,10 @@ export const staticCallsMethods = {
 						if (isUntyped(spelledType(T())) || (this.checker.getContextualType(e)?.flags ?? 0) & ts.TypeFlags.Any) return code;
 						throw this.error(e, 'Object.assign of an array into an object, typed as the array, read as anything but an untyped value');
 					}
-					return isUntyped(spelledType(T())) || ts.isExpressionStatement(e.parent) ? code : this.fromAnyCode(code, T(), true);
+					// `Object.assign(target, ..., undefined)` narrows to `never` (`Nothing`) in TypeScript's intersection overload, though JS ignores null/undefined sources.
+					const t = T();
+					const effT = t === 'Nothing' ? ((ctx) => (ctx ? this.type(ctx, e) : 'Any?'))(this.checker.getContextualType(e)) : t;
+					return isUntyped(spelledType(effT)) || effT === 'Nothing' || ts.isExpressionStatement(e.parent) ? code : this.fromAnyCode(code, effT, true);
 				}
 				if (method === 'defineProperties') {
 					const d = arg(1);
@@ -182,7 +185,7 @@ export const staticCallsMethods = {
 						return `${arr}.map(${this.fn(cb)})`;
 					});
 				}
-				if (method === 'of') return arrayOfCall(e, T(), () => this.packed(e.arguments, T()), (el, items) => `${RT.jsArrayOf}<${el}>(${items.join(', ')})`, (x, el) => this.restArgument(e, x, el));
+				if (method === 'of') return arrayOfCall(e, T(), () => this.packed(e.arguments, T()), (el, items) => this.marks.marked(`${RT.jsArrayOf}<${el}>(${items.join(', ')})`, { op: 'array', element: el }), (x, el) => this.restArgument(e, x, el));
 				// `Array.apply(thisArg, list)`: `Array(...list)`, a length when the list is one number.
 				if (method === 'apply' && e.arguments.length === 2) {
 					const made = `${RT.jsArrayConstruct}(${this.restArgument(e, arg(1), 'JSArray<Any?>')}.storage)`;

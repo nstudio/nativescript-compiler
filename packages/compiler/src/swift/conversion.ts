@@ -93,7 +93,10 @@ export const conversionMethods = {
 		const cell = this.functionCell(fn.text);
 		// One conversion per function type, written once on its cell; a call with defaults filled by name stays inline.
 		// A function value that may be undefined (lenient code's, an optional) stays undefined.
-		if (cell && !trailing) return `${cell}.${this.cellStatic(cell, 'script', `${RT.jsBoxedFunction}(Self(f: __f)) { ${RT.jsFunction}(name, length) { (__a: [Any?]) throws -> Any? in ${body} } }`)}${nullable ? 'OrNil' : ''}(${nameCode}, ${arity}, ${code})`;
+		if (cell && !trailing) {
+			const out = `${cell}.${this.cellStatic(cell, 'script', `${RT.jsBoxedFunction}(Self(f: __f)) { ${RT.jsFunction}(name, length) { (__a: [Any?]) throws -> Any? in ${body} } }`)}${nullable ? 'OrNil' : ''}(${nameCode}, ${arity}, ${code})`;
+			return this.marks.cellCode(out, cell, nullable ? 'scriptOrNil' : 'script');
+		}
 		const make = `${RT.jsFunction}(${nameCode}, ${arity}) { (__a: [Any?]) throws -> Any? in ${body} }`;
 		const box = `{ (__f: @escaping ${fn.text}) -> JSFunctionObject in ${cell ? `${RT.jsBoxedFunction}(${cell}(f: __f)) { ${make} }` : make} }`;
 		// `if let`, not `Optional.map`: a closure passed through a generic is a new thunk, another function to `===`.
@@ -106,8 +109,8 @@ export const conversionMethods = {
 		const from = decl.parameters.findIndex((p) => p.initializer);
 		const byName = from >= 0 && !decl.typeParameters?.length && decl.parameters.slice(from).every((p) => p.initializer && !p.dotDotDotToken) && splitTopLevel(this.params(decl, false)).every((p) => p.trim().startsWith('_ '));
 		// Called by name with fewer arguments: the function itself, not its value (`declaredValue`).
-		const rawNamed = /^FunctionCell_\w+\.(?:declared\w*\("[^"]*"|local\w*\(\w+), (.*)\)$/s.exec(ref)?.[1] ?? ref;
-		const named = /^\{ (?:try )?([\w.`]+)\([^)]*\) \}$/.exec(rawNamed)?.[1] ?? rawNamed;
+		const rawNamed = this.marks.cellOf(ref)?.rawName ?? ref;
+		const named = rawNamed;
 		const restAt = this.readsArguments(decl) ? 0 : decl.parameters.findIndex((p) => p.dotDotDotToken);
 		return this.boxFunction(ref, t, restAt, decl.name?.text ?? '', scriptLength(decl), byName ? { ref: named, from } : undefined, false);
 	},
@@ -129,7 +132,7 @@ export const conversionMethods = {
 		// A closure of exactly this type passes through as it is.
 		if (!cell) return `{ (__f: Any?) -> ${fn.text} in (${RT.jsFlat}(__f) as? ${fn.text}) ?? ${made} }(${code})`;
 		const name = this.cellStatic(cell, 'fromScript', `if let __t = ${RT.jsFlat}(__f) as? ${fn.text} { return __t }; if let __box = ${RT.jsFlat}(__f) as? JSFunctionObject, let __cell = __box.typedCell as? Self { return __cell.f }; let __i = JSFunctionAlias(of: __f); return ${RT.jsIdentified}(Self(f: ${made}), __i).f`);
-		return orNil ? this.marks.implicitOf(code, cell, `${name}OrNil`) : `${cell}.${name}(${code})`;
+		return orNil ? this.marks.implicitOf(code, cell, `${name}OrNil`) : this.marks.cellCode(`${cell}.${name}(${code})`, cell, 'fromScript');
 	},
 
 	/** The function declaration `e` reads as a value (not called, not a receiver), when the read is one value (see `declaredValue`). */
@@ -190,14 +193,14 @@ export const conversionMethods = {
 			const params = fn.params.map((p, k) => `__p${k}: ${escapingParam(p)}`);
 			const call = this.marks.tryCode(`__h(${fn.params.map((_, k) => `__p${k}`).join(', ')})`);
 			const closure = `{ (${params.join(', ')}) throws -> ${fn.result} in ${this.keeping('__i', fn.result === 'Void' ? call : `return ${call}`, fn.result)} }`;
-			return `${cell}.${this.cellStatic(cell, 'local', `let __i = JSFunctionAlias(declaration: __d); return ${RT.jsIdentified}(Self(f: ${closure}), __i).f`)}(${local}, ${fwd})`;
+			return this.marks.cellCode(`${cell}.${this.cellStatic(cell, 'local', `let __i = JSFunctionAlias(declaration: __d); return ${RT.jsIdentified}(Self(f: ${closure}), __i).f`)}(${local}, ${fwd})`, cell, 'local', { rawName: ref });
 		}
 		if (!topLevel) return ref;
 		// Named by its Swift path, which is the program's one function of that name.
 		const id = (this.appModule && ref.startsWith(`${this.appModule}.`) ? ref.slice(this.appModule.length + 1) : ref).replace(/`/g, '');
 		if (!this.functionDepth) this.isolatedInit = true;
 		// Wrap top-level `func` in a forwarding closure so Swift 6 `@MainActor @Sendable` function values convert cleanly to non-isolated closure types.
-		return `${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(id)}, ${fwd})`;
+		return this.marks.cellCode(`${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(id)}, ${fwd})`, cell, 'declared', { rawName: ref });
 	},
 
 	/** A closure body that keeps `alias` alive with the closure: what makes the closure's key the alias's. */
@@ -220,7 +223,7 @@ export const conversionMethods = {
 		}
 		const closure = `{ (${params.join(', ')}) throws -> ${to.result} in ${this.keeping('__i', body, to.result)} }`;
 		const name = this.cellStatic(gc, 'adapting', `let __i = JSFunctionAlias(cell: ${hc}(f: __h)); return ${RT.jsIdentified}(Self(f: ${closure}), __i).f`, from, orNil);
-		return `${gc}.${name}${orNil ? 'OrNil' : ''}(${code})`;
+		return this.marks.cellCode(`${gc}.${name}${orNil ? 'OrNil' : ''}(${code})`, gc, orNil ? 'adaptingOrNil' : 'adapting', { toCell: gc });
 	},
 
 	/** Swift code of type `from` where Swift needs `to`: functions are adapted parameter by parameter. */
@@ -329,13 +332,15 @@ export const conversionMethods = {
 		// A promise of a value where a promise of any value is wanted (`unzip(): Promise<any>` returning a `Promise<string>`): the same settlement.
 		const settles = /^JSPromise<(.+)>([?!]?)$/.exec(from);
 		if (settles && !isUntyped(spelledType(settles[1])) && /^JSPromise<Any\?>[?!]?$/.test(to)) {
-			if (/^JSPromise<Any\?>\.(?:resolve|reject|race|any)\(/.test(code)) return code;
+			const ps = this.marks.promiseStaticOf(code);
+			if (ps && ps.inner === 'Any?') return code;
 			const widened = `.then { (__v: ${settles[1]}) -> Any? in ${this.convert('__v', settles[1], 'Any?')} }`;
 			return settles[2] ? this.marks.unwrappedIf(`(${code}).map { $0${widened} }`, !to.endsWith('?')) : `(${code})${widened}`;
 		}
 		// A match where an array of strings is wanted (`return s.match(/x/g)` declared `string[]`).
-		if (isNamed(spelledType(from), 'JSMatch') && /^JSArray<String>[?!]?$/.test(to)) {
-			const read = /[?!]$/.test(from) ? `(${code})?.jsStrings` : `(${code}).jsStrings`;
+		if (isNamed(spelledType(from), 'JSMatch') && /^JSArray<String\??>[?!]?$/.test(to)) {
+			const prop = /^JSArray<String>[?!]?$/.test(to) ? 'jsStrings' : 'values';
+			const read = /[?!]$/.test(from) ? `(${code})?.${prop}` : `(${code}).${prop}`;
 			return /[?!]$/.test(to) || !/[?!]$/.test(from) ? read : this.marks.implicitOf(read);
 		}
 		// A tuple (`['a', 'b'] as const`) where an array or untyped value is wanted: an array of its elements.
@@ -356,12 +361,11 @@ export const conversionMethods = {
 		if (arrEl && toTuple && !functionParts(to.replace(/[?!]$/, ''))) {
 			const items = splitTopLevel(toTuple[1]);
 			if (items.length > 1) {
-				const converted = items.map((it, k) => this.convert(arrEl === 'Any?' ? `${RT.jsArg}(__a.storage, ${k})` : `__a[${k}]`, arrEl, it));
-				const throws = converted.some((c) => /\btry\s/.test(c));
+				const { result: converted, throws } = this.marks.trackThrows(() => items.map((it, k) => this.convert(arrEl === 'Any?' ? `${RT.jsArg}(__a.storage, ${k})` : `__a[${k}]`, arrEl, it)));
 				const tup = `(${converted.join(', ')})`;
 				const opt = isOptional(from) || from.endsWith('!');
 				const fn = `{ (__a: JSArray<${arrEl}>) ${throws ? 'throws ' : ''}-> (${toTuple[1]}) in ${tup} }`;
-				return opt ? this.marks.unwrappedIf(`${throws ? 'try ' : ''}(${code} as JSArray<${arrEl}>?).map(${fn})`, !toTuple[2]) : `${throws ? 'try ' : ''}${fn}(${code})`;
+				return opt ? this.marks.unwrappedIf(this.marks.tryIf(throws, `(${code} as JSArray<${arrEl}>?).map(${fn})`), !toTuple[2]) : this.marks.tryIf(throws, `${fn}(${code})`);
 			}
 		}
 		if (from.replace(/[?!]$/, '') === 'EventData' && to.replace(/[?!]$/, '') === 'JSRecord<Any?>') {
@@ -374,10 +378,9 @@ export const conversionMethods = {
 			const fi = splitTopLevel(fromShape.slice(1, -1)),
 				ti = splitTopLevel(toShape.slice(1, -1));
 			if (fi.length > 1 && fi.length === ti.length && fi.some((x, k) => x !== ti[k])) {
-				const converted = fi.map((x, k) => this.convert(`__t.${k}`, x, ti[k]));
-				const throws = converted.some((c) => /\btry\s/.test(c));
+				const { result: converted, throws } = this.marks.trackThrows(() => fi.map((x, k) => this.convert(`__t.${k}`, x, ti[k])));
 				const map = `{ (__t: ${fromShape}) ${throws ? 'throws ' : ''}-> ${toShape} in (${converted.join(', ')}) }`;
-				const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`${throws ? 'try ' : ''}(${code}).map(${map})`, !(isOptional(to) || to.endsWith('!'))) : `${throws ? 'try ' : ''}${map}(${code})`;
+				const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(this.marks.tryIf(throws, `(${code}).map(${map})`), !(isOptional(to) || to.endsWith('!'))) : this.marks.tryIf(throws, `${map}(${code})`);
 				return out;
 			}
 		}
@@ -445,11 +448,12 @@ export const conversionMethods = {
 		}
 		const f = functionParts(unwrapFunction(from, false));
 		const g = functionParts(unwrapFunction(to, false));
-		if (g && /^FunctionCell_\w+\.script(?:OrNil)?\(/.test(code)) return this.fromAny(code, to);
-		if (g) {
+		const cellMark = this.marks.cellOf(code);
+		if (g && (cellMark?.kind === 'script' || cellMark?.kind === 'scriptOrNil')) return this.fromAny(code, to);
+		if (g && cellMark) {
 			const gc = this.functionCell(g.text);
-			if (gc && (code.startsWith(`${gc}.fromScript(`) || (isOptional(to) && code.startsWith(`${gc}.fromScriptOrNil(`)) || code.startsWith(`${gc}.adapting(`) || (isOptional(to) && code.startsWith(`${gc}.adaptingOrNil(`)))) return code;
-			if (gc && /^FunctionCell_\w+_to_/.test(code) && code.includes(`_to_${gc.slice('FunctionCell_'.length)}.adapting(`)) return code;
+			if (gc && cellMark.cell === gc && (cellMark.kind === 'fromScript' || (isOptional(to) && cellMark.kind === 'fromScriptOrNil') || cellMark.kind === 'adapting' || (isOptional(to) && cellMark.kind === 'adaptingOrNil'))) return code;
+			if (gc && cellMark.kind === 'adapting' && cellMark.toCell === gc) return code;
 		}
 		if (f && g && f.text === g.text && (isOptional(to) || to.endsWith('!')) && !isOptional(from) && !from.endsWith('!')) return code;
 		if (f && g && (f.params.length <= g.params.length || (this.pluginFiles.size > 0 && f.params.slice(g.params.length).every((p) => isOptional(p.replace(/^@escaping /, '')) || isUntyped(spelledType(p.replace(/^@escaping /, ''))) || /^JSArray<Any\?>$/.test(p.replace(/^@escaping /, '')))))) {
@@ -524,7 +528,7 @@ export const conversionMethods = {
 		const pf = /^JSPromise<(.*)>[?!]?$/.exec(from)?.[1],
 			pt = /^JSPromise<(.*)>[?!]?$/.exec(to)?.[1];
 		if (pf && pt && pf !== pt) {
-			if (/^JSPromise<.*>\.(?:resolve|reject|race|any)\(/.test(code) && code.startsWith(`JSPromise<${pt}>.`)) return code;
+			if (this.marks.promiseStaticOf(code)?.inner === pt) return code;
 			observers.keep?.('swift', 'promise', from, to, this.currentFile, !!this.library);
 			// An untyped promise is read as the same promise, its reactions in the ticks they would have in JavaScript.
 			if (isUntyped(spelledType(pf)) && !this.lenient && !isOptional(from)) return `${RT.jsPromiseOf}(${code}) { ${pt === 'Void' ? '_ in ()' : this.presentFromAny('$0', pt)} }`;
@@ -547,22 +551,20 @@ export const conversionMethods = {
 		if (view) return viewOptional ? this.marks.unwrappedIf(view, !(isOptional(to) || to.endsWith('!'))) : view;
 		if (st?.step === 'elements' && st.element.step !== 'upcast') {
 			observers.keep?.('swift', 'elements', from, to, this.currentFile, !!this.library);
-			const elem = isUntyped(spelledType(arrayFrom!)) ? this.presentFromAny('__e', arrayTo!) : this.convert('__e', arrayFrom!, arrayTo!);
-			const th = /\btry\b/.test(elem);
-			const each = (x: string) => `${th ? 'try ' : ''}JSArray<${arrayTo}>(${th ? 'try ' : ''}${x}.storage.map { (__e: ${arrayFrom}) ${th ? 'throws ' : ''}-> ${arrayTo} in ${elem} })`;
-			const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${each('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : each(`(${code})`);
-			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+			const { result: elem, throws: th } = this.marks.trackThrows(() => (isUntyped(spelledType(arrayFrom!)) ? this.presentFromAny('__e', arrayTo!) : this.convert('__e', arrayFrom!, arrayTo!)));
+			const each = (x: string) => `JSArray<${arrayTo}>(${th ? 'try ' : ''}${x}.storage.map { (__e: ${arrayFrom}) ${th ? 'throws ' : ''}-> ${arrayTo} in ${elem} })`;
+			const out = isOptional(from) || from.endsWith('!') ? this.marks.unwrappedIf(`(${code}).map { ${th ? 'try ' : ''}${each('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : each(`(${code})`);
+			return th ? this.marks.tryCode(out) : out;
 		}
 		// An object of a known shape where a dictionary is wanted (`Item` -> `JSRecord<Any?>`).
 		if (!this.library && !arrayFrom && /^JSRecord<(.+)>[?!]?$/.test(to) && this.isObjectShape(from.replace(/[?!]$/, ''))) {
 			const vt = /^JSRecord<(.+)>[?!]?$/.exec(to)![1];
 			const fBare = from.replace(/[?!]$/, '');
-			const elem = this.presentFromAny('__s[jsKey: __k]', vt);
-			const th = /\btry\b/.test(elem);
+			const { result: elem, throws: th } = this.marks.trackThrows(() => this.presentFromAny('__s[jsKey: __k]', vt));
 			const build = (x: string) => `{ (__s: ${fBare}) ${th ? 'throws ' : ''}-> JSRecord<${vt}> in JSRecord<${vt}>(${th ? 'try ' : ''}__s.jsKeys.map { __k in (__k, ${elem}) }) }(${x})`;
 			const optF = isOptional(from) || from.endsWith('!');
-			const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : `${th ? 'try ' : ''}${build(code)}`;
-			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+			const out = optF ? this.marks.unwrappedIf(`(${code}).map { ${th ? 'try ' : ''}${build('$0')} }`, !(isOptional(to) || to.endsWith('!'))) : build(code);
+			return th ? this.marks.tryCode(out) : out;
 		}
 		// Recursive structural conversion for records, maps, and JSNullish containers (`JSRecord<Any?>` -> `JSRecord<Item>`, `JSNullish<A>` -> `JSNullish<B>`, etc.).
 		if (!this.library) {
@@ -577,11 +579,10 @@ export const conversionMethods = {
 						et = /^JSRecord<(.+)>$/.exec(tBare)?.[1];
 					if (ef && et) {
 						const rawVal = isUntyped(spelledType(ef)) ? '__r.object[__k]' : `(__r.object[__k] as! ${ef})`;
-						const elem = isUntyped(spelledType(ef)) ? this.presentFromAny(rawVal, et) : this.convert(rawVal, ef, et);
-						const th = /\btry\b/.test(elem);
+						const { result: elem, throws: th } = this.marks.trackThrows(() => (isUntyped(spelledType(ef)) ? this.presentFromAny(rawVal, et) : this.convert(rawVal, ef, et)));
 						const build = (x: string) => `{ (__r: ${fBare}) ${th ? 'throws ' : ''}-> ${tBare} in JSRecord<${et}>(${th ? 'try ' : ''}__r.object.jsKeys.map { __k in (__k, ${elem}) }) }(${x})`;
-						const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !optT) : `${th ? 'try ' : ''}${build(code)}`;
-						return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+						const out = optF ? this.marks.unwrappedIf(`(${code}).map { ${th ? 'try ' : ''}${build('$0')} }`, !optT) : build(code);
+						return th ? this.marks.tryCode(out) : out;
 					}
 				}
 				if (stAll.step === 'elements' && stAll.container === 'map') {
@@ -590,22 +591,20 @@ export const conversionMethods = {
 					const fp = fm ? splitTopLevel(fm) : [],
 						tp = tm ? splitTopLevel(tm) : [];
 					if (fp.length === 2 && tp.length === 2) {
-						const elem = isUntyped(spelledType(fp[1])) ? this.presentFromAny('__v', tp[1]) : this.convert('__v', fp[1], tp[1]);
-						const th = /\btry\b/.test(elem);
+						const { result: elem, throws: th } = this.marks.trackThrows(() => (isUntyped(spelledType(fp[1])) ? this.presentFromAny('__v', tp[1]) : this.convert('__v', fp[1], tp[1])));
 						const build = (x: string) => `{ (__m: ${fBare}) ${th ? 'throws ' : ''}-> ${tBare} in JSMap<${tp[0]}, ${tp[1]}>(${th ? 'try ' : ''}__m.map { (__k, __v) in (__k, ${elem}) }) }(${x})`;
-						const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !optT) : `${th ? 'try ' : ''}${build(code)}`;
-						return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+						const out = optF ? this.marks.unwrappedIf(`(${code}).map { ${th ? 'try ' : ''}${build('$0')} }`, !optT) : build(code);
+						return th ? this.marks.tryCode(out) : out;
 					}
 				}
 				if (stAll.step === 'nullish') {
 					const ef = /^JSNullish<(.+)>$/.exec(fBare)?.[1],
 						et = /^JSNullish<(.+)>$/.exec(tBare)?.[1];
 					if (ef && et) {
-						const elem = isUntyped(spelledType(ef)) ? this.presentFromAny('$0', et) : this.convert(`($0 as! ${ef})`, ef, et);
-						const th = /\btry\b/.test(elem);
-						const build = (x: string) => `${th ? 'try ' : ''}JSNullish<${et}>(any: ${x}.jsAny, { ${elem} })`;
-						const out = optF ? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { ${build('$0')} }`, !optT) : build(code);
-						return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+						const { result: elem, throws: th } = this.marks.trackThrows(() => (isUntyped(spelledType(ef)) ? this.presentFromAny('$0', et) : this.convert(`($0 as! ${ef})`, ef, et)));
+						const build = (x: string) => `JSNullish<${et}>(any: ${x}.jsAny, { ${elem} })`;
+						const out = optF ? this.marks.unwrappedIf(`(${code}).map { ${th ? 'try ' : ''}${build('$0')} }`, !optT) : build(code);
+						return th ? this.marks.tryCode(out) : out;
 					}
 				}
 			}
@@ -662,13 +661,14 @@ export const conversionMethods = {
 		// An untyped set where a typed one is wanted (`JSSet<Any?>` -> `JSSet<String>`).
 		const setTo = !this.library && isNamed(spelledType(from), 'JSSet<Any?>') ? /^JSSet<(.+)>[?!]?$/.exec(to)?.[1] : undefined;
 		if (setTo && !isUntyped(spelledType(setTo))) {
-			const el = this.presentFromAnyValue('$0', setTo, true).code;
-			const th = /\btry\b/.test(el);
+			const { result: elVal, throws: elTh } = this.marks.trackThrows(() => this.presentFromAnyValue('$0', setTo, true));
+			const el = elVal.code;
+			const th = elTh || elVal.throws;
 			const optional = isOptional(from) || from.endsWith('!');
 			const out = optional
-				? this.marks.unwrappedIf(`${th ? 'try ' : ''}(${code}).map { JSSet<${setTo}>(${th ? 'try ' : ''}$0.map { ${el} }) }`, !(isOptional(to) || to.endsWith('!')))
-				: `${th ? 'try ' : ''}JSSet<${setTo}>(${th ? 'try ' : ''}${code}.map { ${el} })`;
-			return th ? this.marks.tryCode(out.replace(/^try /, '')) : out;
+				? this.marks.unwrappedIf(`(${code}).map { ${th ? 'try ' : ''}JSSet<${setTo}>(${th ? 'try ' : ''}$0.map { ${el} }) }`, !(isOptional(to) || to.endsWith('!')))
+				: `JSSet<${setTo}>(${th ? 'try ' : ''}${code}.map { ${el} })`;
+			return th ? this.marks.tryCode(out) : out;
 		}
 		// A typed array where an untyped one is wanted (an erased generic's `T[]`): the one array.
 		if (/^JSArray<.+>[?!]?$/.test(from) && /^JSArray<Any\?>[?!]?$/.test(to) && !isNamed(spelledType(from), 'JSArray<Any?>')) {
@@ -698,7 +698,7 @@ export const conversionMethods = {
 		}
 		if (to === optionalType(from)) return code;
 		if (from === optionalType(to)) {
-			if (/\.fromScript\(/.test(code)) return code;
+			if (this.marks.cellOf(code)?.kind === 'fromScript') return code;
 			// Inside a call's `try` (an adapter's arguments and result): V8's TypeError where it is missing.
 			if (this.lenient && this.underTry && this.nullableRef(to) !== to) return value.mark?.op === 'try' ? this.marks.tryCode(this.marks.helper('jsObjectRequired', value.mark.of.code)) : this.marks.helper('jsObjectRequired', code);
 			return this.marks.unwrappedCode(code);

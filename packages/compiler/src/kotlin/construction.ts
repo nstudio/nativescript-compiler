@@ -237,7 +237,7 @@ export const constructionMethods = {
 	/** The runtime error class's constructor arguments for a library error class's (`new Error(…)`, `super(…)`). */
 	errorArgs(this: Translator, name: string, args: readonly ts.Expression[], withCause = true): string[] {
 		const { errors: list, message: first, options } = errorArguments(name, args);
-		const errors = name === 'AggregateError' ? [list ? `JSArray<Any?>((${this.iterable(list)}).toList())` : 'JSArray<Any?>()'] : [];
+		const errors = name === 'AggregateError' ? [list ? (ts.isArrayLiteralExpression(ts.skipParentheses(list)) ? this.coerce(list, 'JSArray<Any?>') : `JSArray<Any?>((${this.iterable(list)}).toList())`) : 'JSArray<Any?>()'] : [];
 		// An optional string parameter left out (`new Error(message)` of `message?: string`): no message, as undefined gives none.
 		const param = first && ts.isIdentifier(first) ? this.resolve(first)?.valueDeclaration : undefined;
 		const message = first && (this.typeOf(first) === 'String?' || (param && ts.isParameter(param) && /^String\??$/.test(this.typeOf(first)) && isNullable(this.paramType(param)))) ? `(${this.expr(first)} ?: "")` : first ? this.str(first) : null;

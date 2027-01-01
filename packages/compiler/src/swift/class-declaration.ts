@@ -258,7 +258,8 @@ export const classDeclMethods = {
 		if (!this.staticInits) return keyCode;
 		const idx = k.symKeyCount++;
 		const generic = !this.erasesGenerics(k.cls) && !!k.cls.typeParameters?.some((p) => !this.erasesTypeParameter(p));
-		const initExpr = this.marks.tryBefore(this.tryPrefix(e), keyCode);
+		const { result: initExpr, throws: th } = this.marks.trackThrows(() => this.marks.tryBefore(this.tryPrefix(e), keyCode));
+		if (th) this.staticInitsThrow = true;
 		if (generic) {
 			const globalSlot = `__symKey_${ident(k.name).replace(/`/g, '')}_${idx}`;
 			this.hoisted.push(`fileprivate var ${globalSlot}: String = ""`);

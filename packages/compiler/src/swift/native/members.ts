@@ -9,7 +9,7 @@ import { rethrowUnlessRefused } from '../../semantics/refusals.ts';
 import { isAppDeclaredProperty } from '../../semantics/destructuring.ts';
 import { enumMemberConstant, isWriteTarget, appMember } from '../../semantics/ast.ts';
 import { symbolField } from '../../semantics/spelled.ts';
-import { isNamed, isUntyped, spelledType } from '../../semantics/types.ts';
+import { isNamed, isUntyped, parseNativeType, spelledType } from '../../semantics/types.ts';
 
 export const nativeMembersMethods = {
 	/**
@@ -192,21 +192,25 @@ export const nativeMembersMethods = {
 	 * null, so Swift unwraps. The cast makes the unwrap valid whether or not
 	 * Swift has the value as optional.
 	 */
-	unwrapped(this: NativeAPI, x: ts.Expression): string {
+	unwrappedInfo(this: NativeAPI, x: ts.Expression): { code: string; optional: boolean } {
 		const checked = this.t.presentTypedReceiver(x);
-		if (checked) return checked;
+		if (checked) return { code: checked, optional: false };
 		const code = this.t.expr(x);
 		const t = this.t.typeOf(x);
 		const erased = isUntyped(spelledType(t)) || isUntyped(spelledType(this.t.declaredTypeOf(x) ?? '')) ? this.erasedReceiver(x, code) : null;
-		if (erased) return erased;
+		if (erased) return { code: erased, optional: false };
 		// `x?.objectForKey(k)`: the chain continues past a value Swift may hold as optional.
 		const p = x.parent;
-		if (ts.isPropertyAccessExpression(p) && p.expression === x && p.questionDotToken && !isUntyped(spelledType(t)) && !t.includes('->')) return `(${code} as ${t.replace(/\?$/, '')}?)?`;
+		if (ts.isPropertyAccessExpression(p) && p.expression === x && p.questionDotToken && !isUntyped(spelledType(t)) && !t.includes('->')) return { code: `(${code} as ${t.replace(/\?$/, '')}?)?`, optional: true };
 		const held = this.t.marks.markOf(code);
-		if (held?.op === 'helper' && held.name === 'jsUnwrap') return code;
-		if (this.t.givesUndefined(x) && !isUntyped(spelledType(t)) && !t.includes('->')) return this.t.marks.unwrappedCode(`(${code} as ${optionalType(t.replace(/[?!]$/, ''))})`);
-		if (!t.endsWith('?') || isUntyped(spelledType(t)) || t.includes('->')) return code;
-		return this.t.marks.unwrappedCode(`(${code} as ${t})`);
+		if (held?.op === 'helper' && held.name === 'jsUnwrap') return { code, optional: false };
+		if (this.t.givesUndefined(x) && !isUntyped(spelledType(t)) && !t.includes('->')) return { code: this.t.marks.unwrappedCode(`(${code} as ${optionalType(t.replace(/[?!]$/, ''))})`), optional: false };
+		if (!t.endsWith('?') || isUntyped(spelledType(t)) || t.includes('->')) return { code, optional: false };
+		return { code: this.t.marks.unwrappedCode(`(${code} as ${t})`), optional: false };
+	},
+
+	unwrapped(this: NativeAPI, x: ts.Expression): string {
+		return this.unwrappedInfo(x).code;
 	},
 
 	/**
@@ -396,22 +400,23 @@ export const nativeMembersMethods = {
 		const isArray = /^\[[^:]*\]$/.test(st),
 			isDict = /^\[.*:.*\]$/.test(st);
 		if (!isArray && !isDict) return null;
-		const recv = this.unwrapped(target);
+		const recvInfo = this.unwrappedInfo(target);
+		const recv = recvInfo.code;
 		// An element of `NSArray<UIViewReservedRegion>`, which Swift has as `[Any]`: the native class the declaration names.
 		const element = isArray ? this.type(this.t.checker.getNonNullableType(this.t.checker.getTypeAtLocation(read))) : null;
 		const cls = element && /^[A-Za-z_][\w.]*$/.test(element) && !this.isEnumType(element) && !this.isStructType(element) ? element : null;
 		const result = (code: string) => (cls ? this.t.marks.castCode(unboxed(this.t.marks, code), cls, 'as?') : code);
 		// `xs?.count`: the chain's count, when there is one.
-		const count = recv.endsWith('?') ? `(${recv}.count).map { Double($0) }` : `Double(${recv}.count)`;
+		const count = recvInfo.optional ? `(${recv}.count).map { Double($0) }` : `Double(${recv}.count)`;
 		if (isArray) {
 			// `xs?.count`: undefined, read as a number, where the array is missing.
-			if (args === null && name === 'count') return recv.endsWith('?') ? `(${count} ?? .nan)` : count;
+			if (args === null && name === 'count') return recvInfo.optional ? this.t.marks.marked(`(${count} ?? .nan)`, { op: 'undefinedAs', to: parseNativeType('Double'), of: this.t.marks.valueOf(count) }) : count;
 			if (args === null && name === 'firstObject') return result(this.t.marks.castCode(`${recv}.first`, 'Any', 'as'));
 			if (args === null && name === 'lastObject') return result(this.t.marks.castCode(`${recv}.last`, 'Any', 'as'));
 			if (args && name === 'objectAtIndex') return cls ? `(${recv}[Int(${this.t.expr(args[0])})] as! ${cls})` : this.t.marks.castCode(`${recv}[Int(${this.t.expr(args[0])})]`, 'Any', 'as');
 			if (args && !args.length && name === 'mutableCopy') return `NSMutableArray(array: ${recv})`;
 			// By Foundation's own lookup: isEqual:, and NSNotFound where the array lacks the object.
-			if (args && name === 'indexOfObject' && args.length === 1 && !recv.endsWith('?')) return `Double((${recv} as NSArray).index(of: ${this.t.coerce(args[0], 'Any?')} as Any))`;
+			if (args && name === 'indexOfObject' && args.length === 1 && !recvInfo.optional) return `Double((${recv} as NSArray).index(of: ${this.t.coerce(args[0], 'Any?')} as Any))`;
 		}
 		if (isDict) {
 			if (args === null && name === 'count') return count;

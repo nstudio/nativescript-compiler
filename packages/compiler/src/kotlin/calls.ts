@@ -318,7 +318,8 @@ export const callsMethods = {
 			if (!this.library && inner !== target && ts.isIdentifier(inner) && isLibGlobal(this, inner)) return this.staticCall(inner.text, method, e);
 			if (((this.isAny(target) || targetUntyped) && !staticOwn) || (!this.library && this.isGlobalObject(target))) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
-				const code = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.isGlobalObject(target) ? 'jsGlobalThis' : this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const raw = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.isGlobalObject(target) ? 'jsGlobalThis' : this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const code = opt ? this.marks.marked(raw, { op: 'helper', name: 'jsCallMethodIfPresent', of: this.marks.valueOf(raw), rest: '' }) : raw;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : opt ? this.fromAnyCode(code, this.library ? optionalType(rt) : rt, true) : this.untypedResult(e, code, rt);
 			}
@@ -337,7 +338,8 @@ export const callsMethods = {
 			const t = this.typeOf(target).replace(/\?$/, '');
 			// A method declared in a plugin's `.d.ts` on a Java class that is absent from the installed `.jar`/`.aar` (e.g. newer masonkit API): dispatch dynamically.
 			if (!this.library && /^[a-z]\w*(\.\w+)+$/.test(t) && this.native?.hasMethod && !this.native.hasMethod(t, method)) {
-				const code = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(target, 'Any?')}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const raw = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(target, 'Any?')}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const code = callee.questionDotToken ? this.marks.marked(raw, { op: 'helper', name: 'jsCallMethodIfPresent', of: this.marks.valueOf(raw), rest: '' }) : raw;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
@@ -411,7 +413,7 @@ export const callsMethods = {
 			if (t.startsWith('Pair<') || t.startsWith('Triple<')) {
 				const el = splitTopLevel(t.replace(/^(Pair|Triple)<(.*)>$/, '$2'));
 				const element = el.every((x) => x === el[0]) ? el[0] : 'Any?';
-				this.subst.set(target, `JSArray<${element}>(${cast(`${RT.jsTupleList}(${this.expr(target)})`, `List<${element}>`)})`);
+				this.subst.set(target, this.marks.marked(`JSArray<${element}>(${cast(`${RT.jsTupleList}(${this.expr(target)})`, `List<${element}>`)})`, { op: 'array', element }));
 				try {
 					return this.arrayMethod(method, target, e, '');
 				} finally {
@@ -439,7 +441,8 @@ export const callsMethods = {
 				return `${this.expr(target)}${q}.${method}(${this.closure(predicate, `(${taElem}, Double, ${t}) -> Boolean`)})`;
 			}
 			if (this.structuralTypeParam(target)) {
-				const code = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const raw = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.expr(target)}, ${kotlinString(method)}${this.untypedArgs(e)})`;
+				const code = callee.questionDotToken ? this.marks.marked(raw, { op: 'helper', name: 'jsCallMethodIfPresent', of: this.marks.valueOf(raw), rest: '' }) : raw;
 				const rt = this.typeOf(e);
 				return rt === 'Unit' || isUntyped(spelledType(rt)) ? code : this.fromAnyCode(code, rt, true);
 			}
@@ -616,7 +619,8 @@ export const callsMethods = {
 			// `obj[key](…)`: a method call, the object its `this` (whether typed as a function or `any`).
 			if (!this.library && !e.questionDotToken && callee.expression.kind !== ts.SyntaxKind.SuperKeyword && (this.isAny(callee.expression) || this.typeOf(callee.expression).replace(/\?$/, '') === 'JSObject' || /^JSRecord</.test(this.typeOf(callee.expression)) || (this.isAny(callee) && !ts.isOptionalChain(e) && this.checker.getTypeAtLocation(callee.argumentExpression).flags & ts.TypeFlags.StringLike))) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
-				const call = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(callee.argumentExpression)}${this.untypedArgs(e)})`;
+				const rawCall = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${this.coerce(callee.expression, 'Any?')}, ${this.propertyKey(callee.argumentExpression)}${this.untypedArgs(e)})`;
+				const call = opt ? this.marks.marked(rawCall, { op: 'helper', name: 'jsCallMethodIfPresent', of: this.marks.valueOf(rawCall), rest: '' }) : rawCall;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? call : this.fromAnyCode(call, rt, true);
 			}

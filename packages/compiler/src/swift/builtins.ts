@@ -10,7 +10,7 @@ import { argumentRunsConversion, numberMember } from '../semantics/apis/number.t
 import { promiseArgs, promiseMember } from '../semantics/apis/promise.ts';
 import { regexpStringMember } from '../semantics/apis/regexp.ts';
 import { stringMember } from '../semantics/apis/string.ts';
-import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, numericLiteralOnly, optionalElementsType, optionalType, splitTopLevel, swiftString, undefinedAbsent, RT } from './syntax.ts';
+import { functionParts, heldType, ident, isNullish, isOptional, lenientReader, nullishType, numericLiteralOnly, optionalElementsType, optionalType, splitTopLevel, swiftString, RT } from './syntax.ts';
 import { assertedPattern, boxedReplacement, nullishAssignTarget, spreadsArrays, undefinedLiteral } from '../semantics/lang.ts';
 import { arrayDynamicSearchCall, arrayFillOrSliceCall } from '../semantics/apis/dataview.ts';
 import { literalPattern, patternGroups } from '../semantics/regexp.ts';
@@ -159,9 +159,8 @@ export const builtinMethods = {
 		const minArity = opts?.minArity ?? 0;
 		if (!adaptParams && own.length >= minArity && !opts?.wrapResult) return null;
 		const read = (name: string, from: string, to: string) => (to === from ? name : isUntyped(spelledType(from)) && isUntyped(spelledType(heldType(to))) && !isOptional(to) ? this.presentFromAny(name, to) : this.convert(name, from, to));
-		const args = own.map((p, k) => read(names[k], slot[k], p));
+		const { result: args, throws: argsThrow } = this.marks.trackThrows(() => own.map((p, k) => read(names[k], slot[k], p)));
 		const fnThrows = this.throwsInfo.fn(callback);
-		const argsThrow = args.some((a) => /\btry\b/.test(a));
 		const throwing = fnThrows || argsThrow;
 		const want = result ?? held.result;
 		const arity = Math.max(own.length, minArity);
@@ -624,10 +623,10 @@ export const builtinMethods = {
 		// A receiver already checked present (`jsUnwrap(x, "trim")`, a chain's `__v`) takes no `?? ""`: it would infer
 		// `jsUnwrap`'s result optional, letting nil through. Other substitutions (a closure's `String?` parameter) still need it.
 		const present =
-			(this.subst.has(target) && (rawT.startsWith(`${RT.jsUnwrap}(`) || this.marks.isUnwrap(rawT) || /^__v\w*$/.test(rawT))) ||
-			rawT.startsWith(`${RT.jsLenientString}(`) ||
-			rawT.startsWith(`${RT.jsToString}(`);
-		const t = rawT.includes(`${RT.jsNullishCoalesce}(`) ? `${RT.jsToString}(${rawT})` : isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !rawT.endsWith('!') && !present ? `(${rawT} ?? "")` : rawT;
+			(this.subst.has(target) && (this.marks.isHelper(rawT, 'jsUnwrap') || this.marks.isUnwrap(rawT) || this.marks.isPresentString(rawT))) ||
+			this.marks.isPresentString(rawT) ||
+			this.marks.isHelper(rawT, 'jsToString');
+		const t = this.marks.isHelper(rawT, 'jsNullishCoalesce') ? `${RT.jsToString}(${rawT})` : isOptional(this.declaredTypeOf(target) ?? this.typeOf(target)) && !this.marks.isUnwrap(rawT) && !present ? `(${rawT} ?? "")` : rawT;
 		return this.marks.leading(this.stringMethodOf(name, e, t), rawT);
 	},
 
@@ -655,10 +654,9 @@ export const builtinMethods = {
 			const raw = e.arguments[k];
 			if (!raw) return fallback;
 			if (this.typeOf(raw) === 'Void') {
-				const body = this.expr(raw);
+				const { result: body, throws: thr } = this.marks.trackThrows(() => this.expr(raw));
 				if (body === 'nil' || body === '()') return fallback;
-				const thr = /\btry\b/.test(body);
-				return thr ? `try ({ () throws -> Double in _ = ${body}; return ${fallback} }())` : `({ () -> Double in _ = ${body}; return ${fallback} }())`;
+				return this.marks.tryIf(thr, `({ () ${thr ? 'throws ' : ''}-> Double in _ = ${body}; return ${fallback} }())`);
 			}
 			return toNumArg(raw, a[k], fallback);
 		};
@@ -666,10 +664,9 @@ export const builtinMethods = {
 			const raw = e.arguments[k];
 			if (!raw || undefinedLiteral(raw)) return 'nil';
 			if (this.typeOf(raw) === 'Void') {
-				const body = this.expr(raw);
+				const { result: body, throws: thr } = this.marks.trackThrows(() => this.expr(raw));
 				if (body === 'nil' || body === '()') return 'nil';
-				const thr = /\btry\b/.test(body);
-				return thr ? `try ({ () throws -> Double? in _ = ${body}; return nil }())` : `({ () -> Double? in _ = ${body}; return nil }())`;
+				return this.marks.tryIf(thr, `({ () ${thr ? 'throws ' : ''}-> Double? in _ = ${body}; return nil }())`);
 			}
 			return toNumArg(raw, a[k], 'nil');
 		};
@@ -810,7 +807,7 @@ export const builtinMethods = {
 	/** `code`, argument `e` placed in a built-in's optional number parameter, absent only where it is undefined (`undefinedAbsent`), a conditional's branches each. */
 	optionalNumberArgument(this: Translator, e: ts.Expression | undefined, code: string): string {
 		const bare = e && ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
-		if (!bare || !ts.isConditionalExpression(bare)) return undefinedAbsent(code);
+		if (!bare || !ts.isConditionalExpression(bare)) return this.marks.undefinedAbsent(code);
 		const placed = [bare.whenTrue, bare.whenFalse].map((b) => this.coerce(b, 'Double?'));
 		const absent = placed.map((b, k) => this.optionalNumberArgument(k ? bare.whenFalse : bare.whenTrue, b));
 		return absent.some((b, k) => b !== placed[k]) ? `(${this.cond(bare.condition)} ? ${absent[0]} : ${absent[1]})` : code;
@@ -892,10 +889,10 @@ export const builtinMethods = {
 		}
 		let src = reason;
 		if (!ts.isIdentifier(p.name) && p.initializer) {
-			const rhs = this.coerce(p.initializer, 'Any?');
+			const { result: rhs, throws: rhsTh } = this.marks.trackThrows(() => this.coerce(p.initializer!, 'Any?'), true);
 			const rhsClean = this.marks.afterTry(rhs) ?? rhs;
 			const expr = `(${RT.jsFlat}(${reason}) ?? ${rhsClean})`;
-			src = rhsClean !== rhs || this.throwsInfo.expr(p.initializer) || /\btry\s/.test(rhsClean) ? this.marks.ownTried(expr) : expr;
+			src = rhsClean !== rhs || this.throwsInfo.expr(p.initializer) || rhsTh ? this.marks.ownTried(expr) : expr;
 		}
 		const bind = this.nested(() => this.bindTo(p.name, ts.isIdentifier(p.name) ? this.fromAny(reason, this.typeOf(p.name)) : src, ts.isIdentifier(p.name) ? '' : 'Any?', false));
 		return `{ (${reason}: Any?) ${this.throwsInfo.fn(e) ? 'throws ' : ''}-> ${ret} in\n${bind}${body.slice(1)}`;
@@ -1096,7 +1093,11 @@ export const builtinMethods = {
 			if (!this.library && a && !isOptional(as) && ['String', 'Double', 'Bool'].includes(as)) {
 				if (this.isAny(a)) return `${lenientReader(as)}(${this.expr(a)})`;
 				const res = this.restArgument(e, a, as);
-				if (/^(try )?jsLenient(String|Number|Bool)OrNil\(/.test(res) && !res.endsWith('!')) return res.replace(/OrNil\(/, '(');
+				const orNil = this.marks.lenientOrNilOf(res);
+				if (orNil && (orNil.kind === 'String' || orNil.kind === 'Double' || orNil.kind === 'Bool') && !this.marks.isUnwrap(res)) {
+					const call = `${lenientReader(orNil.kind)}(${orNil.arg})`;
+					return orNil.tried ? this.marks.tryCode(call) : call;
+				}
 				return res;
 			}
 			return this.restArgument(e, a, as);
@@ -1146,21 +1147,23 @@ export const builtinMethods = {
 				// The map passes (value, key); a callback declaring fewer parameters ignores the rest.
 				const types = v ? [v, k] : [k, k];
 				const binds: string[] = [];
-				const params = f.parameters
-					.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'))
-					.map((p, idx) => {
-						const pname = ident((p.name as ts.Identifier).text);
-						const pt = this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : this.typeOf(p.name);
-						const held = types[idx];
-						if (held && isUntyped(spelledType(held)) && !isUntyped(spelledType(pt))) {
-							const tmp = this.fresh('__e');
-							binds.push(`${this.indent}    let ${pname} = ${this.fromAnyCode(tmp, pt, true)}`);
-							return `${tmp}: ${held}`;
-						}
-						return `${pname}: ${pt}`;
-					});
+				const { result: params, throws: bindsThrow } = this.marks.trackThrows(() =>
+					f.parameters
+						.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'))
+						.map((p, idx) => {
+							const pname = ident((p.name as ts.Identifier).text);
+							const pt = this.states.nullishHeld(p) ? nullishType(this.typeOf(p.name)) : this.typeOf(p.name);
+							const held = types[idx];
+							if (held && isUntyped(spelledType(held)) && !isUntyped(spelledType(pt))) {
+								const tmp = this.fresh('__e');
+								binds.push(`${this.indent}    let ${pname} = ${this.fromAnyCode(tmp, pt, true)}`);
+								return `${tmp}: ${held}`;
+							}
+							return `${pname}: ${pt}`;
+						}),
+				);
 				while (params.length < 2) params.push(`_: ${types[params.length]}`);
-				const throws = this.throwsInfo.fn(f) || binds.some((b) => /\btry\b/.test(b)) ? 'throws ' : '';
+				const throws = this.throwsInfo.fn(f) || bindsThrow ? 'throws ' : '';
 				return this.ignoringThisArg(e, target, () => `${t}.forEach { (${params.join(', ')}) ${throws}-> Void in${binds.length ? `\n${binds.join('\n')}` : ''}${this.functionBody(f, 'Void', this.indent).slice(1)}`);
 			}
 		}

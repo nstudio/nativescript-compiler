@@ -93,7 +93,7 @@ export const nativeConversionsMethods = {
 				if (signature?.includes('<') && !/\bT[A-Za-z0-9_]+;|<[A-Z];|[-\*]/.test(signature)) {
 					const sigOwner = /^L([^<;]+)/.exec(signature)?.[1];
 					const isKtGeneric = !!sigOwner && !!this.classpath.get(sigOwner)?.kotlin;
-					return cast(raw.code, `${this.kotlinType(signature, 'Any?', isKtGeneric)}${nonNullParam ? '' : '?'}`);
+					return cast(raw.code, `${this.kotlinType(signature, 'Any?', isKtGeneric)}${nonNullParam ? '' : '?'}`, t.marks);
 				}
 				return raw.code;
 			}
@@ -102,7 +102,7 @@ export const nativeConversionsMethods = {
 		const heldArr = ts.isIdentifier(inner) ? t.createdArrays.get(t.resolve(inner)!) : undefined;
 		if (heldArr && (heldArr.desc === desc || desc === 'Ljava/lang/Object;')) return t.expr(inner);
 		const created = /^JSArray</.test(t.typeOf(inner)) ? null : this.createdArray(inner);
-		if (created && (created.desc === desc || desc === 'Ljava/lang/Object;')) return cast(t.expr(inner), this.kotlinType(created.desc, 'Any?'));
+		if (created && (created.desc === desc || desc === 'Ljava/lang/Object;')) return cast(t.expr(inner), this.kotlinType(created.desc, 'Any?'), t.marks);
 		if (NUMERIC.has(desc)) {
 			const from: BridgeClass = isUntyped(spelledType(t.typeOf(inner))) ? 'untyped' : /^Double\??$/.test(t.typeOf(inner)) ? 'number' : 'other';
 			const step = nativeBridging(from, desc === 'D' ? 'double' : desc === 'F' ? 'floating' : 'integer');
@@ -123,13 +123,13 @@ export const nativeConversionsMethods = {
 		}
 		const k = this.kind(inner);
 		// A read the translator holds untyped (e.g. undeclared JS class field or narrowed-to-nothing) where Java takes a class.
-		if (k.kind !== 'any' && isUntyped(spelledType(t.typeOf(inner))) && desc.startsWith('L') && desc !== 'Ljava/lang/Object;') return cast(t.expr(inner), `${this.kotlinType(desc, 'Any?')}${nonNullParam ? '' : '?'}`);
+		if (k.kind !== 'any' && isUntyped(spelledType(t.typeOf(inner))) && desc.startsWith('L') && desc !== 'Ljava/lang/Object;') return cast(t.expr(inner), `${this.kotlinType(desc, 'Any?')}${nonNullParam ? '' : '?'}`, t.marks);
 		if (k.kind === 'any' && typeVarName && !isUntyped(spelledType(typeVar!(typeVarName)))) {
 			const tv = typeVar!(typeVarName);
-			return cast(t.expr(inner), tv.endsWith('?') ? tv : `${tv.replace(/\?$/, '')}`);
+			return cast(t.expr(inner), tv.endsWith('?') ? tv : `${tv.replace(/\?$/, '')}`, t.marks);
 		}
 		const readonlyCols = desc.startsWith('L') && !!this.classpath.get(desc.slice(1, -1))?.kotlin;
-		if (k.kind === 'any') return cast(t.expr(inner), `${this.kotlinType(signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];/.test(signature) ? signature : desc, 'Any?', readonlyCols)}${nonNullParam ? '' : '?'}`);
+		if (k.kind === 'any') return cast(t.expr(inner), `${this.kotlinType(signature && !/\bT[A-Za-z0-9_]+;|<[A-Z];/.test(signature) ? signature : desc, 'Any?', readonlyCols)}${nonNullParam ? '' : '?'}`, t.marks);
 		// Library mode: a number where Java takes one of its enums (core's typings declare them numbers): the constant of that ordinal.
 		const enumClass = t.library && k.kind === 'number' && desc.startsWith('L') ? this.classpath.get(desc.slice(1, -1)) : undefined;
 		if (enumClass && enumClass.access & ACC_ENUM) return `${this.kotlinName(enumClass.name)}.values()[${atom(t.toNumber(inner))}.toInt()]`;
@@ -180,7 +180,7 @@ export const nativeConversionsMethods = {
 			const classes = this.classesOf(t.checker.getTypeAtLocation(inner));
 			if ((actualT.includes('.') && this.classpath.distance(toInternal(actualT), expected) === null) || classes?.some((c) => this.classpath.distance(c, expected) === null)) {
 				const castTarget = this.kotlinType(desc, 'Any?');
-				return nonNullParam ? `(${cast(t.expr(inner), `${castTarget}?`)} ?: ${RT.jsUncheckedNull}<${castTarget}>())` : cast(t.expr(inner), castTarget);
+				return nonNullParam ? `(${cast(t.expr(inner), `${castTarget}?`, t.marks)} ?: ${RT.jsUncheckedNull}<${castTarget}>())` : cast(t.expr(inner), castTarget, t.marks);
 			}
 		}
 		const exprOut = t.expr(inner);
@@ -205,7 +205,7 @@ export const nativeConversionsMethods = {
 		}
 		const k = this.kind(e);
 		// An untyped array where Java takes an array: converted element by element at run time, as the runtime marshals it.
-		if (k.kind === 'any') return `(${RT.toJavaValue}(${t.expr(e)}, ${this.kotlinType(desc, 'Any?')}::class.java) as ${this.kotlinType(desc, 'Any?')}${nonNull ? '' : '?'})`;
+		if (k.kind === 'any') return cast(`${RT.toJavaValue}(${t.expr(e)}, ${this.kotlinType(desc, 'Any?')}::class.java)`, `${this.kotlinType(desc, 'Any?')}${nonNull ? '' : '?'}`, t.marks);
 		// Library mode: a missing array is null to Java, as the runtime marshals undefined.
 		const q = t.library ? '?' : '';
 		if (q && (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e))) t.nullOk.add(e);
@@ -217,7 +217,7 @@ export const nativeConversionsMethods = {
 		}
 		const list = q ? `${code}?.elements` : `${t.typeOf(e).endsWith('?') ? t.present(code, 'elements', e) : code}.elements`;
 		// A parameter Java declares present gets the array, as Kotlin types the argument.
-		const present = (x: string) => (q && nonNull ? this.t.asserted(x) : x);
+		const present = (x: string) => (q ? (nonNull ? this.t.asserted(x) : t.marks.nullableCode(x)) : x);
 		if (!prim) return present(`${list}${q}.map { it as ${this.kotlinType(el, 'Any?')} }${q}.toTypedArray()`);
 		const kotlin = KOTLIN_PRIMITIVE[el];
 		if (el === 'D' || el === 'Z') return present(`${list}${q}.to${kotlin}Array()`);

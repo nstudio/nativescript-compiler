@@ -34,7 +34,8 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 	};
 	const kit = <K extends keyof TemplateKit>(key: K) => kitName(behaviour, key);
 	const arg = (a: Arg, checked: string) => (typeof a === 'string' ? a : 'string' in a ? swiftString(a.string) : 'checked' in a ? checked : `EventData(eventName: ${swiftString(a.eventData)}, object: ${a.object ?? 'nil'}, value: value)`);
-	const call = (k: Call, checked = '$0') => `${throws(k.method) ? 'try ' : ''}self.${ident(k.method)}(${[...k.loops.flatMap((l) => (l.index === undefined ? [l.itemExpr ?? ident(l.item)] : [l.itemExpr ?? ident(l.item), l.indexExpr ?? ident(l.index)])), ...k.extra.map((a) => arg(a, checked))].join(', ')})`;
+	const rawCall = (k: Call, checked = '$0') => `self.${ident(k.method)}(${[...k.loops.flatMap((l) => (l.index === undefined ? [l.itemExpr ?? ident(l.item)] : [l.itemExpr ?? ident(l.item), l.indexExpr ?? ident(l.index)])), ...k.extra.map((a) => arg(a, checked))].join(', ')})`;
+	const call = (k: Call, checked = '$0') => `${throws(k.method) ? 'try ' : ''}${rawCall(k, checked)}`;
 	const reported = (method: string, code: string) => (throws(method) ? `${RT.jsReport} { ${code} }` : code);
 	const run = (k: Call, checked?: string) => reported(k.method, call(k, checked));
 	// A listener marking its view dirty holds the view it is added in.
@@ -140,7 +141,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				return say(depth, '}');
 			case 'directive': {
 				const made = call(s.make);
-				return say(depth, `let ${s.name} = ${made.startsWith('try ') ? 'try ' : ''}${kit('directiveHost')}(${s.view}${s.component ? `, component: ${s.component}` : ''}) { ${made} }`);
+				return say(depth, `let ${s.name} = ${throws(s.make.method) ? 'try ' : ''}${kit('directiveHost')}(${s.view}${s.component ? `, component: ${s.component}` : ''}) { ${made} }`);
 			}
 			case 'checkRun':
 				return say(depth, `${kit('check')}({ ${call(s.read)} }) { ${throws(s.run.method) ? `let __v = $0; ${run(s.run, '__v')}` : run(s.run)} }`);
@@ -296,9 +297,9 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				if (s.rows === 'value') {
 					// What a list's items or keys throw is left out: the list then renders nothing, the row keyed by nothing.
 					if (s.caught) throw new Error(`${c.name}: Swift's value rows leave out what their items and keys throw (Ledger.valueRowReadsReported)`);
-					const key = keyed(s.key && throws(s.key.method) ? `(try? ${call(s.key).replace(/^try /, '')}) as Any?` : s.key ? call(s.key) : '');
+					const key = keyed(s.key && throws(s.key.method) ? `(try? ${rawCall(s.key)}) as Any?` : s.key ? call(s.key) : '');
 					// `{list?.map(…)}`: an absent list renders no rows.
-					const items = throws(s.items.method) ? `{ (try? ${call(s.items).replace(/^try /, '')}).map { ${kit('rowItems')}($0) } ?? [] }` : `{ ${kit('rowItems')}(${call(s.items)}) }`;
+					const items = throws(s.items.method) ? `{ (try? ${rawCall(s.items)}).map { ${kit('rowItems')}($0) } ?? [] }` : `{ ${kit('rowItems')}(${call(s.items)}) }`;
 					say(depth, opening(s.fragment, items, key));
 					row(depth + 1);
 					return say(depth, '}');
@@ -310,7 +311,7 @@ export function render(c: ComponentIR, components: Map<string, ComponentInfo>, t
 				const element = narrowedPrim ?? rawElement;
 				const zeroOf = narrowedPrim === 'String' ? '""' : narrowedPrim === 'Double' ? 'Double.nan' : narrowedPrim === 'Bool' ? 'false' : null;
 				// Untyped items (`Any?`) are iterated as JavaScript iterates them.
-				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${call(s.items).replace(/^try /, '')})` : zeroOf ? `${RT.jsForEachItems}(${call(s.items)}).map { $0 ?? ${zeroOf} }` : `${RT.jsForEachItems}(${call(s.items)})`;
+				const read = isUntyped(spelledType(element)) ? `try ${RT.jsItemsOf}(${rawCall(s.items)})` : zeroOf ? `${RT.jsForEachItems}(${call(s.items)}).map { $0 ?? ${zeroOf} }` : `${RT.jsForEachItems}(${call(s.items)})`;
 				const items = `{ ${element ? `() throws -> [${element}] in ` : ''}${read} }`;
 				// Iterating reads the array through its tracker: pushing to an array a ref holds re-renders the rows.
 				say(depth, opening(s.fragment, items, key));

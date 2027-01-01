@@ -47,8 +47,8 @@ export type Mark =
 	| { op: 'cast'; to: NativeType; optional: boolean; implicit: boolean; of: Value; unchecked?: boolean; spelled?: string; up?: boolean; checked?: string }
 	/** Swift's `jsImplicit(x)`, or a function cell's own (`cell`: `FunctionCell_X.implicit(x)`; `via`: another static, `fromScriptOrNil`; `chained`: `jsImplicit(x)?`, a chain going on). */
 	| { op: 'implicit'; of: Value; cell?: string; via?: string; chained?: boolean }
-	/** Swift's `jsForeign(x, …)`, `jsArrayOrNil(x, …)`, `jsObjectRequired(x)`, `jsUnwrap(x, …)`: the kit's helper around the value, its other arguments `rest`. */
-	| { op: 'helper'; name: 'jsForeign' | 'jsArrayOrNil' | 'jsArrayFrom' | 'jsObjectRequired' | 'jsUnwrap'; of: Value; rest: string }
+	/** The kit's helper around the value, its other arguments `rest`. */
+	| { op: 'helper'; name: 'jsForeign' | 'jsArrayOrNil' | 'jsArrayFrom' | 'jsObjectRequired' | 'jsUnwrap' | 'jsCallMethodIfPresent' | 'jsAnd' | 'jsLenientOrNil' | 'jsToString' | 'jsNullishCoalesce' | 'jsGet'; of: Value; rest: string }
 	/** The kit's lenient read of a string, number or boolean (`jsLenientNumber(x)`). */
 	| { op: 'lenient'; of: Value }
 	| { op: 'unwrap' | 'asserted' | 'converted'; of: Value }
@@ -65,14 +65,28 @@ export type Mark =
 	| { op: 'member'; of: Value; name: string; optional?: boolean; dynamic?: boolean }
 	/** Swift's `try` before the code of `of`. */
 	| { op: 'try'; of: Value }
-	/** Swift's `target = value` (`_` for a value discarded); `targetThrows`: evaluating the target can throw, so a `try` for the value cannot go after the `=`. */
+	/** `target = value` (`_` for a value discarded); `targetThrows`: evaluating the target can throw, so a `try` for the value cannot go after the `=`. */
 	| { op: 'assign'; target: string; value: Value; targetThrows: boolean }
-	/** A Swift statement that is its own block (`if c { … }`, `do { … }`), its `try`s inside it. */
+	/** A statement that is its own block (`if c { … }`, `do { … }`), placing inside it the `try`s it needs. */
 	| { op: 'block' }
 	/** Identity-preserving wrapper (`jsIdentity(x)`). */
 	| { op: 'identity' }
 	/** Nullish-guard wrapper (`jsUnlessNullish(x) { … }`). */
-	| { op: 'unlessNullish' };
+	| { op: 'unlessNullish' }
+	/** Kotlin's `x.optional` / `x?.optional` view of a `JSNullish<T>`. */
+	| { op: 'nullishOptional'; of: Value; safe?: boolean }
+	/** Kotlin's `::f` / `r::m` callable reference (must be parenthesised before `(` or `.let`). */
+	| { op: 'fnRef'; unqualified?: string }
+	/** Class reference (`X::class.java` on Kotlin, `X.self` on Swift). */
+	| { op: 'classRef'; receiver: string }
+	/** Swift `FunctionCell_X.*(...)` wrapper/adapter call. */
+	| { op: 'cell'; cell: string; kind: 'script' | 'scriptOrNil' | 'fromScript' | 'fromScriptOrNil' | 'adapting' | 'adaptingOrNil' | 'present' | 'declared' | 'local'; toCell?: string; rawName?: string }
+	/** Swift `JSPromise<T>.resolve/reject/race/any(...)` static construction. */
+	| { op: 'promiseStatic'; inner: string; method: 'resolve' | 'reject' | 'race' | 'any' }
+	/** Direct native value construction (`JSArray<T>(...)`, `JSSet<T>(...)`, `MyType(...)`). */
+	| { op: 'constructed'; type: string }
+	/** Swift TDZ setter call (`__tdz_set_<raw>(...)`). */
+	| { op: 'tdzWrite'; raw: string };
 
 /** What one cell does to the value. */
 export type Step = 'identity' | 'implicit' | 'type' | 'box' | 'nulled' | 'jsAny' | 'nullishOf' | 'nullishOfNull' | 'nullishOfAny' | 'optional' | 'unwrapNullish' | 'undefinedAs' | 'nullAs' | 'zero' | 'libraryDefault' | 'typeError' | 'readTypeError' | 'truthiness' | 'oneEmpty' | 'checked' | 'narrowed' | 'lenient' | 'converted' | 'refuse';

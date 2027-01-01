@@ -96,8 +96,8 @@ export const classAccessorsMethods = {
 				parts.push(`        get { ${RT.jsReported} { try self.${method}() } ?? ${or} }`);
 			} else parts.push(`        get { ${RT.jsReported} { () throws -> ${got} in${this.functionBody(a.get, got, '        ').slice(1)} ?? ${or} }`);
 		} else if (a.get) {
-			const gBody = this.functionBody(a.get, unsetGetter ? declared : t, '        ');
-			const bodyHasTry = (!!a.set || ignoredSet) && !this.throwsInfo.fn(a.get) && /\btry\s/.test(gBody);
+			const { result: gBody, throws: gBodyTh } = this.marks.trackThrows(() => this.functionBody(a.get!, unsetGetter ? declared : t, '        '));
+			const bodyHasTry = (!!a.set || ignoredSet) && !this.throwsInfo.fn(a.get) && gBodyTh;
 			if (bodyHasTry) {
 				const got = declared.endsWith('!') ? declared.replace(/!$/, '?') : isOptional(declared) ? declared : t;
 				const or = (isOptional(got) ? 'nil' : this.zero(t)) ?? `${RT.jsNativeZero}(${metatype(got)})`;

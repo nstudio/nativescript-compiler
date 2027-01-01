@@ -58,9 +58,12 @@ export const exprStatementsMethods = {
 		// A rest (`({ a, ...others } = { a: 1, b: 2 })`) takes the literal's keys the pattern doesn't name, which its shape would drop.
 		const untyped = literal && ts.isObjectLiteralExpression(pattern) && pattern.properties.some(ts.isSpreadAssignment);
 		const type = untyped ? 'Any?' : literal ? this.typeOf(bare) : this.typeOf(right);
-		const lines = [untyped ? `let ${value}: Any? = ${this.tryPrefix(right)}${this.dynamicObject(bare as ts.ObjectLiteralExpression)}` : literal ? `let ${value} = ${this.marks.tryBefore(this.tryPrefix(right), this.expr(bare))}` : `let ${value}: ${type} = ${this.marks.tryBefore(this.tryPrefix(right), this.coerce(right, type))}`];
-		this.assignParts(pattern, value, type, this.checker.getTypeAtLocation(right), lines);
-		const needsTry = throws || lines.some((l) => /\btry\b/.test(l));
+		const { result: lines, throws: linesThrow } = this.marks.trackThrows(() => {
+			const out = [untyped ? `let ${value}: Any? = ${this.tryPrefix(right)}${this.dynamicObject(bare as ts.ObjectLiteralExpression)}` : literal ? `let ${value} = ${this.marks.tryBefore(this.tryPrefix(right), this.expr(bare))}` : `let ${value}: ${type} = ${this.marks.tryBefore(this.tryPrefix(right), this.coerce(right, type))}`];
+			this.assignParts(pattern, value, type, this.checker.getTypeAtLocation(right), out);
+			return out;
+		}, !asValue);
+		const needsTry = throws || linesThrow;
 		if (!asValue) return this.marks.blockCode(`do { ${lines.join('; ')} }`);
 		const iife = `{ () ${needsTry ? 'throws ' : ''}-> ${type} in ${lines.join('; ')}; return ${value} }()`;
 		return needsTry && !throws ? this.marks.tryCode(iife) : iife;

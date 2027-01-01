@@ -115,6 +115,8 @@ export interface DynamicMembers {
 	classNameMember?: boolean;
 	byName?: { receiver: string; inherits: boolean };
 	hasMember?: { inherits: boolean };
+	/** Include `jsExtra?.jsKeys` appended after declared keys (for symbolic shape classes). */
+	includeExtraKeys?: boolean;
 }
 export interface SymbolMethod {
 	key: string;

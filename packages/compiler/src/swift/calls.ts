@@ -101,7 +101,7 @@ export const callsMethods = {
 		// `Cls.class()` of a class extending a native one: the class itself, which Swift names `Cls.self`.
 		if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'class' && !e.arguments.length && (this.resolve(callee.expression)?.flags ?? 0) & ts.SymbolFlags.Class && this.native.extendsNative(this.checker.getDeclaredTypeOfSymbol(this.resolve(callee.expression)!))) {
 			const cls = this.native.type(this.checker.getDeclaredTypeOfSymbol(this.resolve(callee.expression)!)) ?? this.expr(callee.expression);
-			return cls.endsWith('.self') ? cls : `${cls}.self`;
+			return this.marks.classRefOf(cls) ? cls : this.marks.classRef(cls, '.self');
 		}
 		// `o.hasOwnProperty(key)`, `o.propertyIsEnumerable(key)`, `o.isPrototypeOf(v)`: Object.prototype's, whatever Swift type o is.
 		const objProto = ts.isPropertyAccessExpression(callee) && (!this.isAny(callee.expression) || this.isPrototypeRef(callee.expression)) ? libObjectPrototypeCall(callee, e, this.checker, (x) => this.coerce(x, 'Any?'), (x) => this.propertyKey(x), { hasOwn: RT.jsHasOwn, propEnum: RT.jsPropertyIsEnumerable, isProto: RT.jsIsPrototypeOf }) : null;
@@ -225,10 +225,11 @@ export const callsMethods = {
 			// parenthesize it before `?(...)` so Swift lifts a non-optional member closure to Optional rather than applying
 			// optional chaining directly to the non-optional member.
 			const fn = this.expr(callee);
+			const unwrappedFn = this.marks.isUnwrap(fn);
 			const optFn = openSwiftChain(fn) ? this.marks.parens(fn) : fn;
-			const code = fn.endsWith('!') ? `${fn}(${this.args(e).join(', ')})` : `${optFn}?(${this.args(e).join(', ')})`;
+			const code = unwrappedFn ? `${fn}(${this.args(e).join(', ')})` : `${optFn}?(${this.args(e).join(', ')})`;
 			const rt = this.typeOf(e);
-			return !fn.endsWith('!') && !rt.endsWith('?') && !isUntyped(spelledType(rt)) && rt !== 'Void' && !ts.isExpressionStatement(e.parent) && !this.rawOptional.has(e) ? this.undefinedAs(this.marks.parens(code), rt) : code;
+			return !unwrappedFn && !rt.endsWith('?') && !isUntyped(spelledType(rt)) && rt !== 'Void' && !ts.isExpressionStatement(e.parent) && !this.rawOptional.has(e) ? this.undefinedAs(this.marks.parens(code), rt) : code;
 		}
 		// The module registry, where modules only `await import(…)` reaches run when imported: each module's exports read when
 		// they are first loaded, the module run first.
@@ -328,7 +329,7 @@ export const callsMethods = {
 			// A member holding an untyped value (`closedCallback: Function`) or monkey-patched prototype method in a plugin, called with the object as `this`.
 			if ((this.library || this.pluginFiles.has(e.getSourceFile()?.fileName ?? this.currentFile ?? '')) && !e.questionDotToken && !this.isAny(target) && this.isAny(callee) && !this.resolve(callee.name)?.declarations?.some((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d))) {
 				const recvRaw = this.coerce(target, 'Any?');
-				const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+				const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 				const call = `${callee.questionDotToken ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${recv}, ${swiftString(method)}${this.untypedArgs(e)})`;
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Void' ? call : this.fromAny(call, rt);
@@ -342,7 +343,7 @@ export const callsMethods = {
 			if (this.isAny(target)) {
 				const opt = !!callee.questionDotToken || ts.isOptionalChain(callee);
 				const recvRaw = this.expr(target);
-				const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+				const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 				const code = `${opt ? RT.jsCallMethodIfPresent : RT.jsCallMethod}(${recv}, ${swiftString(method)}${this.untypedArgs(e)})`;
 				// An untyped receiver of a typed interface (`value: IColor` with no protocol): the result as the interface types it.
 				const t = this.typeOf(e);
@@ -421,18 +422,20 @@ export const callsMethods = {
 						const paramCount = Math.max(2, callback.parameters.length);
 						const declParams = slotTypes.slice(0, paramCount).map((st, idx) => `${argNames[idx]}: ${st}`).join(', ');
 						const callArgs = callback.parameters.map((p, idx) => this.convert(argNames[idx], slotTypes[idx], this.paramType(p).replace(/!$/, ''))).join(', ');
-						const closureCode = this.closure(callback);
-						const call = this.marks.tryIf(throwing, `(${closureCode})(${callArgs})`);
-						const retType = /\)\s*(?:throws\s*)?->\s*([^\s{]+)\s+in\b/.exec(closureCode)?.[1] ?? this.returnTypeOf(callback);
-						const voidRet = isOptional(acc) ? 'return nil' : acc === 'Double' ? 'return Double.nan' : acc === 'String' ? 'return "undefined"' : acc === 'Bool' ? 'return false' : `throw JSException(JSTypeError("Cannot convert undefined to ${acc}"))`;
-						const body = voidLiteral
-							? `${call}; ${voidRet}`
-							: retType === acc
-								? `return ${call}`
-								: retType === optionalType(acc)
-									? `return ${this.undefinedAs(call, acc)}`
-									: `return ${this.convert(call, retType, acc)}`;
-						const bodyThrows = throwing || /\b(try|throw)\b/.test(body);
+						const { result: body, throws: bodyTh } = this.marks.trackThrows(() => {
+							const closureCode = this.closure(callback);
+							const call = this.marks.tryIf(throwing, `(${closureCode})(${callArgs})`);
+							const retType = /\)\s*(?:throws\s*)?->\s*([^\s{]+)\s+in\b/.exec(closureCode)?.[1] ?? this.returnTypeOf(callback);
+							const voidRet = isOptional(acc) ? 'return nil' : acc === 'Double' ? 'return Double.nan' : acc === 'String' ? 'return "undefined"' : acc === 'Bool' ? 'return false' : (() => { this.marks.noteThrows(); return `throw JSException(JSTypeError("Cannot convert undefined to ${acc}"))`; })();
+							return voidLiteral
+								? `${call}; ${voidRet}`
+								: retType === acc
+									? `return ${call}`
+									: retType === optionalType(acc)
+										? `return ${this.undefinedAs(call, acc)}`
+										: `return ${this.convert(call, retType, acc)}`;
+						});
+						const bodyThrows = throwing || bodyTh;
 						const fnCode = `{ (${declParams}) ${bodyThrows ? 'throws ' : ''}-> ${acc} in ${body} }`;
 						return init ? `${this.expr(target)}${q}.${method}(${fnCode}, ${this.coerce(init, acc)})` : `${this.expr(target)}${q}.${method}(${fnCode})`;
 					}
@@ -478,12 +481,12 @@ export const callsMethods = {
 			// `n?.toString()`, `s?.trim().split(',')`: the method on the value when there is one.
 			if ((t === 'String' || t === 'Double') && (callee.questionDotToken || continued !== null || ts.isOptionalChain(target)) && (this.typeOf(target).endsWith('?') || !!this.declaredTypeOf(target)?.endsWith('?') || ts.isOptionalChain(target))) {
 				const recv = this.expr(target);
-				const v = this.fresh('__v');
+				const v = this.marks.presentString(this.fresh('__v'));
 				this.subst.set(target, v);
 				try {
-					const body = t === 'String' ? this.stringMethod(method, target, e) : this.numberMethod(method, target, e);
-					const bodyThrows = e.arguments.some((a) => this.throwsInfo.expr(a)) || /\btry\s/.test(body);
-					return `${bodyThrows ? 'try ' : ''}(${recv} as ${t}?).map { (${v}: ${t}) ${bodyThrows ? 'throws ' : ''}in ${this.marks.tryBefore(bodyThrows ? 'try ' : '', body)} }`;
+					const { result: body, throws: bodyTh } = this.marks.trackThrows(() => (t === 'String' ? this.stringMethod(method, target, e) : this.numberMethod(method, target, e)));
+					const bodyThrows = e.arguments.some((a) => this.throwsInfo.expr(a)) || bodyTh;
+					return this.marks.tryIf(bodyThrows, `(${recv} as ${t}?).map { (${v}: ${t}) ${bodyThrows ? 'throws ' : ''}in ${this.marks.tryBefore(bodyThrows ? 'try ' : '', body)} }`);
 				} finally {
 					this.subst.delete(target);
 				}
@@ -677,7 +680,7 @@ export const callsMethods = {
 		if (ts.isNonNullExpression(callee)) {
 			if (!/[?!]$/.test(this.typeOf(callee.expression))) return this.call(ts.factory.updateCallExpression(e, callee.expression, e.typeArguments, e.arguments));
 			const fn = this.expr(callee.expression);
-			if (/^(?:try\s+)?FunctionCell_\w+\.present\(/.test(fn)) return `(${fn})(${this.args(e).join(', ')})`;
+			if (this.marks.cellOf(fn)?.kind === 'present') return `(${fn})(${this.args(e).join(', ')})`;
 			const label = ts.isPropertyAccessExpression(callee.expression) || ts.isIdentifier(callee.expression) ? callee.expression.getText() : null;
 			// An untyped function (a union of function types): called as script calls it.
 			if (this.isAny(callee.expression)) {

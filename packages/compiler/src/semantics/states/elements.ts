@@ -17,8 +17,18 @@ export const elementsMethods = {
 	 * undefined both, which the program tells apart: its elements are held as `JSNullish<T>`.
 	 */
 	nullishElements(this: ValueStates, n: ts.Node): boolean {
-		if (!this.nullish() || !this.nullishElementSet.size) return false;
+		if (!this.nullish()) return false;
 		const d = ts.isIdentifier(n) && n.parent && (ts.isVariableDeclaration(n.parent) || ts.isParameter(n.parent) || ts.isPropertyDeclaration(n.parent) || ts.isPropertySignature(n.parent)) && n.parent.name === n ? n.parent : n;
+		// An inline array/Set literal directly iterated by `for (const x of [...])` where `x` is held as `JSNullish<T>`.
+		if (ts.isArrayLiteralExpression(d) || ts.isNewExpression(d)) {
+			let up: ts.Node = d;
+			while (up.parent && ts.isParenthesizedExpression(up.parent)) up = up.parent;
+			if (up.parent && ts.isForOfStatement(up.parent) && up.parent.expression === up && ts.isVariableDeclarationList(up.parent.initializer)) {
+				const loopDecl = up.parent.initializer.declarations[0];
+				if (loopDecl && ts.isIdentifier(loopDecl.name) && this.nullishHeld(loopDecl)) return true;
+			}
+		}
+		if (!this.nullishElementSet.size) return false;
 		if (!ts.isExpression(d) && !ts.isVariableDeclaration(d) && !ts.isParameter(d) && !ts.isPropertyDeclaration(d) && !ts.isPropertySignature(d) && !(ts.isFunctionLike(d) && !isAsync(d))) return false;
 		const type = ts.isFunctionLike(d) ? this.checker.getSignatureFromDeclaration(d as ts.SignatureDeclaration)?.getReturnType() : this.checker.getTypeAtLocation(ts.isExpression(d) ? d : ((d as ts.NamedDeclaration).name ?? d));
 		// A record's values are held one nil, read as undefined.

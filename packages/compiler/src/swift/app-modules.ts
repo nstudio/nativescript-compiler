@@ -46,15 +46,15 @@ export function translateModules(translator: Translator, program: ts.Program, fi
 		while (used.has(name.toLowerCase())) name += '_';
 		used.add(name.toLowerCase());
 		let code = '',
-			init: string[] = [];
+			init: string[] = [],
+			initThrows = false;
 		try {
-			({ code, init } = translator.module(sf));
+			({ code, init, initThrows } = translator.module(sf));
 		} catch (e) {
 			if (!translator.errors) throw e;
 			translator.errors.push((e as Error).message);
 		}
 		const initName = init.length ? `__init_${name}` : null;
-		const initThrows = init.some((l) => /\b(try|throw)\b/.test(l));
 		const initCode = initName ? `\n\nfunc ${initName}()${initThrows ? ' throws' : ''} {\n${init.join('\n')}\n}\n` : '';
 		out.push({ file, name, code: code + initCode, init: initName, initThrows });
 	}

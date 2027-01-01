@@ -335,7 +335,7 @@ export const placementMethods = {
 				const prop = /^JSArray<String>[?!]?$/.test(target) ? 'jsStrings' : 'values';
 				return `(${this.expr(b.left)}?.${prop} ?? ${this.coerce(b.right, target.replace(/[?!]$/, ''))})`;
 			}
-			return this.convert(this.expr(e), 'JSMatch?', target);
+			return this.convert(this.expr(e), this.typeOf(e), target);
 		}
 		// A member of an untyped object where any value goes: the value as it is, undefined staying undefined
 		// (`{ iterations: definition.iterations }`), not converted to the number or string TypeScript declares.
@@ -642,7 +642,7 @@ export const placementMethods = {
 				return `(${this.cond(bare.condition)} ? (${this.coerce(bare.whenTrue, 'Any?')} as Any?) : (${this.coerce(bare.whenFalse, 'Any?')} as Any?))`;
 			}
 			if (isUntypedFunctionCoalesce(box.composite, bare)) {
-				return `${RT.jsNullishCoalesce}(${this.coerce(bare.left, 'Any?')}, ${this.coerce(bare.right, 'Any?')})`;
+				return this.marks.marked(`${RT.jsNullishCoalesce}(${this.coerce(bare.left, 'Any?')}, ${this.coerce(bare.right, 'Any?')})`, { op: 'helper', name: 'jsNullishCoalesce', of: this.marks.valueOf(''), rest: '' });
 			}
 			if (isUntypedFunctionElementRead(box.composite, bare, (x) => this.isAny(x))) {
 				return `${bare.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(bare.expression)}, ${this.propertyKey(bare.argumentExpression)})`;
@@ -732,9 +732,9 @@ export const placementMethods = {
 			const code = this.expr(e),
 				m = this.marks.markOf(code);
 			const required = (m?.op === 'helper' && m.name === 'jsObjectRequired') || this.marks.requiredOf(code) !== null;
-			if ((optionalParam || optionalFnDecl) && (this.marks.isUnwrap(code) || code.startsWith(`${RT.jsUnwrap}(`) || required)) return code;
+			if ((optionalParam || optionalFnDecl) && (this.marks.isUnwrap(code) || this.marks.isHelper(code, 'jsUnwrap') || required)) return code;
 			if (isFunctionType(target)) {
-				if (/\.fromScript\(/.test(code)) return code;
+				if (this.marks.cellOf(code)?.kind === 'fromScript') return code;
 				const enclosing = ts.findAncestor(e, ts.isFunctionLike);
 				const canThrow = !enclosing || this.throwsInfo.fn(enclosing);
 				return canThrow ? this.marks.tryCode(`${RT.jsObjectRequired}(${code})`) : this.marks.unwrappedCode(code);
@@ -767,7 +767,7 @@ export const placementMethods = {
 		if (/^JSArray<Any\?>[?!]?$/.test(target) && /^JSArray<.+>[?!]?$/.test(source) && !isNamed(spelledType(source), 'JSArray<Any?>')) {
 			if (ts.isArrayLiteralExpression(bare) && !bare.elements.some(ts.isSpreadElement)) return this.array(bare, 'JSArray<Any?>');
 			const code = this.expr(e);
-			const nonOpt = ts.isNonNullExpression(bare) || ts.isArrayLiteralExpression(bare) || this.marks.isArrayFrom(code) || this.marks.shapeOf(code)?.presence === 'present' || code.endsWith('!');
+			const nonOpt = ts.isNonNullExpression(bare) || ts.isArrayLiteralExpression(bare) || this.marks.isArrayFrom(code) || this.marks.isUnwrap(code) || this.marks.shapeOf(code)?.presence === 'present';
 			const paramDecl = ts.isIdentifier(bare) ? this.resolve(bare)?.valueDeclaration : undefined;
 			const actualFrom =
 				!nonOpt &&
@@ -798,7 +798,7 @@ export const placementMethods = {
 				if (code.startsWith(`${kind}<${el}>(`)) return code;
 				const optSrc =
 					!this.marks.isUnwrap(code) &&
-					!code.endsWith('!') &&
+					this.marks.shapeOf(code)?.presence !== 'present' &&
 					(source.endsWith('?') || ts.isOptionalChain(bare) || (ts.isPropertyAccessExpression(bare) && isOptional(this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) ?? '')));
 				const mapRecv = kind === 'JSArray' ? '.storage.map' : '.map';
 				if (optSrc && target.endsWith('?')) return `(${code}).map { ${kind}<${el}>($0${mapRecv} { ${this.undefinedAs('$0', el, optionalType(el))} }) }`;
@@ -846,10 +846,8 @@ export const placementMethods = {
 			const [sk, sv] = splitTopLevel(typedMap),
 				[tk, tv] = splitTopLevel(anyMap);
 			if (isUntyped(spelledType(tk)) || isUntyped(spelledType(tv)) || isUntyped(spelledType(sk)) || isUntyped(spelledType(sv))) {
-				const mapKey = sk === tk ? '$0.0' : this.convert('$0.0', sk, tk);
-				const mapVal = sv === tv ? '$0.1' : this.convert('$0.1', sv, tv);
-				const throws = /\btry\s/.test(mapKey) || /\btry\s/.test(mapVal);
-				return `JSMap<${tk}, ${tv}>(${throws ? 'try ' : ''}(${this.expr(e)}).map { ${throws ? 'try ' : ''}(${mapKey}, ${mapVal}) })`;
+				const { result: [mapKey, mapVal], throws } = this.marks.trackThrows(() => [sk === tk ? '$0.0' : this.convert('$0.0', sk, tk), sv === tv ? '$0.1' : this.convert('$0.1', sv, tv)]);
+				return `JSMap<${tk}, ${tv}>(${this.marks.tryIf(throws, `(${this.expr(e)}).map { ${throws ? 'try ' : ''}(${mapKey}, ${mapVal}) }`)})`;
 			}
 		}
 		if (/^JSRecord<.+>[?!]?$/.test(source) && /^JSRecord<Any\?>[?!]?$/.test(target) && !isNamed(spelledType(source), 'JSRecord<Any?>')) return this.convert(this.expr(e), source, target);
@@ -1010,13 +1008,15 @@ export const placementMethods = {
 	untypedMemberValue(this: Translator, e: ts.Expression): string | null {
 		while (ts.isParenthesizedExpression(e)) e = e.expression;
 		if (!this.lenient || !ts.isPropertyAccessExpression(e) || e.questionDotToken || !this.isObjectRef(e)) return null;
-		// Still read from the text: its receiver of at most one level of parentheses decides the core kit's output, where the
-		// read's mark would also take `jsGet((xs.element(i) ?? nil), "k")`.
 		const m = this.marks.markOf(this.expr(e));
-		// A checked cast is read as the conditional cast it stands for.
-		const code = m?.op === 'cast' && m.checked && m.implicit ? `${RT.jsImplicit}(${m.of.code} as? ${m.spelled})` : this.expr(e);
-		const raw = /^jsImplicit\(((?:try )?jsGet\([^()]*(?:\([^()]*\)[^()]*)*\)) as\? [\w.]+\)$/.exec(code);
-		return raw ? (raw[1].startsWith('try ') ? `(${raw[1]})` : raw[1]) : null;
+		if (m?.op !== 'cast' || !m.implicit || !m.spelled || !/^[\w.]+$/.test(m.spelled)) return null;
+		const inner = m.of;
+		const get = inner.mark?.op === 'try' ? inner.mark.of : inner;
+		const tried = inner.mark?.op === 'try';
+		if (get.mark?.op !== 'member' || !get.mark.dynamic) return null;
+		// Keep core kit's receiver check: exclude nested coalesced element reads (`jsGet((xs.element(i) ?? nil), "k")`).
+		if (get.mark.of.mark?.op === 'undefinedAs') return null;
+		return tried ? `(${inner.code})` : inner.code;
 	},
 
 	/** The library's or core's timer functions held as values (`assertNotEqual(timer.setTimeout, undefined)`): script functions calling the runtime's. */
@@ -1117,10 +1117,10 @@ export const placementMethods = {
 					);
 		// A method's value (one per receiver and method), or a declared function's (`declaredValue`), is the identity the adapter takes on.
 		const declared = ts.isIdentifier(e) && this.declaredFunctionRead(e) ? this.expr(e) : null;
-		const value = ts.isPropertyAccessExpression(e) ? this.methodValueRead(e) : declared?.startsWith('FunctionCell_') ? declared : null;
+		const value = ts.isPropertyAccessExpression(e) ? this.methodValueRead(e) : declared && this.marks.cellOf(declared) ? declared : null;
 		const hc = value ? this.functionCell(declared && ts.isFunctionDeclaration(decl) ? escapingFunction(functionParts(this.functionValueType(decl))!) : have.text) : null,
 			gc = this.functionCell(want.text);
-		if (value && gc && value.startsWith(`${gc}.`)) return value;
+		if (value && gc && this.marks.cellOf(value)?.cell === gc) return value;
 		if (!value || !hc || !gc) return `{ (${params.join(', ')}) throws -> ${want.result} in ${body} }`;
 		return `{ (__i: JSFunctionAlias) -> ${want.text} in ${RT.jsIdentified}(${gc}(f: { (${params.join(', ')}) throws -> ${want.result} in ${this.keeping('__i', body, want.result)} }), __i).f }(JSFunctionAlias(cell: ${hc}(f: ${value})))`;
 	},

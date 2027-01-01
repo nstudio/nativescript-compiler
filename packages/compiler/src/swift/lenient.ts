@@ -29,7 +29,7 @@ export const lenientMethods = {
 		// A function value through its cell's own check: a generic one would hand back another closure, which `===` tells apart.
 		const fn = this.typeOf(e).replace(/^\((.*)\)[?!]$/, '$1');
 		const cell = isFunctionType(fn) ? this.functionCell(fn) : null;
-		return cell ? `${cell}.present(${code})` : this.marks.helper('jsObjectRequired', code);
+		return cell ? this.marks.cellCode(`${cell}.present(${code})`, cell, 'present') : this.marks.helper('jsObjectRequired', code);
 	},
 
 	/** `e`'s value of type `from` converted to `to`, as `coerce` converts a value it places: in its own slot, not the enclosing one's. */

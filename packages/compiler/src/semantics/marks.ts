@@ -1,4 +1,32 @@
+import type ts from 'typescript';
 import type { Mark, Value } from './conversion.ts';
+
+/**
+ * Substitution map (`node -> emitted code`) that structurally tracks which entries were actually read during a scope,
+ * so callers never grep or regex emitted code strings to verify whether a substitution was consumed.
+ */
+export class TrackedSubst extends Map<ts.Node, string> {
+	private readonly trackers: Set<ts.Node>[] = [];
+
+	override get(key: ts.Node): string | undefined {
+		const val = super.get(key);
+		if (val !== undefined) {
+			for (const t of this.trackers) t.add(key);
+		}
+		return val;
+	}
+
+	/** Runs `fn` and returns its result alongside the set of substituted AST nodes read during `fn`. */
+	trackReads<T>(fn: () => T): { result: T; read: Set<ts.Node> } {
+		const read = new Set<ts.Node>();
+		this.trackers.push(read);
+		try {
+			return { result: fn(), read };
+		} finally {
+			this.trackers.pop();
+		}
+	}
+}
 
 /**
  * Structured emitted expression carrying code alongside its semantic metadata (purity, throwing, outermost mark),
@@ -84,6 +112,92 @@ export class CodeMarks {
 	/** Whether `code`'s recorded outermost operation is `op`. */
 	isOp(code: string, op: Mark['op']): boolean {
 		return this.made.get(code)?.mark?.op === op;
+	}
+
+	/** Whether `code` was produced by the named runtime helper (unwrapping an outer `try` if any). */
+	isHelper(code: string, name: Extract<Mark, { op: 'helper' }>['name']): boolean {
+		const m = this.markOf(code);
+		const inner = m?.op === 'try' ? m.of.mark : m;
+		return inner?.op === 'helper' && inner.name === name;
+	}
+
+	/** Records a `jsGet(...)` dynamic member read so callers test structurally instead of prefix-matching. */
+	jsGetCode(code: string): string {
+		return this.marked(code, { op: 'helper', name: 'jsGet', of: this.valueOf(code), rest: '' });
+	}
+
+	/** Records `base.optional` (or `base?.optional`) for a `JSNullish<T>` read and marks it nullable. */
+	nullishOptional(base: string, safe = false): string {
+		const code = `${base}${safe ? '?' : ''}.optional`;
+		this.nullableCode(this.marked(code, { op: 'nullishOptional', of: this.valueOf(base), ...(safe ? { safe: true } : {}) }));
+		return code;
+	}
+
+	/** Returns the base expression of a recorded `x.optional` nullish read, if non-safe. */
+	nullishOptionalBase(code: string): string | null {
+		const m = this.markOf(code);
+		return m?.op === 'nullishOptional' && !m.safe ? m.of.code : null;
+	}
+
+	/** Records a Kotlin callable reference (`::f` / `r::m`); `unqualified` holds `f` for top-level `::f`. */
+	fnRef(code: string, unqualified?: string): string {
+		return this.marked(code, unqualified !== undefined ? { op: 'fnRef', unqualified } : { op: 'fnRef' });
+	}
+
+	/** Whether `code` was recorded as a Kotlin callable reference (`::f` / `r::m`). */
+	isFnRef(code: string): boolean {
+		return this.markOf(code)?.op === 'fnRef';
+	}
+
+	/** Returns the bare name `f` if `code` was recorded as an unqualified callable reference `::f`, else null. */
+	unqualifiedFnRef(code: string): string | null {
+		const m = this.markOf(code);
+		return m?.op === 'fnRef' && m.unqualified !== undefined ? m.unqualified : null;
+	}
+
+	/** Parenthesizes a recorded Kotlin callable reference when placed before `(` or `.let`. */
+	callable(code: string): string {
+		return this.isFnRef(code) ? `(${code})` : code;
+	}
+
+	/** Records a class reference (`X::class.java` or `X.self`) with its underlying receiver name. */
+	classRef(receiver: string, suffix: '::class.java' | '.self'): string {
+		return this.marked(`${receiver}${suffix}`, { op: 'classRef', receiver });
+	}
+
+	/** Returns the receiver of a recorded class reference, or null. */
+	classRefOf(code: string): string | null {
+		const m = this.markOf(code);
+		return m?.op === 'classRef' ? m.receiver : null;
+	}
+
+	/** Records a direct native construction (`JSArray<T>(...)`, `JSSet<T>(...)`, `MyType(...)`). */
+	constructed(code: string, type: string): string {
+		return this.marked(code, { op: 'constructed', type });
+	}
+
+	/** Whether `code` was recorded as a direct construction of `type`. */
+	isConstructed(code: string, type: string): boolean {
+		const m = this.markOf(code);
+		const inner = m?.op === 'try' ? m.of.mark : m;
+		return inner?.op === 'constructed' && inner.type === type;
+	}
+
+	/** Records a Kotlin/Swift `target = value` statement assignment (which does not yield a value in Kotlin). */
+	statementAssign(code: string, target: string, value: string, targetThrows = false): string {
+		return this.marked(code, { op: 'assign', target, value: this.valueOf(value), targetThrows });
+	}
+
+	/** Whether `code` was recorded as a non-optional cast (`(x as T)` or `(x as! T)`). */
+	isNonOptionalCast(code: string): boolean {
+		const m = this.markOf(code);
+		return m?.op === 'cast' && !m.optional && !m.implicit && !m.up;
+	}
+
+	/** Whether `code` was recorded as an optional cast (`(x as T?)` or `(x as? T)`). */
+	isOptionalCast(code: string): boolean {
+		const m = this.markOf(code);
+		return m?.op === 'cast' && m.optional;
 	}
 
 	/** Code that may evaluate to null/nil natively (e.g., `jsUnlessNullish`, `?.let`, `jsCodePointAt`). */

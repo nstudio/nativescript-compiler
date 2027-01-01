@@ -6,7 +6,7 @@ import { mathFunctionValue } from '../semantics/apis/math.ts';
 import { CONSOLE } from '../semantics/apis/console.ts';
 import { libFunctionValueKind } from '../semantics/apis/statics.ts';
 import { errorClassName, isLibGlobal } from '../semantics/globals.ts';
-import { balanced, escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
+import { escapingFunction, functionParts, hasTopLevelArrow, ident, identPath, isFunctionType, isOptional, openSwiftChain, optionalType, splitTopLevel, swiftString, RT, lenientReader } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { elementReceiverCell, keyName, receiverCell, receiverSlot, isEnumObject, nullishField, type ReceiverCell } from '../semantics/placement.ts';
 import { ambientAddedMemberOf, augmentedPropertyRead, bindCallPropertyRead, functionProperty, isDescriptorAccessorRead, signatureLength, uncheckedMatch, wellKnownMember, isSelf } from '../semantics/lang.ts';
@@ -120,7 +120,7 @@ export const accessMethods = {
 			if (ts.isIdentifier(target) && MODELLED_BUFFER_PROTOTYPES.has(target.text) && isLibGlobal(this, target)) return `JS${target.text}.jsPrototype`;
 			// `Function.prototype`: the shared callable prototype of all functions.
 			if (ts.isIdentifier(target) && target.text === 'Function' && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return 'jsFunctionPrototype';
-			if (ts.isIdentifier(target) && errorClassName(target.text) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${errorClassName(target.text)!}.self)`;
+			if (ts.isIdentifier(target) && errorClassName(target.text) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return this.marks.shaped(`JSPrototypes.of(${errorClassName(target.text)!}.self)`, { presence: 'present', kind: 'class', baseType: 'JSObject' });
 		}
 		// A dynamic object (an allSettled result, a lookup table): its field read by name, as its type says.
 		if (isNamed(spelledType(this.typeOf(target)), 'JSObject') && !e.questionDotToken) return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${this.expr(target)}, ${swiftString(name)})`);
@@ -149,7 +149,7 @@ export const accessMethods = {
 		}
 		if (!this.library && !e.questionDotToken && heldClassName(e, this.checker)) {
 			const recvRaw = this.expr(target);
-			const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			const recv = ts.isIdentifier(target) && !!(this.resolve(target)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 			return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${recv}, "name")`);
 		}
 		// `this.name` in a static member and `this.constructor.name` (library mode): the class's name, of the class the code runs for.
@@ -161,9 +161,9 @@ export const accessMethods = {
 		const protoSym = prototypeClassSymbol(target, name, this);
 		if (protoSym) {
 			const cls = this.type(this.checker.getDeclaredTypeOfSymbol(protoSym), e).replace(/<.*$/, '');
-			return `JSPrototypes.of(${cls}.self)`;
+			return this.marks.shaped(`JSPrototypes.of(${cls}.self)`, { presence: 'present', kind: 'class', baseType: 'JSObject' });
 		}
-		if (name === 'prototype' && this.typeOf(target).replace(/[?!]$/, '').endsWith('.Type')) return `JSPrototypes.of(${this.expr(target)})`;
+		if (name === 'prototype' && this.typeOf(target).replace(/[?!]$/, '').endsWith('.Type')) return this.marks.shaped(`JSPrototypes.of(${this.expr(target)})`, { presence: 'present', kind: 'class', baseType: 'JSObject' });
 		// `value.constructor`: its class, which script tests for static members.
 		if (name === 'constructor' && (this.library || this.checker.getSymbolAtLocation(e.name)?.declarations?.every((d) => isLibDeclaration(d))) && !isWriteTarget(e)) return `${RT.jsConstructor}(${this.coerce(target, 'Any?')})`;
 		// `TypeError.name`, `Number.name`: the built-in's own name.
@@ -208,7 +208,7 @@ export const accessMethods = {
 			if (this.isAugmentedLibMember(e)) return '(nil as Any?)';
 			if (name === 'prototype' && this.pluginFiles.has(e.getSourceFile().fileName) && ['String', 'Number', 'Boolean'].includes(target.text)) {
 				const cls = target.text === 'String' ? 'NSString.self' : 'NSNumber.self';
-				return `JSPrototypes.of(${cls})`;
+				return this.marks.shaped(`JSPrototypes.of(${cls})`, { presence: 'present', kind: 'class', baseType: 'JSObject' });
 			}
 			throw this.error(e, `${target.text}.${name}`, name === 'prototype' ? 'builtin-prototype' : this.checker.getSymbolAtLocation(e.name)?.flags! & ts.SymbolFlags.Method ? 'function-value' : 'library-member');
 		}
@@ -275,8 +275,8 @@ export const accessMethods = {
 			if (!e.questionDotToken && !ts.isOptionalChain(e)) return `Double(${this.expr(target)}!.utf16.count)`;
 			// A chain's string its member holds present (`d?.name`): `.map` inside the chain would map its characters.
 			const code = this.expr(target);
-			const opt = this.marks.isUnwrap(code) ? this.marks.unwrapInner(code)! : code.endsWith('!') ? code.slice(0, -1) : code;
-			if (opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt)) return `Double(${opt}.utf16.count)`;
+			const opt = this.marks.withoutUnwrap(code);
+			if (this.marks.isPresentString(opt)) return `Double(${opt}.utf16.count)`;
 			return `(${opt} as String?).map { Double($0.utf16.count) }`;
 		}
 		if (this.isAny(target)) {
@@ -287,7 +287,7 @@ export const accessMethods = {
 			const p = e.parent;
 			const chained = ts.isPropertyAccessExpression(p) && p.expression === e && !!p.questionDotToken && !hasTopLevelArrow(t);
 			// A declared string read so (`token.content?.length`) is empty where the object has none: what the chain reads of it is as falsy.
-			return isUntyped(spelledType(t)) || t === 'Never' || t === 'Never?' || isWriteTarget(e) ? code : chained && t === 'String' ? `(${this.readConverts(e, (c) => this.fromAny(c, 'String?'), code)} ?? "")` : chained ? `(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), code)})` : this.readConverts(e, (c) => this.fromAny(c, t), code);
+			return isUntyped(spelledType(t)) || t === 'Never' || t === 'Never?' || isWriteTarget(e) ? code : chained && t === 'String' ? this.marks.presentString(`(${this.readConverts(e, (c) => this.fromAny(c, 'String?'), code)} ?? "")`) : chained ? `(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), code)})` : this.readConverts(e, (c) => this.fromAny(c, t), code);
 		}
 		const base = this.typeOf(target);
 		// Swift closures have no members (`.prototype`, `.caller`, `.arguments`): read via runtime `jsField`.
@@ -392,7 +392,7 @@ export const accessMethods = {
 		const recvExpr = unwrap ? this.expr(target) : null;
 		const recv = unwrap ? (this.marks.isUnwrap(recvExpr!) ? recvExpr! : this.marks.unwrappedCode(recvExpr!)) : anyChain ? this.expr(target) : null;
 		// A receiver checked present (`jsUnwrap(x, "k")`) is no optional: a `?.` after it would make the read one.
-		const recvPresent = anyChain && (this.marks.shapeOf(recv!)?.presence === 'present' || (recv!.startsWith(`${RT.jsUnwrap}(`) && recv!.endsWith(')') && balanced(recv!.slice(RT.jsUnwrap.length + 1, -1))));
+		const recvPresent = anyChain && (this.marks.shapeOf(recv!)?.presence === 'present' || this.marks.isHelper(recv!, 'jsUnwrap'));
 		const chainedAnyCast = anyChain && !recvPresent;
 		if (!unwrap && !chainedAnyCast && !chainContinue) {
 			const detached = !this.namedCall && !this.isInstanceMethod(e.name) ? this.detachedMethod(e) : null;
@@ -495,7 +495,7 @@ export const accessMethods = {
 					return `{ (${fn.params.map((t, k) => `__p${k}: ${t}`).join(', ')}) throws -> ${fn.result} in ${body} }`;
 				})()
 			: ref;
-		return `${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(ref.replace(/`/g, ''))}, ${fnExpr})`;
+		return this.marks.cellCode(`${cell}.${this.cellStatic(cell, 'declared', `${RT.jsDeclaredFunction}(id, Self(f: __h)).f`)}(${swiftString(ref.replace(/`/g, ''))}, ${fnExpr})`, cell, 'declared', { rawName: ref });
 	},
 
 	/** A read of strict code's parameter its group's form widens, held implicitly unwrapped: it may be nil where its type says not. */
@@ -544,8 +544,8 @@ export const accessMethods = {
 			return `${open}.${RT.jsUnwrap}(${swiftString(key)}${c.isNull ? ', null: true' : ''})`;
 		}
 		if (c.cell === 'asIs') return null;
-		if (c.code.startsWith(`${RT.jsUnwrap}(`) && c.code.endsWith(')') && balanced(c.code.slice(RT.jsUnwrap.length + 1, -1))) return c.code;
-		return set && !c.isNull ? `${RT.jsUnwrap}(${c.code}, setting: ${swiftString(key)})` : `${RT.jsUnwrap}(${c.code}, ${swiftString(key)}${c.isNull ? ', null: true' : ''})`;
+		if (this.marks.isHelper(c.code, 'jsUnwrap')) return c.code;
+		return this.marks.helper('jsUnwrap', c.code, set && !c.isNull ? `, setting: ${swiftString(key)}` : `, ${swiftString(key)}${c.isNull ? ', null: true' : ''}`);
 	},
 
 	elementAccess(this: Translator, e: ts.ElementAccessExpression): string {
@@ -604,7 +604,7 @@ export const accessMethods = {
 		if (t.startsWith('(') && ts.isNumericLiteral(key)) {
 			const part = splitTopLevel(t.slice(1, -1))[Number(key.text)];
 			const rt = this.typeOf(e);
-			const optTuple = this.typeOf(e.expression).endsWith('?') || this.optionalResult(e.expression) || /\bas\?\s*\(/.test(target) || target.startsWith(`${RT.jsImplicit}(`) || target.startsWith(`try ${RT.jsImplicit}(`);
+			const optTuple = this.typeOf(e.expression).endsWith('?') || this.optionalResult(e.expression) || this.marks.isOptionalCast(target) || this.marks.implicitInner(target) !== null;
 			const recv = !q && optTuple && !isOptional(rt) ? this.marks.unwrappedCode(target) : target;
 			const dot = q || (optTuple && isOptional(rt)) ? '?.' : '.';
 			return part && isOptional(part) && !isOptional(rt) && !isWriteTarget(e) ? this.undefinedAs(`${recv}${dot}${key.text}`, rt, part) : `${recv}${dot}${key.text}`;
@@ -727,14 +727,15 @@ export const accessMethods = {
 				const rt = this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 			}
-			const recv = q === '?' && target.endsWith('!') ? target.slice(0, -1) : target;
+			const recv = q === '?' ? this.marks.withoutUnwrap(target) : target;
 			const unparen = ts.skipParentheses(e.expression);
 			const emittedNode = (ts.isAsExpression(unparen) || ts.isTypeAssertionExpression(unparen)) && (this.typeOf(unparen) === 'Never' || this.typeOf(unparen) === 'Never?') ? bare : unparen;
 			const paramDecl = !q && ts.isIdentifier(emittedNode) ? this.resolve(emittedNode)?.valueDeclaration : undefined;
-			const nonOptCast = /\bas!\s+[^?)]+\)?$/.test(recv);
+			const nonOptCast = this.marks.presentCast(recv);
 			const optRecv = !q && !nonOptCast && (this.typeOf(emittedNode).endsWith('?') || (!!paramDecl && ts.isParameter(paramDecl) && !paramDecl.dotDotDotToken && !paramDecl.initializer && (isOptional(this.paramType(paramDecl)) || this.optionalWidened(paramDecl))));
 			const isMeta = this.typeOf(e.expression).replace(/[?!]$/, '').endsWith('.Type');
-			const code = isMeta ? (q ? `${RT.jsGetIfPresent}(${recv}, ${this.propertyKey(key)})` : this.symKeyed('get', recv, key)) : `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
+			const rawCode = isMeta ? (q ? `${RT.jsGetIfPresent}(${recv}, ${this.propertyKey(key)})` : this.symKeyed('get', recv, key)) : `${optRecv ? this.marks.unwrappedCode(recv) : recv}${q}[jsKey: ${this.propertyKey(key)}]`;
+			const code = isMeta ? rawCode : this.marks.marked(rawCode, { op: 'member', of: this.marks.valueOf(recv), name: '', dynamic: true });
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Never' || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}
@@ -776,7 +777,7 @@ export const accessMethods = {
 			code = this.expr(e.expression);
 		const entry = this.checkedAssertion(e);
 		if (entry) return this.checkedConvert(code, entry, e, true)!;
-		if (['String', 'Double', 'Bool'].includes(t)) return `${lenientReader(t, true)}(${code})`;
+		if (['String', 'Double', 'Bool'].includes(t)) return this.marks.lenientOrNilCode(`${lenientReader(t, true)}(${code})`, code, t as 'String' | 'Double' | 'Bool');
 		if (this.checkedClassAssertion(e)) return this.marks.ownTried(`${RT.jsCast}(${code}, ${t}.self)`);
 		return this.fromAny(code, optionalType(t));
 	},
@@ -832,7 +833,9 @@ export const accessMethods = {
 		const saved = this.indent;
 		this.indent = '        ';
 		try {
-			this.staticInits.push(`    do {\n${m.body.statements.map((st) => this.stmt(st)).join('\n')}\n    }`);
+			const { result: body, throws: th } = this.marks.trackThrows(() => m.body.statements.map((st) => this.stmt(st)).join('\n'));
+			if (th) this.staticInitsThrow = true;
+			this.staticInits.push(`    do {\n${body}\n    }`);
 		} finally {
 			this.indent = saved;
 			for (const n of selves) this.subst.delete(n);

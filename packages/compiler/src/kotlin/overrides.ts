@@ -166,7 +166,7 @@ export const overridesMethods = {
 		// A `JSNullish<T>` read into a plain `T` or `T?` slot (e.g. a component setter input): unwrap via `.optional`.
 		const nullishFrom = /^JSNullish<(.+)>\??$/.exec(from);
 		if (nullishFrom && !to.startsWith('JSNullish<')) {
-			const opt = from.endsWith('?') ? `${code}?.optional` : `${code}.optional`;
+			const opt = this.marks.nullishOptional(code, from.endsWith('?'));
 			return this.convert(opt, optionalType(nullishFrom[1]), to);
 		}
 		// A function of other parameter or result types (`(EventData) -> Unit` where `(Any?) -> Unit` is declared, or `(View?) -> Boolean` where `(ViewCommon) -> Boolean` is): adapted, each value converted.

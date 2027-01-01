@@ -188,7 +188,7 @@ export const optionalChainsMethods = {
 				const recvOpt = isOptional(this.typeOf(r.expression)) || this.typeOf(r.expression).endsWith('!') || !!this.mayGiveUndefined(r.expression) || (!ts.isCallExpression(ts.skipParentheses(r.expression)) && this.states.heldOptional(r.expression)) || this.implicitChain(r.expression);
 				const implicitRecv = !inChain && target === held && !!r.questionDotToken && !recvOpt && this.lenient && this.loose(r.expression);
 				const q = !inChain && target === held && (implicitRecv || (recvOpt && ((r.questionDotToken && !this.presentLink(r.expression) && !this.presentHead(r.expression)) || this.continuesOptional(r.expression)))) ? '?' : '';
-				const elemBase = q === '?' && !implicitRecv && target.endsWith('!') ? target.slice(0, -1) : target;
+				const elemBase = q === '?' && !implicitRecv ? this.marks.withoutUnwrap(target) : target;
 				const code = this.marks.elementOf(implicitRecv ? this.marks.implicitOf(target) : elemBase, this.toNumber(r.argumentExpression), q);
 				// An untyped element narrowed (`args[0] instanceof Path2D`, `typeof arguments[0] === 'number'`): the element as that type.
 				const narrowed = this.typeOf(r).replace(/[?!]$/, '');
@@ -271,8 +271,8 @@ export const optionalChainsMethods = {
 				return () => {
 					const code = target();
 					if (r.name.text === 'length' && this.isString(r.expression)) {
-						const opt = this.marks.isUnwrap(code) ? this.marks.unwrapInner(code)! : code.endsWith('!') ? code.slice(0, -1) : code;
-						return opt.endsWith('?? "")') || /^\(?\{ \(\) (?:throws )?-> String in /.test(opt) ? `Optional(Double(${opt}.utf16.count))` : `(${opt} as String?).map { Double($0.utf16.count) }`;
+						const opt = this.marks.withoutUnwrap(code);
+						return this.marks.isPresentString(opt) ? `Optional(Double(${opt}.utf16.count))` : `(${opt} as String?).map { Double($0.utf16.count) }`;
 					}
 					// A non-optional link inside an open chain (program property held present, or native method/property): Swift continues past it with `.`.
 					const presentNonNative = !this.library && ts.isPropertyAccessExpression(r.expression) && ts.isOptionalChain(r.expression) && !this.native.receiver(r.expression.expression) && !this.states.heldOptional(r.expression) && !nullishField(this, r.expression) && openSwiftChain(code);

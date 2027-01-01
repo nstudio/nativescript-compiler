@@ -24,17 +24,17 @@ export const namesMethods = {
 		const builtinDecl = (ts.isShorthandPropertyAssignment(p0) && p0.name === e ? this.checker.getShorthandAssignmentValueSymbol(p0) : this.resolve(e))?.declarations?.[0];
 		const { asValue: asLibValue, isPropertyReceiver } = isBuiltinValueRef(e, builtinDecl, isWriteTarget);
 		const asValue = !((ts.isCallExpression(p0) || ts.isNewExpression(p0)) && p0.expression === e) && !(ts.isBinaryExpression(p0) && p0.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p0.right === e) && !ts.isTypeOfExpression(p0);
-		if (asLibValue && ERRORS[e.text]) return `${ERRORS[e.text]}::class.java`;
+		if (asLibValue && ERRORS[e.text]) return this.marks.classRef(ERRORS[e.text], '::class.java');
 		const webCls = asValue && builtinDecl?.getSourceFile().isDeclarationFile ? webClassName(this.ledger, e.text) : null;
-		if (webCls) return `${webCls}::class.java`;
+		if (webCls) return this.marks.classRef(webCls, '::class.java');
 		if (asLibValue && !isPropertyReceiver && (BUFFER_TYPES.has(e.text) || ['Number', 'String', 'Boolean'].includes(e.text))) {
-			if (BUFFER_TYPES.has(e.text)) return `JS${e.text}::class.java`;
+			if (BUFFER_TYPES.has(e.text)) return this.marks.classRef(`JS${e.text}`, '::class.java');
 			// Placed untyped or compared (`const f: any = Number`, `s.constructor === String`): singleton builtin constructor.
 			const { singleton } = builtinConstructorSlot(e, this.checker, (c) => isUntyped(spelledType(this.type(c, e))));
 			if (singleton) return singleton;
 			return `{ value: Any? -> ${e.text === 'Number' ? RT.jsToNumber : e.text === 'String' ? RT.jsToString : RT.jsTruthy}(value) }`;
 		}
-		if (asLibValue && !isPropertyReceiver && BUILTIN_CONSTRUCTOR_CLASSES[e.text]) return `${BUILTIN_CONSTRUCTOR_CLASSES[e.text]}::class.java`;
+		if (asLibValue && !isPropertyReceiver && BUILTIN_CONSTRUCTOR_CLASSES[e.text]) return this.marks.classRef(BUILTIN_CONSTRUCTOR_CLASSES[e.text], '::class.java');
 		// `Promise`, `Date`, `Array`, `Object`, `Function` as values (`const { isArray } = Array`, `const F = Function`): the runtime's.
 		const builtin = ({ Promise: 'JSPromiseConstructor', Date: 'jsDateBuiltin', Array: 'jsArrayBuiltin', Object: 'jsObjectBuiltin', Function: 'jsFunctionConstructor' } as Record<string, string>)[e.text];
 		if ((asLibValue || (e.text === 'Function' && isLibDeclaration(builtinDecl))) && !isPropertyReceiver && builtin) return builtin;
@@ -108,7 +108,7 @@ export const namesMethods = {
 			while (ts.isParenthesizedExpression(held.parent) || (ts.isBinaryExpression(held.parent) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(held.parent.operatorToken.kind))) held = held.parent;
 			const calledHeld = held !== e && ts.isCallExpression(held.parent) && held.parent.expression === held;
 			const typed = (e.text === 'clearTimeout' || e.text === 'clearInterval') && (calledHeld || !!this.checker.getContextualType(e)?.getCallSignatures().length);
-			if (decls.every(global)) return typed ? `::${RT[globalOp(e.text)]}` : timerValue;
+			if (decls.every(global)) return typed ? this.marks.fnRef(`::${RT[globalOp(e.text)]}`, RT[globalOp(e.text)]) : timerValue;
 		}
 		const name = e.text;
 		const shorthandFunction = this.library ? null : this.shorthandFunction(e);
@@ -184,7 +184,7 @@ export const namesMethods = {
 		const valDecls = sym?.declarations?.filter((d) => !ts.isInterfaceDeclaration(d) && !ts.isTypeAliasDeclaration(d)) ?? [];
 		if (valDecls.length && valDecls.some((d) => IOS_TYPINGS.test(d.getSourceFile().fileName)) && valDecls.every((d) => d.getSourceFile().isDeclarationFile)) return `${RT.jsUndefinedGlobal}(${kotlinString(name)})`;
 		const required = this.patterns.requiredCore(sym?.valueDeclaration);
-		if (required) return `${this.core?.kitClass(required) ?? KIT_NAMES_ANDROID[required] ?? required}::class.java`;
+		if (required) return this.marks.classRef(this.core?.kitClass(required) ?? KIT_NAMES_ANDROID[required] ?? required, '::class.java');
 		// A core enum, class, or namespace imported under another name (`AndroidDirectory as __fs_AndroidDirectory`, `layout as coreLayout`): the kit's of its own name.
 		if (!this.library && sym && sym.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.Class | ts.SymbolFlags.ValueModule) && sym.name !== name && isCoreDeclaration(sym.declarations?.[0]) && this.core?.has(this.core.kitClass(sym.name))) {
 			const kitName = this.core.kitClass(sym.name);
@@ -195,7 +195,7 @@ export const namesMethods = {
 			// The timer functions are the runtime's (`pending.forEach(clearTimeout)`); an import under another name is the function it names.
 			const own = sym.name === 'default' ? name : sym.name;
 			const runtime = ({ setTimeout: RT.jsSetTimeout, setInterval: RT.jsSetInterval, clearTimeout: RT.jsClearTimeout, clearInterval: RT.jsClearInterval } as Record<string, string>)[own];
-			return `::${runtime ?? own}`;
+			return this.marks.fnRef(`::${runtime ?? own}`, runtime ?? own);
 		}
 		// A module's function used as a value (`valueConverter: booleanConverter`): a reference to it.
 		const value = sym;
@@ -228,7 +228,7 @@ export const namesMethods = {
 				return `{ ${params}${names.length ? ' -> ' : ''}${ref}(${names.join(', ')}) }`;
 			}
 			const dot = ref.lastIndexOf('.');
-			return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
+			return dot < 0 ? this.marks.fnRef(`::${ref}`, ref) : this.marks.fnRef(`${ref.slice(0, dot)}::${ref.slice(dot + 1)}`);
 		}
 		const p = e.parent;
 		// `Color.equals(…)` where ColorBase declares the static: Kotlin's companion members are not inherited.
@@ -246,7 +246,7 @@ export const namesMethods = {
 			const component = decl && ts.isClassDeclaration(decl) && this.framework.componentClass(decl, true) ? this.framework.hooks.componentAsValue?.(this, decl, ident(this.declaredName(e))) : undefined;
 			if (component !== undefined) return component;
 			const kit = decl && isCoreDeclaration(decl) && !this.library ? (this.core?.kitClass(sym.name) ?? KIT_NAMES_ANDROID[sym.name] ?? sym.name) : null;
-			return `${kit ? `org.nativescript.kit.${kit}` : this.declaredName(e).split('.').map(ident).join('.')}::class.java`;
+			return this.marks.classRef(kit ? `org.nativescript.kit.${kit}` : this.declaredName(e).split('.').map(ident).join('.'), '::class.java');
 		}
 		const ref = this.globalAlias(e) ?? this.refName(e);
 		if (sym && this.stringBuilders.has(sym)) return `${ref}.toString()`;

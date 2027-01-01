@@ -11,7 +11,7 @@ import type { AdapterKit } from '../api/adapter-api.ts';
 import { rethrowUnlessRefused } from '../semantics/refusals.ts';
 import { isMixinOwnMember } from '../semantics/classes.ts';
 import { nullableTypeNode } from '../semantics/lang.ts';
-import { isUntyped, spelledType } from '../semantics/types.ts';
+import { isUntyped, parseNativeType, spelledType } from '../semantics/types.ts';
 import { inheritedKitOwner, isAppDeclaredProperty } from '../semantics/destructuring.ts';
 import { isGlobalThisSymbol } from '../semantics/globals.ts';
 import { kotlinKitIndex, TOP_LEVEL, NATIVE_MEMBERS, SCRIPT_OBJECTS, KIT } from './core-index.ts';
@@ -363,7 +363,8 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		const name = this.kitName(owner.name, e.name.text);
 		// JavaScript `Class.name` on a core class constructor (`Span.name` -> `"Span"`).
 		if (owner.isStatic && e.name.text === 'name' && !kitMember(this.index, owner.name, 'name')) return kotlinString(owner.name.split('__')[0]);
-		const recv = owner.isStatic ? this.declaring(owner.name, e.name.text) : this.receiver(e.expression, e);
+		const recvInfo = owner.isStatic ? { code: this.declaring(owner.name, e.name.text), optional: false } : this.receiverInfo(e.expression, e);
+		const recv = recvInfo.optional ? `${recvInfo.code}?` : recvInfo.code;
 		// The other platform's native view: undefined, as on Android.
 		if (!owner.isStatic && name === 'ios' && this.isView(owner.name)) return 'null';
 		// The generated kit: `android` of a class that types it as a kit object (Frame's `AndroidFrame`): that member.
@@ -415,12 +416,12 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 				const ps = tsParts.params.map((pt, k) => `__p${k}: ${pt}`);
 				const callArgs = parsedParams.map((p, k) => (p!.def && !p!.type.endsWith('?') && tsParts.params[k].endsWith('?') ? `(__p${k} ?: ${p!.def})` : `__p${k}`));
 				const call = (r: string) => `{ ${ps.join(', ')} -> ${r}.${name}(${callArgs.join(', ')}) }`;
-				if (owner.isStatic) return call(recv);
-				return recv.endsWith('?') ? `${recv.slice(0, -1)}?.let { __r -> ${call('__r')} }` : `(${recv}).let { __r -> ${call('__r')} }`;
+				if (owner.isStatic) return call(recvInfo.code);
+				return recvInfo.optional ? `${recvInfo.code}?.let { __r -> ${call('__r')} }` : `(${recvInfo.code}).let { __r -> ${call('__r')} }`;
 			}
 			// A Kotlin object's own function is referenced on the object; a class's static, on its companion.
-			if (owner.isStatic) return (this.index.get(owner.name) as (KitType & { object?: boolean }) | undefined)?.object ? `${recv}::${name}` : `${recv}.Companion::${name}`;
-			return recv.endsWith('?') ? `${recv.slice(0, -1)}?.let { __r -> __r::${name} }` : `${recv}::${name}`;
+			if (owner.isStatic) return t.marks.fnRef((this.index.get(owner.name) as (KitType & { object?: boolean }) | undefined)?.object ? `${recvInfo.code}::${name}` : `${recvInfo.code}.Companion::${name}`);
+			return recvInfo.optional ? `${recvInfo.code}?.let { __r -> __r::${name} }` : t.marks.fnRef(`${recvInfo.code}::${name}`);
 		}
 		return this.fromKit(`${recv}.${name}`, m.type, t.typeOf(e), t.nullTolerant(e) || t.states.nilKept(e) || keepsNullable(e), e);
 	}
@@ -448,24 +449,30 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		return this.fromKit(`${value}.${name}`, m.type, targetType, !!el.initializer || targetType.endsWith('?'));
 	}
 
-	/** A core-typed receiver's code: unwrapped where it is nullable and the access is not an optional one (code checked without strictNullChecks). */
-	private receiver(target: ts.Expression, access: ts.PropertyAccessExpression): string {
+	/** A core-typed receiver's code alongside whether it is optional-chained (avoiding suffix inspection). */
+	private receiverInfo(target: ts.Expression, access: ts.PropertyAccessExpression): { code: string; optional: boolean } {
 		const code = this.t.expr(target);
-		if (code === 'super' || code === 'this') return code;
+		if (code === 'super' || code === 'this') return { code, optional: false };
 		const key = access.name.text;
 		const write = ts.isBinaryExpression(access.parent) && access.parent.left === access && access.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && access.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
-		if (this.t.isAsserted(code)) return this.t.present(code, key, target, write);
+		if (this.t.isAsserted(code)) return { code: this.t.present(code, key, target, write), optional: false };
 		// A core variable the kit holds nullable until core sets it (`Application`).
 		// Imported under another name (`android as androidApp`), it is read by its own.
 		const top = ts.isIdentifier(target) && code === this.t.resolve(target)?.name && isCoreDeclaration(this.t.resolve(target)?.declarations?.[0]) ? kitMember(this.index, TOP_LEVEL, code) : null;
-		if (top?.type.endsWith('?')) return access.questionDotToken ? `${code}?` : this.t.present(code, key, target, write);
+		if (top?.type.endsWith('?')) return access.questionDotToken ? { code, optional: true } : { code: this.t.present(code, key, target, write), optional: false };
 		// One the kit holds present (`Device`), whatever the declarations type it.
-		if (top?.kind === 'var' && !access.questionDotToken) return code;
-		const nonNullCast = !this.t.typeOf(target).endsWith('?') && /^\(.* as [^\s?]+\)$/.test(code);
+		if (top?.kind === 'var' && !access.questionDotToken) return { code, optional: false };
+		const nonNullCast = !this.t.typeOf(target).endsWith('?') && this.t.marks.isNonOptionalCast(code);
 		const held = !this.t.library && ts.isIdentifier(target) && code === ident(target.text) && this.t.states.heldOptional(target);
 		const nullable = !nonNullCast && (this.t.typeOf(target).endsWith('?') || held || (!this.t.library && (this.t.declaredTypeOf(target)?.endsWith('?') ?? false)) || this.t.marks.isNullableCode(code) || ts.isOptionalChain(target));
-		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return `${code}?`;
-		return nullable ? this.t.present(code, key, target, write) : code;
+		if (access.questionDotToken || (access.flags & ts.NodeFlags.OptionalChain && nullable)) return { code, optional: true };
+		return { code: nullable ? this.t.present(code, key, target, write) : code, optional: false };
+	}
+
+	/** A core-typed receiver's code: unwrapped where it is nullable and the access is not an optional one (code checked without strictNullChecks). */
+	private receiver(target: ts.Expression, access: ts.PropertyAccessExpression): string {
+		const info = this.receiverInfo(target, access);
+		return info.optional ? `${info.code}?` : info.code;
 	}
 
 	/** A constant core declares with a literal type (`CoreTypes.AnimationCurve.easeIn` is "easeIn"), as that literal. */
@@ -499,19 +506,20 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 		if (!owner.isStatic && m.kind === 'func') return `${RT.jsSet}(${recv}, ${kotlinString(name)}, ${t.untypedCallable(value)})`;
 		// Null or undefined for a member the kit types non-null (`label.text = null`): set by name, as script sets it.
 		const unset = value.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(value) && value.text === 'undefined');
+		const assignStmt = (lhs: string, rhs: string) => t.marks.statementAssign(`${lhs} = ${rhs}`, lhs, rhs);
 		if (unset && !m.type.trim().endsWith('?') && !owner.isStatic) return `${RT.jsSet}(${recv}, ${kotlinString(name)}, null)`;
-		if (unset && m.type.trim().endsWith('?') && !isUntyped(spelledType(m.type.trim()))) return `${recv}.${name} = null`;
+		if (unset && m.type.trim().endsWith('?') && !isUntyped(spelledType(m.type.trim()))) return assignStmt(`${recv}.${name}`, 'null');
 		// A kit member typed `Any?` holds what core reads as a plain script object (`TouchManager.animations`).
-		if (isUntyped(spelledType(m.type.trim()))) return `${recv}.${name} = ${this.scriptValue(value)}`;
+		if (isUntyped(spelledType(m.type.trim()))) return assignStmt(`${recv}.${name}`, this.scriptValue(value));
 		const kitType = m.type.trim();
 		// Core views' `backgroundColor` / `color` / `borderColor` properties accept `Color | string` in JS, while Kotlin holds `Color?`.
 		if (kitType === 'Color?' && !owner.isStatic) {
 			const vt = t.typeOf(value);
-			if (vt.replace(/\?$/, '') === 'String') return `${recv}.${name} = Color(${RT.jsArrayOf}<Any?>(${t.str(value)}))`;
-			if (isUntyped(spelledType(vt))) return `${recv}.${name} = ${t.expr(value)}.let { __v -> when (__v) { is Color -> __v; is String -> Color(${RT.jsArrayOf}<Any?>(__v)); else -> null } }`;
+			if (vt.replace(/\?$/, '') === 'String') return assignStmt(`${recv}.${name}`, `Color(${RT.jsArrayOf}<Any?>(${t.str(value)}))`);
+			if (isUntyped(spelledType(vt))) return assignStmt(`${recv}.${name}`, `${t.expr(value)}.let { __v -> when (__v) { is Color -> __v; is String -> Color(${RT.jsArrayOf}<Any?>(__v)); else -> null } }`);
 		}
 		const target = /__\w+$/.test(kitType.replace(/\?$/, '')) ? kitType : t.typeOf(left);
-		return `${recv}.${name} = ${this.toKit(t.coerce(value, target), m.type)}`;
+		return assignStmt(`${recv}.${name}`, this.toKit(t.coerce(value, target), m.type));
 	}
 
 	call(e: ts.CallExpression): string | null {
@@ -792,7 +800,7 @@ export class CoreKotlin extends KitTypes implements KotlinCore {
 				const root = decl && ts.isClassLike(decl) ? this.t.kitRootOf(decl) : null;
 				return !!root && (kb === 'Any' || root === kb || kitExtends(this.index, root, kb));
 			})();
-		if (kb !== tb && ((this.index.has(tb) && (kb === 'Any' || kitExtends(this.index, tb, kb))) || userKitSubclass)) return k.endsWith('?') && (tsType.endsWith('?') || keepNull) ? safeCast(code, tb) : `(${code} as ${tb})`;
+		if (kb !== tb && ((this.index.has(tb) && (kb === 'Any' || kitExtends(this.index, tb, kb))) || userKitSubclass)) return k.endsWith('?') && (tsType.endsWith('?') || keepNull) ? safeCast(code, tb) : this.t.marks.marked(`(${code} as ${tb})`, { op: 'cast', to: parseNativeType(tb), optional: false, implicit: false, of: this.t.marks.valueOf(code), spelled: tb });
 		if (k.endsWith('?') && !tsType.endsWith('?') && !isUntyped(spelledType(tsType))) {
 			const zero = tsType === 'String' ? '""' : tsType === 'Double' ? '0.0' : tsType === 'Boolean' ? 'false' : null;
 			return zero ? (heldLoss('kitResult', zero, { native: !!this.t.native }), `(${code} ?: ${zero})`) : keepNull ? code : this.t.asserted(code);

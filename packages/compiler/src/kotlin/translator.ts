@@ -8,7 +8,7 @@ import { functionValueCall, typedButHeldUntyped, untypedContext, type AwaitSlot,
 import { SPELLING, FALSY_CAPABLE, KOTLIN_SYNTAX, OBJECT_REQUIRED, branch, functionTypeParts, grouped, infixOperand, isNullable, kotlinString, negated, optionalType, postfixable, RT } from './syntax.ts';
 import { Framework } from '../adapters/hooks.ts';
 import type { KotlinTranslatorView } from '../api/adapter-api.ts';
-import { CodeMarks } from '../semantics/marks.ts';
+import { CodeMarks, TrackedSubst } from '../semantics/marks.ts';
 import { isKit, isNamed, isUntyped, parseNativeType, spelledType, type TypeView } from '../semantics/types.ts';
 import type { ModuleThread } from '../semantics/threading.ts';
 import { recognizePatterns, type Patterns } from '../program/patterns.ts';
@@ -81,7 +81,7 @@ export class Translator implements AsyncTranslator {
 	indent = '';
 	tmp = 0;
 	/** Expressions already evaluated into a Kotlin name (awaited values, operands read before an await). */
-	readonly subst = new Map<ts.Node, string>();
+	readonly subst = new TrackedSubst();
 	asyncCtx: AsyncCtx | null = null;
 	plainBreak = 0;
 	plainContinue = 0;

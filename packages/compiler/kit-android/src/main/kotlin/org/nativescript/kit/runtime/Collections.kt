@@ -483,4 +483,11 @@ fun <V> jsRecord(value: Any?): JSRecord<V> = jsRecordOrNull(value) ?: throw JSEx
 
 /** An untyped value read as a dictionary of objects the program types: a copy, each entry read as one (as `jsArrayFrom` reads an array). */
 fun <V> jsRecordFrom(value: Any?, element: (Any?) -> V): JSRecord<V> =
-    JSRecord<V>().also { r -> val from = jsRecord<Any?>(value); for (k in from.jsKeys) r.obj[k] = element(from.obj[k]) }
+    JSRecord<V>().also { r ->
+        val from = jsRecord<Any?>(value)
+        for (k in from.jsKeys) {
+            val raw = from.obj[k]
+            val converted = element(raw)
+            r.obj[k] = if (raw === JSNull && converted == null) JSNull else converted
+        }
+    }

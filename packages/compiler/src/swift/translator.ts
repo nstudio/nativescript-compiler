@@ -24,6 +24,7 @@ import { ValueStates } from '../semantics/states/value-states.ts';
 import { hasModifier, superNodes, thisNodes, isWriteTarget } from '../semantics/ast.ts';
 import { ClassExprRegistry, programBase } from '../semantics/classes.ts';
 import { SwiftMarks } from './marks.ts';
+import { TrackedSubst } from '../semantics/marks.ts';
 import { LIB_CONSTANT_PATHS } from './library.ts';
 import { observers } from '../semantics/observers.ts';
 import { refusedString } from '../semantics/limits.ts';
@@ -114,7 +115,7 @@ export class Translator implements AsyncTranslator {
 	structural = new Map<ts.ClassLikeDeclaration, Set<ts.InterfaceDeclaration>>();
 	indent = '';
 	/** Expressions already evaluated into a Swift name (awaited values, operands read before an await). */
-	readonly subst = new Map<ts.Node, string>();
+	readonly subst = new TrackedSubst();
 	/** A literal an assignment expression stores, made once and held by the temporary named here. */
 	readonly storedLiterals = new Map<ts.Node, { code: string; type: string }>();
 	asyncCtx: AsyncCtx | null = null;
@@ -681,12 +682,12 @@ export class Translator implements AsyncTranslator {
 				nullishOf: (target, _into, code, isNull) => (isNull ? `${target}(null: ${code})` : `${target}(${code})`),
 				// `castThrows` counts these conversions as throwing (`nullishPlaced`).
 				nullishOfAny: (target, into, code, entry) => {
-					const inner = ['String', 'Double', 'Bool'].includes(into) ? null : this.fromAnyChecked('$0', into, true);
+					const { result: inner, throws: innerTh } = this.marks.trackThrows(() => (['String', 'Double', 'Bool'].includes(into) ? null : this.fromAnyChecked('$0', into, true)));
 					const bareCode = entry ? (this.marks.afterTry(code) ?? code) : code;
 					if (!inner || inner.code === `try ${RT.jsChecked}($0, ${into}.self)` || inner.code === '$0') {
 						return this.marks.tryCode(`${target}(any: ${bareCode})`);
 					}
-					const throws = inner.mark?.op === 'try' || /\btry\s/.test(inner.code) || (entry && this.marks.afterTry(code) !== null);
+					const throws = innerTh || inner.throws || inner.mark?.op === 'try' || (entry && this.marks.afterTry(code) !== null);
 					const made = `${target}(any: ${bareCode}, { ${inner.code} })`;
 					return throws ? this.marks.tryCode(made) : made;
 				},
@@ -860,6 +861,7 @@ export class Translator implements AsyncTranslator {
 
 	/** The assignments of a module-level class's static fields whose initializers throw, run in the module's order. */
 	staticInits: string[] | null = null;
+	staticInitsThrow = false;
 
 	/** `$showModal(Component, { props, fullscreen, animated, cancelable, closeCallback })`; a `.then(fn)` is the close callback. */
 	showModal(e: ts.CallExpression, then?: ts.Expression): string {

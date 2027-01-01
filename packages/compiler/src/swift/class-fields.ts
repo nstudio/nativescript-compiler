@@ -107,7 +107,9 @@ export const classFieldsMethods = {
 			lines.push(`    static var ${ident(n)}: ${this.deferred(t)}`);
 			staticVar(this.deferred(t));
 			this.indent = '    ';
-			this.staticInits.push(`    ${ident(k.name)}.${ident(n)} = ${this.withThis(m, ident(k.name), false, () => this.marks.tryBefore(this.tryPrefix(m.initializer!), this.stored(m.initializer!, m, t)))}`);
+			const { result: initCode, throws: th } = this.marks.trackThrows(() => this.withThis(m, ident(k.name), false, () => this.marks.tryBefore(this.tryPrefix(m.initializer!), this.stored(m.initializer!, m, t))));
+			if (th) this.staticInitsThrow = true;
+			this.staticInits.push(`    ${ident(k.name)}.${ident(n)} = ${initCode}`);
 			return;
 		}
 		const st = this.lenient ? this.lenientRef(t) : t;

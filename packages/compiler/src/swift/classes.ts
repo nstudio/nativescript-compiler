@@ -241,6 +241,7 @@ export const classesMethods = {
 			const impl = sym && sym.declarations && sym.declarations.length > 1 ? sym.declarations.find((x): x is ts.FunctionDeclaration => ts.isFunctionDeclaration(x) && !!x.body) : undefined;
 			return impl ? this.convert(this.expr(e), this.returnTypeOf(impl), 'Any?') : this.coerce(e, 'Any?');
 		};
+		if (fields.length) this.marks.noteThrows();
 		return fields
 			.map(
 				(m) =>
@@ -379,9 +380,15 @@ export const classesMethods = {
 			if (statics) lines.push(statics);
 		}
 		const decorators = (ts.getDecorators(cls) ?? []).filter((d) => !(ts.isIdentifier(d.expression) && this.library?.identities?.has(d.expression.text)) && !this.keptDecorator(d));
-		if (decorators.length) lines.push(`${i}try ${RT.jsDecorate}(${name}.self, [${decorators.map((d) => this.coerce(d.expression, 'Any?')).join(', ')}])`);
+		if (decorators.length) {
+			this.marks.noteThrows();
+			lines.push(`${i}try ${RT.jsDecorate}(${name}.self, [${decorators.map((d) => this.coerce(d.expression, 'Any?')).join(', ')}])`);
+		}
 		if (!cls.typeParameters?.length) {
-			for (const { index, decorator } of sourceParamDecorators(cls, this.checker)) lines.push(`${i}_ = try ${RT.jsCall}(${this.coerce(decorator.expression, 'Any?')}, ${name}.self, nil, ${index}.0)`);
+			for (const { index, decorator } of sourceParamDecorators(cls, this.checker)) {
+				this.marks.noteThrows();
+				lines.push(`${i}_ = try ${RT.jsCall}(${this.coerce(decorator.expression, 'Any?')}, ${name}.self, nil, ${index}.0)`);
+			}
 		}
 		return lines.join('\n');
 	},

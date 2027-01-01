@@ -160,7 +160,7 @@ export const nativeCallsMethods = {
 		if (r.isStatic && name === 'class' && !e.arguments.length) {
 			const clsObj = lookupClass(r.module, r.name);
 			const cls = clsObj ? this.className(clsObj) : this.t.expr(callee.expression);
-			return cls.endsWith('.self') ? cls : `${cls}.self`;
+			return this.t.marks.classRefOf(cls) ? cls : this.t.marks.classRef(cls, '.self');
 		}
 		const collection = !r.isStatic ? this.collectionMember(callee.expression, name, e.arguments, e) : null;
 		if (collection) return collection;
@@ -231,10 +231,13 @@ export const nativeCallsMethods = {
 				if (['Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64', 'Float', 'Double', 'CGFloat', 'TimeInterval'].includes(b)) return b;
 				return isRet ? (opt ? `Unmanaged<${b}>?` : `Unmanaged<${b}>`) : opt ? `${b}?` : b;
 			};
-			const convertedArgs = args.map((a, k) => this.toSwift(a, m.params[k]));
-			const argThrows = args.map((a, k) => this.t.throwsInfo.expr(a) || /\b(?:try|jsGet|jsCall|jsUnwrap|jsObjectRequired)\b/.test(convertedArgs[k]));
-			const throws = argThrows.some(Boolean);
-			const argBinds = convertedArgs.map((c, k) => `let __a${k}: ${m.params[k]} = ${argThrows[k] && !/^\s*try\b/.test(c) ? 'try ' : ''}${c}`);
+			const argResults = args.map((a, k) => {
+				const { result: code, throws: th } = this.t.marks.trackThrows(() => this.toSwift(a, m.params[k]), true);
+				const argThrows = this.t.throwsInfo.expr(a) || th || this.t.marks.isThrowingExpr(code);
+				return { code, argThrows };
+			});
+			const throws = argResults.some((r) => r.argThrows);
+			const argBinds = argResults.map(({ code, argThrows }, k) => `let __a${k}: ${m.params[k]} = ${argThrows && !this.t.marks.hasTry(code) ? 'try ' : ''}${code}`);
 			const cParams = [r.isStatic ? 'AnyClass' : 'AnyObject', 'ObjectiveC.Selector', ...m.params.slice(0, args.length).map((p) => objcCType(p, false))];
 			const cRet = objcCType(m.returns, true);
 			const cArgs = m.params.slice(0, args.length).map((p, k) => {
@@ -652,7 +655,7 @@ export const nativeCallsMethods = {
 			const asValue = !(ts.isPropertyAccessExpression(p) && p.expression === e) && !(ts.isNewExpression(p) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === e) && !ts.isHeritageClause(p.parent ?? p);
 			if (cls.kind === 'protocol' && asValue) return `(${this.className(cls)}.self as Protocol)`;
 			if ((cls.swift !== native.name || !sym || (sym.flags & ts.SymbolFlags.Variable)) && asValue) {
-				return `${this.className(cls)}.self`;
+				return this.t.marks.classRef(this.className(cls), '.self');
 			}
 			if (!sym || (sym.flags & ts.SymbolFlags.Variable)) return `(${this.className(cls)}.self as AnyObject)`;
 		}
@@ -660,12 +663,12 @@ export const nativeCallsMethods = {
 		const k = lookupConstant(native.module, native.name);
 		if (!k) {
 			const st = lookupStruct(native.module, native.name);
-			if (st) return `${st.swift}.self`;
+			if (st) return this.t.marks.classRef(st.swift, '.self');
 			const en = lookupEnum(native.module, native.name);
 			if (en?.swift) {
 				const enMod = enumModule(native.module, native.name) ?? native.module;
 				this.uses(enMod);
-				return `${this.qualifyNative(enMod, en.swift)}.self`;
+				return this.t.marks.classRef(this.qualifyNative(enMod, en.swift), '.self');
 			}
 			if (!sym) return null;
 			throw this.t.error(e, `${native.name} (${this.noCounterpart(native.module, native.name)})`, 'native');
@@ -723,6 +726,6 @@ export const nativeCallsMethods = {
 			const v = ts.isPropertyAssignment(p) ? p.initializer : (p as ts.ShorthandPropertyAssignment).name;
 			return `${name}: ${this.toSwift(v, ft)}`;
 		});
-		return `${struct.swift}(${args.join(', ')})`;
+		return this.t.marks.constructed(`${struct.swift}(${args.join(', ')})`, struct.swift);
 	},
 };

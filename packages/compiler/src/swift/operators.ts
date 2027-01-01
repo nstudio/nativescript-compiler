@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { BUILTIN_CLASSES } from './library.ts';
 import { ERRORS, isLibGlobal } from '../semantics/globals.ts';
-import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalElementsType, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
+import { inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalElementsType, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
 import { asOperation, assignmentOf, isSelf, readWrite } from '../semantics/lang.ts';
@@ -186,9 +186,10 @@ export const operatorsMethods = {
 				const t = this.typeOf(e);
 				const left = ts.skipOuterExpressions(e.left, ts.OuterExpressionKinds.Parentheses);
 				const lt = this.typeOf(e.left);
+				const markCoalesce = (code: string) => this.marks.marked(code, { op: 'helper', name: 'jsNullishCoalesce', of: this.marks.valueOf(code), rest: '' });
 				// `undefined ?? x` or `a ?? undefined` typed as Void: never lower `undefined` to Swift `()` (a non-nil value that defeats an outer `??`).
 				if (isVoidCoalesce(t, lt)) {
-					const raw = `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
+					const raw = markCoalesce(`${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`);
 					return t !== 'Void' && !isUntyped(spelledType(t)) ? this.fromAny(raw, t) : raw;
 				}
 				// A member of an untyped object, or one an optional chain reads: missing as read, before any conversion gives it a value.
@@ -218,7 +219,7 @@ export const operatorsMethods = {
 				if (inOptionalChain(left) && ['Double', 'String', 'Bool'].includes(lt)) {
 					const code = l();
 					let read = code;
-					for (let m; (m = /^\((.*) \?\? (?:\.nan|"undefined"|false)\)$/.exec(read)) && balanced(m[1]);) read = m[1];
+					for (let m = this.marks.markOf(read); m?.op === 'undefinedAs'; m = this.marks.markOf(read)) read = m.of.code;
 					if (read !== code) return this.marks.leading(`(${read} ?? ${this.coerce(e.right, t)})`, read);
 				}
 				if (this.missingObjectType(e) && this.states.observedAsIs(e)) {
@@ -231,7 +232,7 @@ export const operatorsMethods = {
 					const lc = l();
 					return this.marks.leading(`(Optional(${lc}).flatMap { $0.isNaN ? nil : $0 } ?? ${this.coerce(e.right, t)})`, lc);
 				}
-				if (maybe && isUntyped(spelledType(t))) return `${RT.jsNullishCoalesce}(${maybe} as Any?, ${this.coerce(e.right, 'Any?')})`;
+				if (maybe && isUntyped(spelledType(t))) return markCoalesce(`${RT.jsNullishCoalesce}(${maybe} as Any?, ${this.coerce(e.right, 'Any?')})`);
 				// TypeScript types `s ?? 1` as the string `s` is declared; a missing `s` gives the fallback as a string.
 				// Parenthesized: the optional may be a conditional (`x == nil ? nil : T(jsObject: x)`), which binds looser than `??`.
 				if (maybe) {
@@ -244,13 +245,13 @@ export const operatorsMethods = {
 				}
 				if (this.isAny(e.left) && !isUntyped(spelledType(t)) && this.states.heldNullish(left)) return `(${this.fromAny(l(), optionalType(t))} ?? ${this.coerce(e.right, t)})`;
 				if (this.isAny(e.left)) {
-					const raw = `${RT.jsNullishCoalesce}(${l()}, ${this.coerce(e.right, 'Any?')})`;
+					const raw = markCoalesce(`${RT.jsNullishCoalesce}(${l()}, ${this.coerce(e.right, 'Any?')})`);
 					return !isUntyped(spelledType(t)) && t !== 'Void' ? this.fromAny(raw, t) : raw;
 				}
 				// A Swift closure an untyped whole may give is held as script holds a function, which an untyped call can call.
-				if (isUntyped(spelledType(t)) && isFunctionType(unwrapFunction(lt))) return `${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`;
+				if (isUntyped(spelledType(t)) && isFunctionType(unwrapFunction(lt))) return markCoalesce(`${RT.jsNullishCoalesce}(${this.coerce(e.left, 'Any?')}, ${this.coerce(e.right, 'Any?')})`);
 				// An optional of another type than the whole's untyped value (`parts[k] ?? 1`, lenient `buffer ?? null`): its nil is missing, not a value.
-				if (isUntyped(spelledType(t)) && (isOptional(lt) || (this.lenient && this.lenientRef(lt) !== lt)) && !isUntyped(spelledType(lt))) return `${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`;
+				if (isUntyped(spelledType(t)) && (isOptional(lt) || (this.lenient && this.lenientRef(lt) !== lt)) && !isUntyped(spelledType(lt))) return markCoalesce(`${RT.jsNullishCoalesce}(${l()} as Any?, ${this.coerce(e.right, 'Any?')})`);
 				// A left side Swift holds as no optional is never missing (e.g. template interpolation `weekdays.indexOf(day) ?? ""`, or `42 ?? 43`, `(a || b) ?? 43`, or a non-optional primitive component prop/field).
 				const nonOptPrimProp =
 					!this.lenient &&

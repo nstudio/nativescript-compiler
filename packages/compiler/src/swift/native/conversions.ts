@@ -344,7 +344,7 @@ export const nativeConversionsMethods = {
 				return own && balanced(own) ? own : `${b}(${RT.jsNativeNumber}(${n}))`;
 			}
 			case 'struct':
-				return ts.isObjectLiteralExpression(ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses)) && code.startsWith(`${b}(`) ? code : `${RT.jsNativeStructOf}(${code}, { ${this.structFrom(b, '$0')} })`;
+				return ts.isObjectLiteralExpression(ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses)) && this.t.marks.isConstructed(code, b) ? code : `${RT.jsNativeStructOf}(${code}, { ${this.structFrom(b, '$0')} })`;
 			case 'dictionaryEntries':
 				return each((x) => typedCollection(`${RT.jsToNativeDictionary}(${x})`, b)!);
 			case 'entries':

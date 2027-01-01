@@ -24,15 +24,14 @@ export const modulesMethods = {
 	// ---- Modules -------------------------------------------------------------------------------
 
 	/** A module's declarations, and the statements that run when it is first imported. */
-	module(this: Translator, sf: ts.SourceFile): { code: string; init: string[] } {
+	module(this: Translator, sf: ts.SourceFile): { code: string; init: string[]; initThrows: boolean } {
 		const outer = this.currentFile;
 		this.currentFile = sf.fileName;
 		const counts = this.freshCounts;
 		this.freshCounts = new Map();
 		const owner = this.declOwner;
 		try {
-			const { code, init } = this.moduleOf(sf);
-			return { code, init };
+			return this.moduleOf(sf);
 		} finally {
 			this.currentFile = outer;
 			this.freshCounts = counts;
@@ -40,7 +39,7 @@ export const modulesMethods = {
 		}
 	},
 
-	moduleOf(this: Translator, sf: ts.SourceFile): { code: string; init: string[] } {
+	moduleOf(this: Translator, sf: ts.SourceFile): { code: string; init: string[]; initThrows: boolean } {
 		this.props = new Set();
 		this.hoisted = [];
 		const out: string[] = [];
@@ -69,13 +68,16 @@ export const modulesMethods = {
 		if (!this.library) for (const st of functionObjectTypes(sf, this.checker)) this.registerInterface(this.topName(st, st.name.text), sf.fileName, ts.isInterfaceDeclaration(st) ? this.interfaceMembers(st) : ts.isTypeLiteralNode(st.type) ? st.type.members : intersectionAliasMembers(st, this.checker)!);
 		const refusals = refusedStatements(sf, this.states.nullish().refused);
 		let current: ts.Statement | null = null;
+		let initThrows = false;
 		// The module's statements, run by its initializer: a function body.
 		const later = (code: () => string) => {
 			this.indent = '    ';
 			this.moduleAvailability = 0;
 			this.functionDepth++;
 			try {
-				const line = (current && this.lines ? this.lines.mark(current) : '') + code();
+				const { result: body, throws: th } = this.marks.trackThrows(code);
+				if (th) initThrows = true;
+				const line = (current && this.lines ? this.lines.mark(current) : '') + body;
 				init.push(this.moduleAvailability ? this.availableOnly(this.moduleAvailability, line.replace(/^ {4}/gm, ''), '    ', `${RT.jsReportUncaught}(${RT.jsUnavailable}(${this.moduleAvailability}).value)`) : line);
 			} finally {
 				this.indent = '';
@@ -140,13 +142,18 @@ export const modulesMethods = {
 					const component = this.isComponentClass(st);
 					if (!component && st.name) {
 						this.staticInits = [];
+						this.staticInitsThrow = false;
 						let inits: string[];
+						let initsThrow = false;
 						try {
 							out.push(this.classDecl(st));
 						} finally {
 							inits = this.staticInits;
+							initsThrow = this.staticInitsThrow;
 							this.staticInits = null;
+							this.staticInitsThrow = false;
 						}
+						if (initsThrow) initThrows = true;
 						if ((library || this.appMembersByName) && st.members.some((m) => ts.isAccessor(m) && !isStatic(m))) later(() => this.prototypeAccessors(st));
 						else if (this.facts.describedAccessors(st).size) later(() => this.prototypeAccessors(st, this.facts.describedAccessors(st)));
 						if (!library && this.facts.prototypeClasses().has(st)) later(() => this.prototypeMethods(st));
@@ -182,7 +189,7 @@ export const modulesMethods = {
 			out.push([`enum ${library} {`, ...members.map((m) => indented(m)), '}'].join('\n'));
 		}
 		out.push(...this.hoisted.splice(0));
-		return { code: out.join('\n\n') + '\n', init };
+		return { code: out.join('\n\n') + '\n', init, initThrows };
 	},
 
 	/**
@@ -337,9 +344,7 @@ export const modulesMethods = {
 			}
 			if (ts.isModuleDeclaration(st)) {
 				const inner = this.namespaceDecl(st, st.name.text, later);
-				// A nested namespace merged into a class (`xml2ui.TemplateParser`): Swift extends a type only at file scope.
-				if (inner.startsWith('extension ')) this.hoistedExtensions.push(inner.replace(/^extension \S+/, `extension ${this.namespacePath(st)}`));
-				else if (inner) lines.push(inner);
+				if (inner) lines.push(inner);
 				continue;
 			}
 			if (ts.isEnumDeclaration(st)) {
@@ -374,6 +379,11 @@ export const modulesMethods = {
 		// A namespace merged into a class or enum of its name: the type's static members.
 		const merged = (this.checker.getSymbolAtLocation(md.name)?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Enum);
 		this.declarations?.type(path.replace(/^NativeScriptKit\./, ''), merged ? 'extension' : 'enum');
+		// A nested namespace merged into a class (`xml2ui.TemplateParser`): Swift extends a type only at file scope.
+		if (merged && ts.isModuleBlock(md.parent)) {
+			this.hoistedExtensions.push([`extension ${path} {`, ...lines.map((l) => indented(l)), '}'].join('\n'));
+			return '';
+		}
 		const code = [`${merged ? 'extension' : 'enum'} ${ident(name)} {`, ...lines.map((l) => indented(l)), '}'].join('\n');
 		if (ts.isModuleBlock(md.parent)) return code;
 		const hoisted = this.hoistedExtensions.splice(0);

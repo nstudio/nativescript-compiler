@@ -214,7 +214,7 @@ export const componentMethods = {
 					if (given !== undefined && defaultArg && this.throwsInfo.expr(defaultArg)) {
 						fieldThrows = true;
 						propParams.push(`${ident(name)}: ${optionalType(t)} = nil`);
-						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, `try (${ident(name)} ?? ${given.replace(/^try\s+/, '')})`, 'identity')}`);
+						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, `try (${ident(name)} ?? ${this.marks.afterTry(given) ?? given})`, 'identity')}`);
 					} else {
 						propParams.push(`${ident(name)}: ${t}${given === undefined ? '' : ` = ${given}`}`);
 						propInits.push(`        self.${ident(name)} = ${this.newSignal(t, ident(name), 'identity')}`);
@@ -413,8 +413,8 @@ export const componentMethods = {
 		}
 		const plan = this.propBindingConversion(cls, child, prop, method);
 		if (!plan) return null;
-		const converted = this.convert('$0', plan.from, plan.to);
-		if (converted !== '$0') return { convert: (v) => this.convert(v, plan.from, plan.to), throws: /\btry\b/.test(converted) };
+		const { result: converted, throws } = this.marks.trackThrows(() => this.convert('$0', plan.from, plan.to));
+		if (converted !== '$0') return { convert: (v) => this.convert(v, plan.from, plan.to), throws };
 		if (plan.shapeArray) {
 			const [aFrom, aTo] = plan.shapeArray;
 			return { convert: (v) => `JSArray<${aTo}>((${v}${plan.from.endsWith('?') ? ` ?? JSArray<${aFrom}>()` : ''}).storage.map { (${RT.jsFlat}($0) as? ${aTo}) ?? ${aTo}.jsView($0) })`, throws: false };

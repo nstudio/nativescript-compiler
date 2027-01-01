@@ -421,9 +421,9 @@ export const declarationsMethods = {
 					coalescedAny = true;
 					initTarget = 'Any?';
 					const lhsClean = this.marks.afterTry(read) ?? read;
-					const rhsCode = this.coerce(el.initializer, 'Any?');
+					const { result: rhsCode, throws: rhsTh } = this.marks.trackThrows(() => this.coerce(el.initializer!, 'Any?'), true);
 					const rhsClean = this.marks.afterTry(rhsCode) ?? rhsCode;
-					const anyThrows = lhsClean !== read || rhsClean !== rhsCode || this.throwsInfo.expr(el.initializer) || /\btry\s/.test(rhsClean);
+					const anyThrows = lhsClean !== read || rhsClean !== rhsCode || this.throwsInfo.expr(el.initializer) || rhsTh;
 					const expr = `(${RT.jsFlat}(${lhsClean}) ?? ${rhsClean})`;
 					read = anyThrows ? this.marks.ownTried(expr) : expr;
 				} else {

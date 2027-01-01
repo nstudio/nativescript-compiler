@@ -61,10 +61,14 @@ export const availabilityMethods = {
 			return ts.isBinaryExpression(e) && e.operatorToken.kind === op ? [...terms(e.left, op), ...terms(e.right, op)] : [e];
 		};
 		const join = (xs: ts.Expression[], op: string) => {
-			const parts = xs.map((x) => ({ pre: this.tryPrefix(x), code: this.cond(x) }));
+			const parts = xs.map((x) => {
+				const pre = this.tryPrefix(x);
+				const { result: code, throws: th } = this.marks.trackThrows(() => this.cond(x), true);
+				return { pre, code, th };
+			});
 			if (parts.length === 1) return `(${parts[0].pre}${parts[0].code})`;
-			const throwing = parts.some((p) => p.pre || /\btry\s/.test(p.code));
-			return throwing ? `try (${parts.map((p) => `(${p.code})`).join(` ${op} `)})` : parts.map((p) => `(${p.code})`).join(` ${op} `);
+			const throwing = parts.some((p) => p.pre || p.th);
+			return throwing ? this.marks.tryCode(`(${parts.map((p) => `(${p.code})`).join(` ${op} `)})`) : parts.map((p) => `(${p.code})`).join(` ${op} `);
 		};
 		const all = terms(s.expression, ts.SyntaxKind.AmpersandAmpersandToken);
 		const present = all.map((x) => this.availabilityTest(x)).find((t) => t?.present);

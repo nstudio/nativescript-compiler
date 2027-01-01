@@ -351,32 +351,6 @@ export function shapeName(keys: string[]): string {
 	return `Object_${parts.join('_').slice(0, 80)}_${hash}`;
 }
 
-/**
- * An untyped value's conversion `jsCheckedNumberOrNil(v)` or `jsLenientNumberOrNil(v)`, which reads undefined and null as absent, as the one
- * a built-in's optional number parameter takes (`n.toString(radix)`): absent only where it is undefined, null is 0.
- */
-export function undefinedAbsent(code: string): string {
-	const close = (at: number) => {
-		let depth = 0;
-		for (let i = at; i < code.length; i++)
-			if (code[i] === '(') depth++;
-			else if (code[i] === ')' && --depth === 0) return i;
-		return -1;
-	};
-	let from = 0,
-		to = code.length;
-	for (;;) {
-		if (code[from] === '(' && close(from) === to - 1) {
-			from++;
-			to--;
-		} else if (code.startsWith('try ', from)) from += 4;
-		else break;
-	}
-	const m = /^js(Checked|Lenient)NumberOrNil\(/.exec(code.slice(from, to));
-	if (!m || close(from + m[0].length - 1) !== to - 1) return code;
-	return `${code.slice(0, from)}${m[1] === 'Checked' ? RT.jsCheckedNumberOrUndefined : RT.jsLenientNumberOrUndefined}${code.slice(from + m[0].length - 1)}`;
-}
-
 /** A setter's throwing body, which a typed write and a write by name call. */
 export const throwingSetter = (n: string) => `__setThrowing_${n.replace(/\W/g, '_')}`;
 /** A getter's throwing body beside its setter (Swift's settable properties cannot throw), which a typed read calls. */

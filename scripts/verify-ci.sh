@@ -52,6 +52,7 @@ node packages/compiler/tests/xml-contexts-check.ts
 echo "==> [3/6] Backend parity, twins, runtime ops, semantics, docs & adapter tests"
 node packages/compiler/tests/checks/twins.ts
 node packages/compiler/tests/checks/runtime-ops.ts
+node packages/compiler/tests/checks/no-text-matching.ts
 node packages/compiler/tests/checks/both-backends.ts
 node packages/compiler/tests/no-trap-check.ts --kotlin
 node --test packages/compiler/tests/semantics/*.test.ts \

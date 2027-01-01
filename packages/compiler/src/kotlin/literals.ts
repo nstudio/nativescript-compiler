@@ -90,7 +90,12 @@ export const literalsMethods = {
 			return `${t.replace(/<.*/, '')}(${[...e.elements.map((x, k) => this.coerce(x, types[k])), ...missing].join(', ')})`;
 		}
 		if (isUntyped(spelledType(t)) || t === 'Any' || t === 'JSArray<Nothing>' || t === 'JSArray<Unit>') t = 'JSArray<Any?>';
-		const el = t.replace(/^JSArray<(.*)>$/, '$1');
+		// TS's built-in Error subclasses are structurally identical (`TypeError | RangeError` simplifies to `TypeError`): widen to `JSError` when elements span different error classes.
+		let el = t.replace(/^JSArray<(.*)>$/, '$1');
+		if (/^JS(?:Type|Range|Syntax|Reference|Eval|URI|Aggregate)Error$/.test(el) && e.elements.some((x) => !ts.isSpreadElement(x) && !ts.isOmittedExpression(x) && this.typeOf(x).replace(/\?$/, '') !== el && /^JS(?:Type|Range|Syntax|Reference|Eval|URI|Aggregate)?Error$/.test(this.typeOf(x).replace(/\?$/, '')))) {
+			el = 'JSError';
+			t = 'JSArray<JSError>';
+		}
 		if (!e.elements.length) {
 			if (/^JSIterator<(.*)>$/.test(t)) return `${RT.jsIterator}(JSArray<${t.slice('JSIterator<'.length, -1)}>())`;
 			return t === 'JSArray<Double>' ? this.construction('JSArray.doubles()', t) : /^JSArray</.test(t) ? this.construction(`${t}()`, t) : `${t}()`;
@@ -285,8 +290,8 @@ export const literalsMethods = {
 			const at = under ?? value;
 			this.subst.set(at, `${k}.untyped(${kotlinString(key)}, ${this.expr(at)})`);
 			try {
-				const made = code();
-				if (!made.includes(`${k}.untyped(`)) throw this.error(value, 'this untyped value for an optional field of an object literal');
+				const { result: made, read } = this.subst.trackReads(() => code());
+				if (!read.has(at)) throw this.error(value, 'this untyped value for an optional field of an object literal');
 				return made;
 			} finally {
 				this.subst.delete(at);
@@ -362,7 +367,7 @@ export const literalsMethods = {
 				const rawSrc = missing ? (this.maybeUndefined(p.expression) ?? (this.isAsserted(src) ? this.unasserted(src) : src)) : src;
 				// A nullable expression or `.optional` getter on `JSNullish<T>` cannot be smart-cast across repeated field reads;
 				// bind it to a local temp once (unwrapped when non-missing) so every field reads cleanly.
-				const srcNullable = rawSrc !== src || this.typeOf(p.expression).endsWith('?') || rawSrc.endsWith('.optional');
+				const srcNullable = rawSrc !== src || this.typeOf(p.expression).endsWith('?') || this.marks.isNullableCode(rawSrc);
 				let readSrc = rawSrc;
 				if (srcNullable && !isErrorSrc) {
 					const tmp = this.fresh('__spread');

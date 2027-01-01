@@ -358,7 +358,7 @@ export const argumentsMethods = {
 		if (declMeta && !source.endsWith('?') && !held?.endsWith('?')) {
 			return boxNamed(kotlinString(declMeta.name), declMeta.length, parts, fn, true);
 		}
-		return `${fn.includes('::') ? `(${fn})` : fn}${source.endsWith('?') || held?.endsWith('?') ? '?' : ''}.let { __f -> ${this.scriptArguments(parts.params, parts.ret)} }`;
+		return `${this.marks.callable(fn)}${source.endsWith('?') || held?.endsWith('?') ? '?' : ''}.let { __f -> ${this.scriptArguments(parts.params, parts.ret)} }`;
 	},
 
 	/** A function literal taking a rest parameter, placed untyped: script's arguments from the rest's position on are its array. */

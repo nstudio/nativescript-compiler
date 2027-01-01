@@ -97,8 +97,8 @@ export const builtinMethods = {
 				: undefined;
 		const declArrEl = !this.library ? /^JSArray<(.+)>\??$/.exec(this.declaredTypeOf(targetBase) ?? '')?.[1] : undefined;
 		const el = (shapeEl?.includes('Any?') ? shapeEl : undefined) ?? (declArrEl === 'Any?' ? declArrEl : undefined) ?? objValuesEl ?? (/^JSArray<(.*)>$/.exec(rawTarget)?.[1] ?? rawTarget.replace(/^(Pair|Triple)<.*>$/, 'Any?'));
-		const elOf = () => (this.subst.has(target) ? (/^JSArray<(.*)>\(/.exec(this.subst.get(target)!)?.[1] ?? el) : el);
-		const element = elOf();
+		const subMark = this.subst.has(target) ? this.marks.markOf(this.subst.get(target)!) : undefined;
+		const element = subMark?.op === 'array' ? subMark.element : el;
 		// Elements held untyped (not a tuple's, which Kotlin holds as its Pair): a literal declaring their type is adapted.
 		const untypedElements = isUntyped(spelledType(element));
 		switch (arrayMember(name)?.op) {

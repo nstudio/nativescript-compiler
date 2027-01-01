@@ -305,7 +305,11 @@ export const checkedMethods = {
 		const checked: Record<string, string> = { String: RT.jsCheckedString, Double: RT.jsCheckedNumber, Bool: RT.jsCheckedBool };
 		const t = this.type(to.type, at),
 			fn = checked[t];
-		if (fn) return this.marks.ownTried(`${fn}${optional ? 'OrNil' : ''}(${code})`);
+		if (fn) {
+			const call = `${fn}${optional ? 'OrNil' : ''}(${code})`;
+			if (optional && t === 'Double') this.marks.lenientOrNilCode(call, code, 'CheckedDouble');
+			return this.marks.ownTried(call);
+		}
 		const element = /^JSArray<(\w+)>$/.exec(t)?.[1];
 		if (!element || !checked[element] || !to.element?.foreign || to.element.typeObserved) return null;
 		return optional ? this.marks.ownTried(`${RT.jsUnlessNullish}(${code}) { try ${RT.jsCheckedArray}($0) { try ${checked[element]}($0) } }`) : this.marks.ownTried(`${RT.jsCheckedArray}(${code}) { try ${checked[element]}($0) }`);

@@ -175,8 +175,11 @@ every entry, generated from the file.
 
 Syntax and printing, type names, runtime function names (as a column of the runtime table), SDK binding (Objective-C
 symbol tables on iOS, class files on Android: `swift/native/`, `kotlin/native/`), template spelling, project
-generation and the kit generators. The emitted code is still text: each translator records facts about the code it
-wrote (whether it is pure, whether it throws) in its own `CodeMarks` (`semantics/marks.ts`), keyed by the code's text.
+generation and the kit generators. The emitted code is still printed as text, but semantic facts about emitted
+expressions and statements (purity, nullability, casts, runtime helpers, callable/class refs, throwing effects via
+`trackThrows`, substitution reads via `TrackedSubst`, and Swift emitted shapes) are recorded structurally on
+`CodeMarks` / `SwiftMarks` (`semantics/marks.ts`, `swift/marks.ts`) rather than parsed back out of emitted code text —
+enforced by `tests/checks/no-text-matching.ts`.
 
 ## Guards
 
@@ -191,6 +194,7 @@ on pull requests, alongside `.github/workflows/compiler-nightly.yml` (commands a
 | `tests/checks/both-backends.ts` | A diff case on one backend that does not name the ledger entry or refusal keeping it off the other; a one-backend refusal `ONE_BACKEND_REFUSALS` does not list; an API table entry a backend does not spell | `checks` |
 | `tests/checks/decision-parity.ts` | Two different answers from the front to the same question about the same node, on the two backends, not explained by a ledger field (traced with `NS_DECISION_TRACE`, `semantics/decision-trace.ts`) | `decision-parity` (merge set); every case (`--set nightly`) in `compiler-nightly.yml` |
 | `tests/checks/runtime-ops.ts` | A runtime operation its kit does not declare, or a runtime call spelled by hand | `checks` |
+| `tests/checks/no-text-matching.ts` | Any regex or prefix/suffix string-parsing over emitted Swift/Kotlin code text (helper names, `try`/`throw`, casts, `.optional`/`.self`/`::class.java`/`::`) instead of structured marks/effects | `checks` |
 | `tests/semantics/` (`node --test`) | An API table entry that disagrees with Node; the class and template plans; verification, qualification, and issue regression suites | `checks` |
 | `tests/checks/determinism.ts` | A case that translates differently alone than inside the suite | manual |
 | `tests/checks/api-consumer.ts` | Public declarations (`adapter-api`, `binding-api`, `verification`) a strict consumer cannot compile against, or an import of the package's internals that resolves | `checks` |
@@ -352,10 +356,12 @@ entries until they become one (`untypedCastsStrictOnly`, `expandoDeclaredOnly`).
 
 The work left, in order:
 
-- **Expression- and statement-level decisions into the front.** The backends take `NativeType` instead of spelled type
-  names; facts about emitted code travel on the values a producer returns instead of being keyed by the code's text
-  (`CodeMarks`), and helper names are no longer recognised in emitted text; the twins measure sees functions returning
-  code. This is the precondition for a backend-neutral lowered representation that each backend only prints.
+- **Expression- and statement-level decisions into the front.** Emitted-code text-matching (recognising helper names,
+  `try`/`throw`, casts, or suffixes in emitted text) has been eradicated and guarded by `tests/checks/no-text-matching.ts`,
+  with facts recorded structurally on `CodeMarks` / `SwiftMarks` / `TrackedSubst`. What remains is migrating backend
+  signatures from spelled type strings to `NativeType` and carrying `EmittedExpr` values directly across return types
+  instead of string-keyed `CodeMarks` lookups, plus extending the twins measure to functions returning code — the
+  precondition for a backend-neutral lowered representation that each backend only prints.
 - **The class emitters' remaining phases.** `ClassPlan` decides the base, constructor, parameter properties, `super`
   call, inherited members and accessors for both; the fields and statics phases are still dispatched by each emitter,
   and where a static initializer runs is still decided per backend.

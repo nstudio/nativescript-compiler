@@ -330,7 +330,7 @@ export class CoreAPI extends KitTypes {
 		}
 		const weak = ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ['get', 'deref'].includes(e.expression.name.text) && isKit(spelledType(this.t.typeOf(e.expression.expression).replace(/[?!]$/, '')), 'JSWeakRef');
 		const optVar = ts.isIdentifier(e) && !!this.t.undefinedVars.get(this.t.resolve(e)!)?.endsWith('?');
-		const optLocal = this.t.typeOf(e).endsWith('?') && !this.heldObject(e) && !code.startsWith('JSPrototypes.of(') && !(ts.isPropertyAccessExpression(e) && e.name.text === 'prototype');
+		const optLocal = this.t.typeOf(e).endsWith('?') && !this.heldObject(e) && this.t.marks.shapeOf(code)?.presence !== 'present' && !(ts.isPropertyAccessExpression(e) && e.name.text === 'prototype');
 		return !this.t.marks.isUnwrap(code) && ((weak && !this.t.typeOf(e).endsWith('?')) || optVar || optLocal || this.t.givesUndefined(e)) ? this.t.marks.unwrappedCode(code) : code;
 	}
 
@@ -383,7 +383,8 @@ export class CoreAPI extends KitTypes {
 		const tt = t.typeOf(e.expression);
 		const chained = !owner.isStatic && (!!e.questionDotToken || (ts.isOptionalChain(e) && tt.endsWith('?')));
 		const rawRecv = owner.isStatic ? owner.name : chained ? t.expr(e.expression) : '';
-		const recv = owner.isStatic ? owner.name : chained ? (isUntyped(spelledType(tt)) ? `(${RT.jsFlat}(${rawRecv}) as? ${owner.name})?` : tt.endsWith('?') ? `${rawRecv.endsWith('!') ? rawRecv.slice(0, -1) : rawRecv}?` : `(${rawRecv} as ${tt.replace(/!$/, '')}?)?`) : this.receiver(e.expression, name, owner.name);
+		const recvBase = owner.isStatic ? owner.name : chained ? (isUntyped(spelledType(tt)) ? `(${RT.jsFlat}(${rawRecv}) as? ${owner.name})` : tt.endsWith('?') ? t.marks.withoutUnwrap(rawRecv) : `(${rawRecv} as ${tt.replace(/!$/, '')}?)`) : this.receiver(e.expression, name, owner.name);
+		const recv = chained ? `${recvBase}?` : recvBase;
 		// Swift's chain, as script's, goes on to what follows (`a?.b.c`), reading the optional.
 		const continued = ts.isOptionalChain(e.parent) && (e.parent as ts.PropertyAccessExpression).expression === e;
 		const inChain = chained || (ts.isOptionalChain(e) && !owner.isStatic);
@@ -443,7 +444,7 @@ export class CoreAPI extends KitTypes {
 							.join(', ')
 					: ''
 			}) ${m.throws ? 'throws ' : ''}-> ${plain(m.type) || 'Void'}`;
-			if (inChain) return `(${recv.endsWith('?') ? recv.slice(0, -1) : recv}.map { $0.${name} as ${kitFn} })`;
+			if (inChain) return `(${recvBase}.map { $0.${name} as ${kitFn} })`;
 			return this.fromKit(`(${recv}.${name} as ${kitFn})`, kitFn, t.typeOf(e));
 		}
 		// A property the kit holds untyped, read as any value (`<any>style.borderColor` after `style.borderColor = hex`, which
@@ -1055,7 +1056,14 @@ export class CoreAPI extends KitTypes {
 			};
 			if (!e.properties.some(ts.isSpreadAssignment)) return `JSObject([${e.properties.map((p) => `(${entry(p).join(', ')})`).join(', ')}])`;
 			// `{ ...base, duration: 150 }`: each in order, a later key over an earlier one.
-			const steps = e.properties.map((p) => (ts.isSpreadAssignment(p) ? this.t.marks.tryCode(`${RT.jsObjectSpread}(__o, ${this.t.coerce(p.expression, 'Any?').replace(/^try /, '')})`) : `__o[${entry(p)[0]}] = try ${entry(p)[1].replace(/^try /, '')}`));
+			const steps = e.properties.map((p) => {
+				if (ts.isSpreadAssignment(p)) {
+					const v = this.t.coerce(p.expression, 'Any?');
+					return this.t.marks.tryCode(`${RT.jsObjectSpread}(__o, ${this.t.marks.afterTry(v) ?? v})`);
+				}
+				const [k, v] = entry(p);
+				return `__o[${k}] = ${this.t.marks.tryBefore('try ', v)}`;
+			});
 			const body = `let __o = JSObject([]); ${steps.join('; ')}; return __o`;
 			return `(try { () throws -> JSObject in ${body} }())`;
 		}
@@ -1064,7 +1072,8 @@ export class CoreAPI extends KitTypes {
 			// A function core calls back (`closeCallback`, `itemTemplateSelector`) takes script values and preserves non-void returns.
 			const call = `(${this.t.expr(e)})(${e.parameters.map((p, i) => this.t.fromAnyCode(`(${i} < __args.count ? __args[${i}] : nil)`, this.t.typeOf(p))).join(', ')})`;
 			const swiftRet = this.t.returnTypeOf(e);
-			return `({ (__args: [Any?]) throws -> Any? in ${swiftRet === 'Void' ? `_ = try ${call}; return nil` : `return try ${this.t.convert(call, swiftRet, 'Any?').replace(/^try /, '')}`} } as JSFunction)`;
+			const converted = swiftRet === 'Void' ? '' : this.t.convert(call, swiftRet, 'Any?');
+			return `({ (__args: [Any?]) throws -> Any? in ${swiftRet === 'Void' ? `_ = try ${call}; return nil` : `return ${this.t.marks.tryBefore('try ', converted)}`} } as JSFunction)`;
 		}
 		// A view the kit takes as its class (`open(_ view: View?, …)`), not as a script object.
 		return this.t.coerce(e, kitType && /^[A-Z]\w*\?$/.test(kitType) ? kitType : 'Any?');

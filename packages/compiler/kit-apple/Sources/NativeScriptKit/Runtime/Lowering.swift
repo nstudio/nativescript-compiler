@@ -511,7 +511,12 @@ public func jsRecordOf<T>(_ value: Any?, _ element: (Any?) throws -> T) rethrows
     if let record = flat as? JSRecord<T> { return record }
     guard !(flat is Any.Type), let object = flat as? JSDynamic else { return JSRecord<T>() }
     if T.self == Any?.self, let jsObj = object as? JSObject { return JSRecord<T>(object: jsObj) }
-    let record = JSRecord(try object.jsKeys.map { ($0, try element(object[jsKey: $0])) })
+    let record = JSRecord<T>()
+    for k in object.jsKeys {
+        let raw = object[jsKey: k]
+        let converted = try element(raw)
+        record.object[k] = (raw is JSNull && jsFlat(converted) == nil) ? jsNull : converted
+    }
     if !(object is JSObject) || (object as? JSObject)?.jsPrototype != nil { record.backing = object }
     return record
 }

@@ -674,6 +674,6 @@ export const functionsMethods = {
 			(pt) => (pt === 'Unit' ? 'Unit' : isNullable(pt) || isUntyped(spelledType(pt)) ? 'null' : (this.zero(pt) ?? 'null')),
 		);
 		const fn = this.functionValue(e);
-		return `{ ${fn.includes('::') ? `(${fn})` : fn}(${pads.join(', ')}) }`;
+		return `{ ${this.marks.callable(fn)}(${pads.join(', ')}) }`;
 	},
 };

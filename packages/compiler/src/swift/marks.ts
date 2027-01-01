@@ -3,7 +3,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import { CodeMarks } from '../semantics/marks.ts';
 import { parseNativeType } from '../semantics/types.ts';
 import { SWIFT_RUNTIME as RT } from '../semantics/runtime.ts';
-import { balanced, openSwiftChain } from './syntax.ts';
+import { openSwiftChain } from './syntax.ts';
 
 /** How Swift actually represents a value's presence/nullability in emitted code. */
 export type SwiftPresence = 'present' | 'optional' | 'iuo' | 'nullish' | 'any';
@@ -27,6 +27,12 @@ export class SwiftMarks extends CodeMarks {
 	private readonly untriedCodes = new Map<string, string>();
 	/** Actual emitted Swift shape recorded by producers for emitted code strings. */
 	private readonly shapes = new Map<string, SwiftShape>();
+	/** Expressions known to contain a throwing operation (`try`, `jsUnwrap`, `jsObjectRequired`) at their current scope. */
+	private readonly throwingExprs = new Set<string>();
+	/** Structured `jsLenient*OrNil` / `jsCheckedNumberOrNil` info propagated across parens/try wrappers. */
+	private readonly lenientOrNils = new Map<string, { kind: 'String' | 'Double' | 'Bool' | 'CheckedDouble'; arg: string; tried: boolean; wrapped: boolean }>();
+	/** Stack of throwing-effect frames for `trackThrows` / `inClosure` (replaces regex-scanning emitted code for `\btry\b`). */
+	private readonly throwFrames: boolean[] = [];
 
 	/** `pure`: code known pure before anything is translated. */
 	constructor(pure: Iterable<string> = []) {
@@ -59,6 +65,126 @@ export class SwiftMarks extends CodeMarks {
 		return this.leadsWithTry(code) || this.markOf(code)?.op === 'try';
 	}
 
+	/** Records a `FunctionCell_X.*(...)` call with its structured cell metadata. */
+	cellCode(code: string, cell: string, kind: Extract<Mark, { op: 'cell' }>['kind'], opts?: { toCell?: string; rawName?: string }): string {
+		this.marked(code, { op: 'cell', cell, kind, ...(opts?.toCell ? { toCell: opts.toCell } : {}), ...(opts?.rawName ? { rawName: opts.rawName } : {}) });
+		const presence: SwiftPresence = kind === 'script' || kind === 'scriptOrNil' ? 'any' : kind === 'fromScriptOrNil' || kind === 'adaptingOrNil' ? 'optional' : 'present';
+		this.shapes.set(code, { presence, kind: 'function', baseType: cell });
+		return code;
+	}
+
+	/** Returns the structured `cell` mark of `code` (unwrapping an outer `try` or `implicit` wrapper), if any. */
+	cellOf(code: string): Extract<Mark, { op: 'cell' }> | null {
+		let m = this.markOf(code);
+		if (m?.op === 'try') m = m.of.mark;
+		if (m?.op === 'cell') return m;
+		if (m?.op === 'implicit' && m.cell && m.via) {
+			if (m.via.startsWith('fromScript') && m.via.endsWith('OrNil')) return { op: 'cell', cell: m.cell, kind: 'fromScriptOrNil' };
+			if (m.via.startsWith('adapting') && m.via.endsWith('OrNil')) return { op: 'cell', cell: m.cell, kind: 'adaptingOrNil' };
+		}
+		return null;
+	}
+
+	/** Records a `JSPromise<inner>.(resolve|reject|race|any)(...)` static call. */
+	promiseStaticCode(code: string, inner: string, method: 'resolve' | 'reject' | 'race' | 'any'): string {
+		this.marked(code, { op: 'promiseStatic', inner, method });
+		this.shapes.set(code, { presence: 'present', kind: 'class', baseType: `JSPromise<${inner}>` });
+		return code;
+	}
+
+	/** Returns the structured `promiseStatic` mark of `code` (unwrapping `try`), if any. */
+	promiseStaticOf(code: string): Extract<Mark, { op: 'promiseStatic' }> | null {
+		let m = this.markOf(code);
+		if (m?.op === 'try') m = m.of.mark;
+		return m?.op === 'promiseStatic' ? m : null;
+	}
+
+	/** Notes that a throwing operation (`try` or `throw`) was emitted in the current lexical scope. */
+	noteThrows(): void {
+		if (this.throwFrames.length) this.throwFrames[this.throwFrames.length - 1] = true;
+	}
+
+	/**
+	 * Runs `fn` in a throwing-effect frame and returns its result alongside whether a `try`/`throw` was emitted at this
+	 * scope. When `propagate` is true (default false — suitable for closure bodies that capture their own `throws`),
+	 * propagates `throws` to the enclosing frame as well.
+	 */
+	trackThrows<T>(fn: () => T, propagate = false): { result: T; throws: boolean } {
+		this.throwFrames.push(false);
+		try {
+			const result = fn();
+			const threw = this.throwFrames.pop()!;
+			if (propagate && threw && this.throwFrames.length) this.throwFrames[this.throwFrames.length - 1] = true;
+			return { result, throws: threw };
+		} catch (e) {
+			this.throwFrames.pop();
+			throw e;
+		}
+	}
+
+	/** Runs `fn` inside a non-immediately-invoked closure scope so inner `try`/`throw` does not leak to enclosing scopes. */
+	inClosure<T>(fn: () => T): T {
+		return this.trackThrows(fn, false).result;
+	}
+
+	/** Whether `code` was recorded as containing a throwing operation at its current scope. */
+	isThrowingExpr(code: string): boolean {
+		return this.throwingExprs.has(code) || this.hasTry(code);
+	}
+
+	/** Records a `jsLenient(String|Number|Bool)OrNil(arg)` or `jsCheckedNumberOrNil(arg)` call. */
+	lenientOrNilCode(code: string, arg: string, kind: 'String' | 'Double' | 'Bool' | 'CheckedDouble'): string {
+		this.lenientOrNils.set(code, { kind, arg, tried: false, wrapped: false });
+		return this.marked(code, { op: 'helper', name: 'jsLenientOrNil', of: this.valueOf(arg), rest: kind });
+	}
+
+	/** Returns the structured `lenientOrNil` helper metadata of `code` (propagated across `try` / parens). */
+	lenientOrNilOf(code: string): { kind: 'String' | 'Double' | 'Bool' | 'CheckedDouble'; arg: string; tried: boolean; wrapped: boolean } | null {
+		return this.lenientOrNils.get(code) ?? null;
+	}
+
+	/**
+	 * Converts a recorded `jsCheckedNumberOrNil(v)` / `jsLenientNumberOrNil(v)` (preserving `try` / parens) to its
+	 * `*OrUndefined` variant for built-in optional number parameters (`n.toString(radix)`), without string scanning.
+	 */
+	undefinedAbsent(code: string): string {
+		const info = this.lenientOrNils.get(code);
+		if (!info || (info.kind !== 'Double' && info.kind !== 'CheckedDouble')) return code;
+		const fn = info.kind === 'CheckedDouble' ? RT.jsCheckedNumberOrUndefined : RT.jsLenientNumberOrUndefined;
+		const call = `${fn}(${info.arg})`;
+		if (info.wrapped && info.tried) return this.ownTried(call);
+		if (info.tried) return this.tryCode(call);
+		return info.wrapped ? this.parens(call) : call;
+	}
+
+	/** Records a TDZ setter call (`__tdz_set_<raw>(...)`). */
+	tdzWrite(code: string, raw: string): string {
+		return this.marked(code, { op: 'tdzWrite', raw });
+	}
+
+	/** Returns the TDZ variable raw name if `code` is a recorded TDZ setter call. */
+	tdzWriteOf(code: string): string | null {
+		const m = this.markOf(code);
+		const inner = m?.op === 'try' ? m.of.mark : m;
+		return inner?.op === 'tdzWrite' ? inner.raw : null;
+	}
+
+	/** Records a guaranteed non-optional `String` expression (e.g. `?? ""`, `jsToString`, `jsLenientString`). */
+	presentString(code: string): string {
+		return this.shaped(code, { presence: 'present', kind: 'value', baseType: 'String' });
+	}
+
+	/** Whether `code` is recorded as a guaranteed non-optional `String` expression. */
+	isPresentString(code: string): boolean {
+		const s = this.shapes.get(code);
+		return s?.presence === 'present' && s.baseType === 'String';
+	}
+
+	/** Strips an outer recorded unwrap (`code!`) if present, else returns `code`. */
+	withoutUnwrap(code: string): string {
+		return this.isUnwrap(code) ? this.unwrapInner(code)! : code;
+	}
+
 	/** Returns the recorded emitted Swift shape for `code`, if any. */
 	shapeOf(code: string): SwiftShape | undefined {
 		return this.shapes.get(code);
@@ -66,7 +192,11 @@ export class SwiftMarks extends CodeMarks {
 
 	/** Code, recorded with its outermost operation. */
 	override marked(code: string, mark: Mark): string {
-		if (mark.op === 'try') this.untriedCodes.set(code, code === `try ${mark.of.code}` ? mark.of.code : `(${mark.of.code})`);
+		if (mark.op === 'try') {
+			this.untriedCodes.set(code, code === `try ${mark.of.code}` ? mark.of.code : `(${mark.of.code})`);
+			this.throwingExprs.add(code);
+			this.noteThrows();
+		}
 		return super.marked(code, mark);
 	}
 
@@ -74,8 +204,12 @@ export class SwiftMarks extends CodeMarks {
 	ownTried(code: string): string {
 		const own = `(try ${code})`;
 		this.untriedCodes.set(own, `(${code})`);
+		this.throwingExprs.add(own);
+		this.noteThrows();
 		const shape = this.shapes.get(code);
 		if (shape) this.shapes.set(own, shape);
+		const lon = this.lenientOrNils.get(code);
+		if (lon) this.lenientOrNils.set(own, { ...lon, tried: true, wrapped: true });
 		return own;
 	}
 
@@ -84,8 +218,12 @@ export class SwiftMarks extends CodeMarks {
 		if (!yes) return code;
 		const own = `try ${code}`;
 		this.untriedCodes.set(own, code);
+		this.throwingExprs.add(own);
+		this.noteThrows();
 		const shape = this.shapes.get(code);
 		if (shape) this.shapes.set(own, shape);
+		const lon = this.lenientOrNils.get(code);
+		if (lon) this.lenientOrNils.set(own, { ...lon, tried: true });
 		return own;
 	}
 
@@ -96,6 +234,7 @@ export class SwiftMarks extends CodeMarks {
 		if (inner !== undefined && at >= 0 && /^\(*$/.test(code.slice(0, at))) {
 			this.untriedCodes.set(code, code.slice(0, at) + inner + code.slice(at + operand.length));
 		}
+		if (this.throwingExprs.has(operand)) this.throwingExprs.add(code);
 		return code;
 	}
 
@@ -111,14 +250,22 @@ export class SwiftMarks extends CodeMarks {
 		const v: Value = { code: `try ${inner}`, throws: true, pure: false, mark: { op: 'try', of } };
 		this.made.set(v.code, v);
 		this.untriedCodes.set(v.code, inner);
+		this.throwingExprs.add(v.code);
+		this.noteThrows();
 		const shape = this.shapes.get(code) ?? this.shapes.get(raw);
 		if (shape) this.shapes.set(v.code, shape);
+		const lon = this.lenientOrNils.get(code) ?? this.lenientOrNils.get(raw);
+		if (lon) this.lenientOrNils.set(v.code, { ...lon, tried: true });
 		return v;
 	}
 
 	/** A statement's `try` (`t`: `try ` or none) before code, one `try` where code leads with or embeds its own top-level `try`. */
 	tryBefore(t: string, code: string): string {
-		return t ? `try ${stripNestedTry(this.untriedCodes.get(code) ?? code)}` : code;
+		if (!t) return code;
+		const out = `try ${stripNestedTry(this.untriedCodes.get(code) ?? code)}`;
+		this.throwingExprs.add(out);
+		this.noteThrows();
+		return out;
 	}
 
 	/** `try` before a statement that needs one: on an assignment's value where evaluating its target cannot throw (`x = try f()`); none before a block placing its own. */
@@ -139,6 +286,8 @@ export class SwiftMarks extends CodeMarks {
 		const wrapped = this.leading(`(${code})`, code);
 		const shape = this.shapes.get(code);
 		if (shape) this.shapes.set(wrapped, shape);
+		const lon = this.lenientOrNils.get(code);
+		if (lon) this.lenientOrNils.set(wrapped, { ...lon, wrapped: true });
 		return wrapped;
 	}
 
@@ -149,7 +298,7 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `target = value`, a statement. */
 	assignedCode(target: string, value: string, targetThrows = false): string {
-		const lhsThrows = targetThrows || target.includes(`${RT.jsUnwrap}(`);
+		const lhsThrows = targetThrows || this.throwingExprs.has(target) || this.isHelper(target, 'jsUnwrap') || this.hasTry(target);
 		return this.leading(this.marked(`${target} = ${value}`, { op: 'assign', target, value: this.valueOf(value), targetThrows: lhsThrows }), target);
 	}
 
@@ -186,7 +335,7 @@ export class SwiftMarks extends CodeMarks {
 
 	/** `code!`. */
 	unwrappedCode(code: string): string {
-		if (this.isUnwrap(code) || code.endsWith('!') || /\bas!\s+[^)]+\)$/.test(code) || this.isArrayFrom(code) || (code.startsWith(`${RT.jsArrayFrom}(`) && code.endsWith(')') && balanced(code.slice(RT.jsArrayFrom.length + 1, -1)))) return code;
+		if (this.isUnwrap(code) || this.presentCast(code) || this.isArrayFrom(code) || this.shapes.get(code)?.presence === 'present') return code;
 		heldLoss('unwrappedCode', '!');
 		const target = openSwiftChain(code) ? `(${code})` : code;
 		const out = this.leading(this.marked(`${target}!`, { op: 'unwrap', of: this.valueOf(code) }), code);
@@ -204,6 +353,7 @@ export class SwiftMarks extends CodeMarks {
 	helper(name: 'jsForeign' | 'jsArrayOrNil' | 'jsObjectRequired' | 'jsUnwrap', code: string, rest = ''): string {
 		const out = this.marked(`${RT[name]}(${code}${rest})`, { op: 'helper', name, of: this.valueOf(code), rest });
 		if (name === 'jsUnwrap' || name === 'jsObjectRequired') {
+			this.throwingExprs.add(out);
 			const prev = this.shapes.get(code);
 			this.shapes.set(out, { presence: 'present', kind: prev?.kind ?? 'value', ...(prev?.baseType ? { baseType: prev.baseType } : {}) });
 		} else if (name === 'jsArrayOrNil' || name === 'jsForeign') {

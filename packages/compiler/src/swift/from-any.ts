@@ -301,9 +301,8 @@ export const fromAnyMethods = {
 		const parts = /^\((.*)\)$/.exec(type) && splitTopLevel(type.slice(1, -1));
 		if (parts && parts.length > 1 && !hasTopLevelArrow(type)) {
 			// A tuple type reads an untyped array's elements (including tuples whose elements are functions).
-			const els = parts.map((t, k) => (['String', 'Double', 'Bool'].includes(t) ? `${lenientReader(t)}(${RT.jsField}(__a, "${k}"))` : this.fromAny(`${RT.jsField}(__a, "${k}")`, t)));
-			const throws = els.some((c) => /\btry\s/.test(c));
-			return `${throws ? 'try ' : ''}{ (__a: Any?) ${throws ? 'throws ' : ''}-> ${type} in (${els.join(', ')}) }(${code})`;
+			const { result: els, throws } = this.marks.trackThrows(() => parts.map((t, k) => (['String', 'Double', 'Bool'].includes(t) ? `${lenientReader(t)}(${RT.jsField}(__a, "${k}"))` : this.fromAny(`${RT.jsField}(__a, "${k}")`, t))));
+			return this.marks.tryIf(throws, `{ (__a: Any?) ${throws ? 'throws ' : ''}-> ${type} in (${els.join(', ')}) }(${code})`);
 		}
 		const whole = unbox.composite === 'function' && hasTopLevelArrow(type) ? functionParts(type) : null;
 		// Lenient code: undefined where a function is declared stays undefined (`if (valueConverter) …`).
@@ -344,11 +343,14 @@ export const fromAnyMethods = {
 			if (placed === 'own') return this.marks.tried(made);
 			return { code: made, throws: true, pure: false, mark: { op: 'converted', of: input } };
 		}
-		if (['String?', 'Double?', 'Bool?'].includes(type)) return `${lenientReader(base, true)}(${code})`;
+		if (['String?', 'Double?', 'Bool?'].includes(type)) return this.marks.lenientOrNilCode(`${lenientReader(base, true)}(${code})`, code, base as 'String' | 'Double' | 'Bool');
 		if (type.endsWith('?')) return this.libraryClassCast(input, base, false, checked || throwing, placed) ?? this.marks.castCode(code, base, 'as?');
 		// An untyped value read as a string, number or boolean is converted as JavaScript would where it is used
 		// (`textWrap = "true"` tests true); undefined is the type's zero.
-		if (['String', 'Double', 'Bool'].includes(type)) return this.marks.marked(`${lenientReader(type)}(${code})`, { op: 'lenient', of: input });
+		if (['String', 'Double', 'Bool'].includes(type)) {
+			const out = this.marks.marked(`${lenientReader(type)}(${code})`, { op: 'lenient', of: input });
+			return type === 'String' ? this.marks.presentString(out) : out;
+		}
 		// Lenient code: an object of another type passed for a class made without arguments, as JavaScript lets structurally.
 		const plain = this.lenient ? this.plainClass(type) : null;
 		// Module-qualified: inside an object of the program's that holds the class under its name (`{ Declaration }`), the bare name is that field.

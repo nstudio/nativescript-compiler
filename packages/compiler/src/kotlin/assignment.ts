@@ -65,9 +65,9 @@ export const assignmentMethods = {
 			this.heldParts.add(h);
 		});
 		try {
-			const body = rw.value ? this.readWriteValue(e) : this.exprStatement(e);
-			const lost = names.find((n) => !new RegExp(`\\b${n}\\b`).test(body));
-			if (lost) throw this.error(e, `a compound assignment whose target the translation evaluates apart from its parts (${lost})`);
+			const { result: body, read } = this.subst.trackReads(() => (rw.value ? this.readWriteValue(e) : this.exprStatement(e)));
+			const lostIdx = rw.held.findIndex((h) => !read.has(h));
+			if (lostIdx >= 0) throw this.error(e, `a compound assignment whose target the translation evaluates apart from its parts (${names[lostIdx]})`);
 			return binds.length ? `kotlin.run { ${[...binds, body].join('; ')} }` : body;
 		} finally {
 			rw.held.forEach((h) => {
@@ -127,10 +127,10 @@ export const assignmentMethods = {
 		if (ts.isBinaryExpression(e)) computed = this.entryRead(e.left, () => this.binary(asOperation(e)));
 		else {
 			const u = e as ts.PrefixUnaryExpression | ts.PostfixUnaryExpression;
-			old = this.fresh('__old');
-			computed = `${old} ${u.operator === K.PlusPlusToken ? '+' : '-'} ${this.one(u.operand)}`;
-			old = `val ${old} = ${this.entryRead(u.operand, () => (this.typeOf(u.operand) === 'JSBigInt' ? this.expr(u.operand) : this.toNumber(u.operand)))}; `;
-			if (ts.isPostfixUnaryExpression(e)) given = /val (\w+)/.exec(old)![1];
+			const oldName = this.fresh('__old');
+			computed = `${oldName} ${u.operator === K.PlusPlusToken ? '+' : '-'} ${this.one(u.operand)}`;
+			old = `val ${oldName} = ${this.entryRead(u.operand, () => (this.typeOf(u.operand) === 'JSBigInt' ? this.expr(u.operand) : this.toNumber(u.operand)))}; `;
+			if (ts.isPostfixUnaryExpression(e)) given = oldName;
 		}
 		const left = ts.isBinaryExpression(e) ? e.left : (e as ts.PrefixUnaryExpression).operand;
 		this.subst.set(e, value);
@@ -153,12 +153,13 @@ export const assignmentMethods = {
 		if (left !== ts.skipOuterExpressions(left) && ts.isIdentifier(ts.skipOuterExpressions(left)) && ts.isAsExpression(ts.skipParentheses(left))) return this.assignment(ts.skipOuterExpressions(left), right);
 		// A right side the translation converted already (`subst`) is not given again.
 		const checks = assignedTo(left, right) && !this.subst.has(right);
+		const assignStmt = (lhs: string, rhs: string) => this.marks.statementAssign(`${lhs} = ${rhs}`, lhs, rhs);
 		const nullish = ts.isIdentifier(left) ? this.states.nullishRead(left) : null;
-		if (nullish) return `${this.refName(left as ts.Identifier)} = ${this.stored(right, left, this.nullishSlotType(nullish), checks)}`;
+		if (nullish) return assignStmt(this.refName(left as ts.Identifier), this.stored(right, left, this.nullishSlotType(nullish), checks));
 		const field = ts.isPropertyAccessExpression(left) && left.expression.kind !== ts.SyntaxKind.SuperKeyword ? this.states.nullishRead(left) : null;
-		if (field) return `${this.lvalue(left)} = ${this.stored(right, left, this.nullishSlotType(field), checks)}`;
+		if (field) return assignStmt(this.lvalue(left), this.stored(right, left, this.nullishSlotType(field), checks));
 		const keyedField = this.states.nullishKeyedField(left);
-		if (keyedField) return `${this.lvalue(left)} = ${this.stored(right, left, this.nullishSlotType(keyedField), checks)}`;
+		if (keyedField) return assignStmt(this.lvalue(left), this.stored(right, left, this.nullishSlotType(keyedField), checks));
 		if (ts.isPropertyAccessExpression(left) && notedField(this.states, left)) {
 			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
 			const value = this.stored(right, left, 'Any?', checks);
@@ -172,7 +173,7 @@ export const assignmentMethods = {
 		}
 		// A member of a value of a function's type parameter bound to a shape: written by name, as `property` reads it.
 		if (ts.isPropertyAccessExpression(left) && this.structuralTypeParam(left.expression)) return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
-		if (ts.isPropertyAccessExpression(left) && this.framework.signalKind(this.symbolName(left.expression)) === 'ref' && left.name.text === 'value') return `${this.lvalue(left)} = ${this.signalWrite(left.expression, right, this.typeOf(left), checks, left)}`;
+		if (ts.isPropertyAccessExpression(left) && this.framework.signalKind(this.symbolName(left.expression)) === 'ref' && left.name.text === 'value') return assignStmt(this.lvalue(left), this.signalWrite(left.expression, right, this.typeOf(left), checks, left));
 		if (ts.isArrayLiteralExpression(left)) throw this.error(left, 'a destructuring assignment');
 		// `super.style = value` over the kit's `__set_style`: the kit's body, since its property calls this class's override.
 		const enclosing = ts.findAncestor(left, ts.isClassLike);
@@ -197,13 +198,13 @@ export const assignmentMethods = {
 		// An object Kotlin holds untyped, or none this platform's code can reach (the iOS half of `__APPLE__ ? x : undefined`, narrowed to never), is set by name.
 		// `this.x = …` in a static block or method, of a static field the class declares: the companion's.
 		const staticOwn = ts.isPropertyAccessExpression(left) && left.expression.kind === ts.SyntaxKind.ThisKeyword && !!this.resolve(left.name)?.declarations?.some((d) => ts.isPropertyDeclaration(d) && isStatic(d));
-		if (staticOwn) return `${this.expr(left.expression)}.${ident(left.name.text)} = ${this.stored(right, left, this.typeOf(left), checks)}`;
+		if (staticOwn) return assignStmt(`${this.expr(left.expression)}.${ident(left.name.text)}`, this.stored(right, left, this.typeOf(left), checks));
 		// A static method reassigned via `Cls.method = fn`: route through its companion override slot.
 		const ownMethod = ts.isPropertyAccessExpression(left) ? this.replacedMethod(left) : undefined;
 		if (ts.isPropertyAccessExpression(left) && ownMethod && isStatic(ownMethod)) {
 			if (this.reassignedStaticMethods().has(ownMethod) && !this.generics(ownMethod) && !ownMethod.parameters.some((p) => p.dotDotDotToken) && !this.readsArguments(ownMethod)) {
 				const slot = `__override_${ownMethod.name.getText().replace(/\W/g, '_')}`;
-				return `${this.expr(left.expression)}.${slot} = ${this.untypedCallable(right)}`;
+				return assignStmt(`${this.expr(left.expression)}.${slot}`, this.untypedCallable(right));
 			}
 			throw this.error(left.parent, `giving ${(ownMethod.parent as ts.ClassLikeDeclaration).name?.text ?? 'a class'}.${ownMethod.name.getText()} a value in place of the class's static method`);
 		}
@@ -239,7 +240,7 @@ export const assignmentMethods = {
 		}
 		// `record.key = v` of a `Record<string, T>`: its entry.
 		const record = ts.isPropertyAccessExpression(left) ? /^JSRecord<(.*)>\??$/.exec(this.typeOf(left.expression)) : null;
-		if (record && ts.isPropertyAccessExpression(left)) return `${this.typeOf(left.expression).endsWith('?') ? this.present(this.expr(left.expression), left.name.text, left.expression, true) : this.expr(left.expression)}[${kotlinString(left.name.text)}] = ${this.stored(right, left, record[1], checks)}`;
+		if (record && ts.isPropertyAccessExpression(left)) return assignStmt(`${this.typeOf(left.expression).endsWith('?') ? this.present(this.expr(left.expression), left.name.text, left.expression, true) : this.expr(left.expression)}[${kotlinString(left.name.text)}]`, this.stored(right, left, record[1], checks));
 		// A method replaced on an instance (`image.requestLayout = () => …`): kept beside it by name, as Kotlin's methods are fixed.
 		const method = ts.isPropertyAccessExpression(left) && !this.library && this.checker.getSymbolAtLocation(left.name)?.declarations?.every((d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d));
 		if (method && ts.isPropertyAccessExpression(left)) {
@@ -249,6 +250,13 @@ export const assignmentMethods = {
 		if (ts.isPropertyAccessExpression(left) && !staticOwn && (this.isExpando(left) || this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || eventData || isRegExpLastIndexWrite(left, right, (n) => this.typeOf(n)))) {
 			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
+		// `(anyObj as Shape).prop = v`: write directly through `jsSet` so frozen/sealed/descriptor checks still fire instead of bypassing them via a shape view.
+		if (ts.isPropertyAccessExpression(left) && !this.library) {
+			const recvBare = ts.skipParentheses(left.expression);
+			if ((ts.isAsExpression(recvBare) || ts.isTypeAssertionExpression(recvBare)) && this.isAny(recvBare.expression) && this.isShapeType(this.typeOf(left.expression).replace(/\?$/, ''))) {
+				return `${RT.jsSet}(${this.expr(recvBare.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+			}
 		}
 		const undeclared = ts.isElementAccessExpression(left) && ts.isStringLiteral(left.argumentExpression) && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(left.expression)).getProperty(left.argumentExpression.text);
 		// A typed array's element by a numeric index is its own operator, not a dynamic store through the index's string.
@@ -261,7 +269,7 @@ export const assignmentMethods = {
 		const symbolMember = !this.library && !!symbolKeyed && !staticSymbol && !this.isAny((left as ts.ElementAccessExpression).expression);
 		if (ts.isElementAccessExpression(left) && ts.isIdentifier(left.expression) && !ts.isStringLiteral(left.argumentExpression)) {
 			const heldArr = this.createdArrays.get(this.resolve(left.expression)!);
-			if (heldArr) return `${this.expr(left.expression)}[(${this.toNumber(left.argumentExpression)}).toInt()] = ${this.native!.toJava(right, heldArr.desc.slice(1))}`;
+			if (heldArr) return assignStmt(`${this.expr(left.expression)}[(${this.toNumber(left.argumentExpression)}).toInt()]`, this.native!.toJava(right, heldArr.desc.slice(1)));
 		}
 		if (ts.isElementAccessExpression(left) && !typedElement && !staticSymbol && !symbolMember && (this.isAny(left.expression) || isIndexableTypeParameter(left.expression, this.checker) || undeclared || TYPED_ARRAYS.includes(this.typeOf(left.expression).replace(/\?$/, '').replace(/^JS/, '')) || (!ts.isStringLiteral(left.argumentExpression) && this.isObjectRef(left.expression) && !/^(JSArray|JSRecord|JSMatch|Pair|Triple)\b/.test(this.typeOf(left.expression).replace(/\?$/, ''))))) {
 			return this.keyed('set', this.coerce(left.expression, 'Any?'), left.argumentExpression, this.stored(right, left, 'Any?', checks));
@@ -271,7 +279,8 @@ export const assignmentMethods = {
 			return `${this.expr(left.expression)}.setDouble(${this.toNumber(left.argumentExpression)}, ${this.stored(right, left, 'Double', checks)})`;
 		}
 		const lv = this.lvalue(left);
-		if (ts.isElementAccessExpression(left) && lv.startsWith(`${RT.jsGet}(`)) {
+		const lvMark = this.marks.markOf(lv);
+		if (ts.isElementAccessExpression(left) && lvMark?.op === 'member' && lvMark.dynamic) {
 			return this.keyed('set', this.expr(left.expression), left.argumentExpression, this.stored(right, left, 'Any?', checks));
 		}
 		// A field held erased by its type parameter (`value: V | null`) holds any value, script's null as `jsNull`.
@@ -290,6 +299,6 @@ export const assignmentMethods = {
 			}
 		}
 		const taRhs = typedElement && ts.isElementAccessExpression(left) ? typedArrayElementRhs(this.typeOf(left.expression).replace(/\?$/, ''), this.typeOf(right), () => this.stored(right, left, 'Any?', checks), (c) => `${RT.jsToBigIntElement}(${c})`, (c) => `${RT.jsToNumberThrowing}(${c})`) : null;
-		return `${lv} = ${taRhs ?? this.stored(right, left, targetType, checks)}`;
+		return assignStmt(lv, taRhs ?? this.stored(right, left, targetType, checks));
 	},
 };

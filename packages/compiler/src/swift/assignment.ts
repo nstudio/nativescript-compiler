@@ -81,10 +81,11 @@ export const assignmentMethods = {
 			this.heldParts.add(h);
 		});
 		try {
-			const body = rw.value ? this.readWriteValue(e) : null;
-			const code = body ? body.code : this.exprStatement(e);
-			const lost = names.find((n) => !new RegExp(`\\b${n}\\b`).test(code));
-			if (lost) throw this.error(e, `a compound assignment whose target the translation evaluates apart from its parts (${lost})`);
+			const { result: res, read } = this.subst.trackReads(() => (rw.value ? this.readWriteValue(e) : this.exprStatement(e)));
+			const body = typeof res === 'string' ? null : res;
+			const code = body ? body.code : (res as string);
+			const lostIdx = rw.held.findIndex((h) => !read.has(h));
+			if (lostIdx >= 0) throw this.error(e, `a compound assignment whose target the translation evaluates apart from its parts (${names[lostIdx]})`);
 			if (!body) return this.marks.blockCode(`do { ${[...binds, this.marks.triedStatement(this.tryPrefix(e), code)].join('; ')} }`);
 			const tp = this.tryPrefix(e);
 			return `({ () ${tp ? 'throws ' : ''}-> ${body.type} in ${[...binds, code].join('; ')} }())`;
@@ -210,7 +211,7 @@ export const assignmentMethods = {
 				const raw = this.refName(left).replace(/`/g, '');
 				const lt = this.declaredTypeOf(left) ?? this.typeOf(left);
 				if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-					return `__tdz_set_${raw}(${this.stored(right, left, lt, checks)})`;
+					return this.marks.tdzWrite(`__tdz_set_${raw}(${this.stored(right, left, lt, checks)})`, raw);
 				}
 				const op = ({ [ts.SyntaxKind.PlusEqualsToken]: '+', [ts.SyntaxKind.MinusEqualsToken]: '-', [ts.SyntaxKind.AsteriskEqualsToken]: '*', [ts.SyntaxKind.SlashEqualsToken]: '/' } as Partial<Record<ts.SyntaxKind, string>>)[e.operatorToken.kind];
 				if (op) {
@@ -256,7 +257,7 @@ export const assignmentMethods = {
 		if (throwing) return throwing;
 		if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(left) && !(this.checker.getSymbolAtLocation(left.name)?.declarations?.length) && !left.name.text.startsWith('#') && !byKey(this, left) && this.isObjectRef(left.expression)) {
 			const recvRaw = this.expr(left.expression);
-			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 			return this.marks.ownTried(`${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
 		}
 		if (ts.isArrayLiteralExpression(left) || ts.isObjectLiteralExpression(left)) {
@@ -282,7 +283,7 @@ export const assignmentMethods = {
 		if (ts.isPropertyAccessExpression(left) && this.isNativeExpando(left)) return `${RT.jsSetNativeExpando}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		if (ts.isPropertyAccessExpression(left) && (this.isExpando(left) || this.core.isUntypedMember(left.expression))) {
 			const recvRaw = this.expr(left.expression);
-			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 			return `${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
 		if (ts.isPropertyAccessExpression(left)) {
@@ -299,8 +300,15 @@ export const assignmentMethods = {
 		}
 		if (ts.isPropertyAccessExpression(left) && (this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || isRegExpLastIndexWrite(left, right, (n) => this.typeOf(n)))) {
 			const recvRaw = this.expr(left.expression);
-			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 			return `${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
+		}
+		// `(anyObj as Shape).prop = v`: write directly through `jsSet` so frozen/sealed/descriptor checks still fire instead of bypassing them via a shape view.
+		if (ts.isPropertyAccessExpression(left) && !this.library) {
+			const recvBare = ts.skipParentheses(left.expression);
+			if ((ts.isAsExpression(recvBare) || ts.isTypeAssertionExpression(recvBare)) && this.isAny(recvBare.expression) && this.isObjectShape(this.typeOf(left.expression).replace(/[?!]$/, ''))) {
+				return this.marks.ownTried(`${RT.jsSet}(${this.expr(recvBare.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`);
+			}
 		}
 		// An array or typed array written at a key that may be no index (`frames[time]`, `sample[Symbol.toPrimitive]`): as script writes it.
 		const elemRecvT = ts.isElementAccessExpression(left) ? this.typeOf(left.expression).replace(/[?!]$/, '') : '';
@@ -323,7 +331,7 @@ export const assignmentMethods = {
 			const isClassRecv = recvType.getConstructSignatures().length > 0 || (ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class));
 			if (isClassRecv && !recvType.getProperty(left.argumentExpression.text)) {
 				const recvRaw = this.expr(left.expression);
-				const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
+				const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !this.marks.classRefOf(recvRaw) ? this.marks.classRef(recvRaw, '.self') : recvRaw;
 				return this.marks.ownTried(`${RT.jsSet}(${recv}, ${swiftString(left.argumentExpression.text)}, ${this.stored(right, left, 'Any?', checks)})`);
 			}
 		}

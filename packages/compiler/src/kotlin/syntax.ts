@@ -4,7 +4,7 @@ import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import type { AsyncSyntax } from '../semantics/async.ts';
 import { KOTLIN_RUNTIME } from '../semantics/runtime.ts';
-import { ERROR_CLASS, isKit, isUntyped, spelledType, type NativeKind, type NativeType, type Spelling } from '../semantics/types.ts';
+import { ERROR_CLASS, isKit, isUntyped, parseNativeType, spelledType, type NativeKind, type NativeType, type Spelling } from '../semantics/types.ts';
 import { dollarIdent, nullableTypeNode } from '../semantics/lang.ts';
 
 const KEYWORDS = new Set(['as', 'break', 'class', 'continue', 'do', 'else', 'false', 'for', 'fun', 'if', 'in', 'interface', 'is', 'null', 'object', 'package', 'return', 'super', 'this', 'throw', 'true', 'try', 'typealias', 'typeof', 'val', 'var', 'when', 'while']);
@@ -467,15 +467,26 @@ export function anyArguments(source: string, target: string): boolean {
 }
 
 /** `code as type`, through the runtime's reified jsAs where only the class can be checked. */
-export function cast(code: string, type: string): string {
+export function cast(code: string, type: string, marks?: { marked(c: string, m: any): string; valueOf(c: string): any; nullableCode(c: string): string }): string {
 	// A type parameter (`T`) is checked nowhere: the value is taken as one.
 	if (/^[A-Z]\??$/.test(type)) return `${RT.jsUnchecked}<${type}>(${code})`;
-	return erased(type) ? `${RT.jsAs}<${type}>(${code})` : `(${code} as ${type})`;
+	const out = erased(type) ? `${RT.jsAs}<${type}>(${code})` : `(${code} as ${type})`;
+	if (marks) {
+		const optional = isNullable(type);
+		marks.marked(out, { op: 'cast', to: parseNativeType(type), optional, implicit: false, of: marks.valueOf(code), spelled: type });
+		if (optional) marks.nullableCode(out);
+	}
+	return out;
 }
 
 /** `code as? type`, as cast. */
-export function safeCast(code: string, type: string): string {
-	return erased(type) ? `${RT.jsAsOrNull}<${type.replace(/\?$/, '')}>(${code})` : `(${code} as? ${type})`;
+export function safeCast(code: string, type: string, marks?: { marked(c: string, m: any): string; valueOf(c: string): any; nullableCode(c: string): string }): string {
+	const out = erased(type) ? `${RT.jsAsOrNull}<${type.replace(/\?$/, '')}>(${code})` : `(${code} as? ${type})`;
+	if (marks) {
+		marks.marked(out, { op: 'cast', to: parseNativeType(type), optional: true, implicit: false, of: marks.valueOf(code), spelled: type });
+		marks.nullableCode(out);
+	}
+	return out;
 }
 
 /** What `typeof` gives of a value Kotlin holds as `type` (non-null), or null where the value decides it. */

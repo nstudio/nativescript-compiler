@@ -232,13 +232,13 @@ export const functionsMethods = {
 	builtinConstructorValue(this: Translator, e: ts.Identifier, decl: ts.Declaration | undefined): string | null {
 		const { asValue, isPropertyReceiver } = isBuiltinValueRef(e, decl, isWriteTarget);
 		if (!asValue) return null;
-		if (ERRORS[e.text]) return `${ERRORS[e.text]}.self`;
+		if (ERRORS[e.text]) return this.marks.classRef(ERRORS[e.text], '.self');
 		if (isPropertyReceiver) return null;
-		if (BUFFER_TYPES.has(e.text)) return `JS${e.text}.self`;
+		if (BUFFER_TYPES.has(e.text)) return this.marks.classRef(`JS${e.text}`, '.self');
 		const ctorBase = BUILTIN_CONSTRUCTOR_CLASSES[e.text];
 		if (ctorBase) {
 			const suffix = ctorBase === 'JSMap' ? '<Any?, Any?>' : ctorBase === 'JSSet' ? '<Any?>' : ctorBase === 'JSWeakMap' ? '<AnyObject, Any?>' : ctorBase === 'JSWeakSet' ? '<AnyObject>' : ctorBase === 'JSWeakRef' ? '<AnyObject>' : '';
-			return `${ctorBase}${suffix}.self`;
+			return this.marks.classRef(`${ctorBase}${suffix}`, '.self');
 		}
 		if (e.text === 'Promise') return 'JSPromiseConstructor.promise';
 		if (e.text === 'Date') return 'jsDateBuiltin';
@@ -392,6 +392,10 @@ export const functionsMethods = {
 
 	/** `(r) => r.id` as a Swift closure with explicit types. */
 	closure(this: Translator, fn: ts.ArrowFunction | ts.FunctionExpression, pad: string[] = []): string {
+		return this.marks.inClosure(() => this.closureInner(fn, pad));
+	},
+
+	closureInner(this: Translator, fn: ts.ArrowFunction | ts.FunctionExpression, pad: string[] = []): string {
 		if (ts.isFunctionExpression(fn) && ((this.library && this.readsArguments(fn)) || (methodValues(this, fn) && isMethodValue(fn)))) return this.methodValue(fn);
 		// A callback whose slot returns void returns nothing, whatever its expression body evaluates to.
 		const ret = this.closureResult(fn).target;

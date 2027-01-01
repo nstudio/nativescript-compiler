@@ -34,7 +34,10 @@ export const accessMethods = {
 	 * `jsGet`/`jsSet`/`jsHasKey`/`jsDelete` of a computed key; of a symbol (`this[sourceKey]`), the JSSymbol itself
 	 * (`jsGetSym`), whose key the runtime may know an object keeps as plain own data.
 	 */
-	keyed(this: Translator, op: 'get' | 'set' | 'has' | 'delete', target: string, key: ts.Expression, value?: string): string { return keyedCall(RT, this.checker, op, target, key, this.propertyKey(key), value); },
+	keyed(this: Translator, op: 'get' | 'set' | 'has' | 'delete', target: string, key: ts.Expression, value?: string): string {
+		const out = keyedCall(RT, this.checker, op, target, key, this.propertyKey(key), value);
+		return op === 'get' ? this.marks.marked(out, { op: 'member', of: this.marks.valueOf(target), name: '', dynamic: true }) : out;
+	},
 
 	/** `this.x` in a static method, of a static field the class declares (or `this.name` via `__receiverName`). */
 	staticOwnRead(this: Translator, e: ts.PropertyAccessExpression): boolean {
@@ -80,7 +83,8 @@ export const accessMethods = {
 			// A Java package's root (`global.android`, `(global as any).okhttp3`): the runtime's package object, as NativeScript's global has it.
 			if (this.isJavaPackage(this.resolve(e.name)) || this.native?.packageRoots?.().has(name)) return `JSJavaPackage(${kotlinString(name)})`;
 			const t = this.typeOf(e);
-			return isUntyped(spelledType(t)) ? `${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})` : this.fromAnyCode(`${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})`, t, true);
+			const read = this.marks.jsGetCode(`${RT.jsGet}(jsGlobalThis, ${kotlinString(name)})`);
+			return isUntyped(spelledType(t)) ? read : this.fromAnyCode(read, t, true);
 		}
 		// A dynamic object (an allSettled result, an enum's object): its field read by name, as its type says.
 		if (arm === 'dynamic') {
@@ -95,7 +99,7 @@ export const accessMethods = {
 			if (fd && ts.isPropertyDeclaration(fd) && fd.initializer && ts.isIdentifier(fd.initializer) && fd.initializer.text === 'Math' && isLibGlobal(this, fd.initializer)) return 'jsMath';
 		}
 		// A value this platform's code never has (the iOS half of `__APPLE__ ? x : null`, narrowed to never): read by name.
-		if (!this.library && this.typeOf(target) === 'Nothing' && !isWriteTarget(e)) return `${RT.jsGet}(${ts.isIdentifier(target) ? ident(target.text) : this.coerce(target, 'Any?')}, ${kotlinString(name)})`;
+		if (!this.library && this.typeOf(target) === 'Nothing' && !isWriteTarget(e)) return this.marks.jsGetCode(`${RT.jsGet}(${ts.isIdentifier(target) ? ident(target.text) : this.coerce(target, 'Any?')}, ${kotlinString(name)})`);
 		if (name === 'raw' && this.symbolName(target) === 'TemplateStringsArray') return `${RT.jsTemplateRaw}(${this.expr(target)})`;
 		if (name === 'description' && this.typeOf(target) === 'JSSymbol') return `${this.expr(target)}.jsDescription`;
 		if (this.isAmbient(e)) return `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})`;
@@ -121,7 +125,7 @@ export const accessMethods = {
 			if (clsName) return `JSPrototypes.of(${clsName}::class.java)`;
 		}
 		if (ts.isPropertyAccessExpression(target) && prototypeClassSymbol(target.expression, target.name.text, this)) {
-			return `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			return this.marks.jsGetCode(`${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`);
 		}
 		if (ts.isIdentifier(target) && isLibGlobal(this, target)) {
 			const constant = LIB_CONSTANTS[`${target.text}.${name}`];
@@ -243,11 +247,12 @@ export const accessMethods = {
 		if (ce) {
 			const calledCe = ts.isCallExpression(e.parent) && e.parent.expression === e;
 			const staticMethod = !calledCe && !isWriteTarget(e) && ce.members.some((m) => ts.isMethodDeclaration(m) && isStatic(m) && (literalKey(m.name, this.checker) ?? m.name.getText()) === name);
-			return `${this.emitClassExprCode(ce)}${staticMethod ? '::' : '.'}${ident(name)}`;
+			const out = `${this.emitClassExprCode(ce)}${staticMethod ? '::' : '.'}${ident(name)}`;
+			return staticMethod ? this.marks.fnRef(out) : out;
 		}
 		if (this.isExpando(e) && !this.native?.untypedClass?.(e) && !this.native?.untypedClass?.(target)) {
 			const t = this.typeOf(e);
-			const code = `${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			const code = e.questionDotToken ? `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})` : this.marks.jsGetCode(`${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`);
 			if (!isWriteTarget(e) && ['String', 'Double', 'Boolean'].includes(t) && convertedRead(e) && augmentedPropertyRead(e, this.checker)) return this.undefinedAs(this.fromAny(code, optionalType(t)), t);
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 		}
@@ -257,7 +262,7 @@ export const accessMethods = {
 		const p = e.parent;
 		const rawCls = this.library ? this.resolve(e.name) : undefined;
 		const cls = rawCls ? (this.native?.unwrapNativeClassSymbol?.(rawCls) ?? rawCls) : undefined;
-		if (cls && cls.flags & ts.SymbolFlags.Class && cls.declarations?.some((d) => this.native?.isNativeDeclaration(d)) && !((ts.isPropertyAccessExpression(p) || ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) && !ts.isExpressionWithTypeArguments(p)) return `${e.getText().replace(/\s+/g, '')}::class.java`;
+		if (cls && cls.flags & ts.SymbolFlags.Class && cls.declarations?.some((d) => this.native?.isNativeDeclaration(d)) && !((ts.isPropertyAccessExpression(p) || ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === e) && !(ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) && !ts.isExpressionWithTypeArguments(p)) return this.marks.classRef(e.getText().replace(/\s+/g, ''), '::class.java');
 		// A field the app's class only types again: the kit class's property, read as the app declares it.
 		const retyped = this.checker.getSymbolAtLocation(e.name)?.valueDeclaration;
 		if (!isWriteTarget(e) && !targetDeclaredUntyped && this.kitRedeclared(retyped)) {
@@ -268,7 +273,7 @@ export const accessMethods = {
 		}
 		if (this.structuralTypeParam(target)) {
 			const t = this.typeOf(e);
-			const code = `${e.questionDotToken ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			const code = e.questionDotToken ? `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})` : this.marks.jsGetCode(`${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`);
 			return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 		}
 		const base = this.typeOf(target);
@@ -282,7 +287,7 @@ export const accessMethods = {
 		if (isNamed(spelledType(base), 'EventData', false) && !(this.core ? !!this.core.kitMember('EventData', name) : (this.library ? ['eventName', 'object'] : ['value', 'item', 'eventName', 'object', 'index', 'view', 'type', 'state', 'deltaX', 'deltaY', 'scale', 'rotation', 'direction', 'action', 'newValue']).includes(name))) {
 			if (this.library) {
 				const t = this.typeOf(e);
-				const code = `${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+				const code = this.marks.jsGetCode(`${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`);
 				return isUntyped(spelledType(t)) || isWriteTarget(e) ? code : this.fromAnyCode(code, t, true);
 			}
 			const t = this.typeOf(e);
@@ -340,7 +345,7 @@ export const accessMethods = {
 		const targetUntyped = this.isAny(target) || (!this.library && !isCoreTarget && !this.narrowing(target) && (isUntyped(spelledType(this.typeOf(target))) || ['Any?', 'Unit', 'Unit?'].includes(this.declaredTypeOf(target) ?? '') || (ts.isPropertyAccessExpression(target) && this.shapeOrInterfaceFieldType(target.expression, target.name.text) === 'Any?')));
 		if (targetUntyped && !staticOwn) {
 			const t = this.typeOf(e);
-			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			const code = e.questionDotToken || inChain ? `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})` : this.marks.jsGetCode(`${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`);
 			// Library mode: a member an untyped object may lack, as script reads it (its type's undefined).
 			return isUntyped(spelledType(t)) || (!this.library && (t === 'Unit' || t === 'Unit?')) || isWriteTarget(e) ? code : this.nullOk.has(e) || isCompared(e) || (!this.library && this.nullTolerant(e) && /^JSRecord</.test(t)) || (!this.library && (e.questionDotToken || inChain) && testsMissing(e)) || (this.library && (e.questionDotToken || inChain) && this.isObjectType(t) && !((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent)) && e.parent.expression === e && !e.parent.questionDotToken)) ? this.fromAny(code, optionalType(t)) : this.library || t === 'Double' ? this.fromAnyCode(code, t, true) : this.fromAny(code, t);
 		}
@@ -392,14 +397,15 @@ export const accessMethods = {
 				return `{ ${params.join(', ')}${params.length ? ' ' : ''}-> super.${method}(${decl.parameters.map((_, k) => `__s${k}`).join(', ')}) }`;
 			}
 			const r = recv();
+			const opt = !!e.questionDotToken || inChain;
 			if (target.kind !== ts.SyntaxKind.SuperKeyword && !isWriteTarget(e) && this.isInstanceKey(e.name)) {
 				const o = this.fresh('__o'),
 					own = this.fresh('__own');
 				const read = `val ${own} = ${RT.jsOwnProperty}(${o}, ${kotlinString(name)}); if (${own} != null) ${this.fromAnyCode(`${own}.value`, this.typeOf(e).replace(/\?$/, ''), true)} else ${o}::${method}`;
-				return r.endsWith('?') ? `${r.slice(0, -1)}?.let { ${o} -> ${read} }` : `${r}.let { ${o} -> ${read} }`;
+				return opt ? `${r}?.let { ${o} -> ${read} }` : `${r}.let { ${o} -> ${read} }`;
 			}
 			// Read through `?.` (`child?.getChildAt`): undefined where the receiver is.
-			return r.endsWith('?') ? `${r.slice(0, -1)}?.let { __r -> __r::${method} }` : `${r}::${method}`;
+			return opt ? `${r}?.let { __r -> __r::${method} }` : this.marks.fnRef(`${r}::${method}`);
 		}
 		// Library mode: a member core's declarations type otherwise than its compiled class (`parent: View` of `index.d.ts`, `ViewBase` compiled): cast.
 		const described = this.library && symbol?.valueDeclaration?.getSourceFile().isDeclarationFile && !isLibDeclaration(symbol.valueDeclaration) && !this.native?.isNativeDeclaration(symbol.valueDeclaration) && !isWriteTarget(e) ? (this.fieldIn(this.checker.getNonNullableType(this.checker.getTypeAtLocation(target)), name) ?? this.compiledField(this.checker.getNonNullableType(this.checker.getTypeAtLocation(target)), name)) : undefined;
@@ -422,7 +428,7 @@ export const accessMethods = {
 		const unknown = (!(symbol?.declarations?.length) || missingOnSelfLiteral) && !e.name.text.startsWith('#') && this.isObjectRef(target);
 		if (((describedClass && !this.declaresCompiledMember(describedClass, name)) || unknown) && !(ts.isCallExpression(e.parent) && e.parent.expression === e && !e.parent.questionDotToken)) {
 			const t = this.typeOf(e);
-			const code = `${e.questionDotToken || inChain ? RT.jsGetIfPresent : RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`;
+			const code = e.questionDotToken || inChain ? `${RT.jsGetIfPresent}(${this.expr(target)}, ${kotlinString(name)})` : this.marks.jsGetCode(`${RT.jsGet}(${this.expr(target)}, ${kotlinString(name)})`);
 			// Called (`x.callback?.(…)`): the function as script holds it, which the call reads.
 			return isUntyped(spelledType(t)) || isWriteTarget(e) || (ts.isCallExpression(e.parent) && e.parent.expression === e) ? code : this.fromAnyCode(code, t, true);
 		}
@@ -581,7 +587,8 @@ export const accessMethods = {
 		const keyCode = typeof key === 'string' ? kotlinString(key) : this.keyText(key);
 		const named = typeof key !== 'string' && keyCode.includes(value) ? kotlinString(key.getText()) : keyCode;
 		const field = target && ts.skipOuterExpressions(target, ts.OuterExpressionKinds.Parentheses);
-		if (!write && field && nullishField(this, field) && value.endsWith('.optional')) return `${value.slice(0, -'.optional'.length)}.present(${named})`;
+		const optBase = this.marks.nullishOptionalBase(value);
+		if (!write && field && nullishField(this, field) && optBase !== null) return `${optBase}.present(${named})`;
 		return `(${value} ?: ${missing}(${named}))`;
 	},
 
@@ -680,7 +687,7 @@ export const accessMethods = {
 		}
 		// A key the type does not declare (`activity['_callbacks']` on a Java object, `button['testAttr']`), the object's by name.
 		if (ts.isStringLiteral(key) && !this.checker.getNonNullableType(this.checker.getTypeAtLocation(e.expression)).getProperty(key.text)) {
-			const code = `${opt ? RT.jsGetIfPresent : RT.jsGet}(${optRecv}, ${kotlinString(key.text)})`;
+			const code = opt ? `${RT.jsGetIfPresent}(${optRecv}, ${kotlinString(key.text)})` : this.marks.jsGetCode(`${RT.jsGet}(${optRecv}, ${kotlinString(key.text)})`);
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || isWriteTarget(e) ? code : this.fromAnyCode(code, rt, true);
 		}
@@ -694,7 +701,7 @@ export const accessMethods = {
 			const dotQ = q || (opt ? '?' : '');
 			if (prop && prop.flags & ts.SymbolFlags.Method && !called && !this.isFunctionField(prop)) {
 				const method = this.isCompiledMethod(prop) ? this.compiledMethodIdent(prop, key.text) : ident(key.text);
-				return dotQ === '?' ? `${optRecv}?.let { __r -> __r::${method} }` : `${target}::${method}`;
+				return dotQ === '?' ? `${optRecv}?.let { __r -> __r::${method} }` : this.marks.fnRef(`${target}::${method}`);
 			}
 			return `${opt ? optRecv : target}${dotQ}.${ident(fieldMember(key, key.text))}`;
 		}

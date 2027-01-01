@@ -196,8 +196,9 @@ export const placementMethods = {
 			if (decl && ts.isFunctionDeclaration(decl) && decl.body && !decl.getSourceFile().isDeclarationFile && !decl.parameters.some((p, k) => (p.dotDotDotToken && !(impl && k === decl.parameters.length - 1)) || isThisParameter(p)) && !this.implicitThis(decl)) {
 				const fn = ts.isIdentifier(e) ? this.functionValue(e) : this.namespaceMember(e as ts.PropertyAccessExpression)!;
 				// Inside a class with a member of its name, `::f` is the member: the top-level function is called by its package.
-				const shadowed = this.appModule && /^::[\w`]+$/.test(fn) && ts.isSourceFile(decl.parent) && this.enclosingMemberNamed(fnId, fn.slice(2));
-				return this.untypedFunction(decl, shadowed ? `${this.appModule}.${fn.slice(2)}` : fn.includes('::') ? `(${fn})` : fn, !shadowed);
+				const unq = this.marks.unqualifiedFnRef(fn);
+				const shadowed = !!(this.appModule && unq && ts.isSourceFile(decl.parent) && this.enclosingMemberNamed(fnId, unq));
+				return this.untypedFunction(decl, shadowed ? `${this.appModule}.${unq}` : this.marks.callable(fn), !shadowed);
 			}
 		}
 		if (isUntyped(spelledType(target)) && !isWriteTarget(e)) {
@@ -241,7 +242,7 @@ export const placementMethods = {
 		}
 		if (!this.library && array && /^(Pair|Triple)</.test(source)) {
 			const raw = this.expr(e);
-			if (this.marks.markOf(raw)?.op === 'array' || /^jsArrayOf</.test(raw)) return raw;
+			if (this.marks.markOf(raw)?.op === 'array') return raw;
 			const parts = source.startsWith('Triple') ? ['first', 'second', 'third'] : ['first', 'second'];
 			const nullable = isNullable(source) || isNullable(this.declaredTypeOf(e) ?? '');
 			const converted = `(${raw})${nullable ? '?' : ''}.let { __t -> ${RT.jsArrayOf}<${array[1]}>(${parts.map((p) => `__t.${p}`).join(', ')}) }`;
@@ -561,7 +562,7 @@ export const placementMethods = {
 				const fnNull = /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(value);
 				const fnType = `(${g!.params.join(', ')}) -> ${g!.ret}`;
 				const body = `{ ${g!.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> ${g!.ret === 'Unit' ? call : this.convert(call, f!.ret, g!.ret)} }`;
-				const out = fnNull ? `${value.includes('::') ? `(${value})` : value}?.let { __f -> ${body} }` : `kotlin.run<${fnType}> { val __f = ${value}; ${body} }`;
+				const out = fnNull ? `${this.marks.callable(value)}?.let { __f -> ${body} }` : `kotlin.run<${fnType}> { val __f = ${value}; ${body} }`;
 				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : fnNull ? this.marks.nullableCode(out) : out;
 			}
 			// A declared function where one of fewer parameters is wanted: called by name, so the rest take their defaults.
@@ -598,13 +599,16 @@ export const placementMethods = {
 			if (f && g && (f.params.length <= g.params.length || extraTrailing) && (f.params.length !== g.params.length || voidPromiseRet || looseRet || untypedRet || f.params.some((p, k) => k < g.params.length && p !== g.params[k] && this.convert('x', g.params[k], p) !== 'x')) && (g.ret === 'Unit' || g.ret === f.ret || voidPromiseRet || looseRet || untypedRet || (isUntyped(spelledType(g.ret)) && (this.library || f.ret !== 'Unit' || extraTrailing)))) {
 				const names = g.params.map((_, k) => this.marks.pureCode(`__a${k}`));
 				const fn = this.functionValue(e);
+				const callableFn = this.marks.callable(fn);
 				// A function field Kotlin declares nullable (one left unset): unwrapped where it is called.
 				const unwrap = /^\(.*\)\?$/.test(this.declaredTypeOf(e) ?? '') && !/\)\?$/.test(source) ? '!!' : '';
 				const passed = f.params.map((p, k) => (k < g.params.length ? this.convert(names[k], g.params[k], p) : p === 'Unit' || p === 'Unit?' ? 'Unit' : 'null'));
-				const called = `${fn.includes('::') ? `(${fn})` : fn}${unwrap}(${passed.join(', ')})`;
-				// An untyped result (or Promise<void> into Promise<T | void>) is read as the slot's.
-				const call = looseRet ? (['String', 'Double', 'Boolean'].includes(g.ret) ? this.undefinedAs(called, g.ret) : this.asserted(called)) : voidPromiseRet || (isUntyped(spelledType(f.ret)) && g.ret !== 'Unit' && !isUntyped(spelledType(g.ret)) && !this.library) ? this.fromAny(called, g.ret) : f.ret === 'Unit' && g.ret !== 'Unit' ? `${called}; null` : called;
-				const adapter = `{ ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${g.params.length ? ' -> ' : ''}${call} }`;
+				const makeAdapter = (callee: string) => {
+					const called = `${callee}(${passed.join(', ')})`;
+					// An untyped result (or Promise<void> into Promise<T | void>) is read as the slot's.
+					const call = looseRet ? (['String', 'Double', 'Boolean'].includes(g.ret) ? this.undefinedAs(called, g.ret) : this.asserted(called)) : voidPromiseRet || (isUntyped(spelledType(f.ret)) && g.ret !== 'Unit' && !isUntyped(spelledType(g.ret)) && !this.library) ? this.fromAny(called, g.ret) : f.ret === 'Unit' && g.ret !== 'Unit' ? `${called}; null` : called;
+					return `{ ${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')}${g.params.length ? ' -> ' : ''}${call} }`;
+				};
 				// An optional member (`closeCallback?: …`) given to an optional parameter (`cb?: …`): undefined stays undefined,
 				// as the checker without strictNullChecks types neither as optional.
 				const member = ts.isPropertyAccessExpression(e) ? this.resolve(e.name)?.valueDeclaration : undefined;
@@ -615,21 +619,21 @@ export const placementMethods = {
 				// The function as it is now, equal to its other adaptations and to itself (a listener added and later removed).
 				const fnNull = this.marks.isNullableCode(fn);
 				if (g.params.length <= 4 && keepsIdentity('function', e)) {
-					const held = adapter.replace(`${fn.includes('::') ? `(${fn})` : fn}${unwrap}(`, '__f(');
+					const held = makeAdapter('__f');
 					const adapt = `${adaptOf(g.params.length)}<${[...g.params, g.ret].join(', ')}>(__f) ${held}`;
 					if (/\)\?$/.test(source) || unwrap || optional || fnNull) {
 						const value = fnNull ? fn : this.expr(e);
 						if (/\)\?$/.test(target)) return this.marks.nullableCode(`${value}?.let { __f -> ${adapt} }`);
 						return this.isAsserted(value) ? `${value}.let { __f -> ${adapt} }` : this.asserted(`${value}?.let { __f -> ${adapt} }`);
 					}
-					return `${fn.includes('::') ? `(${fn})` : fn}.let { __f -> ${adapt} }`;
+					return `${callableFn}.let { __f -> ${adapt} }`;
 				}
 				if (/\)\?$/.test(source) || optional || fnNull) {
 					const value = fnNull ? fn : this.expr(e);
-					const out = `${value}?.let { __f -> ${adapter.replace(fn.includes('::') ? `(${fn})` : fn, '__f')} }`;
+					const out = `${value}?.let { __f -> ${makeAdapter(`__f${unwrap}`)} }`;
 					return /\)\?$/.test(target) ? this.marks.nullableCode(out) : this.asserted(out);
 				}
-				return adapter;
+				return makeAdapter(`${callableFn}${unwrap}`);
 			}
 		}
 		const shapeFieldT = !this.library && ts.isPropertyAccessExpression(bare) ? this.shapeOrInterfaceFieldType(bare.expression, bare.name.text) : undefined;
@@ -673,7 +677,7 @@ export const placementMethods = {
 				const fnNull = /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(fn);
 				const body = `${g.params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.slice(0, f.params.length).join(', ')}); null`;
 				const held = g.params.length <= 4 && keepsIdentity('function', e) ? `${adaptOf(g.params.length)}<${[...g.params, g.ret].join(', ')}>(__f) { ${body} }` : `{ ${body} }`;
-				const out = `${fn.includes('::') ? `(${fn})` : fn}${fnNull ? '?' : ''}.let { __f -> ${held} }`;
+				const out = `${this.marks.callable(fn)}${fnNull ? '?' : ''}.let { __f -> ${held} }`;
 				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : fnNull ? this.marks.nullableCode(out) : out;
 			}
 		}
@@ -684,7 +688,7 @@ export const placementMethods = {
 			const fn = this.functionValue(e);
 			const fnNull = /^\(.*\)\?$/.test(source) || this.marks.isNullableCode(fn);
 			if (params.length <= 4 && keepsIdentity('function', e)) {
-				const out = `${fn.includes('::') ? `(${fn})` : fn}${fnNull ? '?' : ''}.let { __f -> ${adaptOf(params.length)}<${[...params, 'Unit'].join(', ')}>(__f) { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
+				const out = `${this.marks.callable(fn)}${fnNull ? '?' : ''}.let { __f -> ${adaptOf(params.length)}<${[...params, 'Unit'].join(', ')}>(__f) { ${params.map((p, k) => `${names[k]}: ${p}`).join(', ')} -> __f(${names.join(', ')}) } }`;
 				return fnNull && !/\)\?$/.test(target) ? this.asserted(out) : fnNull ? this.marks.nullableCode(out) : out;
 			}
 			if (fnNull) {
@@ -729,12 +733,12 @@ export const placementMethods = {
 		if ((this.lenient || this.lenientApp || this.inPluginFile(e)) && sb !== tb && this.sourceClassNames().has(sb) && this.sourceClassNames().has(tb)) return this.classCast(this.functionValue(e), source, target);
 		if (sb !== tb && this.sourceClassNames().has(tb) && ['Double', 'String', 'Boolean'].includes(sb)) return isNullable(target) ? `((${this.functionValue(e)} as Any?) as? ${tb})` : this.fromAny(this.functionValue(e), target);
 		// Library/plugin/app mode: one Java class where script declares another (`getActivity()`'s FragmentActivity for an AppCompatActivity, `Throwable` for `Exception`, `Exception` for `FacebookException`): cast, as script trusts it.
-		if (sb !== tb && (/^[a-z]\w*(\.\w+)+$/.test(sb) || sb === 'Throwable' || sb === 'Exception') && (/^[a-z]\w*(\.\w+)+$/.test(tb) || tb === 'Throwable' || tb === 'Exception')) return cast(this.functionValue(e), target);
+		if (sb !== tb && (/^[a-z]\w*(\.\w+)+$/.test(sb) || sb === 'Throwable' || sb === 'Exception') && (/^[a-z]\w*(\.\w+)+$/.test(tb) || tb === 'Throwable' || tb === 'Exception')) return cast(this.functionValue(e), target, this.marks);
 		// A Java collection where Java's wildcard (`Map<String, ?>`) or `List<T>` is declared mutable: the declared one, unchecked.
-		if (/^Mutable(Map|List|Set|Collection|Iterator|Iterable)</.test(tb)) return cast(this.functionValue(e), target);
+		if (/^Mutable(Map|List|Set|Collection|Iterator|Iterable)</.test(tb)) return cast(this.functionValue(e), target, this.marks);
 		// The generated kit: a base class's instance where script's type names a subclass (an ActionItem as a NavigationButton),
 		// which script lets through: cast, failing where it is no such instance.
-		if (this.generatedKit && sb !== tb && this.core?.has(sb) && this.core.has(tb) && this.core.kitExtends?.(tb, sb)) return cast(this.functionValue(e), target);
+		if (this.generatedKit && sb !== tb && this.core?.has(sb) && this.core.has(tb) && this.core.kitExtends?.(tb, sb)) return cast(this.functionValue(e), target, this.marks);
 		const head = (t: string) => /^(JS(?:Promise|Array|Map|Set|Generator|Iterator|WeakRef))</.exec(t)?.[1];
 		const structuralHead = (t: string) => /^(JS(?:Promise|Array|Record|Map|Nullish)|Pair|Triple)</.exec(t)?.[1];
 		const elementSource = isNullable(this.declaredTypeOf(e) ?? '') ? optionalType(source) : source;
@@ -896,7 +900,7 @@ export const placementMethods = {
 	/** `code` of class `from` where class `to` goes: a cast only where it narrows, to a subclass or out of null. */
 	classCast(this: Translator, code: string, from: string, to: string): string {
 		if (this.extendsClass(from.replace(/\?$/, ''), to.replace(/\?$/, '')) && (isNullable(to) || !isNullable(from))) return code;
-		return cast(code, to);
+		return cast(code, to, this.marks);
 	},
 
 	/**
@@ -951,7 +955,7 @@ export const placementMethods = {
 				if (this.cyclicFunctions.has(decl)) return ref;
 				if (this.appModule && ref.startsWith(`${this.appModule}.`)) return pkgFnLambda(ref, decl);
 				const dot = ref.lastIndexOf('.');
-				return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
+				return dot < 0 ? this.marks.fnRef(`::${ref}`, ref) : this.marks.fnRef(`${ref.slice(0, dot)}::${ref.slice(dot + 1)}`);
 			}
 		}
 		if (ts.isPropertyAccessExpression(e) && this.namespaceMember(e)) {
@@ -960,7 +964,7 @@ export const placementMethods = {
 				const ref = this.namespaceMember(e)!;
 				if (this.appModule && ref.startsWith(`${this.appModule}.`)) return pkgFnLambda(ref, decl);
 				const dot = ref.lastIndexOf('.');
-				return dot < 0 ? `::${ref}` : `${ref.slice(0, dot)}::${ref.slice(dot + 1)}`;
+				return dot < 0 ? this.marks.fnRef(`::${ref}`, ref) : this.marks.fnRef(`${ref.slice(0, dot)}::${ref.slice(dot + 1)}`);
 			}
 		}
 		return this.expr(e);

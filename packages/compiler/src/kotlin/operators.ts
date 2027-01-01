@@ -64,7 +64,7 @@ export const operatorsMethods = {
 		switch (op) {
 			case K.EqualsToken: {
 				const assigned = this.assignment(e.left, e.right);
-				const plain = /^(jsSet\(|\w+\.set\()/.test(assigned) || !assigned.includes(' = ');
+				const plain = !this.marks.isOp(assigned, 'assign');
 				// A value the caller holds (`subst`, an assignment used as a value) is not read back: a getter would run.
 				return ts.isExpressionStatement(e.parent) || (ts.isParenthesizedExpression(e.parent) && ts.isExpressionStatement(e.parent.parent)) || ts.isForStatement(e.parent) || plain || this.subst.has(e.right) ? assigned : `kotlin.run { ${assigned}; ${target()} }`;
 			}
@@ -230,7 +230,7 @@ export const operatorsMethods = {
 				const nullableLeft = (!!assertedLeft || ((ts.isIdentifier(e.left) || ts.isPropertyAccessExpression(e.left)) && this.declaredTypeOf(e.left) === optionalType(leftType))) && leftType !== optionalType(leftType);
 				let leftValue = leftType === t || isUntyped(spelledType(t)) ? v : leftType === optionalType(t) ? this.unwrapped(v) : isUntyped(spelledType(leftType)) ? (this.library ? this.fromAnyCode(v, t, true) : this.fromAny(v, t)) : t === 'Boolean' ? `${RT.jsTruthy}(${v})` : v;
 				const left = this.maybeUndefined(e.left) ?? l();
-				const leftIsJsAnd = op === K.BarBarToken && (left.startsWith(`(${RT.jsAnd}(`) || left.startsWith(`${RT.jsAnd}(`));
+				const leftIsJsAnd = op === K.BarBarToken && this.marks.isHelper(left, 'jsAnd');
 				if (leftIsJsAnd && !isUntyped(spelledType(t))) leftValue = this.fromAny(v, t);
 				// `a && a.get()` with an object `a`: undefined when it is missing.
 				// Tested for truth (`a && b && b.c`, `if (a && b)`): the missing value as it is.
@@ -254,12 +254,15 @@ export const operatorsMethods = {
 				if (nullableLeft && leftValue === v && !isUntyped(spelledType(t))) leftValue = op === K.BarBarToken ? this.unwrapped(v) : this.undefinedAs(v, t);
 				// A truthy left operand is present, whatever Kotlin types its read (`a?.b`, a record's value).
 				if (op === K.BarBarToken && leftValue === v && !isNullable(t) && !isUntyped(spelledType(t))) {
-					leftValue = left.startsWith(`(${RT.jsAnd}(`) || left.startsWith(`${RT.jsAnd}(`) ? this.fromAny(v, t) : this.unwrapped(v);
+					leftValue = this.marks.isHelper(left, 'jsAnd') ? this.fromAny(v, t) : this.unwrapped(v);
 				}
 				// `done && subscriber.complete()` as a value: the falsy left operand, else undefined.
-				if (op === K.AmpersandAmpersandToken && !ts.isExpressionStatement(at) && this.typeOf(e.right) === 'Unit' && t !== 'Unit' && leftType.replace(/\?$/, '') === t.replace(/\?$/, '')) return `${RT.jsAnd}<${optionalType(t)}>(${left}) { ${this.expr(e.right)}; null }`;
+				if (op === K.AmpersandAmpersandToken && !ts.isExpressionStatement(at) && this.typeOf(e.right) === 'Unit' && t !== 'Unit' && leftType.replace(/\?$/, '') === t.replace(/\?$/, '')) return this.marks.marked(`${RT.jsAnd}<${optionalType(t)}>(${left}) { ${this.expr(e.right)}; null }`, { op: 'helper', name: 'jsAnd', of: this.marks.valueOf(left), rest: '' });
 				if (op === K.AmpersandAmpersandToken && t === 'Boolean' && (nullableLeft || ts.isOptionalChain(e.left))) return `(${RT.jsTruthy}(${left}) && ${right})`;
-				if (leftValue === v) return `${op === K.BarBarToken ? RT.jsOr : RT.jsAnd}(${left}) { ${right} }`;
+				if (leftValue === v) {
+					const out = `${op === K.BarBarToken ? RT.jsOr : RT.jsAnd}(${left}) { ${right} }`;
+					return op === K.AmpersandAmpersandToken ? this.marks.marked(out, { op: 'helper', name: 'jsAnd', of: this.marks.valueOf(left), rest: '' }) : out;
+				}
 				// A boolean of a value's truth: the truth itself, as the operator gives it.
 				if (leftValue === `${RT.jsTruthy}(${v})` && t === 'Boolean') return `(${RT.jsTruthy}(${left}) ${sym} ${right})`;
 				// jsTruthy's contract makes the tested value non-null where it holds.

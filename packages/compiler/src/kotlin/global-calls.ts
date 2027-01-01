@@ -159,7 +159,7 @@ export const globalCallsMethods = {
 			const rt = this.typeOf(e);
 			return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 		}
-		const own = `${this.refName(callee)}${this.states.nullishRead(callee) ? '.optional' : ''}`;
+		const own = this.states.nullishRead(callee) ? this.marks.nullishOptional(this.refName(callee)) : this.refName(callee);
 		const qualified = this.appModule && shadowedByMember(e, this.resolve(callee)?.declarations?.[0], own, ident) ? `${this.appModule}.${own}` : own;
 		const fn = this.narrowed(callee, qualified);
 		const nullable = heldFunctionType(fnType) !== null;

@@ -40,18 +40,18 @@ export const expressionsMethods = {
 		this.refuseScopedExpr(e);
 		if (this.heldParts.has(e)) return this.subst.get(e)!;
 		if (globalProxyUse(e, this.checker)) throw this.limit(e, 'proxy', '`Proxy`');
-		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) return this.erasedResult(e, `${this.nullishCode(e)}${this.lenientApp ? '.jsAny' : '.optional'}`);
+		if (ts.isCallExpression(e) && !this.nullishCalls.has(e) && !this.subst.has(e) && this.states.nullishRead(e)) return this.erasedResult(e, this.lenientApp ? `${this.nullishCode(e)}.jsAny` : this.marks.nullishOptional(this.nullishCode(e)));
 		const shapeNonNullish = !this.library && ts.isPropertyAccessExpression(e) && (() => { const sf = this.shapeOrInterfaceFieldType(e.expression, e.name.text); return !!sf && !sf.startsWith('JSNullish<'); })();
 		if (nullishField(this, e) && !shapeNonNullish && !this.nullishCalls.has(e) && !this.subst.has(e)) {
 			const use = this.states.nullishFieldUse(e);
 			const m = use === 'member' && this.states.nullishMemberKey(e);
 			const q = ts.isOptionalChain(e) ? '?' : '';
-			return m ? `${this.nullishCode(e)}${q}.${m.set ? 'presentToSet' : 'present'}(${kotlinString(m.key)})` : `${this.nullishCode(e)}${q}.${use === 'converted' ? 'jsAny' : 'optional'}`;
+			return m ? `${this.nullishCode(e)}${q}.${m.set ? 'presentToSet' : 'present'}(${kotlinString(m.key)})` : use === 'converted' ? `${this.nullishCode(e)}${q}.jsAny` : this.marks.nullishOptional(this.nullishCode(e), !!q);
 		}
 		if (!this.nullishReceivers.has(e) && this.states.nullishElementReceiver(e)) {
 			this.nullishReceivers.add(e);
 			try {
-				return `${this.expr(e)}?.optional`;
+				return this.marks.nullishOptional(this.expr(e), true);
 			} finally {
 				this.nullishReceivers.delete(e);
 			}
@@ -108,7 +108,8 @@ export const expressionsMethods = {
 			// `(slot ??= new Map()).set(…)`: the target as the expression's type, which the target itself may hold untyped.
 			const after = this.expr(e.left);
 			const t = this.typeOf(e);
-			const untyped = this.isAny(e.left) || after.startsWith(`${RT.jsGet}(`);
+			const afterMark = this.marks.markOf(after);
+			const untyped = this.isAny(e.left) || this.marks.isHelper(after, 'jsGet') || (afterMark?.op === 'member' && !!afterMark.dynamic);
 			// A record's entry reads back nullable, though TypeScript types it as the value.
 			const entry = ts.isElementAccessExpression(e.left) && isKit(spelledType(this.typeOf(e.left.expression).replace(/\?$/, '')), 'JSRecord') && t !== 'Unit' && !isNullable(t);
 			// `x ??= v` is never nullish after it where null checks are strict (lenient code may assign a missing value).
@@ -206,7 +207,7 @@ export const expressionsMethods = {
 			if (this.states.nullishRead(e)) {
 				if (isWriteTarget(e)) throw this.error(e, 'a compound assignment to a slot that may be null or undefined both');
 				if (this.lenientApp) return `${this.refName(e)}.jsAny`;
-				return this.narrowed(e, `${this.refName(e)}.optional`);
+				return this.narrowed(e, this.marks.nullishOptional(this.refName(e)));
 			}
 			return this.identifier(e);
 		}
@@ -214,8 +215,9 @@ export const expressionsMethods = {
 			const piece = (span: ts.TemplateSpan) => templateSubstitution(this, span);
 			// `${x}` alone: the conversion itself, where it gives a string (a String value may still hold null, which the template prints).
 			if (!e.head.text && e.templateSpans.length === 1 && !e.templateSpans[0].literal.text) {
-				const only = piece(e.templateSpans[0]);
-				if (/^js(ToString(Throwing)?)?\(/.test(only)) return only;
+				const span = e.templateSpans[0];
+				const only = piece(span);
+				if (this.untypedOperation(span) || this.marks.isHelper(only, 'jsToString')) return only;
 			}
 			let out = escapeText(e.head.text);
 			for (const span of e.templateSpans) out += `\${${piece(span)}}` + escapeText(span.literal.text);
@@ -245,11 +247,11 @@ export const expressionsMethods = {
 			// a type admitting undefined or null: the null it may be.
 			const held = !this.library && !this.lenient && !ts.isSatisfiesExpression(e) && isNullable(to) && assertsNullable(this.checker, e) ? this.maybeUndefined(e.expression) : null;
 			if (held && from.replace(/\?$/, '') === to.slice(0, -1)) return held;
-			if (held && this.isObjectRef(e) && this.isObjectRef(e.expression)) return safeCast(held, to.slice(0, -1));
+			if (held && this.isObjectRef(e) && this.isObjectRef(e.expression)) return safeCast(held, to.slice(0, -1), this.marks);
 			const iterated = this.iterableCast(e);
 			if (iterated) return iterated;
 			const shared = this.uncheckedCast(e);
-			if (shared) return cast(this.expr(innerAsNever), shared);
+			if (shared) return cast(this.expr(innerAsNever), shared, this.marks);
 			const wider = isUntyped(spelledType(from)) ? this.widenedAssertion(e) : null;
 			if (wider) return this.fromAny(this.expr(innerAsNever), isNullable(to) ? optionalType(wider) : wider);
 			// The assertion is erased in JavaScript: where Kotlin needs the type, the value is converted as script converts it there.
@@ -501,36 +503,37 @@ export const expressionsMethods = {
 
 	/** A value as JavaScript converts it to a string (`String(x)`, `${x}`, `'' + x`). */
 	str(this: Translator, e: ts.Expression): string {
+		const markStr = (code: string) => this.marks.marked(code, { op: 'helper', name: 'jsToString', of: this.marks.valueOf(code), rest: '' });
 		if (ts.skipOuterExpressions(e).kind === ts.SyntaxKind.NullKeyword) return '"null"';
-		if (notedField(this.states, e) || this.states.nullDistinct(e)) return `${RT.jsToString}(${this.coerce(e, 'Any?')})`;
+		if (notedField(this.states, e) || this.states.nullDistinct(e)) return markStr(`${RT.jsToString}(${this.coerce(e, 'Any?')})`);
 		const erased = this.erasedString(e);
 		if (erased) return erased;
 		const maybe = this.maybeUndefined(e);
-		if (maybe) return `${RT.jsToString}(${maybe})`;
+		if (maybe) return markStr(`${RT.jsToString}(${maybe})`);
 		// An app's `a?.b` typed present: Kotlin's chain gives a nullable, undefined where it stops.
-		if (!this.library && ['String', 'Double', 'Boolean'].includes(this.typeOf(e)) && this.optionalChainEnd(e)) return `${RT.jsToString}(${this.expr(e)})`;
+		if (!this.library && ['String', 'Double', 'Boolean'].includes(this.typeOf(e)) && this.optionalChainEnd(e)) return markStr(`${RT.jsToString}(${this.expr(e)})`);
 		const t = this.typeOf(e);
 		// A number or boolean an untrusted value was placed in converts as JavaScript converts undefined.
 		if (!this.library && (t === 'Double' || t === 'Boolean') && this.heldNullable(e, t)) {
 			this.nullOk.add(e);
-			return `${RT.jsToString}(${this.expr(e)})`;
+			return markStr(`${RT.jsToString}(${this.expr(e)})`);
 		}
 		// A string declared nullable converts as JavaScript converts undefined.
 		if (t === 'String') {
 			const code = this.expr(e);
 			// A string the code asserts present (a call declared `string` returning null) converts as JavaScript converts null.
-			if (this.isAsserted(code)) return `${RT.jsToString}(${this.unasserted(code)})`;
-			return this.declaredTypeOf(e)?.endsWith('?') ? `${RT.jsToString}(${code})` : code;
+			if (this.isAsserted(code)) return markStr(`${RT.jsToString}(${this.unasserted(code)})`);
+			return this.declaredTypeOf(e)?.endsWith('?') ? markStr(`${RT.jsToString}(${code})`) : code;
 		}
 		if (t === 'Double' || t === 'Boolean') {
 			const code = this.expr(e),
 				held = this.undefinedConverted(code);
-			return held ? `${RT.jsToString}(${held})` : `${RT.js}(${code})`;
+			return markStr(held ? `${RT.jsToString}(${held})` : `${RT.js}(${code})`);
 		}
 		// A value read as present (`${savedInstanceState}` of a Bundle that may be null): converted as it is.
 		const code = this.expr(e);
 		// A string only null may be missing from (`string | null`): null, as Kotlin holds both as one.
 		if (t === 'String?' && onlyNull(this.checker.getTypeAtLocation(e))) return `(${code} ?: "null")`;
-		return `${RT.jsToString}(${this.isAsserted(code) && this.marks.isPath(this.unasserted(code)) ? this.unasserted(code) : code})`;
+		return markStr(`${RT.jsToString}(${this.isAsserted(code) && this.marks.isPath(this.unasserted(code)) ? this.unasserted(code) : code})`);
 	},
 };

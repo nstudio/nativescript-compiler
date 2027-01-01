@@ -135,19 +135,14 @@ export const objectClassesMethods = {
 			// A symbol-keyed method (`[Symbol.hasInstance]`) is held present: one the object lacks is a TypeError when called.
 			const symbolField = (f: ShapeField) => {
 				const read = field(f);
-				const fn = symbolic.includes(f) && !isOptional(f.type) && /^FunctionCell_\w+\.fromScriptOrNil\(/.test(read) ? functionParts(f.type) : null;
+				const fn = symbolic.includes(f) && !isOptional(f.type) && this.marks.cellOf(read)?.kind === 'fromScriptOrNil' ? functionParts(f.type) : null;
 				if (!fn || fn.rest >= 0) return read;
 				const missing = `{ (${fn.params.map((p) => `_: ${p.replace(/^@escaping /, '')}`).join(', ')}) throws -> ${fn.result} in throw JSException(JSTypeError(${swiftString(`${f.name} is not a function`)})) }`;
 				return `(${read} ?? ${missing})`;
 			};
 			lines.push(`        self.init(${[...initOrder(allFields).map((f) => `${label(memberOf(f))}: ${symbolField(f)}`), `jsOrder: ${RT.jsAsDynamic}(jsObject)?.jsKeys`].join(', ')})`);
 			lines.push(`        jsExtra = ${RT.jsAsDynamic}(jsObject)`, '    }');
-			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols });
-			if (symMembers[0]?.startsWith('    var jsKeys: [String] { ')) {
-				const baseKeys = symMembers[0].slice('    var jsKeys: [String] { '.length, -2);
-				const baseExpr = baseKeys.startsWith('var __k:') ? `({ () -> [String] in ${baseKeys} }())` : baseKeys;
-				symMembers[0] = `    var jsKeys: [String] { let base: [String] = ${baseExpr}; return base + (jsExtra?.jsKeys ?? []).filter { !base.contains($0) } }`;
-			}
+			const symMembers = this.dynamicMembers(shapePlanOfShape([], true), { fields, className, symbols, includeExtraKeys: true });
 			lines.push(...symMembers, '}');
 			return lines.join('\n');
 		}
@@ -387,7 +382,7 @@ export const objectClassesMethods = {
 
 	/** `JSDynamic`: the object's keys (`plan`, its plan's state) and members by name, for printing, JSON and untyped access. */
 	dynamicMembers(this: Translator, plan: ShapePlan, members: DynamicMembers): string[] {
-		const { className, override = false, methods = [], symbols = [], symbolMethods = [], raw = new Set<string>(), accessors = [], symbolKeyedBase = false, symbolCollectBase = false, classNameMember = true, byName, hasMember = byName ? { inherits: byName.inherits } : undefined } = members;
+		const { className, override = false, methods = [], symbols = [], symbolMethods = [], raw = new Set<string>(), accessors = [], symbolKeyedBase = false, symbolCollectBase = false, classNameMember = true, byName, hasMember = byName ? { inherits: byName.inherits } : undefined, includeExtraKeys = false } = members;
 		const fields = members.fields.filter(isPropertyField);
 		if (!this.library && plan.kind === 'class') {
 			recordDynamicClassTypes(this.shapeDynamicTypes, this.shapeDeserializedTypes, fields, accessors, methods, symbols);
@@ -423,14 +418,14 @@ export const objectClassesMethods = {
 			| { kind: 'cond'; cond: string; key: string }
 			| { kind: 'spread'; expr: string }
 			| { kind: 'expando' };
-		const buildSwiftKeyList = (parts: SwiftKeyPart[]): string => {
-			if (!parts.length) return '[]';
-			if (parts.every((p) => p.kind === 'literal')) return `[${parts.map((p) => p.key).join(', ')}]`;
+		const buildSwiftKeyList = (parts: SwiftKeyPart[]): { code: string; isBlock: boolean } => {
+			if (!parts.length) return { code: '[]', isBlock: false };
+			if (parts.every((p) => p.kind === 'literal')) return { code: `[${parts.map((p) => p.key).join(', ')}]`, isBlock: false };
 			if (parts.length === 1) {
 				const only = parts[0];
-				if (only.kind === 'spread') return only.expr;
-				if (only.kind === 'expando') return 'jsExpando?.jsKeys ?? []';
-				if (only.kind === 'cond') return `${only.cond} ? [${only.key}] : []`;
+				if (only.kind === 'spread') return { code: only.expr, isBlock: false };
+				if (only.kind === 'expando') return { code: 'jsExpando?.jsKeys ?? []', isBlock: false };
+				if (only.kind === 'cond') return { code: `${only.cond} ? [${only.key}] : []`, isBlock: false };
 			}
 			const cap = Math.max(4, parts.length + (parts.some((p) => p.kind === 'spread' || p.kind === 'expando') ? 4 : 0));
 			const stmts: string[] = [`var __k: [String] = []`, `__k.reserveCapacity(${cap})`];
@@ -441,11 +436,11 @@ export const objectClassesMethods = {
 				else stmts.push(`__k.append(contentsOf: ${p.expr})`);
 			}
 			stmts.push('return __k');
-			return stmts.join('; ');
+			return { code: stmts.join('; '), isBlock: true };
 		};
 		const buildSwiftKeyExpr = (parts: SwiftKeyPart[]): string => {
-			const body = buildSwiftKeyList(parts);
-			return body.startsWith('var __k:') ? `({ () -> [String] in ${body} }())` : body;
+			const built = buildSwiftKeyList(parts);
+			return built.isBlock ? `({ () -> [String] in ${built.code} }())` : built.code;
 		};
 
 		const keyFields = fields.filter((f) => !abstractField(f.at));
@@ -473,15 +468,17 @@ export const objectClassesMethods = {
 			? !made.declares && !keyParts.length
 				? []
 				: [
-						`    ${made.declares ? '' : 'override '}var jsDeclaredKeys: [String] { ${buildSwiftKeyList([...superSpread(made.declares ? (override ? 'super.jsKeys' : '') : 'super.jsDeclaredKeys'), ...keyParts])} }`,
+						`    ${made.declares ? '' : 'override '}var jsDeclaredKeys: [String] { ${buildSwiftKeyList([...superSpread(made.declares ? (override ? 'super.jsKeys' : '') : 'super.jsDeclaredKeys'), ...keyParts]).code} }`,
 						...(made.declares ? [`    ${o}var jsKeys: [String] { ${RT.jsMadeKeys}(jsMade, ${['jsDeclaredKeys', expandoKeys].filter(Boolean).join(' + ')}) }`] : []),
 					]
 			: !keyed?.ordered
 				? [
-						`    ${o}var jsKeys: [String] { ${expandoAbove && keyParts.length ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildSwiftKeyExpr(keyParts)}, jsExpando)` : buildSwiftKeyList([...superSpread(override ? 'super.jsKeys' : ''), ...keyParts, ...(expando ? [{ kind: 'expando' as const }] : [])])} }`,
+						includeExtraKeys
+							? `    ${o}var jsKeys: [String] { let base: [String] = ${expandoAbove && keyParts.length ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildSwiftKeyExpr(keyParts)}, jsExpando)` : buildSwiftKeyExpr([...superSpread(override ? 'super.jsKeys' : ''), ...keyParts, ...(expando ? [{ kind: 'expando' as const }] : [])])}; return base + (jsExtra?.jsKeys ?? []).filter { !base.contains($0) } }`
+							: `    ${o}var jsKeys: [String] { ${expandoAbove && keyParts.length ? `${RT.jsKeysBeforeExpando}(super.jsKeys, ${buildSwiftKeyExpr(keyParts)}, jsExpando)` : buildSwiftKeyList([...superSpread(override ? 'super.jsKeys' : ''), ...keyParts, ...(expando ? [{ kind: 'expando' as const }] : [])]).code} }`,
 					]
 				: [
-						`    ${appBase ? 'override ' : ''}var jsFieldKeys: [String] { ${buildSwiftKeyList([...superSpread(appBase ? 'super.jsFieldKeys' : override ? 'super.jsKeys' : ''), ...keyParts])} }`,
+						`    ${appBase ? 'override ' : ''}var jsFieldKeys: [String] { ${buildSwiftKeyList([...superSpread(appBase ? 'super.jsFieldKeys' : override ? 'super.jsKeys' : ''), ...keyParts]).code} }`,
 						...(appBase ? [] : [`    ${o}var jsKeys: [String] { ${RT.jsOrderedKeys}(jsOrder, jsFieldKeys${expando ? ' + jsAddedKeys' : ''}) }`]),
 					];
 		// A field whose key is not made yet reads undefined, whatever zero its storage holds.

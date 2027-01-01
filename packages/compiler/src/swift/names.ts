@@ -98,7 +98,7 @@ export const namesMethods = {
 		if (native) return native;
 		const sym = this.resolve(e);
 		const required = this.patterns.requiredCore(sym?.valueDeclaration);
-		if (required) return `${required}.self`;
+		if (required) return this.marks.classRef(required, '.self');
 		const p = e.parent;
 		if (name === 'Application' && sym?.declarations?.some((d) => isCoreDeclaration(d)) && ts.isAsExpression(p)) return 'NativeScriptKit.Application';
 		// An enum as a value (`Object.entries(Role)`): the object JavaScript makes of it.
@@ -116,9 +116,9 @@ export const namesMethods = {
 			// A class read inside a class with a member of its name (`static UILayoutViewController = UILayoutViewController`): the module's.
 			const cls = ts.findAncestor(e, ts.isClassLike);
 			const shadowed = this.appModule && cls && cls.members.some((m) => m.name && ts.isIdentifier(m.name) && m.name.text === e.text);
-			return `${shadowed ? `${this.appModule}.` : ''}${name}.self`;
+			return this.marks.classRef(`${shadowed ? `${this.appModule}.` : ''}${name}`, '.self');
 		}
-		if (this.isNamespace(e)) return `${this.refName(e)}.self`;
+		if (this.isNamespace(e)) return this.marks.classRef(this.refName(e), '.self');
 		const ref = this.globalAlias(e) ?? this.refName(e);
 		// A module's function or constant read inside a class with a member of its name (`readonly initials = initials`): the module's.
 		const top = sym?.valueDeclaration;

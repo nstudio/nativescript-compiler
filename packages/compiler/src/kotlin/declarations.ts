@@ -322,9 +322,8 @@ export const declarationsMethods = {
 		if (!bindings) return null;
 		const init = ts.skipOuterExpressions(d.initializer!, ts.OuterExpressionKinds.Parentheses);
 		const value = this.expr(init);
-		const suffix = '::class.java';
-		if (!value.endsWith(suffix) || !/^[\w.`]+$/.test(value.slice(0, -suffix.length))) return null;
-		const receiver = value.slice(0, -suffix.length);
+		const receiver = this.marks.classRefOf(value);
+		if (!receiver) return null;
 		const cls = this.resolve(ts.isPropertyAccessExpression(init) ? init.name : init)?.valueDeclaration;
 		const i = this.indent;
 		return bindings

@@ -150,9 +150,10 @@ export const controlFlowMethods = {
 	tryStatement(this: Translator, s: ts.TryStatement): string {
 		const i = this.indent;
 		let code: string;
-		const block = s.catchClause ? this.block(s.tryBlock) : '';
+		const tryTrack = s.catchClause ? this.marks.trackThrows(() => this.block(s.tryBlock), false) : { result: '', throws: false };
+		const block = tryTrack.result;
 		// A catch whose try block cannot throw never runs: the block alone.
-		if (s.catchClause && !this.throwsInfo.statements([s.tryBlock]) && !/\btry\s/.test(block)) {
+		if (s.catchClause && !this.throwsInfo.statements([s.tryBlock]) && !tryTrack.throws) {
 			this.catchless.add(s.tryBlock);
 			code = this.scope(s.tryBlock);
 		} else if (s.catchClause) {
@@ -162,7 +163,7 @@ export const controlFlowMethods = {
 			code = `${i}do ${block} catch {\n${bind}${body.slice(2)}`;
 		} else code = this.scope(s.tryBlock);
 		if (!s.finallyBlock) return code;
-		const fin = this.nested(() => this.block(s.finallyBlock!));
+		const { result: fin, throws: finBlockTh } = this.marks.trackThrows(() => this.nested(() => this.block(s.finallyBlock!)), true);
 		const guarded = [s.tryBlock, s.catchClause?.block].filter((b): b is ts.Block => !!b);
 		const hasBreakOrContinue = guarded.some((b) => containsJump(b, ts.SyntaxKind.BreakStatement) || containsJump(b, ts.SyntaxKind.ContinueStatement));
 		const finJumps = refusedFinally(s, this.ledger);
@@ -175,7 +176,7 @@ export const controlFlowMethods = {
 		const finThrows = this.throwsInfo.expr(s.finallyBlock);
 		if ((!finThrows && !finJumps && !finLoopJump && (!inClosure || hasBreakOrContinue)) || this.asyncCtx) {
 			const inner = this.nested(() => this.tryStatement(ts.factory.updateTryStatement(s, s.tryBlock, s.catchClause, undefined)));
-			const deferFin = finThrows || /\btry\s/.test(fin) ? `{ ${RT.jsReport} { do ${fin.trimStart()} } }` : fin;
+			const deferFin = finThrows || finBlockTh ? `{ ${RT.jsReport} { do ${fin.trimStart()} } }` : fin;
 			return `${i}do {\n${i}    defer ${deferFin}\n${inner}\n${i}}`;
 		}
 		// A finally that throws, jumps (`return`/`throw`), or runs inline inside a closure: the try's completion (an error, a return)

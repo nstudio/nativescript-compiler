@@ -79,6 +79,7 @@ export const statementsMethods = {
 		}
 		if (throwsAt >= 0) {
 			const read = leadingNeverRead(list[throwsAt], this.checker)!;
+			this.marks.noteThrows();
 			out.push(`${this.indent}throw JSException(JSTypeError(${swiftString(`Cannot read properties of undefined (reading '${read.name.text}')`)}))`);
 		}
 		return out;
@@ -266,7 +267,10 @@ export const statementsMethods = {
 			return i + (code.startsWith('{') ? `do { ${assigned} }` : assigned) + (note ? `\n${i}${note}` : '');
 		}
 		if (ts.isReturnStatement(s)) {
-			if (derivedConstructorPrimitiveReturn(s, this.checker)) return `${s.expression && !this.pure(s.expression) ? `${i}_ = ${this.marks.tryBefore(this.tryPrefix(s.expression), this.expr(s.expression))}\n` : ''}${i}throw JSException(JSTypeError("Derived constructors may only return object or undefined"))`;
+			if (derivedConstructorPrimitiveReturn(s, this.checker)) {
+				this.marks.noteThrows();
+				return `${s.expression && !this.pure(s.expression) ? `${i}_ = ${this.marks.tryBefore(this.tryPrefix(s.expression), this.expr(s.expression))}\n` : ''}${i}throw JSException(JSTypeError("Derived constructors may only return object or undefined"))`;
+			}
 			const slot = this.resultSlot(s);
 			return this.returned(returnCell(this.returns, s.expression, slot), slot);
 		}
@@ -366,7 +370,10 @@ export const statementsMethods = {
 		if (ts.isBlock(s)) return this.scope(s);
 		if (ts.isEmptyStatement(s)) return '';
 		if (ts.isSwitchStatement(s)) return this.switchStatement(s);
-		if (ts.isThrowStatement(s)) return `${i}throw ${this.tryPrefix(s.expression)}JSException(value: ${this.coerce(s.expression, 'Any?')})`;
+		if (ts.isThrowStatement(s)) {
+			this.marks.noteThrows();
+			return `${i}throw ${this.tryPrefix(s.expression)}JSException(value: ${this.coerce(s.expression, 'Any?')})`;
+		}
 		if (ts.isTryStatement(s)) return this.tryStatement(s);
 		if (ts.isLabeledStatement(s)) {
 			if (this.asyncCtx) throw this.error(s, 'a labeled statement in an async function', 'await-position');
@@ -445,7 +452,9 @@ export const statementsMethods = {
 
 	/** `try ` when evaluating `e` can throw. */
 	tryPrefix(this: Translator, e: ts.Node): string {
-		return this.throwsInfo.expr(e) ? 'try ' : '';
+		if (!this.throwsInfo.expr(e)) return '';
+		this.marks.noteThrows();
+		return 'try ';
 	},
 
 	/** A `return` statement's cell, as Swift writes it. */

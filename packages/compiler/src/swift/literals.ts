@@ -99,7 +99,11 @@ export const literalsMethods = {
 			};
 			return `(${[...e.elements.map(elem), ...missing].join(', ')})`;
 		}
-		const el = t.replace(/^JSArray<(.*)>$/, '$1');
+		let el = t.replace(/^JSArray<(.*)>$/, '$1');
+		if (!want && /^JS(?:Type|Range|Syntax|Reference|Eval|URI|Aggregate)Error$/.test(el) && e.elements.some((x) => !ts.isSpreadElement(x) && !ts.isOmittedExpression(x) && this.typeOf(x).replace(/[?!]$/, '') !== el && /^JS(?:Type|Range|Syntax|Reference|Eval|URI|Aggregate)?Error$/.test(this.typeOf(x).replace(/[?!]$/, '')))) {
+			el = 'JSError';
+			t = 'JSArray<JSError>';
+		}
 		if (!e.elements.length) return /^JSIterable<(.*)>$/.test(t) ? `${RT.jsIterable}(JSArray<${t.slice('JSIterable<'.length, -1)}>())` : /^JSIterator<(.*)>$/.test(t) ? `JSArray<${t.slice('JSIterator<'.length, -1)}>().values()` : `${t}()`;
 		const parts: string[] = [];
 		let run: string[] = [];
@@ -317,8 +321,8 @@ export const literalsMethods = {
 			const at = under ?? value;
 			this.subst.set(at, wrap(this.expr(at)));
 			try {
-				const made = code();
-				if (!made.includes(`${k}.untyped(`)) throw this.error(value, 'this untyped value for an optional field of an object literal');
+				const { result: made, read } = this.subst.trackReads(() => code());
+				if (!read.has(at)) throw this.error(value, 'this untyped value for an optional field of an object literal');
 				return made;
 			} finally {
 				this.subst.delete(at);
@@ -596,32 +600,34 @@ export const literalsMethods = {
 		const o = this.fresh('__o');
 		const key = (n: ts.PropertyName) => (ts.isComputedPropertyName(n) ? `${this.tryPrefix(n.expression)}${this.propertyKey(n.expression)}` : swiftString(literalKey(n, this.checker) ?? n.getText()));
 		const accessorsDone = new Set<string>();
-		const steps = e.properties.flatMap((p) => {
-			if (ts.isSpreadAssignment(p)) return [`${this.tryPrefix(p.expression)}${RT.jsObjectSpread}(${o}, ${this.coerce(p.expression, 'Any?')})`];
-			if (ts.isShorthandPropertyAssignment(p)) return [`${o}[${swiftString(p.name.text)}] = ${this.coerce(p.name, 'Any?')}`];
-			if (thisFunction(p)) return [`${o}[${key(p.name)}] = ${this.untypedMethod(p.initializer as unknown as ts.MethodDeclaration)}`];
-			if (ts.isPropertyAssignment(p)) return [`${o}[${key(p.name)}] = ${this.marks.tryBefore(this.tryPrefix(p.initializer), this.stored(p.initializer, p, 'Any?'))}`];
-			if (ts.isMethodDeclaration(p)) return [`${o}[${key(p.name)}] = ${this.untypedMethod(p)}`];
-			if (ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) {
-				// A getter and a setter of one key make one property, where the first of them is.
-				const name = p.name.getText();
-				if (accessorsDone.has(name)) return [];
-				accessorsDone.add(name);
-				const pair = e.properties.filter((q): q is ts.AccessorDeclaration => (ts.isGetAccessorDeclaration(q) || ts.isSetAccessorDeclaration(q)) && q.name.getText() === name);
-				const g = pair.find(ts.isGetAccessorDeclaration),
-					st = pair.find(ts.isSetAccessorDeclaration);
-				const get = g ? `get: { (__this: Any?) throws -> Any? in${this.withThis(g, '__this', true, () => this.functionBody(g, 'Any?', this.indent)).slice(1)}` : '';
-				const v = st && (st.parameters[0].name as ts.Identifier);
-				const vt = st && v ? this.paramType(st.parameters[0]) : 'Any?';
-				const setBody = st && v ? this.withThis(st, '__this', true, () => this.functionBody(st, 'Void', this.indent)).slice(1) : '';
-				const set = st && v ? (isUntyped(spelledType(vt)) ? `set: { (__this: Any?, ${ident(v.text)}: Any?) throws -> Void in${setBody}` : `set: { (__this: Any?, __v: Any?) throws -> Void in let ${ident(v.text)}: ${vt} = ${this.presentFromAny('__v', vt, true, true)};${setBody}`) : '';
-				// A configurable property of an object being made: defining it cannot fail.
-				return [`_ = try? ${o}.defineProperty(${key(p.name)}, JSPropertyDescriptor(${[get, set, 'enumerable: true', 'configurable: true'].filter(Boolean).join(', ')}))`];
-			}
-			throw this.error(p, 'this member in an untyped object literal');
-		});
+		const { result: steps, throws: stepsThrow } = this.marks.trackThrows(() =>
+			e.properties.flatMap((p) => {
+				if (ts.isSpreadAssignment(p)) return [`${this.tryPrefix(p.expression)}${RT.jsObjectSpread}(${o}, ${this.coerce(p.expression, 'Any?')})`];
+				if (ts.isShorthandPropertyAssignment(p)) return [`${o}[${swiftString(p.name.text)}] = ${this.coerce(p.name, 'Any?')}`];
+				if (thisFunction(p)) return [`${o}[${key(p.name)}] = ${this.marks.inClosure(() => this.untypedMethod(p.initializer as unknown as ts.MethodDeclaration))}`];
+				if (ts.isPropertyAssignment(p)) return [`${o}[${key(p.name)}] = ${this.marks.tryBefore(this.tryPrefix(p.initializer), this.stored(p.initializer, p, 'Any?'))}`];
+				if (ts.isMethodDeclaration(p)) return [`${o}[${key(p.name)}] = ${this.marks.inClosure(() => this.untypedMethod(p))}`];
+				if (ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p)) {
+					// A getter and a setter of one key make one property, where the first of them is.
+					const name = p.name.getText();
+					if (accessorsDone.has(name)) return [];
+					accessorsDone.add(name);
+					const pair = e.properties.filter((q): q is ts.AccessorDeclaration => (ts.isGetAccessorDeclaration(q) || ts.isSetAccessorDeclaration(q)) && q.name.getText() === name);
+					const g = pair.find(ts.isGetAccessorDeclaration),
+						st = pair.find(ts.isSetAccessorDeclaration);
+					const get = g ? this.marks.inClosure(() => `get: { (__this: Any?) throws -> Any? in${this.withThis(g, '__this', true, () => this.functionBody(g, 'Any?', this.indent)).slice(1)}`) : '';
+					const v = st && (st.parameters[0].name as ts.Identifier);
+					const vt = st && v ? this.paramType(st.parameters[0]) : 'Any?';
+					const setBody = st && v ? this.marks.inClosure(() => this.withThis(st, '__this', true, () => this.functionBody(st, 'Void', this.indent)).slice(1)) : '';
+					const set = st && v ? this.marks.inClosure(() => (isUntyped(spelledType(vt)) ? `set: { (__this: Any?, ${ident(v.text)}: Any?) throws -> Void in${setBody}` : `set: { (__this: Any?, __v: Any?) throws -> Void in let ${ident(v.text)}: ${vt} = ${this.presentFromAny('__v', vt, true, true)};${setBody}`)) : '';
+					// A configurable property of an object being made: defining it cannot fail.
+					return [`_ = try? ${o}.defineProperty(${key(p.name)}, JSPropertyDescriptor(${[get, set, 'enumerable: true', 'configurable: true'].filter(Boolean).join(', ')}))`];
+				}
+				throw this.error(p, 'this member in an untyped object literal');
+			}),
+		);
 		// Whether building the object throws (closures it holds throw on their own).
-		const throws = this.throwsInfo.expr(e) || steps.some((x) => x.startsWith('try ') || /^__o_\d+\[try\s/.test(x) || /^__o_\d+\[[^\]]+\] = try\s/.test(x));
+		const throws = this.throwsInfo.expr(e) || stepsThrow;
 		const iife = `{ () ${throws ? 'throws ' : ''}-> JSObject in let ${o} = JSObject(); ${steps.join('; ')}; return ${o} }()`;
 		return throws && !this.throwsInfo.expr(e) ? this.marks.tryCode(iife) : iife;
 	},

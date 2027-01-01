@@ -116,7 +116,9 @@ export const staticCallsMethods = {
 					}
 					// Properties assigned onto a function (`Object.assign(memoized, { release })`) leave a function, which no class holds.
 					const callable = this.checker.getTypeAtLocation(arg(0)).getCallSignatures().length > 0;
-					return isUntyped(spelledType(t)) || callable || statementLevel(e) ? code : this.fromAnyCode(code, t, true);
+					// `Object.assign(target, ..., undefined)` narrows to `never` in TypeScript's intersection overload, though JS ignores null/undefined sources.
+					const effT = t === 'Never' ? ((ctx) => (ctx ? this.type(ctx, e) : 'Any?'))(this.checker.getContextualType(e)) : t;
+					return isUntyped(spelledType(effT)) || effT === 'Never' || callable || statementLevel(e) ? code : this.fromAnyCode(code, effT, true);
 				}
 				break;
 			}
@@ -149,9 +151,10 @@ export const staticCallsMethods = {
 						srcEl = iterated === 'keys' ? heldK : iterated === 'values' ? heldV : `(${heldK}, ${heldV})`;
 					}
 					if (srcEl && srcEl !== el) {
-						const mapped = this.convert('__e', srcEl, el);
-						const throws = /\btry\s|\bfromScript(?:OrNil)?\(/.test(mapped);
-						return `${T()}(${throws ? 'try ' : ''}Array(${this.iterable(a0)}).map { (__e: ${srcEl}) ${throws ? 'throws ' : ''}-> ${el} in ${mapped} })`;
+						const { result: mapped, throws: convThrows } = this.marks.trackThrows(() => this.convert('__e', srcEl, el));
+						const cellKind = this.marks.cellOf(mapped)?.kind;
+						const throws = convThrows || cellKind === 'fromScript' || cellKind === 'fromScriptOrNil';
+						return `${T()}(${this.marks.tryIf(throws, `Array(${this.iterable(a0)}).map { (__e: ${srcEl}) ${throws ? 'throws ' : ''}-> ${el} in ${mapped} }`)})`;
 					}
 					return `${T()}.from(${this.iterable(a0)})`;
 				}
@@ -240,25 +243,34 @@ export const staticCallsMethods = {
 				const returnedPromise = method === 'resolve' && ts.isReturnStatement(ts.walkUpParenthesizedExpressions(e.parent)) && /^JSPromise<.*>$/.test(this.returnType) ? this.returnType : null;
 				const wanted = returnedPromise ?? (method === 'resolve' && this.checker.getContextualType(e) ? this.type(this.checker.getContextualType(e)!, e) : null);
 				const t = wanted && /^JSPromise<.*>$/.test(wanted) ? wanted : T();
-				if (method === 'resolve' && t === 'JSPromise<Void>' && arg(0) && undefinedLiteral(arg(0))) return `${t}.resolve(())`;
+				const markPromise = (code: string, m: 'resolve' | 'reject' | 'race' | 'any', inner: string) => this.marks.promiseStaticCode(code, inner, m);
+				if (method === 'resolve' && t === 'JSPromise<Void>' && arg(0) && undefinedLiteral(arg(0))) return markPromise(`${t}.resolve(())`, 'resolve', 'Void');
 				if (method === 'resolve' && arg(0) && isNullish(arg(0))) {
 					const inner = t.replace(/^JSPromise<(.*)>$/, '$1');
-					if (inner !== 'Void' && !isOptional(inner) && !isUntyped(spelledType(inner))) return `JSPromise<Any?>.resolve(nil)`;
+					if (inner !== 'Void' && !isOptional(inner) && !isUntyped(spelledType(inner))) return markPromise(`JSPromise<Any?>.resolve(nil)`, 'resolve', 'Any?');
 				}
-				if (method === 'resolve') return arg(0) ? (isKit(spelledType(this.typeOf(arg(0))), 'JSPromise') ? `${t}.resolve(${this.expr(arg(0))})` : `${t}.resolve(${this.restArgument(e, arg(0), t.replace(/^JSPromise<(.*)>$/, '$1'))})`) : `${t}.resolve(())`;
+				if (method === 'resolve') {
+					const inner = t.replace(/^JSPromise<(.*)>$/, '$1');
+					const out = arg(0) ? (isKit(spelledType(this.typeOf(arg(0))), 'JSPromise') ? `${t}.resolve(${this.expr(arg(0))})` : `${t}.resolve(${this.restArgument(e, arg(0), inner)})`) : `${t}.resolve(())`;
+					return markPromise(out, 'resolve', inner);
+				}
 				// `return Promise.reject(err)` from a function giving a promise of a value: rejected, it is that promise as well as any.
 				const returned = t === 'JSPromise<Never>' && ts.isReturnStatement(e.parent) && /^JSPromise<.*>$/.test(this.returnType) ? this.returnType : t;
-				if (method === 'reject') return `${returned}.reject(${arg(0) ? this.restArgument(e, arg(0), 'Any?') : 'nil'})`;
+				if (method === 'reject') return markPromise(`${returned}.reject(${arg(0) ? this.restArgument(e, arg(0), 'Any?') : 'nil'})`, 'reject', returned.replace(/^JSPromise<(.*)>$/, '$1'));
 				if (['all', 'allSettled', 'race', 'any'].includes(method)) {
 					const src = arg(0);
 					if (ts.isArrayLiteralExpression(src)) return this.promiseCombinator(method, src, t);
 					// A variable as Swift holds it, which may be untyped where TypeScript narrowed what it was filled with.
 					const typed = /^JSArray<JSPromise<(.*)>>$/.exec((ts.isIdentifier(src) ? this.declaredTypeOf(src) : null) ?? this.typeOf(src));
 					const resultElem = method === 'all' ? /^JSPromise<JSArray<(.*)>>[?!]?$/.exec(t)?.[1] : undefined;
-					if (typed && (!resultElem || typed[1] === resultElem)) return `JSPromise<${typed[1]}>.${method}(${this.expr(src)})`;
+					if (typed && (!resultElem || typed[1] === resultElem)) {
+						const out = `JSPromise<${typed[1]}>.${method}(${this.expr(src)})`;
+						return method === 'race' || method === 'any' ? markPromise(out, method, typed[1]) : out;
+					}
 					// An array of untyped values (`const toClose = []`) or any iterable / non-iterable value (null, undefined, poisoned iterator).
 					const srcArray = !isNullish(src) && isKit(spelledType(this.typeOf(src).replace(/[?!]$/, '')), 'JSArray') && !this.typeOf(src).endsWith('?');
-					const code = srcArray ? `JSPromise<Any?>.${method}(${this.presentCode(this.coerce(src, 'JSArray<Any?>'), 'JSArray<Any?>')})` : `JSPromise<Any?>.${method}Any(${this.coerce(src, 'Any?')})`;
+					const rawCode = srcArray ? `JSPromise<Any?>.${method}(${this.presentCode(this.coerce(src, 'JSArray<Any?>'), 'JSArray<Any?>')})` : `JSPromise<Any?>.${method}Any(${this.coerce(src, 'Any?')})`;
+					const code = srcArray && (method === 'race' || method === 'any') ? markPromise(rawCode, method, 'Any?') : rawCode;
 					const made = method === 'all' ? 'JSPromise<JSArray<Any?>>' : method === 'allSettled' ? 'JSPromise<JSArray<JSObject>>' : 'JSPromise<Any?>';
 					return t === made ? code : method === 'all' ? this.untypedAll(src, t) : this.convert(code, made, t);
 				}
