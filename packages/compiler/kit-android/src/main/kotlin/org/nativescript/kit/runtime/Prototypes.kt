@@ -84,6 +84,21 @@ object JSPrototypes {
                 p.defineProperty("name", JSPropertyDescriptor(enumerable = false))
                 p["message"] = ""
                 p.defineProperty("message", JSPropertyDescriptor(enumerable = false))
+                p["toString"] = JSMethod("toString", 0) { thisArg, _ ->
+                    val o = jsBox(thisArg)
+                    val t = if (o == null || o === JSNull) "" else jsTypeof(o)
+                    if (t != "object" && t != "function") throw JSException(JSTypeError("Error.prototype.toString requires that 'this' be an Object"))
+                    val rawName = jsGet(o, "name")
+                    val name = if (jsBox(rawName) == null) "Error" else jsToStringThrowing(rawName)
+                    val rawMsg = jsGet(o, "message")
+                    val msg = if (jsBox(rawMsg) == null) "" else jsToStringThrowing(rawMsg)
+                    when {
+                        name.isEmpty() -> msg
+                        msg.isEmpty() -> name
+                        else -> "$name: $msg"
+                    }
+                }
+                p.defineProperty("toString", JSPropertyDescriptor(enumerable = false))
             }
             val sup = cls.superclass
             p.jsPrototype = if (sup != null && sup != Any::class.java) of(sup) else objectPrototype
@@ -491,6 +506,7 @@ fun jsGetPrototypeOf(value: Any?): Any? = when (val v = jsBox(value)) {
     is JSObject -> JSPrototypes.prototypeOf(v)
     is JSRecord<*> -> JSPrototypes.prototypeOf(v.obj)
     is Class<*> -> JSPrototypes.prototypeOfClass(v)
+    is JSArrayBuffer -> if (v === JSArrayBuffer.jsPrototype) JSPrototypes.objectPrototype else (JSPrototypes.customPrototypeOf(v) ?: JSArrayBuffer.jsPrototype)
     is JSTypedArray<*, *> -> JSPrototypes.customPrototypeOf(v) ?: if (v.isPrototype) JSPrototypes.builtin("TypedArray") else jsTypedArrayPrototype(v.kind)
     is JSArray<*>, is Pair<*, *>, is Triple<*, *, *> -> JSPrototypes.builtin("Array")
     is String -> JSPrototypes.builtin("String")

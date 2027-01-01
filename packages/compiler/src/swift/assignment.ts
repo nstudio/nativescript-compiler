@@ -11,6 +11,7 @@ import { byKey } from '../semantics/spelled.ts';
 import { isIndexableTypeParameter, isKit, isNamed, isUntyped, spelledType } from '../semantics/types.ts';
 import { untypedUnary } from '../semantics/apis/operators.ts';
 import { typedArrayElementRhs } from '../semantics/apis/dataview.ts';
+import { isRegExpLastIndexWrite } from '../semantics/apis/regexp.ts';
 import { planUnary } from '../semantics/lower.ts';
 
 export const assignmentMethods = {
@@ -296,7 +297,7 @@ export const assignmentMethods = {
 		if (ts.isPropertyAccessExpression(left) && !this.library && this.typeOf(left.expression).replace(/[?!]$/, '') === 'JSWorker' && (left.name.text === 'onmessage' || left.name.text === 'onerror')) {
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
-		if (ts.isPropertyAccessExpression(left) && (this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject'))) {
+		if (ts.isPropertyAccessExpression(left) && (this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || isRegExpLastIndexWrite(left, right, (n) => this.typeOf(n)))) {
 			const recvRaw = this.expr(left.expression);
 			const recv = ts.isIdentifier(left.expression) && !!(this.resolve(left.expression)?.flags! & ts.SymbolFlags.Class) && !recvRaw.endsWith('.self') ? `${recvRaw}.self` : recvRaw;
 			return `${RT.jsSet}(${recv}, ${swiftString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;

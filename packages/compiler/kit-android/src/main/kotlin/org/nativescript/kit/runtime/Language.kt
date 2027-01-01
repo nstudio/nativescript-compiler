@@ -566,6 +566,12 @@ fun jsDefineProperty(target: Any?, key: String, descriptor: Any?): Any? {
         }
         is Function<*>, is JSFunction -> jsDefineFunctionProperty(v, key, d)
         is JSError -> v.defineOwn(key, d)
+        is JSRegExp -> if (key == "lastIndex") {
+            if (d.get != null || d.set != null || d.configurable == true || d.enumerable == true) throw JSException(JSTypeError("Cannot redefine property: lastIndex"))
+            if (v.jsLastIndexNonWritable && d.writable == true) throw JSException(JSTypeError("Cannot redefine property: lastIndex"))
+            if (d.hasValue) jsSet(v, key, d.value)
+            if (d.writable == false) v.jsLastIndexNonWritable = true
+        } else jsDefineDeclared(v, key, d)
         is JSArray<*> -> when {
             key == "length" -> {
                 if (d.get != null || d.set != null || d.configurable == true || d.enumerable == true) throw JSException(JSTypeError("Cannot redefine property: length"))
@@ -636,6 +642,7 @@ fun jsOwnPropertyDescriptor(target: Any?, key: String): Any? = when (val v = jsB
     }
     is JSDefinable -> v.jsDefined?.descriptor(key) ?: (if (v is JSExpando) v.jsExpando?.descriptor(key) else null) ?: jsDeclaredDescriptor(v, key)
     is JSExpando -> v.jsExpando?.descriptor(key) ?: jsDeclaredDescriptor(v, key)
+    is JSRegExp -> if (key == "lastIndex") JSObject(listOf(Pair("value", v.jsLastIndexValue()), Pair("writable", !v.jsLastIndexNonWritable && jsRestriction(v) < 3), Pair("enumerable", false), Pair("configurable", false))) else jsDeclaredDescriptor(v, key)
     is JSArray<*> -> when {
         key == "length" -> JSObject(listOf(Pair("value", v.length), Pair("writable", !v.jsLengthNonWritable && jsRestriction(v) < 3), Pair("enumerable", false), Pair("configurable", false)))
         v.jsProperties?.has(key) == true -> v.jsProperties?.descriptor(key)

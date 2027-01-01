@@ -11,7 +11,12 @@ public final class JSRegExp: JSDynamic, JSStringConvertible {
     public private(set) lazy var source: String = JSRegExp.escapePattern(pattern)
     /// `re.flags`, in the canonical order `dgimsuvy`.
     public let flags: String
-    public var lastIndex: Double = 0
+    public var lastIndex: Double = 0 {
+        didSet {
+            hasRawLastIndex = false
+            rawLastIndex = nil
+        }
+    }
     private let pattern: String
     private var compiled: RegexProgram?
 
@@ -79,16 +84,21 @@ public final class JSRegExp: JSDynamic, JSStringConvertible {
     func execCaptures(_ subject: JSRegExpSubject) -> [Int]? {
         let useLastIndex = global || sticky
         let units = subject.units
-        let start = useLastIndex ? JSRegExp.toLength(lastIndex) : 0
+        let rawNum = hasRawLastIndex ? jsToNumber(rawLastIndex) : lastIndex
+        let start = useLastIndex ? JSRegExp.toLength(rawNum) : 0
         if start > units.count {
-            if useLastIndex { lastIndex = 0 }
+            if useLastIndex {
+                lastIndex = 0
+            }
             return nil
         }
         var from = start
         // As V8 does: a search that lastIndex puts inside a surrogate pair starts at the pair.
         if useLastIndex && fullUnicode && from > 0 && from < units.count && isTrailUnit(units[from]) && isLeadUnit(units[from - 1]) { from -= 1 }
         let captures = search(subject, from, sticky)
-        if useLastIndex { lastIndex = captures.map { Double($0[1]) } ?? 0 }
+        if useLastIndex {
+            lastIndex = captures.map { Double($0[1]) } ?? 0
+        }
         return captures
     }
 
@@ -142,12 +152,14 @@ public final class JSRegExp: JSDynamic, JSStringConvertible {
 
     public var jsKeys: [String] { [] }
     public var jsClassName: String? { "RegExp" }
+    public var jsLastIndexNonWritable = false
+    private var hasRawLastIndex = false
     private var rawLastIndex: Any? = nil
-    func jsLastIndexValue() -> Any? { rawLastIndex ?? lastIndex }
+    public func jsLastIndexValue() -> Any? { hasRawLastIndex ? rawLastIndex : lastIndex }
     public subscript(jsKey key: String) -> Any? {
         get {
             switch key {
-            case "lastIndex": return rawLastIndex ?? lastIndex
+            case "lastIndex": return hasRawLastIndex ? rawLastIndex : lastIndex
             case "source": return source
             case "flags": return flags
             case "global": return global
@@ -163,12 +175,15 @@ public final class JSRegExp: JSDynamic, JSStringConvertible {
         }
         set {
             if key == "lastIndex" {
+                if jsLastIndexNonWritable {
+                    jsRefusedWrite = JSException(JSTypeError("Cannot assign to read only property 'lastIndex' of object '[object RegExp]'"))
+                    return
+                }
                 if let d = jsFlat(newValue) as? Double {
-                    rawLastIndex = nil
                     lastIndex = d
                 } else {
                     rawLastIndex = newValue
-                    lastIndex = jsToNumber(newValue)
+                    hasRawLastIndex = true
                 }
             }
         }

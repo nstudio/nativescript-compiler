@@ -395,7 +395,7 @@ export const callsMethods = {
 			if (isTypedArrayType(t) && e.arguments.length === 2 && isBigIntTypedArrayWith(t, method, e, this.typeOf(e.arguments[1]))) {
 				return `${this.expr(target)}${q}.with(${this.toNumber(e.arguments[0])}, try ${RT.jsToBigIntElement}(${this.coerce(e.arguments[1], 'Any?')}))`;
 			}
-			const reCall = regExpTestOrExecCall(t, method, e, () => `${this.expr(target)}${q}`, (a) => this.str(a));
+			const reCall = regExpTestOrExecCall(t, method, e, () => `${this.expr(target)}${q}`, (a) => (this.throwsInfo.objectConversionThrows(a) || this.typeOf(a).replace(/[?!]$/, '') === 'JSSymbol' ? `${RT.jsToStringThrowing}(${this.coerce(a, 'Any?')})` : this.str(a)));
 			if (reCall) return reCall;
 			const typedThisArg = isTypedArrayType(t) ? this.typedArrayThisArgCall(e) : null;
 			if (typedThisArg) return this.ignoringThisArg(e, target, () => this.call(typedThisArg));

@@ -25,6 +25,11 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
     val unicodeSets: Boolean get() = compiled.unicodeSets
     val sticky: Boolean get() = compiled.sticky
     var lastIndex: Double = 0.0
+        set(value) {
+            hasRawLastIndex = false
+            rawLastIndex = null
+            field = value
+        }
 
     private val fullUnicode: Boolean get() = unicode || unicodeSets
 
@@ -40,21 +45,26 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
      */
     internal fun execCaptures(s: String): IntArray? {
         val useLastIndex = global || sticky
-        val start = if (useLastIndex) toLength(lastIndex) else 0L
+        val rawNum = if (hasRawLastIndex) jsToNumberThrowing(rawLastIndex) else lastIndex
+        val start = if (useLastIndex) toLength(rawNum) else 0L
+        fun writeLastIndex(v: Double) {
+            if (jsLastIndexNonWritable) throw JSException(JSTypeError("Cannot assign to read only property 'lastIndex' of object '[object RegExp]'"))
+            lastIndex = v
+        }
         if (start > s.length) {
-            if (useLastIndex) lastIndex = 0.0
+            if (useLastIndex) writeLastIndex(0.0)
             return null
         }
         val prefix = anchoredPrefix
         if (prefix != null && !s.startsWith(prefix)) {
-            if (useLastIndex) lastIndex = 0.0
+            if (useLastIndex) writeLastIndex(0.0)
             return null
         }
         var from = start.toInt()
         // As V8 does: a search that lastIndex puts inside a surrogate pair starts at the pair.
         if (useLastIndex && fullUnicode && from > 0 && from < s.length && Character.isLowSurrogate(s[from]) && Character.isHighSurrogate(s[from - 1])) from--
         val captures = compiled.program.search(s, from, sticky)
-        if (useLastIndex) lastIndex = if (captures == null) 0.0 else captures[1].toDouble()
+        if (useLastIndex) writeLastIndex(if (captures == null) 0.0 else captures[1].toDouble())
         return captures
     }
 
@@ -90,11 +100,13 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
         return obj
     }
 
+    internal var jsLastIndexNonWritable: Boolean = false
+    private var hasRawLastIndex: Boolean = false
     private var rawLastIndex: Any? = null
-    internal fun jsLastIndexValue(): Any? = rawLastIndex ?: lastIndex
+    fun jsLastIndexValue(): Any? = if (hasRawLastIndex) rawLastIndex else lastIndex
 
     override fun jsGet(key: String): Any? = when (key) {
-        "lastIndex" -> rawLastIndex ?: lastIndex
+        "lastIndex" -> if (hasRawLastIndex) rawLastIndex else lastIndex
         "source" -> source
         "flags" -> flags
         "global" -> global
@@ -113,13 +125,13 @@ class JSRegExp(source: String, flags: String = "") : JSDynamic, JSStringConverti
 
     override fun jsSet(key: String, value: Any?) {
         if (key == "lastIndex") {
+            if (jsLastIndexNonWritable) throw JSException(JSTypeError("Cannot assign to read only property 'lastIndex' of object '[object RegExp]'"))
             val v = jsBox(value)
             if (v is Double) {
-                rawLastIndex = null
                 lastIndex = v
             } else {
                 rawLastIndex = v
-                lastIndex = jsToNumber(v)
+                hasRawLastIndex = true
             }
         }
     }

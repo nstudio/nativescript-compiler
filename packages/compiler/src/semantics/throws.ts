@@ -234,7 +234,7 @@ export class Throws {
 		const { members, owners } = this.throwingConversions();
 		if (!owners.length) return false;
 		const c = this.checker;
-		const type = c.getTypeAtLocation(n);
+		const type = c.getTypeAtLocation(ts.isExpression(n) ? ts.skipOuterExpressions(n) : n);
 		return (type.isUnion() ? type.types : [type]).some((t) => {
 			if (convertsPlainly(t) || t.flags & (ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
 			const target = t.flags & ts.TypeFlags.TypeParameter ? c.getBaseConstraintOfType(t) : t;

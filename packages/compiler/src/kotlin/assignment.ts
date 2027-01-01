@@ -11,6 +11,7 @@ import { isStatic } from '../semantics/throws.ts';
 import { symbolField, isPromiseType } from '../semantics/spelled.ts';
 import { untypedUnary } from '../semantics/apis/operators.ts';
 import { typedArrayElementRhs } from '../semantics/apis/dataview.ts';
+import { isRegExpLastIndexWrite } from '../semantics/apis/regexp.ts';
 import { planUnary } from '../semantics/lower.ts';
 import { rootErrorBase } from '../semantics/classes.ts';
 
@@ -245,7 +246,7 @@ export const assignmentMethods = {
 			this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}
-		if (ts.isPropertyAccessExpression(left) && !staticOwn && (this.isExpando(left) || this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || eventData)) {
+		if (ts.isPropertyAccessExpression(left) && !staticOwn && (this.isExpando(left) || this.isAny(left.expression) || isNamed(spelledType(this.typeOf(left.expression)), 'JSObject') || eventData || isRegExpLastIndexWrite(left, right, (n) => this.typeOf(n)))) {
 			if (!this.library) this.ktShapeDynamicTypes.add(this.typeOf(left.expression));
 			return `${RT.jsSet}(${this.expr(left.expression)}, ${kotlinString(left.name.text)}, ${this.stored(right, left, 'Any?', checks)})`;
 		}

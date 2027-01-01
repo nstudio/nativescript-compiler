@@ -78,6 +78,18 @@ public enum JSPrototypes {
         if cls === JSError.self {
             try? p.defineProperty("name", JSPropertyDescriptor(value: "Error", enumerable: false, writable: true, configurable: true))
             try? p.defineProperty("message", JSPropertyDescriptor(value: "", enumerable: false, writable: true, configurable: true))
+            try? p.defineProperty("toString", JSPropertyDescriptor(value: JSFunctionObject("toString", 0) { thisArg, _ in
+                guard let o = jsFlat(thisArg), !(o is JSNull), jsIsObject(o) || jsIsFunction(o), !(o is JSSymbol), !(o is JSBigInt) else {
+                    throw JSException(JSTypeError("Error.prototype.toString requires that 'this' be an Object"))
+                }
+                let rawName = try jsGet(o, "name")
+                let name = jsFlat(rawName) == nil ? "Error" : try jsToStringThrowing(rawName)
+                let rawMsg = try jsGet(o, "message")
+                let msg = jsFlat(rawMsg) == nil ? "" : try jsToStringThrowing(rawMsg)
+                if name.isEmpty { return msg }
+                if msg.isEmpty { return name }
+                return "\(name): \(msg)"
+            }, enumerable: false, writable: true, configurable: true))
         }
         for (key, d) in declared[id] ?? [] { try? p.defineProperty(key, d) }
         p.isClassPrototype = true
@@ -664,6 +676,9 @@ public func jsGetPrototypeOf(_ value: Any?) throws -> Any? {
     case let o as JSObject: return JSPrototypes.prototypeOf(object: o)
     case let r as JSRecordWrapper: return JSPrototypes.prototypeOf(object: r.jsRecordObject)
     case let cls as AnyClass: return JSPrototypes.prototypeOf(class: cls)
+    case let buf as JSArrayBuffer:
+        if buf === JSArrayBuffer.jsPrototype { return JSPrototypes.objectPrototype }
+        return JSPrototypes.customPrototype(of: buf) ?? JSArrayBuffer.jsPrototype
     case let view as JSArrayBufferView where view.jsElementKind != nil:
         if let custom = JSPrototypes.customPrototype(of: view as AnyObject) { return custom }
         return jsIsTypedArrayPrototype(view as AnyObject) ? JSPrototypes.builtin("TypedArray") : jsTypedArrayPrototype(view.jsElementKind!)

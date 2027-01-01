@@ -296,6 +296,11 @@ public func jsDefineProperty(_ object: Any?, _ key: String, _ descriptor: Any?) 
         if made, let record = expando as? JSKeysMade, record.jsMade != nil, !jsIsSymbolKey(key) { jsMadeAgain(&record.jsMade, key) }
     case let function as JSFunctionObject: try function.defineOwn(key, d)
     case let error as JSError: try error.defineOwn(key, d)
+    case let re as JSRegExp where key == "lastIndex":
+        if d.get != nil || d.set != nil || d.configurable == true || d.enumerable == true { throw JSException(JSTypeError("Cannot redefine property: lastIndex")) }
+        if re.jsLastIndexNonWritable && d.writable == true { throw JSException(JSTypeError("Cannot redefine property: lastIndex")) }
+        if case .some(let v) = d.value { try jsSet(re, key, v) }
+        if d.writable == false { re.jsLastIndexNonWritable = true }
     case let array as JSArrayProtocol:
         if key == "length" {
             if d.get != nil || d.set != nil || d.configurable == true || d.enumerable == true { throw JSException(JSTypeError("Cannot redefine property: length")) }
@@ -414,6 +419,8 @@ public func jsOwnPropertyDescriptor(_ object: Any?, _ key: String) -> Any? {
             return JSObject([("value", jsTypedArrayConstructor(kind)), ("writable", true), ("enumerable", false), ("configurable", true)])
         }
         return nil
+    case let re as JSRegExp where key == "lastIndex":
+        return JSObject([("value", re.jsLastIndexValue()), ("writable", !re.jsLastIndexNonWritable && jsRestriction(re) < 3), ("enumerable", false), ("configurable", false)])
     case let array as JSArrayProtocol:
         if key == "length" { return JSObject([("value", Double(array.jsLength)), ("writable", !array.jsLengthNonWritable && jsRestriction(array) < 3), ("enumerable", false), ("configurable", false)]) }
         if let side = jsSideProperties(array, create: false), side.has(key) { return side.descriptor(key) }

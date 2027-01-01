@@ -289,7 +289,7 @@ export const conversionMethods = {
 		if (toPrimitive && toPrimitive.params <= 1) {
 			const call = `this.jsToPrimitive.invoke(${toPrimitive.params ? 'hint' : ''})`;
 			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${toPrimitive.ret === 'Unit' ? `kotlin.run { ${call}; null }` : call}`] });
-		} else if ((toStr && !toStr.params) || (valueOf && !valueOf.params)) {
+		} else if ((toStr && !toStr.params) || (valueOf && !valueOf.params) || fields.some((f) => f.name === 'toString' && !f.accessor && !functionTypeParts(f.type))) {
 			const own = (m: typeof toStr) => (m && !m.params ? `{ this.${m.member}.invoke() }` : 'null');
 			const shadowedToString = !(toStr && !toStr.params) && fields.some((f) => f.name === 'toString' && !f.accessor);
 			out.push({ conformance: 'JSToPrimitive', lines: [`    override fun jsToPrimitive(hint: String): Any? = ${RT.jsOrdinaryToPrimitive}(hint, ${own(valueOf)}, ${own(toStr)}${shadowedToString ? ', false' : ''})`] });

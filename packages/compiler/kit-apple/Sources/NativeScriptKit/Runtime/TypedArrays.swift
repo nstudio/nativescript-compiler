@@ -399,7 +399,7 @@ public typealias JSBigUint64Array = JSTypedArray<JSBigUint64Element>
 /// A typed array (`Float32Array`, `BigInt64Array` …): a view of a buffer's bytes as elements of one
 /// type. An index out of range reads undefined and is ignored on write; a written value is converted
 /// as the element type says.
-public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol, JSToStringTag, JSStringConvertible, JSHostObject, JSIterableValue, Sequence, JSConstructibleType {
+public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol, JSToStringTag, JSStringConvertible, JSToPrimitive, JSHostObject, JSIterableValue, Sequence, JSConstructibleType {
     nonisolated deinit {}
     public let buffer: JSArrayBuffer
     @usableFromInline let base: UnsafeMutableRawPointer
@@ -476,7 +476,7 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
             return try JSTypedArray(typed.jsAnyValues)
         case let v?:
             if let n = jsNumeric(v) { return try JSTypedArray(length: n) }
-            if !jsIsObject(v) && !jsIsTuple(v) { return try JSTypedArray(length: jsToNumberThrowing(v)) }
+            if (!jsIsObject(v) || v is JSSymbol || v is JSBigInt) && !jsIsTuple(v) { return try JSTypedArray(length: jsToNumberThrowing(v)) }
             return try JSTypedArray(object: v)
         }
     }
@@ -1000,6 +1000,29 @@ public final class JSTypedArray<Kind: JSTypedArrayElement>: JSTypedArrayProtocol
     public func join(_ separator: String? = ",") -> String { (0..<count).map { Kind.string(value($0)) }.joined(separator: separator ?? ",") }
 
     public func toString() -> String { join() }
+    public func jsToPrimitive(_ hint: String) throws -> Any? {
+        guard let side = jsSideProperties(self, create: false) else { return toString() }
+        if side.has(JSSymbol.toPrimitive.key) {
+            let exotic = jsFlat(try side.get(JSSymbol.toPrimitive.key, receiver: self))
+            if let exotic, !(exotic is JSNull) {
+                guard jsIsFunction(exotic) else { throw JSException(JSTypeError("\(jsInspect(exotic)) is not a function")) }
+                let result = jsFlat(try NativeScriptKit.jsInvoke(exotic, self, [hint]))
+                if result == nil || !jsIsObject(result!) || result is JSNull || result is JSSymbol || result is JSBigInt { return result }
+                throw JSException(JSTypeError("Cannot convert object to primitive value"))
+            }
+        }
+        for name in hint == "string" ? ["toString", "valueOf"] : ["valueOf", "toString"] {
+            if side.has(name) {
+                if let method = jsFlat(try side.get(name, receiver: self)), jsIsFunction(method) {
+                    let result = jsFlat(try NativeScriptKit.jsInvoke(method, self, []))
+                    if result == nil || !jsIsObject(result!) || result is JSNull || result is JSSymbol || result is JSBigInt { return result }
+                }
+                continue
+            }
+            if name == "toString" { return toString() }
+        }
+        throw JSException(JSTypeError("Cannot convert object to primitive value"))
+    }
     public func toLocaleString(_ locales: Any? = nil, _ options: Any? = nil) throws -> String {
         try (0..<count).map { try Kind.localeString(value($0), locales, options) }.joined(separator: ",")
     }

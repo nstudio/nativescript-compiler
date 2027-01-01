@@ -113,6 +113,15 @@ export const accessMethods = {
 			const read = `${RT.jsNativeExpando}(${this.expr(target)}, ${swiftString(name)})`;
 			return isUntyped(spelledType(t)) ? read : this.lenientRef(t) !== t && !(this.library && this.coreClass(t)) ? this.marks.castCode(read, t, 'as?', true) : this.readConverts(e, (c) => (this.lenientRef(t) !== t ? this.fromAny(c, t) : this.fromAnyCode(c, t, true)), read);
 		}
+		if (name === 'prototype') {
+			this.refuseClassPrototype(e);
+			this.refuseBufferPrototype(e);
+			// `ArrayBuffer.prototype`: an object of the class's tag, all a program reads of it.
+			if (ts.isIdentifier(target) && MODELLED_BUFFER_PROTOTYPES.has(target.text) && isLibGlobal(this, target)) return `JS${target.text}.jsPrototype`;
+			// `Function.prototype`: the shared callable prototype of all functions.
+			if (ts.isIdentifier(target) && target.text === 'Function' && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return 'jsFunctionPrototype';
+			if (ts.isIdentifier(target) && errorClassName(target.text) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${errorClassName(target.text)!}.self)`;
+		}
 		// A dynamic object (an allSettled result, a lookup table): its field read by name, as its type says.
 		if (isNamed(spelledType(this.typeOf(target)), 'JSObject') && !e.questionDotToken) return this.readConverts(e, (c) => this.fromAnyCode(c, this.typeOf(e), true), `${RT.jsField}(${this.expr(target)}, ${swiftString(name)})`);
 		if (isSelf(target, this.subst) && this.props.has(name)) return propSignal(e, this.checker, this.framework) ? `self.${ident(name)}` : `self.${ident(name)}.value`;
@@ -148,15 +157,6 @@ export const accessMethods = {
 			const cls = this.classValueOf(target);
 			if (cls) return `${cls}.jsName`;
 		}
-		if (name === 'prototype') {
-			this.refuseClassPrototype(e);
-			this.refuseBufferPrototype(e);
-		}
-		// `ArrayBuffer.prototype`: an object of the class's tag, all a program reads of it.
-		if (name === 'prototype' && ts.isIdentifier(target) && MODELLED_BUFFER_PROTOTYPES.has(target.text) && isLibGlobal(this, target)) return `JS${target.text}.jsPrototype`;
-		// `Function.prototype`: the shared callable prototype of all functions.
-		if (name === 'prototype' && ts.isIdentifier(target) && target.text === 'Function' && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return 'jsFunctionPrototype';
-		if (name === 'prototype' && ts.isIdentifier(target) && errorClassName(target.text) && isLibDeclaration(this.resolve(target)?.declarations?.[0])) return `JSPrototypes.of(${errorClassName(target.text)!}.self)`;
 		// `Cls.prototype`: what script defines there, which the class's instances read.
 		const protoSym = prototypeClassSymbol(target, name, this);
 		if (protoSym) {

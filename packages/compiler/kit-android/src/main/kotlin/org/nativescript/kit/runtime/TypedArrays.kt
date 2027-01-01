@@ -360,7 +360,7 @@ internal class JSTypedArrayLayout(val buffer: JSArrayBuffer, val offset: Int, va
  * and is ignored on write; a written value is converted as the element type says.
  */
 abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructor(layout: JSTypedArrayLayout, val element: JSTypedArrayElement<V>) :
-    JSArrayBufferView, JSToStringTag, JSStringConvertible, JSIterableValue, Iterable<V> {
+    JSArrayBufferView, JSToStringTag, JSStringConvertible, JSToPrimitive, JSIterableValue, Iterable<V> {
 
     final override val buffer: JSArrayBuffer = layout.buffer
     internal val offset: Int = layout.offset
@@ -808,6 +808,30 @@ abstract class JSTypedArray<V : Any, A : JSTypedArray<V, A>> internal constructo
     fun join(separator: String? = ","): String = (0 until count).joinToString(separator ?: ",") { element.string(value(it)) }
 
     override fun toString(): String = join()
+    override fun jsToPrimitive(hint: String): Any? {
+        val side = protoProps ?: return toString()
+        if (side.has(JSSymbol.toPrimitive.key)) {
+            val exotic = jsBox(side.get(JSSymbol.toPrimitive.key, this))
+            if (exotic != null && exotic !== JSNull) {
+                if (!jsIsFunction(exotic)) throw JSException(JSTypeError("${jsInspect(exotic)} is not a function"))
+                val result = jsBox(jsCallValue(exotic, this, false, hint))
+                if (result == null || result is String || result is Boolean || result === JSNull || result is JSSymbol || result is JSBigInt || jsNumeric(result) != null) return result
+                throw JSException(JSTypeError("Cannot convert object to primitive value"))
+            }
+        }
+        for (name in if (hint == "string") listOf("toString", "valueOf") else listOf("valueOf", "toString")) {
+            if (side.has(name)) {
+                val method = jsBox(side.get(name, this))
+                if (method != null && jsIsFunction(method)) {
+                    val result = jsBox(jsCallValue(method, this, false))
+                    if (result == null || result is String || result is Boolean || result === JSNull || result is JSSymbol || result is JSBigInt || jsNumeric(result) != null) return result
+                }
+                continue
+            }
+            if (name == "toString") return toString()
+        }
+        throw JSException(JSTypeError("Cannot convert object to primitive value"))
+    }
     fun toLocaleString(locales: Any? = null, options: Any? = null): String =
         (0 until count).joinToString(",") { element.localeString(value(it), locales, options) }
 

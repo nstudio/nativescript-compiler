@@ -337,7 +337,7 @@ export const objectClassesMethods = {
 		const takes = toPrimitive && functionParts(toPrimitive.type)?.params;
 		if (takes && takes.length <= 1 && (!takes.length || takes[0] === 'String')) {
 			out.push({ conformance: 'JSToPrimitive', lines: [`    func jsToPrimitive(_ hint: String) throws -> Any? { try self[keyPath: \\Self.jsToPrimitive](${takes.length ? 'hint' : ''}) }`], members: [] });
-		} else if (own('valueOf') || own('toString')) {
+		} else if (own('valueOf') || own('toString') || fields.some((f) => f.name === 'toString' && !f.accessor && !functionParts(f.type))) {
 			const call = (n: string) => {
 				const f = fields.find((x) => x.name === n && !x.accessor && !holdsNil(heldOf(spelledType(x.type))) && functionParts(x.type)?.params.length === 0);
 				if (!f) return 'nil';

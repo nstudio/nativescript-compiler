@@ -2,7 +2,7 @@
 import { heldLoss } from '../semantics/losses.ts';
 import ts from 'typescript';
 import { BUILTIN_CLASSES } from './library.ts';
-import { ERRORS } from '../semantics/globals.ts';
+import { ERRORS, isLibGlobal } from '../semantics/globals.ts';
 import { balanced, inOptionalChain, isCompoundAssignment, isFunctionType, isNullish, isOptional, isStringType, numericLiteralOnly, optionalElementsType, optionalType, swiftString, unwrapFunction, RT } from './syntax.ts';
 import type { Translator } from './translator.ts';
 import { IOS_NATIVE_DECL_RE } from '../semantics/throws.ts';
@@ -563,7 +563,7 @@ export const operatorsMethods = {
 			return `${maybe} ${negate ? '!=' : '=='} nil`;
 		}
 		// A member of an untyped object compared with null or undefined: the value as read, before any conversion to the declared type.
-		const untypedRead = (x: ts.Expression) => (ts.isElementAccessExpression(x) || (ts.isPropertyAccessExpression(x) && !this.namespaceMember(x) && !(!this.library && this.core.directStaticAccess(x)) && !(x.name.text === 'name' && ts.isPropertyAccessExpression(x.expression) && x.expression.name.text === 'constructor'))) && this.isAny(x.expression) && !this.isAny(x);
+		const untypedRead = (x: ts.Expression) => (ts.isElementAccessExpression(x) || (ts.isPropertyAccessExpression(x) && !this.namespaceMember(x) && !(!this.library && this.core.directStaticAccess(x)) && !(x.name.text === 'name' && ts.isPropertyAccessExpression(x.expression) && x.expression.name.text === 'constructor') && !(ts.isIdentifier(x.expression) && isLibGlobal(this, x.expression)))) && this.isAny(x.expression) && !this.isAny(x);
 		const raw = (x: ts.Expression) => {
 			if (!untypedRead(x)) return this.observe(x);
 			const target = (x as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;

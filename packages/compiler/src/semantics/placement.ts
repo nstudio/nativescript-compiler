@@ -8,6 +8,7 @@ import { unsafeReceiver } from './lang.ts';
 import { rethrowUnlessRefused } from './refusals.ts';
 import { observers } from './observers.ts';
 import { isWriteTarget } from './ast.ts';
+import { isRegExpLastIndex } from './apis/regexp.ts';
 import type { Ledger } from './ledger.ts';
 
 // A value placed in a slot: the front both translators share, deciding which cell of the state
@@ -172,6 +173,8 @@ function placed(b: PlacementBackend, e: ts.Expression, target: string, slot?: Pa
 	const own = b.after?.(e, target);
 	if (own != null) return own;
 	const to = parseNativeType(target);
+	const bareExpr = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
+	if (isUntyped(to) && !isWriteTarget(bareExpr) && isRegExpLastIndex(bareExpr, (n) => b.typeOf(n))) return `${b.expr(bareExpr.expression)}.jsLastIndexValue()`;
 	if (arrayOfStrings(to, false) && ((arrayOfStrings(parseNativeType(b.typeOf(e)), true) && b.unsetGroups(e)) || b.unsetMatch(e))) {
 		throw b.error(e, "strings a pattern's unset group may leave undefined, given where `string[]` is declared (declare it `(string | undefined)[]`)");
 	}
@@ -244,6 +247,8 @@ export function nullishPlacement(b: PlacementBackend, e: ts.Expression, target: 
 	const own = b.nullishBefore?.(e, target, held);
 	if (own != null) return own;
 	const to = parseNativeType(target);
+	const bareExpr = ts.skipOuterExpressions(e, ts.OuterExpressionKinds.Parentheses);
+	if (isUntyped(to) && !isWriteTarget(bareExpr) && isRegExpLastIndex(bareExpr, (n) => b.typeOf(n))) return `${b.expr(bareExpr.expression)}.jsLastIndexValue()`;
 	const into = to.head === 'JSNullish' && to.args.length === 1 && !to.optional && !to.implicit ? to.args[0].text : undefined;
 	if (!into) {
 		if (name && isUntyped(to)) return b.cells.jsAny(name, ts.isOptionalChain(bare));
