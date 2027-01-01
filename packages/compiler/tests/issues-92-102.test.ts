@@ -509,3 +509,35 @@ export function empty(): number[] {
 	assert.ok(sw.includes(')(__e)'), `expected 0-arg literal callback with 1 padded Swift param to be invoked with (__e):\n${sw}`);
 	assert.ok(!sw.includes(')()'), `must not invoke padded 1-param Swift closure with 0 args:\n${sw}`);
 });
+
+test('Swift core-api property assignment on throwing jsUnwrap receiver puts try before LHS', { skip: skipWithoutSwiftKit }, () => {
+	const root = '/virtual-swift-core';
+	const virtual = new Map<string, string>([
+		[
+			`${root}/hide.ts`,
+			`
+import { View } from '@nativescript/core';
+export class HideOnScroll {
+  private _chrome: View[] = [];
+  apply(progress: number) {
+    const y = -16 * progress;
+    const opacity = 1 - progress;
+    this._chrome.forEach((view) => {
+      view.translateY = y;
+      view.opacity = opacity;
+    });
+  }
+}
+`,
+		],
+	]);
+	const prog = createProgram([`${root}/hide.ts`], virtual, 'ios', modulesDir, undefined, [], {}, { strict: false, strictNullChecks: false }, undefined, true);
+	const sw = new SwiftTranslator(prog.checker, new Map(), prog.files, {
+		lenient: true,
+		lenientApp: true,
+		properties: collectProperties(prog.checker, prog.files),
+	}).module(prog.files.find((f) => f.fileName.endsWith('/hide.ts'))!).code;
+	assert.ok(sw.includes('try jsUnwrap(view, setting: "translateY").translateY = y'), `expected try before jsUnwrap LHS:\n${sw}`);
+	assert.ok(sw.includes('try jsUnwrap(view, setting: "opacity").opacity = opacity'), `expected try before jsUnwrap LHS:\n${sw}`);
+	assert.ok(!sw.includes('= try y') && !sw.includes('= try opacity'), `must not put try on non-throwing RHS:\n${sw}`);
+});

@@ -93,7 +93,7 @@ export const accessMethods = {
 					this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), read),
 					t,
 				);
-			return `${RT.jsUnwrap}(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), read)}, ${swiftString(name)})`;
+			return this.marks.helper('jsUnwrap', this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), read), `, ${swiftString(name)}`);
 		}
 		if (this.assertedRead(e)) {
 			let r: ts.Expression = target;
@@ -106,7 +106,7 @@ export const accessMethods = {
 					this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), read),
 					t,
 				);
-			return `${RT.jsUnwrap}(${this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), read)}, ${swiftString(name)})`;
+			return this.marks.helper('jsUnwrap', this.readConverts(e, (c) => this.fromAny(c, optionalType(t)), read), `, ${swiftString(name)}`);
 		}
 		if (this.isNativeExpando(e)) {
 			const t = this.typeOf(e);
@@ -528,7 +528,7 @@ export const accessMethods = {
 		// `weakRef.get().member`: `JSWeakRef.get()` / `.deref()` returns an optional in Swift, unwrapped where a member is read on it.
 		if (ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && ['get', 'deref'].includes(x.expression.name.text) && /^JSWeakRef</.test(this.typeOf(x.expression.expression)) && !receiverSlot(target, key).chained) {
 			const code = this.expr(target);
-			return set ? `${RT.jsUnwrap}(${code}, setting: ${swiftString(key)})` : `${RT.jsUnwrap}(${code}, ${swiftString(key)})`;
+			return this.marks.helper('jsUnwrap', code, set ? `, setting: ${swiftString(key)}` : `, ${swiftString(key)}`);
 		}
 		return this.receiverCode(receiverCell(this.receivers, receiverSlot(target, key)), key, set);
 	},
@@ -541,7 +541,7 @@ export const accessMethods = {
 			const m = this.marks.markOf(code);
 			const open = m?.op === 'undefinedAs' ? m.of.code : code;
 			if (!openSwiftChain(open)) throw this.error(c.receiver, `an optional chain's link read past it as \`${open}\``);
-			return `${open}.${RT.jsUnwrap}(${swiftString(key)}${c.isNull ? ', null: true' : ''})`;
+			return this.marks.markThrowing(`${open}.${RT.jsUnwrap}(${swiftString(key)}${c.isNull ? ', null: true' : ''})`);
 		}
 		if (c.cell === 'asIs') return null;
 		if (this.marks.isHelper(c.code, 'jsUnwrap')) return c.code;
@@ -588,7 +588,7 @@ export const accessMethods = {
 			return this.undefinedAs(this.maybeUndefined(e)!, rt, /^JSArray<(.*)>$/.exec(t)![1]);
 		}
 		if (t === 'JSMatch') {
-			if (!q && uncheckedMatch(e.expression, this.checker)) return `${RT.jsUnwrap}(${target}, ${ts.isNumericLiteral(key) || ts.isStringLiteral(key) ? swiftString(key.text) : `${RT.jsToString}(${this.coerce(key, 'Any?')})`}, null: true)[Int(${this.expr(key)})]`;
+			if (!q && uncheckedMatch(e.expression, this.checker)) return this.marks.markThrowing(`${RT.jsUnwrap}(${target}, ${ts.isNumericLiteral(key) || ts.isStringLiteral(key) ? swiftString(key.text) : `${RT.jsToString}(${this.coerce(key, 'Any?')})`}, null: true)[Int(${this.expr(key)})]`);
 			if (!isWriteTarget(e)) return this.undefinedAs(this.maybeUndefined(e)!, this.typeOf(e), 'String?');
 			return `${target}${q}[Int(${this.expr(key)})]`;
 		}

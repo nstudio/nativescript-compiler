@@ -39,8 +39,8 @@ export const nativeCallsMethods = {
 		if (struct) {
 			const field = struct.fields[left.name.text];
 			if (!field) throw this.t.error(left, `${r.name}.${left.name.text} (not a field of ${struct.swift})`, 'native');
-			const recv = this.t.expr(left.expression);
-			return this.t.marks.assignedCode(this.t.marks.leading(`${recv}.${left.name.text}`, recv), this.toSwift(value, field), this.t.receiverThrows(left.expression));
+			const { result: recv, throws: recvThrows } = this.t.marks.trackThrows(() => this.t.expr(left.expression), true);
+			return this.t.marks.assignedCode(this.t.marks.leading(`${recv}.${left.name.text}`, recv), this.toSwift(value, field), recvThrows || this.t.receiverThrows(left.expression));
 		}
 		const propName = r.name === 'UIImagePickerController' && left.name.text === 'allowsImageEditing' ? 'allowsEditing' : left.name.text;
 		const m = this.found(lookupMember(r.module, r.name, propName, r.isStatic));
@@ -57,9 +57,11 @@ export const nativeCallsMethods = {
 		// An object Swift holds as optional (`this.delay.wetDryMix = …`, `delay: AVAudioUnitDelay | null`): JavaScript's TypeError where it is missing.
 		const held = this.t.typeOf(left.expression);
 		const unwrap = !r.isStatic && !cast && held.endsWith('?') && !isUntyped(spelledType(held)) && !left.questionDotToken ? '!' : '';
-		const erased = !r.isStatic && !cast && (isUntyped(spelledType(held)) || isUntyped(spelledType(this.t.declaredTypeOf(left.expression) ?? ''))) ? this.erasedReceiver(left.expression, this.t.expr(left.expression)) : null;
-		const recv = r.isStatic || cast || erased ? '' : this.t.expr(left.expression);
-		const target = r.isStatic ? this.className(lookupClass(r.module, r.name)!) : cast ? this.t.marks.castCode(this.t.expr(left.expression), cast, 'as!') : (erased ?? this.t.marks.leading(`${recv}${unwrap}`, recv));
+		const { result: target, throws: targetThrows } = this.t.marks.trackThrows(() => {
+			const erased = !r.isStatic && !cast && (isUntyped(spelledType(held)) || isUntyped(spelledType(this.t.declaredTypeOf(left.expression) ?? ''))) ? this.erasedReceiver(left.expression, this.t.expr(left.expression)) : null;
+			const recv = r.isStatic || cast || erased ? '' : this.t.expr(left.expression);
+			return r.isStatic ? this.className(lookupClass(r.module, r.name)!) : cast ? this.t.marks.castCode(this.t.expr(left.expression), cast, 'as!') : (erased ?? this.t.marks.leading(`${recv}${unwrap}`, recv));
+		}, true);
 		if (m.optional && !r.isStatic && !cast && lookupClass(r.module, r.name)?.kind === 'protocol') {
 			return `${RT.jsSetOptionalNativeProperty}(${target}, ${JSON.stringify(left.name.text)}, ${this.toSwift(value, m.type)})`;
 		}
@@ -68,7 +70,7 @@ export const nativeCallsMethods = {
 		if (nullishVal && !r.isStatic && !optional(m.type) && /^[A-Z][\w.]*$/.test(m.type) && !this.isStructType(m.type) && !this.isEnumType(m.type) && !['String', 'Double', 'Bool'].includes(m.type)) {
 			return this.t.marks.leading(`${target}.setValue(nil, forKey: ${JSON.stringify(swiftProp)})`, target);
 		}
-		return this.t.marks.assignedCode(this.t.marks.leading(`${target}.${swiftProp}`, target), this.toSwift(value, m.type), !r.isStatic && this.t.receiverThrows(left.expression));
+		return this.t.marks.assignedCode(this.t.marks.leading(`${target}.${swiftProp}`, target), this.toSwift(value, m.type), !r.isStatic && (targetThrows || this.t.receiverThrows(left.expression)));
 	},
 
 	/** A call of a native method, class method, `alloc().initWith…()`, `new()`, or global function. */

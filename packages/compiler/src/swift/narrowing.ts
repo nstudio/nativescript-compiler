@@ -158,15 +158,21 @@ export const narrowingMethods = {
 			if (ns) return { code: ns, throws: false };
 			// Writing a member of an object Swift holds as optional (`this._webglContext._type = …` just after making it): JavaScript's TypeError where it is missing.
 			// An element that may be missing (`items[i].x = …`): JavaScript's TypeError where it is.
-			if (byKey(this, e)) return { code: `${this.expr(e.expression)}${this.typeOf(e.expression).endsWith('?') ? '?' : ''}[${swiftString(e.name.text)}]`, throws: this.receiverThrows(e.expression) };
+			if (byKey(this, e)) {
+				const { result: recv, throws: recvThrows } = this.marks.trackThrows(() => this.expr(e.expression), true);
+				return { code: this.marks.leading(`${recv}${this.typeOf(e.expression).endsWith('?') ? '?' : ''}[${swiftString(e.name.text)}]`, recv), throws: recvThrows || this.receiverThrows(e.expression) };
+			}
 			const checked = !e.questionDotToken ? this.receiver(e.expression, e.name.text) : null;
-			if (checked) return { code: `${checked}.${this.memberName(e)}`, throws: true };
+			if (checked) return { code: this.marks.leading(`${checked}.${this.memberName(e)}`, checked), throws: true };
 			const receiver = this.typeOf(e.expression);
 			const unwrap = receiver.endsWith('?') && !isUntyped(spelledType(receiver)) && this.isObjectRef(e.expression) && !e.questionDotToken ? '!' : '';
-			const recv = this.expr(e.expression);
-			return { code: this.marks.leading(`${recv}${unwrap}.${this.memberName(e)}`, recv), throws: this.receiverThrows(e.expression) };
+			const { result: recv, throws: recvThrows } = this.marks.trackThrows(() => this.expr(e.expression), true);
+			return { code: this.marks.leading(`${recv}${unwrap}.${this.memberName(e)}`, recv), throws: recvThrows || this.receiverThrows(e.expression) };
 		}
-		if (ts.isElementAccessExpression(e)) return { code: this.elementAccess(e), throws: !symbolField(this, e) || this.receiverThrows(e.expression) };
+		if (ts.isElementAccessExpression(e)) {
+			const { result: code, throws: elemThrows } = this.marks.trackThrows(() => this.elementAccess(e), true);
+			return { code, throws: elemThrows || !symbolField(this, e) || this.receiverThrows(e.expression) };
+		}
 		if (ts.isIdentifier(e)) return { code: this.globalAlias(e) ?? this.refName(e), throws: false };
 		return { code: this.expr(e), throws: true };
 	},

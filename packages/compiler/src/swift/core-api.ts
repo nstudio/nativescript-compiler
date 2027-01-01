@@ -326,7 +326,7 @@ export class CoreAPI extends KitTypes {
 		}
 		if (checked) return checked;
 		if (key !== undefined && this.optionalKitValue(e) && !(held?.op === 'helper' && held.name === 'jsUnwrap')) {
-			return this.t.chainingLoose ? `${raw}?` : `${RT.jsUnwrap}(${raw}, ${JSON.stringify(key)})`;
+			return this.t.chainingLoose ? `${raw}?` : this.t.marks.helper('jsUnwrap', raw, `, ${JSON.stringify(key)}`);
 		}
 		const weak = ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ['get', 'deref'].includes(e.expression.name.text) && isKit(spelledType(this.t.typeOf(e.expression.expression).replace(/[?!]$/, '')), 'JSWeakRef');
 		const optVar = ts.isIdentifier(e) && !!this.t.undefinedVars.get(this.t.resolve(e)!)?.endsWith('?');
@@ -490,20 +490,25 @@ export class CoreAPI extends KitTypes {
 		if (!owner) return null;
 		const t = this.t;
 		const name = owner.isStatic ? this.kitStaticName(owner.name, left.name.text) : left.name.text;
-		const recv = owner.isStatic ? owner.name : this.receiver(left.expression, left.name.text, owner.name);
+		const { result: recv, throws: recvThrows } = owner.isStatic ? { result: owner.name, throws: false } : this.t.marks.trackThrows(() => this.receiver(left.expression, left.name.text, owner.name), false);
 		if (!owner.isStatic && this.isView(owner.name) && (!kitMember(this.index, owner.name, name) || this.isViewProperty(owner.name, name))) {
 			if (!this.isViewProperty(owner.name, name)) {
 				const sym = t.resolve(left.name);
-				if (!sym || sym.declarations?.every((d) => !isCoreDeclaration(d)) || augmentedProperty(this.index, owner.name, left.name, sym)) return `${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`;
+				if (!sym || sym.declarations?.every((d) => !isCoreDeclaration(d)) || augmentedProperty(this.index, owner.name, left.name, sym)) {
+					if (recvThrows) this.t.marks.noteThrows();
+					return this.t.marks.leading(`${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`, recv);
+				}
 				unappliedProperty(t, left.name, `${owner.name}.${name}`, 'NativeScriptKit');
 			}
 			// Core's `set` runs the property's change handlers, whose errors are reported as core reports them.
 			return `${RT.jsReport} { try ${recv}.set(${JSON.stringify(name)}, ${t.coerce(value, 'Any?')}) }`;
 		}
-		if (!owner.isStatic && (this.ownPropertyOnly(owner.name, left.name) || augmentedProperty(this.index, owner.name, left.name, t.resolve(left.name)))) return `${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`;
+		if (recvThrows) this.t.marks.noteThrows();
+		if (!owner.isStatic && (this.ownPropertyOnly(owner.name, left.name) || augmentedProperty(this.index, owner.name, left.name, t.resolve(left.name)))) return this.t.marks.leading(`${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`, recv);
 		const m = this.member(owner.name, name, left);
-		if (!owner.isStatic && m.kind === 'func') return `${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`;
-		const assigned = (code: string) => this.t.marks.assignedCode(`${recv}.${name}`, code, !owner.isStatic && (t.receiverThrows(left.expression) || this.optionalKitValue(left.expression)));
+		if (!owner.isStatic && m.kind === 'func') return this.t.marks.leading(`${recv}[jsKey: ${JSON.stringify(name)}] = ${t.coerce(value, 'Any?')}`, recv);
+		const target = owner.isStatic ? `${recv}.${name}` : this.t.marks.leading(`${recv}.${name}`, recv);
+		const assigned = (code: string) => this.t.marks.assignedCode(target, code, !owner.isStatic && (recvThrows || t.receiverThrows(left.expression) || this.optionalKitValue(left.expression)));
 		// A kit member typed `Any?` holds what core reads as a plain script object (`TouchManager.animations`).
 		if (isUntyped(spelledType(m.type.trim()))) return assigned(this.scriptValue(value));
 		// Undefined where the kit holds a string, number or boolean: its zero, as core's own code assigning it was compiled.

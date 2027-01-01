@@ -278,15 +278,22 @@ export const callsMethods = {
 			const throwingWrite = kind === 'writable' && this.throwsInfo.signalWriteThrows(e);
 			if (throwingWrite && method === 'set') return this.marks.tryIf(true, `${this.expr(target)}.setThrowing(${this.signalWrite(target, e.arguments[0], signalValue(), true, e)})`);
 			if ((throwingWrite || ((kind === 'model' || kind === 'input') && mayBeUnset(target, this.checker, this.framework)) || (kind === 'writable' && this.throwsInfo.linkedThrows(target))) && method === 'update') return this.marks.tryIf(true, `${this.expr(target)}.updateThrowing(${this.closure(e.arguments[0] as ts.ArrowFunction)})`);
-			if ((kind === 'store' || kind === 'writable') && method === 'set') return this.marks.assignedCode(`${this.expr(target)}.value`, this.signalWrite(target, e.arguments[0], signalValue(), true, e), this.receiverThrows(target));
+			if ((kind === 'store' || kind === 'writable') && method === 'set') {
+				const { result: recv, throws: recvThrows } = this.marks.trackThrows(() => this.expr(target), true);
+				return this.marks.assignedCode(this.marks.leading(`${recv}.value`, recv), this.signalWrite(target, e.arguments[0], signalValue(), true, e), recvThrows || this.receiverThrows(target));
+			}
 			// A prop (`this.x`) reads as its value: the signal itself is the field.
-			if (kind === 'input' && method === '$assign') return this.marks.assignedCode(`${ts.isPropertyAccessExpression(target) && isSelf(target.expression, this.subst) && this.props.has(target.name.text) ? `self.${ident(target.name.text)}` : this.expr(target)}.value`, this.signalWrite(target, e.arguments[0], signalValue(), true, e), this.receiverThrows(target));
+			if (kind === 'input' && method === '$assign') {
+				const { result: recv, throws: recvThrows } = this.marks.trackThrows(() => (ts.isPropertyAccessExpression(target) && isSelf(target.expression, this.subst) && this.props.has(target.name.text) ? `self.${ident(target.name.text)}` : this.expr(target)), true);
+				return this.marks.assignedCode(this.marks.leading(`${recv}.value`, recv), this.signalWrite(target, e.arguments[0], signalValue(), true, e), recvThrows || this.receiverThrows(target));
+			}
 			if ((kind === 'store' || kind === 'writable') && method === 'update') return `${this.expr(target)}.update(${this.closure(e.arguments[0] as ts.ArrowFunction)})`;
 			if (kind === 'writable' && method === '$write') {
 				// A setter: a function updates, anything else is the new value.
 				const a = e.arguments[0];
 				if (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) return `${this.expr(target)}.update(${this.closure(a)})`;
-				return this.marks.assignedCode(`${this.expr(target)}.value`, this.coerce(a, signalValue()), this.receiverThrows(target));
+				const { result: recv, throws: recvThrows } = this.marks.trackThrows(() => this.expr(target), true);
+				return this.marks.assignedCode(this.marks.leading(`${recv}.value`, recv), this.coerce(a, signalValue()), recvThrows || this.receiverThrows(target));
 			}
 			const hooked = this.framework.hooks.methodCall?.(this, owner, method, e);
 			if (hooked !== undefined) return hooked;

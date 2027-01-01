@@ -370,7 +370,7 @@ export const expressionsMethods = {
 		if (ts.isNonNullExpression(e)) {
 			const inner = this.expr(e.expression);
 			const key = this.assertedReceiverKey(e);
-			if (key !== null) return this.assigned(e.parent as ts.Expression) ? `${RT.jsUnwrap}(${inner}, setting: ${swiftString(key)})` : `${RT.jsUnwrap}(${inner}, ${swiftString(key)})`;
+			if (key !== null) return this.marks.helper('jsUnwrap', inner, this.assigned(e.parent as ts.Expression) ? `, setting: ${swiftString(key)}` : `, ${swiftString(key)}`);
 			if (this.lenient && this.lenientRef(this.typeOf(e)) !== this.typeOf(e)) return this.marks.implicitOf(inner);
 			const t = this.typeOf(e);
 			// `!` asserts nothing at run time: a missing string, number or boolean converts as JavaScript converts undefined.

@@ -97,6 +97,13 @@ export class SwiftMarks extends CodeMarks {
 		if (this.throwFrames.length) this.throwFrames[this.throwFrames.length - 1] = true;
 	}
 
+	/** Records `code` as a throwing expression in `throwingExprs` and notes a throw in the current lexical scope. */
+	markThrowing(code: string): string {
+		this.throwingExprs.add(code);
+		this.noteThrows();
+		return code;
+	}
+
 	/**
 	 * Runs `fn` in a throwing-effect frame and returns its result alongside whether a `try`/`throw` was emitted at this
 	 * scope. When `propagate` is true (default false — suitable for closure bodies that capture their own `throws`),

@@ -243,7 +243,7 @@ export const emittedShapeMethods = {
 			}
 			if (opts.checked) {
 				const keyArg = opts.setting ? `setting: ${swiftString(memberName)}` : swiftString(memberName);
-				return this.marks.shaped(`${RT.jsUnwrap}(${orNilFn}(${rawExpr}, as: ${targetBase}.self, { $0 }), ${keyArg})`, {
+				return this.marks.shaped(this.marks.helper('jsUnwrap', `${orNilFn}(${rawExpr}, as: ${targetBase}.self, { $0 })`, `, ${keyArg}`), {
 					presence: 'present',
 					kind: targetShape.kind,
 					baseType: targetBase,
@@ -263,7 +263,7 @@ export const emittedShapeMethods = {
 		}
 		if (opts.checked) {
 			const keyArg = opts.setting ? `setting: ${swiftString(memberName)}` : swiftString(memberName);
-			return this.marks.shaped(`${RT.jsUnwrap}((${flatExpr} as? ${targetBase}), ${keyArg})`, {
+			return this.marks.shaped(this.marks.helper('jsUnwrap', `(${flatExpr} as? ${targetBase})`, `, ${keyArg}`), {
 				presence: 'present',
 				kind: targetShape.kind,
 				baseType: targetBase,
