@@ -170,7 +170,7 @@ export const expressionsMethods = {
 		}
 		if (ts.isParenthesizedExpression(e)) {
 			const inner = this.expr(e.expression);
-			return postfixOnly(inner) ? inner : this.marks.leading(`(${inner})`, inner);
+			return postfixOnly(inner) ? inner : this.marks.parens(inner);
 		}
 		// `(info.name = v)` as a value: the value assigned, evaluated once (Swift's assignment has none).
 		if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && !statementLevel(e) && !ts.isArrayLiteralExpression(e.left) && !this.subst.has(e.right)) {

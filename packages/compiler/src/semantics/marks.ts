@@ -121,6 +121,18 @@ export class CodeMarks {
 		return inner?.op === 'helper' && inner.name === name;
 	}
 
+	/** `(${code})`, preserving purity, nullability, and parenthesization-invariant marks (`helper`, `promiseStatic`, `cell`, `empty`, `nullishOptional`, `cast`, `implicit`). */
+	parens(code: string): string {
+		const wrapped = `(${code})`;
+		if (this.pureCodes.has(code)) this.pureCodes.add(wrapped);
+		if (this.nullableCodes.has(code)) this.nullableCodes.add(wrapped);
+		const prev = this.made.get(code);
+		if (prev?.mark && ['helper', 'promiseStatic', 'cell', 'empty', 'nullishOptional', 'cast', 'implicit'].includes(prev.mark.op)) {
+			this.made.set(wrapped, { ...prev, code: wrapped });
+		}
+		return wrapped;
+	}
+
 	/** Records a `jsGet(...)` dynamic member read so callers test structurally instead of prefix-matching. */
 	jsGetCode(code: string): string {
 		return this.marked(code, { op: 'helper', name: 'jsGet', of: this.valueOf(code), rest: '' });

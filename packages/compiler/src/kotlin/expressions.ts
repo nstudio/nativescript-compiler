@@ -71,7 +71,7 @@ export const expressionsMethods = {
 				this.rawHeld.delete(e);
 			}
 		}
-		if (ts.isParenthesizedExpression(e)) return `(${this.expr(e.expression)})`;
+		if (ts.isParenthesizedExpression(e)) return this.marks.parens(this.expr(e.expression));
 		const rw = readWrite(e, this.checker);
 		if (rw && ((rw.value && !rw.stored) || rw.held.length) && !rw.held.some((h) => this.subst.has(h))) return this.readWriteCode(e, rw);
 		// An accessor's getter need not give back what its setter took, so the value is the one read or the one assigned.

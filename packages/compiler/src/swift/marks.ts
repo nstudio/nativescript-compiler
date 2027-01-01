@@ -282,8 +282,8 @@ export class SwiftMarks extends CodeMarks {
 	}
 
 	/** `(code)`. */
-	parens(code: string): string {
-		const wrapped = this.leading(`(${code})`, code);
+	override parens(code: string): string {
+		const wrapped = this.leading(super.parens(code), code);
 		const shape = this.shapes.get(code);
 		if (shape) this.shapes.set(wrapped, shape);
 		const lon = this.lenientOrNils.get(code);

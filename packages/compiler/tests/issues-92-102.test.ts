@@ -541,3 +541,28 @@ export class HideOnScroll {
 	assert.ok(sw.includes('try jsUnwrap(view, setting: "opacity").opacity = opacity'), `expected try before jsUnwrap LHS:\n${sw}`);
 	assert.ok(!sw.includes('= try y') && !sw.includes('= try opacity'), `must not put try on non-throwing RHS:\n${sw}`);
 });
+
+test('Kotlin parenthesized (a && b) || c preserves jsAnd helper mark for RegExp coercion', () => {
+	const kt = translateKotlin(
+		{
+			'match.ts': `
+type Width = 'short' | 'long';
+interface Args<D extends Width> {
+  matchPatterns: { [K in Width]?: RegExp } & { [K in D]: RegExp };
+  defaultMatchWidth: D;
+}
+export function pick<D extends Width>(args: Args<D>): (opts?: { width?: Width }) => RegExp {
+  return (options = {}) => {
+    const width = options.width;
+    const matchPattern = (width && args.matchPatterns[width]) || args.matchPatterns[args.defaultMatchWidth];
+    return matchPattern;
+  };
+}
+`,
+		},
+		{ lenient: false, withCore: false },
+	);
+	assert.ok(kt.includes('(jsAnd('), `expected parenthesized jsAnd in test setup:\n${kt}`);
+	assert.ok(kt.includes('jsRegExpFrom(__v_'), `expected parenthesized jsAnd inside || to coerce __v via jsRegExpFrom:\n${kt}`);
+	assert.ok(!kt.includes('if (jsTruthy(__v_1)) __v_1 else'), `must not return raw Any __v_1 for JSRegExp:\n${kt}`);
+});
