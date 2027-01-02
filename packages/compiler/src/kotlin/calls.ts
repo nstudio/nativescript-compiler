@@ -275,6 +275,10 @@ export const callsMethods = {
 				const rt = present ? optionalType(this.typeOf(e)) : this.typeOf(e);
 				return isUntyped(spelledType(rt)) || rt === 'Unit' ? code : this.fromAnyCode(code, rt, true);
 			}
+			if (this.library && method === 'call' && ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && e.arguments[0]?.kind === ts.SyntaxKind.ThisKeyword) {
+				const nativeSuperCall = this.native?.call(e);
+				if (nativeSuperCall) return nativeSuperCall;
+			}
 			const bound = this.library && (method === 'call' || method === 'bind') ? this.boundCall(method, target, e) : null;
 			if (bound) return bound;
 			// `fn.apply(thisArg, args)`, `fn.call(thisArg, …)` of a function value: as script calls it.

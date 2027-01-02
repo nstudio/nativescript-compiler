@@ -236,7 +236,7 @@ export const staticCallsMethods = {
 					const inner = this.typeOf(src).replace(/^JSArray<JSPromise<(.*)>>$/, '$1');
 					const resultElem = method === 'all' ? /^JSPromise<JSArray<(.*)>>\??$/.exec(t)?.[1] : undefined;
 					if (inner === this.typeOf(src) || (resultElem && inner !== resultElem)) {
-						const code = `JSPromise.${method}Any(${this.expr(src)})`;
+						const code = method === 'all' ? this.marks.promiseStaticCode(`JSPromise.allAny(${this.expr(src)})`, 'JSArray<Any?>', 'allAny') : `JSPromise.${method}Any(${this.expr(src)})`;
 						return (method === 'race' || method === 'any') && t !== 'JSPromise<Any?>' ? this.convert(code, 'JSPromise<Any?>', t) : code;
 					}
 					return `JSPromise.${method}<${inner}>(${this.expr(src)})`;

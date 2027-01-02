@@ -589,3 +589,80 @@ export function checkStatus(player: AVPlayer, key: string): AVKeyValueStatus {
 	assert.ok(sw.includes('let __r = try jsUnwrap('), `expected try before throwing jsUnwrap receiver inside withErrorOut IIFE:\n${sw}`);
 	assert.ok(!sw.includes('let __r = jsUnwrap('), `must not omit try on throwing receiver inside withErrorOut IIFE:\n${sw}`);
 });
+
+test('Kotlin Promise.all(string).then() marks JSPromise.allAny so callback takes JSArray<Any?>', () => {
+	const kt = translateKotlin(
+		{
+			'promise-all-str.ts': `
+export function run(): Promise<void> {
+  return Promise.all('').then((v) => {
+    void v.length;
+  });
+}
+`,
+		},
+		{ withCore: false },
+	);
+	assert.ok(kt.includes('JSPromise.allAny("")'), `expected JSPromise.allAny(""):\n${kt}`);
+	assert.ok(kt.includes('JSArray<Any?>'), `expected callback param adapted to JSArray<Any?>:\n${kt}`);
+	assert.ok(!kt.includes('JSPromise.allAny("").then<Unit>(fun(v: JSArray<String>)'), `must adapt JSArray<String> lambda to JSArray<Any?> for JSPromise.allAny:\n${kt}`);
+});
+
+test('Kotlin library mode superProto.toString.call(this) lowers to super.toString()', () => {
+	const classes = new Map<string, JavaClass>();
+	classes.set('java/lang/Object', {
+		name: 'java/lang/Object',
+		superName: null,
+		interfaces: [],
+		access: ACC_PUBLIC,
+		fields: [],
+		methods: [{ owner: 'java/lang/Object', name: 'toString', descriptor: '()Ljava/lang/String;', access: ACC_PUBLIC }],
+	});
+	classes.set('org/nativescript/widgets/FragmentBase', {
+		name: 'org/nativescript/widgets/FragmentBase',
+		superName: 'java/lang/Object',
+		interfaces: [],
+		access: ACC_PUBLIC,
+		fields: [],
+		methods: [{ owner: 'org/nativescript/widgets/FragmentBase', name: '<init>', descriptor: '()V', access: ACC_PUBLIC }],
+	});
+	const cp = {
+		get: (n: string) => classes.get(n),
+		supertypes: (n: string) => {
+			const out: JavaClass[] = [];
+			for (let cur = classes.get(n); cur; cur = cur.superName ? classes.get(cur.superName) : undefined) out.push(cur);
+			return out;
+		},
+		distance: (a: string, b: string) => (a === b ? 0 : null),
+	};
+	const root = '/virtual-lib-fragment';
+	const virtual = new Map<string, string>([
+		[
+			`${root}/fragment.d.ts`,
+			`
+declare namespace org { namespace nativescript { namespace widgets { class FragmentBase { toString(): string; static extend(name: string, impl: any): any; } } } }
+`,
+		],
+		[
+			`${root}/fragment.ts`,
+			`
+const superProto = org.nativescript.widgets.FragmentBase.prototype;
+export const FragmentClass = (<any>org.nativescript.widgets.FragmentBase).extend('com.tns.FragmentClass', {
+  toString: function () {
+    return superProto.toString.call(this);
+  },
+});
+`,
+		],
+	]);
+	const prog = createProgram([`${root}/fragment.ts`], virtual, 'android', modulesDir, undefined, [`${root}/fragment.d.ts`]);
+	const translator = new Translator(prog.checker, new Map(), prog.files, {
+		library: { identities: new Set(), counterpart: () => null },
+		properties: collectProperties(prog.checker, prog.files),
+		native: (t) => new AndroidNativeAPI(t, cp as any),
+	});
+	const out = translator.module(prog.files.find((f) => f.fileName.endsWith('/fragment.ts'))!);
+	const allCode = [out.code, ...translator.foreign.map((f) => f.code)].join('\n');
+	assert.ok(allCode.includes('super.toString()'), `expected superProto.toString.call(this) to emit super.toString():\n${allCode}`);
+	assert.ok(!allCode.includes('JSMethod {'), `must not allocate JSMethod for superProto.toString.call(this):\n${allCode}`);
+});

@@ -105,7 +105,11 @@ export function coreNativeProject(core: string, imported: Set<string>, out: stri
 	for (const m of used.filter((m) => m.kind === 'framework')) {
 		const name = basename(m.path);
 		cpSync(m.path, join(dir, name), { recursive: true, verbatimSymlinks: true });
-		project.kitDependencies += `      - framework: Core/${name}\n        embed: false\n`;
+		// Explicit `link: true` is required on `NativeScriptKit` (`library.static`): XcodeGen defaults to `link: false`
+		// on static library targets and omits the `PBXFrameworksBuildPhase` entry, leaving no build-graph edge from
+		// `NativeScriptKit`'s explicit-module scan to `ProcessXCFramework` (which then races the app target and fails
+		// with `Unable to resolve module dependency: 'TNSWidgets'` on clean parallel builds).
+		project.kitDependencies += `      - framework: Core/${name}\n        embed: false\n        link: true\n`;
 		project.appDependencies += `      - framework: Core/${name}\n        embed: true\n`;
 	}
 	const src = used.find((m) => m.kind === 'clang')?.path;

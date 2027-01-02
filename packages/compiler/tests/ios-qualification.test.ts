@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
@@ -6,6 +9,7 @@ import { createProgram, nodeModules } from '../src/program/program.ts';
 import { collectProperties } from '../src/program/properties.ts';
 import { SourceLines } from '../src/program/source-lines.ts';
 import { scopedImports, usedImports, type ModuleTypes } from '../src/plugins/native-ios.ts';
+import { coreNativeProject } from '../src/targets/ios/core-native.ts';
 import { definedNamesOf } from '../src/semantics/shape-defined-keys.ts';
 
 const modulesDir = nodeModules(import.meta.dirname);
@@ -313,4 +317,21 @@ export function make(): any {
 	);
 	assert.ok(!code.includes('let val: Void'), `setter parameter must not be typed Void:\n${code}`);
 	assert.ok(code.includes('val: Any?'), `expected untyped setter parameter:\n${code}`);
+});
+
+test('coreNativeProject sets link: true on NativeScriptKit xcframework dependency so ProcessXCFramework orders before SwiftScanDependencies', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ns-core-native-test-'));
+	try {
+		const core = join(dir, 'core');
+		const out = join(dir, 'out');
+		const fw = join(core, 'platforms', 'ios', 'TNSWidgets.xcframework', 'ios-arm64_x86_64-simulator', 'TNSWidgets.framework', 'Modules');
+		mkdirSync(fw, { recursive: true });
+		mkdirSync(out, { recursive: true });
+		writeFileSync(join(fw, 'module.modulemap'), 'framework module TNSWidgets {\n  umbrella header "TNSWidgets.h"\n}\n');
+		const proj = coreNativeProject(core, new Set(['TNSWidgets']), out);
+		assert.match(proj.kitDependencies, /- framework: Core\/TNSWidgets\.xcframework\n\s+embed: false\n\s+link: true\n/);
+		assert.match(proj.appDependencies, /- framework: Core\/TNSWidgets\.xcframework\n\s+embed: true\n/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

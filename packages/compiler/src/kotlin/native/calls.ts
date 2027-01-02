@@ -229,13 +229,23 @@ export const nativeCallsMethods = {
 			const chosen = (candidates.length ? this.overloadOrNull(candidates, [...e.arguments], e, zuperBase.name, callee.name.text) : null) ?? candidates.find((c) => c.params.length === e.arguments.length);
 			if (chosen) return { code: `super.${ident(callee.name.text)}(${this.argList(e, e.arguments, chosen, candidates)})`, desc: chosen.ret, nullable: chosen.m.nullable };
 		}
-		// Library mode: `superProto.toString()` in a method of a Java subclass, the superclass's method.
+		// Library mode: `superProto.toString()` or `superProto.toString.call(this, ...)` in a method of a Java subclass, the superclass's method.
 		const held = this.t.library && ts.isIdentifier(callee.expression) ? this.t.resolve(callee.expression)?.valueDeclaration : undefined;
 		const proto = held && ts.isVariableDeclaration(held) ? this.prototypeOf(held) : null;
 		if (proto) {
 			const candidates = this.methods([proto.name], callee.name.text, false);
 			const chosen = this.resolveOverload(candidates, [...e.arguments], e, proto.name, callee.name.text);
 			return { code: `super.${ident(callee.name.text)}(${this.argList(e, e.arguments, chosen, candidates)})`, desc: chosen.ret, nullable: chosen.m.nullable };
+		}
+		if (this.t.library && callee.name.text === 'call' && ts.isPropertyAccessExpression(callee.expression) && ts.isIdentifier(callee.expression.expression) && e.arguments[0]?.kind === ts.SyntaxKind.ThisKeyword) {
+			const callHeld = this.t.resolve(callee.expression.expression)?.valueDeclaration;
+			const callProto = callHeld && ts.isVariableDeclaration(callHeld) ? this.prototypeOf(callHeld) : null;
+			if (callProto) {
+				const superArgs = e.arguments.slice(1);
+				const candidates = this.methods([callProto.name], callee.expression.name.text, false);
+				const chosen = this.resolveOverload(candidates, [...superArgs], e, callProto.name, callee.expression.name.text);
+				return { code: `super.${ident(callee.expression.name.text)}(${this.argList(e, superArgs, chosen, candidates)})`, desc: chosen.ret, nullable: chosen.m.nullable };
+			}
 		}
 		if (appMember(callee.name, this.t.checker)) return null;
 		const r = this.receiver(callee.expression);
